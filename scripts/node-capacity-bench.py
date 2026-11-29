@@ -561,9 +561,138 @@ def generate_capped(real, sims, murr_addr, murr_jumper, cap, where):
     return text, program, [d for d, _, _, _ in loops]
 
 
+AXIS_FB = """FUNCTION_BLOCK Axis
+VAR_INPUT
+go : BOOL;
+moving : BOOL;
+pos : DINT;
+err : INT;
+END_VAR
+VAR_OUTPUT
+enable : BOOL;
+vmax : UDINT;
+cur : INT;
+slew : DINT;
+busy : BOOL;
+moves : DINT;
+END_VAR
+VAR
+step : INT;
+t : TON;
+END_VAR
+t(IN := step = 2, PT := T#150ms);
+CASE step OF
+0:
+  enable := FALSE;
+  slew := 0;
+  busy := FALSE;
+  IF go AND err = 0 THEN step := 1; END_IF;
+1:
+  busy := TRUE;
+  enable := TRUE;
+  cur := 60;
+  vmax := 250000;
+  slew := 40000;
+  IF moving THEN step := 2; END_IF;
+2:
+  IF t.Q THEN step := 3; END_IF;
+3:
+  enable := FALSE;
+  slew := 0;
+  IF NOT moving THEN
+    moves := moves + 1;
+    step := 0;
+  END_IF;
+END_CASE;
+END_FUNCTION_BLOCK
+"""
+
+
+def generate_machine(real, where, axes=16, sensors=32, valves=25):
+    """The machine PERFORMANCE.md asks about: `axes` drives of seven points
+    each, a block of `sensors` inputs and a terminal of `valves`, with one
+    program sequencing them. Over a stock Skipper's caps (16 devices, 96
+    points, the 8 KiB slot): for a build that raises them.
+
+    Each drive is a simulated Modbus device whose `moving` follows `enable`
+    and whose position and fault read back what was written, so an axis
+    indexes for ever and its enable-to-moving time is the loop measured.
+    """
+    lines, ins, outs, body, insts = [], [], [], [], []
+    for name in real:
+        spec = REAL[name]
+        lines.append(spec["device"].format(addr=None))
+        lines += spec["points"]
+    ends = endpoints(where, axes + 2)
+    for i in range(1, axes + 1):
+        a, (addr, port) = f"a{i:02d}", ends[i - 1]
+        lines += [
+            f"device {a} modbus-tcp {addr}:{port}",
+            f"in  {a}_mov bool {a} di:0",
+            f"in  {a}_pos int {a} ir:0:i32",
+            f"in  {a}_err int {a} ir:2:u16",
+            f"out {a}_en bool {a} coil:0",
+            f"out {a}_vmax int {a} hr:0:u32",
+            f"out {a}_cur int {a} hr:4:u16",
+            f"out {a}_slew int {a} hr:6:i32",
+        ]
+        ins += [f"{a}_mov : BOOL;", f"{a}_pos : DINT;", f"{a}_err : INT;"]
+        outs += [f"{a}_en : BOOL;", f"{a}_vmax : UDINT;", f"{a}_cur : INT;", f"{a}_slew : DINT;", f"w_{a} : DINT;"]
+        insts += [f"x_{a} : Axis;", f"p_{a} : LoopProbe;"]
+        # An axis goes when the one before it is done; its enable is the
+        # probe's command while it is idle, so the loop is timed every scan
+        # the axis allows.
+        prev = f"x_a{(i - 2) % axes + 1:02d}"
+        body += [
+            f"x_{a}(go := NOT {prev}.busy, moving := {a}_mov, pos := {a}_pos, err := {a}_err);",
+            f"p_{a}(seen := {a}_mov, arm := arm);",
+            f"{a}_en := p_{a}.cmd;",
+            f"{a}_vmax := x_{a}.vmax;",
+            f"{a}_cur := x_{a}.cur;",
+            f"{a}_slew := x_{a}.slew;",
+            f"lost := lost + p_{a}.lost;",
+            f"w_{a} := p_{a}.worst;",
+            f"IF p_{a}.done THEN ta(k := p_{a}.scans); END_IF;",
+        ]
+    addr, port = ends[axes]
+    lines.append(f"device sen modbus-tcp {addr}:{port}")
+    for n in range(sensors):
+        lines.append(f"in  s{n:02d} bool sen di:{n}")
+        ins.append(f"s{n:02d} : BOOL;")
+    addr, port = ends[axes + 1]
+    lines.append(f"device vlv modbus-tcp {addr}:{port}")
+    for n in range(valves):
+        lines.append(f"out v{n:02d} bool vlv coil:{n}")
+        outs.append(f"v{n:02d} : BOOL;")
+        # A valve opens on its sensor or on the sequence's turn.
+        body.append(f"v{n:02d} := s{n:02d} OR ((tick / 50) MOD {valves} = {n});")
+    outs += ["n : DINT;", "lost : DINT;", "worst : DINT;"] + [f"{b} : DINT;" for b in BINS]
+    body = ["tick := tick + 1;", f"arm := tick > {WARM_SCANS};", "lost := 0;"] + body
+    body += ["n := ta.n;", "worst := ta.worst;"] + [f"{b} := ta.{b};" for b in BINS]
+    text = "\n".join(lines) + "\n"
+    program = (
+        LOOP_FB
+        + "\n"
+        + AXIS_FB
+        + "\nPROGRAM main\nVAR_INPUT\n"
+        + "\n".join(ins)
+        + "\nEND_VAR\nVAR_OUTPUT\n"
+        + "\n".join(outs)
+        + "\nEND_VAR\nVAR\ntick : DINT;\narm : BOOL;\nta : Tally;\n"
+        + "\n".join(insts)
+        + "\nEND_VAR\n"
+        + "\n".join(body)
+        + "\nEND_PROGRAM\n"
+    )
+    return text, program, [f"a{i:02d}" for i in range(1, axes + 1)]
+
+
 def run_gen(args):
     real = [r for r in args.real.split(",") if r]
-    text, program, loops = generate(real, args.sims, args.murr, args.murr_jumper, not args.no_fill, args.where)
+    if args.machine:
+        text, program, loops = generate_machine(real, args.where)
+    else:
+        text, program, loops = generate(real, args.sims, args.murr, args.murr_jumper, not args.no_fill, args.where)
     os.makedirs(args.out, exist_ok=True)
     with open(os.path.join(args.out, "io.map"), "w") as f:
         f.write(text)
@@ -769,6 +898,7 @@ def main():
     s.add_argument("--murr", help="the IMPACT67's address")
     s.add_argument("--murr-jumper", action="store_true", help="port 0 pin 4 is wired to port 1 pin 4")
     s.add_argument("--no-fill", action="store_true", help="only the loop points, not the point cap")
+    s.add_argument("--machine", action="store_true", help="16 axes, 32 sensors, 25 valves: over a stock Skipper's caps")
     s.add_argument("--out", required=True)
     s.set_defaults(fn=run_gen)
 

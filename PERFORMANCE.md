@@ -229,3 +229,71 @@ top with a ranked plan and the measurements that settle it.
    session: the ranked steps a line each, one Skipper's ceiling today and
    after the plan (axes, points, program lines), measured versus
    estimated, the questions for Nick, and what the Skipper holds now.
+
+## The test procedure (2026-11-28)
+
+Nick, 2026-11-28, starting the run: use the connected devices, bring the
+Murrelektronik block into a test procedure that validates performance, and
+switch digital I/O to simulate a machine and find the worst-case latency.
+That changed three things in the brief above: the run switches outputs (the
+E1213's DO-00 and the IMPACT67's channels, which have nothing wired; the
+MDrive is still read and never enabled), it leaves a harness in the repo
+and not only a plan, and it may put a test build on the Skipper.
+
+`make node-bench` (scripts/node-capacity-ladder.sh, which drives
+scripts/node-capacity-bench.py) is the procedure. It needs the Skipper's
+token in `NODE_TOKEN` and runs with Apple's python, so it works from an SSH
+or agent session. It saves what the Skipper holds, loads it rung by rung,
+watches each rung for `SECONDS_PER_RUNG`, writes
+`target/bench/<run>/<rung>/report.json`, and puts the Skipper's own map and
+program back.
+
+**What is measured.**
+
+- **Loop time**: scans from the scan that writes an output to the scan that
+  reads the input it causes. A probe program (generated, `main.st` in the
+  rung's folder) toggles one output per device, counts scans until the
+  paired input follows, waits 1 to 7 scans so it does not lock to a device's
+  cycle, and repeats. It keeps a histogram (1, 2, 3, 4, 5, 6 to 10, 11 to
+  20, more scans), the worst loop per device, and the loops given up after
+  3 s. This is the latency a program sees: it includes both scans, the
+  node's I/O task, the wire and the device, and it is quantised to the
+  10 ms scan. The first 30 s after a deploy are not counted.
+- **Scan time and lateness**: `/api/modules` once a second (its window is
+  the newest 128 scans, so the largest window maximum is the run's), and
+  the count of late scans.
+- **Each device's poll round**, from the device's side: the simulated
+  devices time the gap between two reads, and count the replies this
+  machine had to send again (a reply the Skipper did not acknowledge).
+- **Heap**: internal used and peak, PSRAM used, from `/api/node`.
+- With a **bench build** on the Skipper (`NODE_BENCH=1
+  NODE_BENCH_SINK=a.b.c.d:9514 scripts/node-build.sh image node`, then
+  `SINK=1` for the ladder): where a scan's time goes (inputs, program,
+  outputs, signal list, publish) as mean and maximum over the whole run,
+  the longest and shortest time between two scans, and how many scans
+  started more than two scans or less than half a scan after the one
+  before. The line goes out every second over UDP.
+
+**The loops, device by device.**
+
+| Device | Output | Input | What the loop goes through |
+|---|---|---|---|
+| Simulated Modbus TCP device (the harness) | `coil:0` | `di:0` | The Skipper's Modbus round and the wire; the device answers at once |
+| Moxa E1213, EtherNet/IP, RPI 100 ms | `do:0` | bit 0 of `in:50:u8` | The unit's own report of DO-00 in its input assembly: its firmware and both RPIs, not its terminals |
+| Murrelektronik IMPACT67 55089, RPI 10 ms | `out:0.0` (port 0 pin 4) | `in:0.1` (port 1 pin 4) | Its terminals: needs an M12 jumper from port 0 pin 4 to port 1 pin 4 (`MURR_JUMPER=1`); the block's inputs do not follow its outputs without one (docs/devices/murrelektronik-impact67-e.md) |
+| Novanta MDrive | none | read only | Nothing: it is in the map as load, with no `out` line, so its output assembly stays zero |
+
+**The rungs.** `real` (the real devices alone), `sim4`, `sim8`, `sim16`
+(simulated devices added until the map has 16), `refuse` (half the
+simulated devices stop listening after the map is saved), `silent` (half
+stop answering), `hammer` (two connections asking the API as fast as it
+answers). Every device gets a valve and its feedback and then a register and
+its echo until the point cap or the program slot is full, whichever comes
+first.
+
+**Where the simulated devices live.** `WHERE=ports:192.168.33.10` (the
+default) puts every one on a port of one address of this machine, which
+needs nothing set up. `WHERE=aliases` gives each its own address,
+192.168.34.1 and up, which needs those addresses on en0 first (sudo, so a
+hand-off) and is the case that fills the Skipper's table of neighbours
+(eight entries, smoltcp's default).
