@@ -1081,7 +1081,13 @@ impl BoxView {
             return self.log_agent();
         };
         let focus = self.instruct.named_text();
-        let summary = crate::change::of_apply(&files, &apply, &focus, self.agent_sizes());
+        let summary = crate::change::of_apply_with(
+            &files,
+            &apply,
+            &focus,
+            self.agent_sizes(),
+            self.projects.node_map.as_deref(),
+        );
         self.instruct.hold(apply, summary);
         self.shown_change = None;
         self.log_agent();
