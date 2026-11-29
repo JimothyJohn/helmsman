@@ -7395,4 +7395,223 @@ mod skipper_names {
         assert!(h.app.chrome.rect("io custom point").is_some(), "by its address");
         assert!(h.app.chrome.rect("io search").is_none(), "no list");
     }
+    // ---- D2: a device a scan on this page identified (Nick, 2026-11-29) ----
+    //
+    // The Skipper's own drive line carries no identity (`enip-io
+    // 192.168.33.1 config=1 ...`), but the page had scanned and listed that
+    // host as the library's `MDrive`. Such a device offers the entry's points
+    // as a `cip=` line does. Without a scan result for its host it asks for
+    // an address, and an `eds=` param alone identifies nothing.
+
+    /// What a real box answered `POST /api/devices/discover` with on
+    /// 2026-11-29: helmsman-plc with the library index of [`INDEX`],
+    /// sweeping a simulated adapter that has the bench `MDrive`'s identity
+    /// (vendor 243, device type 43, product 15362, revision 2.36, serial
+    /// 0x3cad8920). The simulator answered on 127.0.0.1;
+    /// [`scan_answer`] puts the unit at the recording's address.
+    const RECORDED_SCAN: &str = r#"{"age_ms":3,"devices":[{"address":"127.0.0.1","cip":"cip=243:15362:0x3cad8920","device_type":43,"library":{"driver":"enip-io","eds":null,"folder":"devices/novanta/lexium-mdrive-ethernet","kind":"drive","map":null,"model":"Liberty / Lexium MDrive Ethernet (LMD), EtherNet/IP","networked":true,"products":[],"profile":null,"profile_file":"novanta-mdrive.device","vendor":"Novanta IMS","wired":"novanta/lexium-mdrive-ethernet"},"mac":null,"mapped":null,"product_code":15362,"product_name":"MDrive Ethernet","revision":"2.36","serial":"0x3cad8920","vendor_id":243}],"found":[{"address":"127.0.0.1","identities":[{"address":"127.0.0.1","device_type":43,"identity":"cip=243:15362:0x3cad8920","product_code":15362,"product_name":"MDrive Ethernet","protocol":"ethernet-ip","revision":"2.36","serial":"0x3cad8920","vendor_id":243}],"library":{"driver":"enip-io","eds":null,"folder":"devices/novanta/lexium-mdrive-ethernet","kind":"drive","map":null,"model":"Liberty / Lexium MDrive Ethernet (LMD), EtherNet/IP","networked":true,"products":[],"profile":null,"profile_file":"novanta-mdrive.device","vendor":"Novanta IMS","wired":"novanta/lexium-mdrive-ethernet"},"mac":null,"mapped":null}],"library":{"devices":1},"protocols":[{"looked":true,"protocol":"ethernet-ip"},{"looked":false,"protocol":"modbus-tcp","why":"Modbus was not looked for: this box does not probe for Modbus devices"},{"looked":false,"protocol":"profinet","why":"PROFINET was not looked for: this build cannot send raw Ethernet frames (it is built without profinet-io)"}]}"#;
+
+    /// [`RECORDED_SCAN`] with the `MDrive` found at `host`.
+    fn scan_answer(host: &str) -> String {
+        RECORDED_SCAN.replace("127.0.0.1", host)
+    }
+
+    /// The recording's drive line after the rename to `motor`: the
+    /// Skipper's own line (no identity), with `points` of its eight.
+    fn skippers_motor(points: &[&str]) -> String {
+        let mut m =
+            String::from("device motor enip-io 192.168.33.1 config=1 o2t=112:36 t2o=100:16 rpi_ms=20\n");
+        for (dir, name, ty, at) in DRIVE_POINTS.iter().filter(|p| points.contains(&p.1)) {
+            let _ = writeln!(m, "{dir:<3} {name} {ty} motor {at}");
+        }
+        m
+    }
+
+    /// Scan for Device pressed, and the box's scan answered with `body`
+    /// (the other asks go to the real box); the page then settles.
+    fn scanned(b: &Bench, jar: &Jar, h: &mut Harness, body: &str) {
+        h.press("devices scan");
+        let mut answered = false;
+        for _ in 0..10 {
+            h.frame(vec![]);
+            let reqs = std::mem::take(&mut h.bv().psent);
+            let mut answers = Vec::new();
+            for q in reqs {
+                if matches!(q.call, crate::box_projects::PCall::Discover) {
+                    answered = true;
+                    answers.push((
+                        q.call,
+                        Answer {
+                            status: 200,
+                            retry_after: None,
+                            body: body.to_string(),
+                        },
+                    ));
+                } else if !q.call.on_node() {
+                    let a = b.send(jar, &q);
+                    answers.push((q.call, a));
+                }
+            }
+            let Harness { ctx, app, time, .. } = h;
+            app.boxv.as_mut().unwrap().step_all(ctx, vec![], answers, *time);
+            if answered {
+                break;
+            }
+        }
+        assert!(answered, "Scan for Device asked the box nothing");
+        h.wait(0.3);
+        settle_page(b, jar, h);
+        assert!(
+            h.drew("Novanta IMS"),
+            "the scan lists the MDrive by vendor and model"
+        );
+    }
+
+    /// Hovers `key` until its tip would show.
+    fn hover(h: &mut Harness, key: &str) {
+        let at = h.rect(key).center();
+        h.frame(vec![Event::PointerMoved(at)]);
+        h.wait(1.0);
+    }
+
+    /// D2, the recording's case: the Skipper's drive line renamed `motor`,
+    /// all eight of its points in the project. The scan identified
+    /// 192.168.33.1 as the `MDrive`, whose profile has eight channels, each
+    /// at the address one of the eight points has: none is left to add.
+    /// The row then says nothing more is available as the E1213's does
+    /// with every channel taken (no "N more available", + Add I/O opens
+    /// nothing) and never asks for an address.
+    #[test]
+    fn the_skippers_drive_a_scan_identified_with_every_point_taken_asks_for_no_address() {
+        let lib = library();
+        let b = Bench::with_library(&lib.url("/index.json"));
+        let jar = Jar::default();
+        let all: Vec<&str> = DRIVE_POINTS.iter().map(|p| p.1).collect();
+        let mut h = with_library(&b, &jar, &skippers_motor(&all));
+        scanned(&b, &jar, &mut h, &scan_answer("192.168.33.1"));
+        assert!(h.app.chrome.rect("add io motor").is_some());
+        assert!(!h.drew("more available"), "nothing is left to add");
+        hover(&mut h, "add io motor");
+        assert!(
+            !h.drew("by its address"),
+            "a device the library knows is not added to by its address"
+        );
+        h.press("add io motor");
+        h.wait(0.3);
+        settle_page(&b, &jar, &mut h);
+        assert!(
+            h.app.chrome.rect("io custom point").is_none(),
+            "no address asked for"
+        );
+        assert!(
+            h.app.chrome.rect("io form").is_none(),
+            "+ Add I/O is off when no channel is left, as on the E1213"
+        );
+    }
+
+    /// D2 with two of the eight left out: "2 more available", and the
+    /// picker offers those two by the profile's names, not the six the
+    /// project has at their addresses.
+    #[test]
+    fn the_skippers_drive_a_scan_identified_offers_the_profiles_points_it_lacks() {
+        let lib = library();
+        let b = Bench::with_library(&lib.url("/index.json"));
+        let jar = Jar::default();
+        let six = ["enabled", "moving", "fault", "vmax", "enable", "current"];
+        let mut h = with_library(&b, &jar, &skippers_motor(&six));
+        let left = h.rect("left").right();
+        scanned(&b, &jar, &mut h, &scan_answer("192.168.33.1"));
+        assert!(h.drew("2 more available"), "position and slew are left to add");
+        h.press("add io motor");
+        h.wait(0.3);
+        settle_page(&b, &jar, &mut h);
+        assert!(h.app.chrome.rect("io form").is_some());
+        assert!(
+            h.app.chrome.rect("io custom point").is_none(),
+            "no address asked for"
+        );
+        for c in ["position", "slew"] {
+            assert!(
+                h.app.chrome.rect(&format!("io add {c}")).is_some(),
+                "{c} is offered"
+            );
+        }
+        for c in [
+            "enabled",
+            "moving",
+            "error-code",
+            "max-velocity",
+            "enable",
+            "run-current",
+        ] {
+            assert!(
+                h.app.chrome.rect(&format!("io add {c}")).is_none(),
+                "{c} is in the project already, at its address"
+            );
+        }
+        h.press("io add slew");
+        h.wait(0.3);
+        h.press("io done");
+        h.wait(0.3);
+        let map = io_map(&mut h).expect("io.map");
+        let added: Vec<String> = lines_of(&map)
+            .into_iter()
+            .filter(|l| l.starts_with("out slew int motor "))
+            .collect();
+        assert_eq!(added.len(), 1, "{map}");
+        assert!(
+            added[0].ends_with(" out:20:i32") || added[0].ends_with(" ch:slew"),
+            "slew at its place in the profile: {map}"
+        );
+        assert!(
+            (h.rect("left").right() - left).abs() <= 1.0,
+            "the pane kept its width"
+        );
+    }
+
+    /// D2, negative: the scan found the `MDrive` at another host, so this
+    /// device (192.168.33.1) is not known by it, and is added to by its
+    /// address.
+    #[test]
+    fn a_scan_that_found_the_mdrive_at_another_host_does_not_identify_this_device() {
+        let lib = library();
+        let b = Bench::with_library(&lib.url("/index.json"));
+        let jar = Jar::default();
+        let six = ["enabled", "moving", "fault", "vmax", "enable", "current"];
+        let mut h = with_library(&b, &jar, &skippers_motor(&six));
+        scanned(&b, &jar, &mut h, &scan_answer("192.168.33.2"));
+        assert!(!h.drew("more available"));
+        hover(&mut h, "add io motor");
+        assert!(h.drew("by its address"), "the tip says how it is added");
+        h.press("add io motor");
+        h.wait(0.3);
+        settle_page(&b, &jar, &mut h);
+        assert!(h.app.chrome.rect("io custom point").is_some(), "by its address");
+        assert!(h.app.chrome.rect("io search").is_none(), "no list");
+    }
+
+    /// D2, negative: no scan on this page, and a line whose only clue is
+    /// an `eds=` param: both are added to by their address.
+    #[test]
+    fn without_a_scan_or_with_an_eds_alone_the_skippers_drive_takes_a_point_by_its_address() {
+        let lib = library();
+        let six = ["enabled", "moving", "fault", "vmax", "enable", "current"];
+        for map in [
+            skippers_motor(&six),
+            skippers_motor(&six).replacen(" rpi_ms=20\n", " rpi_ms=20 eds=SEM_MDrivever1_2.eds\n", 1),
+        ] {
+            let b = Bench::with_library(&lib.url("/index.json"));
+            let jar = Jar::default();
+            let mut h = with_library(&b, &jar, &map);
+            assert!(!h.drew("more available"), "{map}");
+            h.press("add io motor");
+            h.wait(0.3);
+            settle_page(&b, &jar, &mut h);
+            assert!(
+                h.app.chrome.rect("io custom point").is_some(),
+                "by its address: {map}"
+            );
+            assert!(h.app.chrome.rect("io search").is_none(), "no list: {map}");
+        }
+    }
 }
