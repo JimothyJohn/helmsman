@@ -332,8 +332,8 @@ waits for it to exit) and was run again in the morning
 | `sim16`, 24 receive frames | 16 / 68 | 1.94 / 3.99 | 2 263 | 25.4 | 61.4 % | 0.005 % | 280 |
 | `hammer`, 24 receive frames | 16 / 68 | 2.39 / 4.53 | 31 390 | 42.6 | 4.1 % | 2.79 % | 650 |
 | `hammer`, 10 receive frames | 16 / 68 | 2.35 / 4.37 | 21 366 | 44.8 | 9.5 % | 18.1 % | 1 450 |
-| `sim4`, an address a device (6 addresses, 600 s) | 6 / 28 | ALIAS4 |
-| `sim8`, an address a device (10 addresses, 600 s) | 10 / 52 | ALIAS8 |
+| `sim4`, an address a device (6 addresses, 600 s) | 6 / 28 | 0.57 / 1.83 | 6 of 59 898 | 19.5 | 87.9 % | 0 | 200 |
+| `sim8`, an address a device (10 addresses, 600 s) | 10 / 52 | 1.19 / 2.76 | 28 267 of 59 803 | 106 996 | 88.3 % | 0.44 % | 2 990 (893 lost) |
 | `sim16`, an address a device (16 addresses) | 16 / 70 | 1.80 / 3.63 | 92 519 | 74 029 | 77.8 % | 0.56 % | 2 990 (5 729 lost) |
 | Experiment image `big1`: 20 devices, 24 receive frames | 20 / 173 | 5.68 / 8.14 | 11 551 | 52.8 | 0 % | 34.0 % | 1 010 |
 
@@ -396,7 +396,11 @@ What the rows say:
   `IFACE_NEIGHBOR_CACHE_COUNT`; nothing in the firmware's build raises
   it), and sixteen devices and this machine are seventeen. That the table
   is the cause is a reading of the count, not something this run proved.
-  ALIASNOTE
+  The two shorter rungs agree with it: six devices at six addresses
+  (seven neighbours with this machine) ran as they do on one address, no
+  loop lost and 6 late scans in 10 minutes; ten devices at ten addresses
+  (eleven) had 47 % of scans late, one wait of 107 s between two scans and
+  893 loops lost.
 - **Two runs of one rung differ.** `hammer` gave 17 % and 12 % late scans
   on two builds that differ only in receive frames, which the 16-device
   rungs say does not move late scans. Late scans and worst loops need a
@@ -420,17 +424,21 @@ the program sees it.
 
 | Machine | Scan | Late scans | Loop through a Modbus TCP device | Verdict |
 |---|---|---|---|---|
-| Up to 6 devices, 28 points | 0.55 ms mean, 1.8 ms worst | 1 in 10 000, by up to 13 ms | next scan 88 % of the time; worst 110 ms | Expect this |
-| 10 devices, 52 points | 1.1 ms mean, 2.7 ms worst | 3 in 1 000, by up to 19 ms | next scan 84 %; 0.1 % over 200 ms; worst 420 ms | The most to promise today |
-| 16 devices, 68 points, one or few addresses | 1.8 ms mean, 3.5 ms worst | 1 in 92, by up to 25 ms | next scan 55 %; 1.6 % over 200 ms; worst 730 ms; each device reconnects about every 8 s | Runs, degraded: wait for the receive-frame fix |
-| 16 devices at 16 addresses | | half | devices down half the time | Does not run |
+| Up to 6 devices at 6 addresses, 28 points | 0.55 ms mean, 1.8 ms worst | 1 in 10 000, by up to 13 ms | next scan 88 % of the time; worst 110 ms | The most to promise today |
+| 10 devices behind 3 addresses, 52 points | 1.1 ms mean, 2.7 ms worst | 3 in 1 000, by up to 19 ms | next scan 84 %; 0.1 % over 200 ms; worst 420 ms | Holds only where devices share addresses (a gateway) |
+| 16 devices behind 3 addresses, 68 points | 1.8 ms mean, 3.5 ms worst | 1 in 92, by up to 25 ms | next scan 55 %; 1.6 % over 200 ms; worst 730 ms; each device reconnects about every 8 s | Runs, degraded |
+| 10 or 16 devices, an address each | | half | devices down a third to half of the time, scans stop for up to 107 s | Does not run |
 
-**The highest expectation, as a sentence:** one Skipper runs a station of
-up to ten Ethernet devices and about fifty points on a 10 ms scan, sees an
-input one scan after it changes five times in six, and never waits more
-than half a second for a healthy Modbus device; an EtherNet/IP device
-answers in about two of its own cycles (the E1213 at 100 ms: 110 to
-200 ms). ADDRLINE
+**The highest expectation, as a sentence:** today one Skipper runs a
+station of six Ethernet devices and about thirty points on a 10 ms scan,
+sees an input one scan after it changes seven times in eight, and does
+not wait more than about a tenth of a second for a healthy Modbus device;
+an EtherNet/IP device answers in about two of its own cycles (the E1213
+at 100 ms: 110 to 200 ms). Seven device addresses is the most the count
+of neighbours allows with a programmer connected and was not run; ten
+fail. The ten-device and sixteen-device numbers are what the Skipper does
+once the address limit is fixed, measured with the devices behind one
+address.
 
 **What not to promise:** a scan every 10 ms exactly (the wait between two
 scans reached 17 ms with two devices and 25 ms with sixteen); a loop
@@ -444,7 +452,7 @@ uses them fits in the slot (68 with the probe).
 |---|---|---|---|
 | Points a program touches | 4 to 68 (173 on `big1`) | scan time: about 26 us a point (0.14 ms at 4, 1.79 ms at 68, 5.7 ms at 173) | linear, repeats within a few percent |
 | Devices | 2, 6, 10, 16 | late scans: 0, 18, 543, 1 965 in 30 minutes; loops over 200 ms: 0, 0.001 %, 0.10 %, 1.6 % | worse than linear |
-| Device addresses | 3, 6, 10, 16 | ADDRROW | a cliff |
+| Device addresses | 3, 6, 10, 16 | 3 and 6: no effect. 10: 47 % of scans late, a 107 s stop, 893 loops lost in 10 minutes. 16: 51 % late, a 74 s stop, 5 729 lost in 30 | a cliff |
 | Receive frames | 10, 24 at 16 devices | replies sent again 1.23 % to 0.03 %; reconnects 3 115 to 0; worst loop 730 to 280 ms; late scans unmoved | a threshold |
 | API requests | a page's 1 a second, 50 a second | late scans 1.3 % to 17 %; loops in one scan 61 % to 4 %; poll round 6.7 to 36 ms | the largest single effect |
 | A device's own cycle | E1213 at RPI 100 ms | every loop 11 to 20 scans, whatever else runs | fixed by the device |
@@ -482,8 +490,8 @@ change, with the run that shows it. The lines are Nick's to move.
 
 1. `node-scan-no-burst`: a late scan skips. It is a guarantee the firmware
    does not keep, and every other fix is measured through it.
-2. `node-neighbour-table`: sixteen addresses. Until it lands, the supported
-   machine has few device addresses, whatever the device cap says.
+2. `node-neighbour-table`: more than six or seven device addresses. Until
+   it lands that is the supported machine, whatever the device cap says.
 3. `node-api-off-the-scan`: a programmer's page, a trend or a script must
    not cost the machine its scan.
 4. `node-rx-frames`: 24 receive frames, which makes 16 devices behave as 10
