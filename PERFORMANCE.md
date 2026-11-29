@@ -483,7 +483,13 @@ Two layers, because a board cannot run in CI.
 targets: the scan's mean within 25 %; late scans, loops over 20 scans and
 the worst loop within twice the baseline (they differ run to run); no
 loop lost on a device that is up; no sample unanswered beyond the
-baseline's. A fix that improves a number lowers its line in the same
+baseline's. The file states each margin and the few places it leaves this
+rule (late scans as a share of scans, heap within 10 %, a floor where the
+baseline measured nothing, the lost loops of `refuse` and `silent` held
+from both sides). Its count lines are for an 1800 s rung. The seven
+reports the lines were drawn from are kept in
+crates/helmsman-canvas/tests/fixtures/node-capacity/, and CI shows each is
+within its own lines and that a copy made worse in one number is not. A fix that improves a number lowers its line in the same
 change, with the run that shows it. The lines are Nick's to move.
 
 ## What to fix, in order (cards under `node-capacity` in TODO.md)

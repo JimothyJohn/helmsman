@@ -304,6 +304,8 @@ class SimDevice:
 
 def run_sim(args):
     sel = selectors.DefaultSelector()
+    if not 1 <= args.port <= 65536 - max(1, args.count):
+        raise SystemExit(f"--port: {args.port} leaves no room for {args.count} device(s) under 65536")
     devices = [SimDevice(a, p) for a, p in endpoints(args.where, args.count, args.port)]
     for d in devices:
         d.listen(sel)
@@ -905,10 +907,14 @@ def run_check(args):
     The baseline file holds, a rung, `max` and `min`: a dotted path into
     report.json and the limit. A rung the file does not name is an error,
     so a new rung cannot pass by having no line."""
-    report = json.load(open(os.path.join(args.rung, "report.json")))
+    try:
+        report = json.load(open(os.path.join(args.rung, "report.json")))
+        rungs = json.load(open(args.baseline))["rungs"]
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        raise SystemExit(f"check: cannot read the report or the pass lines: {e!r}")
     name = args.name or report["rung"]
-    lines = json.load(open(args.baseline))["rungs"].get(name)
-    if lines is None:
+    lines = rungs.get(name)
+    if not isinstance(lines, dict) or not (lines.get("max") or lines.get("min")):
         raise SystemExit(f"{args.baseline}: no pass lines for rung {name}")
     if report["seconds"] < lines.get("seconds_min", 0):
         raise SystemExit(f"{name}: watched {report['seconds']} s, the pass lines want {lines['seconds_min']} s")
@@ -917,9 +923,11 @@ def run_check(args):
         for path, limit in sorted(lines.get(kind, {}).items()):
             try:
                 got = dig(report, path)
-            except KeyError:
+            except (KeyError, TypeError, IndexError):
                 got = None
-            bad = got is None or worse(got, limit)
+            # A line only holds a number to a number: anything else fails it.
+            numbers = all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in (got, limit))
+            bad = not numbers or worse(got, limit)
             failed += bad
             print(f"  {'FAIL' if bad else 'ok  '} {name} {path} = {got} ({kind} {limit})")
     print(f"{name}: {'FAILED ' + str(failed) + ' pass line(s)' if failed else 'within its pass lines'}")
