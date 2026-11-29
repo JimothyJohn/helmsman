@@ -90,3 +90,27 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   Deploy is off. Deploy in the simulation is unchanged, with no sheet.
   Tests: `box_projects_tests` (`every_way_to_deploy_*`, `cancel_while_*`,
   `deploy_on_the_sheet_*`, `the_sheet_names_*`).
+- **What the Skipper runs.** A box-served page watching a Skipper, a
+  project open: the canvas draws the program the Skipper runs. When its
+  source differs from the open project's program (leading and trailing
+  whitespace aside), a line on the canvas (`skipper mismatch`) says so and
+  names the project ("The Skipper is running a different program, not
+  first_time."); with the same program there is no line. "<project> has
+  not run yet. Deploy it to see it here." is said only when the Skipper
+  runs nothing (Nick's recording, 2026-11-29). Tests:
+  `box_projects_tests::skipper_running_tests`.
+- **Run on a mismatch asks first.** With that line up, Run on the toolbar
+  and its key (Space) send nothing: a question (`skipper run ask`) names
+  the project and the Skipper's program and offers Deploy (`skipper run
+  ask deploy`, the project's normal deploy), Run anyway (`skipper run ask
+  anyway`, the one run of what the Skipper has) and Cancel (`skipper run
+  ask cancel`, nothing sent). Enter there is not Run anyway. Stop is never
+  asked; with the same program Run is sent at once. Tests:
+  `box_projects_tests::skipper_running_tests`.
+- **A refused deploy stays in front.** While the open project's last
+  deploy is refused, the canvas keeps the reason by the mismatch line
+  (`deploy refused`) with a sentence on what to do now and one button
+  (`deploy refused help`) that opens the Help tab and asks about it. It
+  goes when a deploy succeeds or another project opens. Describe's
+  refusals offer the same button (`agent refused help`). Nothing opens by
+  itself. Tests: `box_projects_tests::skipper_running_tests`.
