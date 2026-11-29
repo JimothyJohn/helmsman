@@ -489,8 +489,14 @@ fn unknown_users_cost_as_much_as_known_ones() {
 fn sessions_end_when_idle_when_old_and_on_logout() {
     let dir = tmp("sessions");
     accounts().save(&dir).unwrap();
-    let (l, secs) = logins(&dir);
     let idle = account::SESSION_IDLE.as_secs();
+    // The idle limit (12 h since 2026-11-29) is as long as the TTL, so it
+    // is watched on a box whose TTL outlasts it.
+    let (c, secs) = clock();
+    let l = Logins::new(dir.clone(), 1, FLOOR.lockout, c).with_limits(SessionLimits {
+        ttl: Duration::from_secs(idle * 4),
+        ..SessionLimits::default()
+    });
     let s = l.login("alice", ALICE).unwrap();
     assert_eq!(l.session(&s.token).unwrap().role, Role::Engineer);
     secs.fetch_add(idle - 1, Ordering::SeqCst);
@@ -505,12 +511,14 @@ fn sessions_end_when_idle_when_old_and_on_logout() {
         "and gone"
     );
     // However busy, a session ends at its TTL.
+    let (l, secs) = logins(&dir);
     let s = l.login("alice", ALICE).unwrap();
     let ttl = account::SESSION_TTL.as_secs();
+    let step = idle.min(ttl) / 2;
     let mut used = 0;
-    while used + idle / 2 < ttl {
-        secs.fetch_add(idle / 2, Ordering::SeqCst);
-        used += idle / 2;
+    while used + step < ttl {
+        secs.fetch_add(step, Ordering::SeqCst);
+        used += step;
         assert!(l.session(&s.token).is_ok());
     }
     secs.fetch_add(ttl - used, Ordering::SeqCst);
@@ -520,6 +528,240 @@ fn sessions_end_when_idle_when_old_and_on_logout() {
     assert_eq!(l.logout(&s.token).unwrap().user, "alice");
     assert_eq!(l.session(&s.token).unwrap_err(), SessionRefused::Unknown);
     assert_eq!(l.logout(&s.token), None);
+}
+
+// ---- a 12-hour account session (Nick, 2026-11-29) -----------------------------
+//
+// A person signed in at the bench is not asked again while working: an
+// account's session lasts 12 hours from its login (`expires_in_s` and the
+// cookie's Max-Age) and idles out after 12 hours unused, by default. PIN
+// sessions keep 15 min idle and 1 h (a_pin_login_sets_an_httponly_cookie_
+// the_page_never_sees), the lockouts are as they were, and a limit set on
+// the box still wins over the default.
+
+const TWELVE_HOURS: u64 = 12 * 3600;
+
+#[test]
+fn an_accounts_session_lasts_12_hours_and_idles_out_after_12_hours_by_default() {
+    let dir = tmp("idle12");
+    accounts().save(&dir).unwrap();
+    // The default limits: 12 h to live, 12 h idle.
+    let (l, secs) = logins(&dir);
+    let s = l.login("alice", ALICE).unwrap();
+    assert_eq!(s.idle, Duration::from_secs(TWELVE_HOURS), "{s:?}");
+    assert_eq!(s.ttl, Duration::from_secs(TWELVE_HOURS), "{s:?}");
+    // Idle past the old 15 minutes, then past the old hour: still in.
+    secs.fetch_add(901, Ordering::SeqCst);
+    assert!(l.session(&s.token).is_ok(), "15 min and 1 s unused");
+    secs.fetch_add(3600, Ordering::SeqCst);
+    assert!(
+        l.session(&s.token).is_ok(),
+        "1 h 15 min 1 s from the login, 1 h unused"
+    );
+    // Unused for another 10 h 45 min: still in, to the last second of its 12 h.
+    secs.fetch_add(TWELVE_HOURS - 1 - 901 - 3600, Ordering::SeqCst);
+    assert!(l.session(&s.token).is_ok(), "11 h 59 min 59 s from the login");
+    secs.fetch_add(1, Ordering::SeqCst);
+    assert_eq!(
+        l.session(&s.token).unwrap_err(),
+        SessionRefused::Expired,
+        "12 h from the login is the end however recent the use"
+    );
+    // Left unused for 12 h: refused, and a replay of it stays refused.
+    let s = l.login("alice", ALICE).unwrap();
+    secs.fetch_add(TWELVE_HOURS, Ordering::SeqCst);
+    assert_eq!(l.session(&s.token).unwrap_err(), SessionRefused::Expired);
+    assert_eq!(l.session(&s.token).unwrap_err(), SessionRefused::Unknown);
+    // The idle limit itself, on a box whose TTL outlasts it.
+    let (c, secs) = clock();
+    let l = Logins::new(dir, 1, FLOOR.lockout, c).with_limits(SessionLimits {
+        ttl: Duration::from_secs(TWELVE_HOURS * 4),
+        ..SessionLimits::default()
+    });
+    assert_eq!(l.limits().idle, Duration::from_secs(TWELVE_HOURS));
+    let s = l.login("bob", BOB).unwrap();
+    secs.fetch_add(TWELVE_HOURS - 1, Ordering::SeqCst);
+    assert!(l.session(&s.token).is_ok(), "used 1 s inside 12 h");
+    secs.fetch_add(TWELVE_HOURS - 1, Ordering::SeqCst);
+    assert!(l.session(&s.token).is_ok(), "the use restarted the 12 h");
+    secs.fetch_add(TWELVE_HOURS, Ordering::SeqCst);
+    assert_eq!(
+        l.session(&s.token).unwrap_err(),
+        SessionRefused::Expired,
+        "12 h unused"
+    );
+    for _ in 0..3 {
+        assert_eq!(
+            l.session(&s.token).unwrap_err(),
+            SessionRefused::Unknown,
+            "a token replayed after it expired is never taken again"
+        );
+    }
+    assert!(l.login("bob", BOB).is_ok(), "and a new login works");
+}
+
+#[test]
+fn an_idle_limit_set_on_the_box_still_wins_over_the_default() {
+    for limit in [1, 60, 900, 86_400] {
+        let dir = tmp("idle-set");
+        accounts().save(&dir).unwrap();
+        let (c, secs) = clock();
+        let l = Logins::new(dir, 1, FLOOR.lockout, c).with_limits(SessionLimits {
+            idle: Duration::from_secs(limit),
+            ttl: Duration::from_secs(limit * 4),
+            ..SessionLimits::default()
+        });
+        assert_eq!(l.limits().idle, Duration::from_secs(limit));
+        let s = l.login("alice", ALICE).unwrap();
+        assert_eq!(s.idle, Duration::from_secs(limit), "{limit} s: {s:?}");
+        secs.fetch_add(limit - 1, Ordering::SeqCst);
+        assert!(l.session(&s.token).is_ok(), "{limit} s: used 1 s inside it");
+        secs.fetch_add(limit, Ordering::SeqCst);
+        assert_eq!(
+            l.session(&s.token).unwrap_err(),
+            SessionRefused::Expired,
+            "{limit} s: idle past the box's own limit"
+        );
+    }
+}
+
+/// `idle_s` is a whole, positive number of seconds.
+fn idle_s(body: &Json) -> u64 {
+    let n = body["idle_s"]
+        .as_u64()
+        .unwrap_or_else(|| panic!("idle_s is not a whole number of seconds: {body}"));
+    assert!(n > 0, "idle_s is never 0: {body}");
+    n
+}
+
+#[test]
+fn an_account_login_and_its_session_report_12_hours_to_live_and_idle() {
+    let b = Bench::with_accounts(Some(accounts()));
+    // A machine's login: the token in the body.
+    let r = login(b.addr, "alice", ALICE);
+    assert_eq!(r.status, 200, "{r:?}");
+    let body = r.json();
+    assert_eq!(idle_s(&body), TWELVE_HOURS, "{body}");
+    assert_eq!(body["expires_in_s"], TWELVE_HOURS, "{body}");
+    let token = body["token"].as_str().unwrap().to_string();
+    let me = request(b.addr, "GET", "/api/session", Some(&token), "");
+    assert_eq!(me.status, 200, "{me:?}");
+    assert_eq!(idle_s(&me.json()), TWELVE_HOURS, "{me:?}");
+    // The page's login: the session in a cookie.
+    let r = raw(
+        b.addr,
+        "POST",
+        "/api/login",
+        &PAGE,
+        &json!({ "user": "bob", "password": BOB }).to_string(),
+    );
+    assert_eq!(r.status, 200, "{r:?}");
+    assert_eq!(idle_s(&r.json()), TWELVE_HOURS, "{r:?}");
+    assert_eq!(r.json()["expires_in_s"], TWELVE_HOURS, "{r:?}");
+    let s = r.session();
+    assert_eq!(
+        r.set_cookies(),
+        [account_cookie_for(&s).as_str()],
+        "the cookie lives as long as the session"
+    );
+    let me = page(b.addr, "GET", "/api/session", &s, "");
+    assert_eq!(me.status, 200, "{me:?}");
+    assert_eq!(idle_s(&me.json()), TWELVE_HOURS, "{me:?}");
+}
+
+#[test]
+fn a_pin_login_never_reports_an_idle_limit_of_0() {
+    let b = Bench::with_accounts(None);
+    let r = pin_login(b.addr, "operator", OPERATOR_PIN);
+    assert_eq!(r.status, 200, "{r:?}");
+    idle_s(&r.json());
+    let me = page(b.addr, "GET", "/api/session", &r.session(), "");
+    assert_eq!(me.status, 200, "{me:?}");
+    idle_s(&me.json());
+}
+
+#[test]
+fn an_account_session_used_now_and_then_works_for_12_hours_and_not_a_second_more() {
+    let b = Bench::with_accounts(Some(accounts()));
+    let bob = token_of(&login(b.addr, "bob", BOB));
+    let r = raw(
+        b.addr,
+        "POST",
+        "/api/login",
+        &PAGE,
+        &json!({ "user": "alice", "password": ALICE }).to_string(),
+    );
+    assert_eq!(r.status, 200, "{r:?}");
+    let alice = r.session();
+    // 15 min 1 s unused: both still in, by bearer and by cookie.
+    b.clock.fetch_add(901, Ordering::SeqCst);
+    let r = request(b.addr, "GET", "/api/session", Some(&bob), "");
+    assert_eq!(
+        r.status, 200,
+        "bob's bearer session after 15 min 1 s unused: {r:?}"
+    );
+    let r = page(b.addr, "GET", "/api/session", &alice, "");
+    assert_eq!(r.status, 200, "alice's cookie after 15 min 1 s unused: {r:?}");
+    assert!(!r.cleared(), "{r:?}");
+    // 45 min unused (59 min 1 s from the login): still in.
+    b.clock.fetch_add(45 * 60, Ordering::SeqCst);
+    let r = request(b.addr, "GET", "/api/modules", Some(&bob), "");
+    assert_eq!(
+        r.status, 200,
+        "a read on bob's session after 45 min unused: {r:?}"
+    );
+    let r = page(b.addr, "GET", "/api/session", &alice, "");
+    assert_eq!(r.status, 200, "alice's cookie after 45 min unused: {r:?}");
+    // Past the old hour, then every 3 h to the last second of the 12 h.
+    let mut t = 901 + 45 * 60;
+    for gap in [
+        3 * 3600,
+        3 * 3600,
+        3 * 3600,
+        TWELVE_HOURS - 1 - (901 + 45 * 60 + 9 * 3600),
+    ] {
+        b.clock.fetch_add(gap, Ordering::SeqCst);
+        t += gap;
+        let r = request(b.addr, "GET", "/api/session", Some(&bob), "");
+        assert_eq!(r.status, 200, "bob's bearer session {t} s from the login: {r:?}");
+        let r = page(b.addr, "GET", "/api/session", &alice, "");
+        assert_eq!(r.status, 200, "alice's cookie {t} s from the login: {r:?}");
+    }
+    assert_eq!(t, TWELVE_HOURS - 1);
+    // 12 h from the login is the end.
+    b.clock.fetch_add(1, Ordering::SeqCst);
+    let r = request(b.addr, "GET", "/api/session", Some(&bob), "");
+    assert_eq!(r.status, 401, "12 h from the login: {r:?}");
+    let r = page(b.addr, "GET", "/api/session", &alice, "");
+    assert_eq!(r.status, 401, "12 h from the login: {r:?}");
+    assert!(r.cleared(), "{r:?}");
+}
+
+#[test]
+fn an_expired_account_session_replayed_is_refused_every_time() {
+    let b = Bench::with_accounts(Some(accounts()));
+    let id = b.param(0.5);
+    let bob = token_of(&login(b.addr, "bob", BOB));
+    b.clock.fetch_add(TWELVE_HOURS + 1, Ordering::SeqCst);
+    let r = request(b.addr, "GET", "/api/session", Some(&bob), "");
+    assert_eq!(r.status, 401, "12 h unused: {r:?}");
+    assert_eq!(r.error(), "session expired; log in again", "{r:?}");
+    for k in 0..(FLOOR.lockout.attempts * 2) {
+        let r = request(b.addr, "GET", "/api/session", Some(&bob), "");
+        assert_eq!(r.status, 401, "replay {k}: {r:?}");
+        let r = b.apply_session(id, &bob, None);
+        assert_eq!(r.status, 401, "replay {k} on a write: {r:?}");
+    }
+    assert_eq!(b.speed(), json!(1.5), "nothing was applied");
+    // The replays count toward no lockout: bob signs in again at once.
+    let r = login(b.addr, "bob", BOB);
+    assert_eq!(r.status, 200, "{r:?}");
+    let again = token_of(&r);
+    assert_ne!(again, bob);
+    assert_eq!(
+        request(b.addr, "GET", "/api/session", Some(&again), "").status,
+        200
+    );
 }
 
 #[test]
@@ -857,6 +1099,12 @@ const PAGE: [(&str, &str); 2] = [("X-Helmsman-Request", "1"), ("Origin", "http:/
 /// The exact cookie a browser login sets for `token`.
 fn cookie_for(token: &str) -> String {
     format!("helmsman_session={token}; HttpOnly; SameSite=Strict; Path=/api; Max-Age=3600")
+}
+
+/// The exact cookie a browser login to an account sets for `token`: its
+/// session lives 12 h (Nick, 2026-11-29), a PIN's still 1 h.
+fn account_cookie_for(token: &str) -> String {
+    format!("helmsman_session={token}; HttpOnly; SameSite=Strict; Path=/api; Max-Age=43200")
 }
 
 /// A request with these headers (beside `Host: box` and a JSON
@@ -1533,7 +1781,7 @@ fn accounts_end_role_pin_sessions_and_log_in_by_cookie_themselves() {
     );
     assert_eq!(r.status, 200, "refused PIN logins counted toward nothing: {r:?}");
     let alice_s = r.session();
-    assert_eq!(r.set_cookies(), [cookie_for(&alice_s).as_str()]);
+    assert_eq!(r.set_cookies(), [account_cookie_for(&alice_s).as_str()]);
     let body = r.json();
     assert_eq!(
         (
