@@ -11,7 +11,8 @@
 //!   number, counts nothing during its warm-up and counts a loop that
 //!   never answers as lost.
 //! - `sim` is a Modbus TCP device whose inputs read back what was written
-//!   to its outputs.
+//!   to its outputs; `--port` says where its first device listens, the
+//!   others on the ports after it, and `--stats` keeps each device's count.
 //!
 //! This crate's tests are where helmsman-iec and helmsman-nodecore already
 //! meet, so the file lives here and adds no dependency. Loopback only: no
@@ -20,7 +21,7 @@
 #![allow(clippy::format_push_string)] // a failure's message, built a line at a time
 
 use std::io::{Read, Write};
-use std::net::{Ipv4Addr, SocketAddr, TcpStream};
+use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::OnceLock;
@@ -291,6 +292,22 @@ fn check(shape: Shape, got: &Generated) -> Result<(), String> {
         Some(_) => map.devices.iter().filter(|d| d.host == SIM_HOST).count(),
         None => shape.sims,
     };
+    // On one address the simulated devices take the ports from the
+    // simulator's default up, one each, in the map's order.
+    if shape.place.is_some_and(|place| place.starts_with("ports:")) {
+        let ports: Vec<u16> = map
+            .devices
+            .iter()
+            .filter(|d| d.host == SIM_HOST)
+            .map(|d| d.port)
+            .collect();
+        let want: Vec<u16> = (SIM_PORT..).take(shape.sims).collect();
+        if ports != want {
+            return Err(format!(
+                "the simulated devices are on ports {ports:?}, a simulator started as the ladder starts it listens on {want:?}"
+            ));
+        }
+    }
     if placed != shape.sims {
         return Err(format!(
             "{placed} devices where the simulated ones were asked for ({:?}), {} wanted",
@@ -865,53 +882,85 @@ fn one_dead_loop_is_lost_while_the_others_are_still_counted() {
 
 // ---- the simulated device ----
 
-/// The port `sim --where ports:ADDR` gives its first device.
+/// The port `sim` gives its first device when it is not told one, and the
+/// port `gen` writes for the first simulated device of a `ports:` map.
 const SIM_PORT: u16 = 1502;
 
-fn sim_addr() -> SocketAddr {
-    SocketAddr::from((Ipv4Addr::LOCALHOST, SIM_PORT))
+/// `count` neighbouring loopback ports nobody listens on, for a simulator
+/// of this test's own. Each copy of this test binary works in a block of
+/// ports picked by its process id, so six copies at once do not meet, and
+/// a port something else already holds is passed over.
+fn free_ports(count: u16) -> u16 {
+    const BLOCK: u16 = 64;
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let block = u16::try_from(std::process::id() % 600).unwrap();
+    let base = 10_000 + block * BLOCK;
+    loop {
+        let offset = u16::try_from(NEXT.fetch_add(usize::from(count), Ordering::Relaxed)).unwrap();
+        assert!(
+            offset + count <= BLOCK,
+            "no {count} free neighbouring ports in {base}..{}",
+            base + BLOCK
+        );
+        let first = base + offset;
+        let held: Vec<_> = (first..first + count)
+            .map(|port| TcpListener::bind((Ipv4Addr::LOCALHOST, port)))
+            .collect();
+        if held.iter().all(Result::is_ok) {
+            return first;
+        }
+    }
 }
 
-/// A running `sim` with one device on loopback; killed when it goes. The
-/// port is fixed by the script, so the copies of this test on one machine
-/// take turns: the lock file is held for as long as the simulator runs.
+/// A running `sim` with `count` devices on loopback ports of its own;
+/// killed when it goes.
 struct Sim {
     child: Child,
-    _turn: std::fs::File,
+    port: u16,
+    count: u16,
 }
 
 impl Sim {
-    fn start(py: &Path) -> Self {
-        let lock = std::env::temp_dir().join("helmsman-node-capacity-sim-1502.lock");
-        let turn = std::fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(&lock)
-            .unwrap_or_else(|e| panic!("{}: {e}", lock.display()));
-        turn.lock().unwrap_or_else(|e| panic!("{}: {e}", lock.display()));
-        // Two simulators can hold the port at once and share its
-        // connections, so one left over would answer in this one's place.
-        assert!(
-            TcpStream::connect_timeout(&sim_addr(), Duration::from_secs(2)).is_err(),
-            "something already listens on {} (a simulator left running? `lsof -nP -iTCP:{SIM_PORT}`)",
-            sim_addr()
-        );
+    fn start(py: &Path, count: u16) -> Self {
+        Self::start_with(py, count, &[])
+    }
+
+    fn start_with(py: &Path, count: u16, more: &[&str]) -> Self {
+        Self::at(py, free_ports(count), count, more)
+    }
+
+    /// A simulator of `count` devices told to start at `port`.
+    fn at(py: &Path, port: u16, count: u16, more: &[&str]) -> Self {
         let child = bench(py)
-            .args(["sim", "--where", "ports:127.0.0.1", "--count", "1"])
+            .args(["sim", "--where", "ports:127.0.0.1", "--count"])
+            .arg(count.to_string())
+            .arg("--port")
+            .arg(port.to_string())
+            .args(more)
+            // No Skipper is asked anything by a simulator; were one, it
+            // would not be the bench's.
+            .env("NODE", "127.0.0.1:1")
+            .env_remove("NODE_TOKEN")
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
             .spawn()
             .unwrap_or_else(|e| panic!("{}: {e}", py.display()));
-        Self { child, _turn: turn }
+        Self { child, port, count }
     }
 
-    /// A connection to the device, as soon as it listens.
-    fn connect(&mut self) -> Device {
+    /// Where device `nth` (from 0) listens.
+    fn addr(&self, nth: u16) -> SocketAddr {
+        assert!(nth < self.count, "the simulator has {} device(s)", self.count);
+        SocketAddr::from((Ipv4Addr::LOCALHOST, self.port + nth))
+    }
+
+    /// A connection to device `nth`, as soon as it listens.
+    fn connect(&mut self, nth: u16) -> Device {
+        let addr = self.addr(nth);
         let deadline = Instant::now() + Duration::from_secs(30);
         loop {
-            if let Ok(stream) = TcpStream::connect_timeout(&sim_addr(), Duration::from_secs(2)) {
+            if let Ok(stream) = TcpStream::connect_timeout(&addr, Duration::from_secs(2)) {
                 stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
                 stream.set_nodelay(true).unwrap();
                 return Device { stream, next: 1 };
@@ -921,13 +970,9 @@ impl Sim {
                 if let Some(mut stderr) = self.child.stderr.take() {
                     let _ = stderr.read_to_string(&mut said);
                 }
-                panic!("sim ended before it listened ({status}): {said}");
+                panic!("sim ended before it listened on {addr} ({status}): {said}");
             }
-            assert!(
-                Instant::now() < deadline,
-                "sim did not listen on {} in 30 s",
-                sim_addr()
-            );
+            assert!(Instant::now() < deadline, "sim did not listen on {addr} in 30 s");
             std::thread::sleep(Duration::from_millis(20));
         }
     }
@@ -1067,8 +1112,8 @@ fn the_simulated_device_reads_back_on_its_inputs_what_its_outputs_were_written()
     else {
         return;
     };
-    let mut sim = Sim::start(&py);
-    let mut dev = sim.connect();
+    let mut sim = Sim::start(&py, 1);
+    let mut dev = sim.connect(0);
 
     // Nothing written yet: the points the generated maps use read off and 0.
     assert_eq!(dev.bits(2, 0, 16), [false; 16], "discrete inputs of a new device");
@@ -1174,8 +1219,8 @@ fn the_simulated_device_refuses_a_function_it_does_not_have() {
     let Some(py) = python_or_skip("the_simulated_device_refuses_a_function_it_does_not_have") else {
         return;
     };
-    let mut sim = Sim::start(&py);
-    let mut dev = sim.connect();
+    let mut sim = Sim::start(&py, 1);
+    let mut dev = sim.connect(0);
     // Read exception status, diagnostics, report server id, read file
     // record, mask write, read/write multiple, FIFO, device identification,
     // 0, and two no device defines.
@@ -1212,4 +1257,137 @@ fn the_simulated_device_refuses_a_function_it_does_not_have() {
 
 fn bits_set(bits: &[bool]) -> bool {
     bits.iter().any(|b| *b)
+}
+
+/// The devices a simulator's `--stats` file names in its newest whole line
+/// that `ready` takes, read again until one does or 30 s are up.
+fn stats_line(path: &Path, sim: &mut Sim, ready: impl Fn(&serde_json::Value) -> bool) -> serde_json::Value {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let text = std::fs::read_to_string(path).unwrap_or_default();
+        let newest = text
+            .lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .rfind(|line| ready(line));
+        if let Some(line) = newest {
+            return line;
+        }
+        if let Some(status) = sim.child.try_wait().unwrap() {
+            panic!("sim ended ({status}) with {} holding:\n{text}", path.display());
+        }
+        assert!(
+            Instant::now() < deadline,
+            "no such line in {} after 30 s; it holds:\n{text}",
+            path.display()
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn a_simulator_told_its_port_puts_its_devices_there_and_on_the_ports_after() {
+    let Some(py) = python_or_skip("a_simulator_told_its_port_puts_its_devices_there_and_on_the_ports_after")
+    else {
+        return;
+    };
+    // Two simulators at once, each on the ports it was told.
+    let mut one = Sim::start(&py, 3);
+    // The second has a port to spare after its two.
+    let spare = free_ports(3) + 2;
+    let mut other = Sim::at(&py, spare - 2, 2, &[]);
+    assert_ne!(one.port, SIM_PORT, "the test must not sit on the default port");
+    let mut devices = [
+        one.connect(0),
+        one.connect(1),
+        one.connect(2),
+        other.connect(0),
+        other.connect(1),
+    ];
+    // Five devices, not one behind five ports: a write to each is read
+    // back from it alone.
+    for writer in 0..devices.len() {
+        let value = 0x1100 + u16::try_from(writer).unwrap();
+        devices[writer].register(2, value);
+        devices[writer].coil(u16::try_from(writer).unwrap(), true);
+        for (reader, dev) in devices.iter_mut().enumerate() {
+            let written = reader <= writer;
+            let want = if written {
+                0x1100 + u16::try_from(reader).unwrap()
+            } else {
+                0
+            };
+            assert_eq!(
+                dev.words(4, 2, 1),
+                [want],
+                "input register 2 of device {reader} after the write to device {writer}"
+            );
+            let mut bits = [false; 8];
+            if written {
+                bits[reader] = true;
+            }
+            assert_eq!(
+                dev.bits(2, 0, 8),
+                bits,
+                "discrete inputs of device {reader} after the write to device {writer}"
+            );
+        }
+    }
+    // And no device more than was asked for: the port after the last,
+    // which this test took with the others, is nobody's.
+    let past = SocketAddr::from((Ipv4Addr::LOCALHOST, spare));
+    assert!(
+        TcpStream::connect_timeout(&past, Duration::from_secs(2)).is_err(),
+        "a simulator of two devices also listens on {past}"
+    );
+}
+
+#[test]
+fn the_simulators_stats_name_each_device_by_its_port_and_count_what_it_was_asked() {
+    let Some(py) =
+        python_or_skip("the_simulators_stats_name_each_device_by_its_port_and_count_what_it_was_asked")
+    else {
+        return;
+    };
+    let scratch = Scratch::new();
+    let stats = scratch.0.join("sim.jsonl");
+    let mut sim = Sim::start_with(
+        &py,
+        2,
+        &["--stats", &stats.display().to_string(), "--stats-every", "0.2"],
+    );
+    let asked = format!("127.0.0.1:{}", sim.port);
+    let idle = format!("127.0.0.1:{}", sim.port + 1);
+    let mut dev = sim.connect(0);
+    // 40 requests of the first device, none of the second.
+    for n in 0..20 {
+        dev.register(1, n);
+        assert_eq!(dev.words(4, 1, 1), [n]);
+    }
+    let line = stats_line(&stats, &mut sim, |line| line["devices"][&asked]["requests"] == 40);
+    let devices = line["devices"].as_object().expect("a line's devices");
+    assert_eq!(
+        devices.keys().map(String::as_str).collect::<Vec<_>>(),
+        [asked.as_str(), idle.as_str()],
+        "the devices a line names\n{line:#}"
+    );
+    assert!(line["t"].is_number(), "a line's time\n{line:#}");
+    for (name, connects, requests) in [(&asked, 1, 40), (&idle, 0, 0)] {
+        let device = &devices[name.as_str()];
+        assert_eq!(device["mode"], "up", "{name}\n{line:#}");
+        assert_eq!(device["connects"], connects, "{name}\n{line:#}");
+        assert_eq!(device["requests"], requests, "{name}\n{line:#}");
+        assert_eq!(device["resent"], 0, "{name}\n{line:#}");
+        assert!(device["round_max_ms"].is_number(), "{name}\n{line:#}");
+        assert!(
+            device["round_mean_ms"].is_number() || device["round_mean_ms"].is_null(),
+            "{name}\n{line:#}"
+        );
+    }
+    // The counts are running totals: twenty more make sixty.
+    for n in 0..20 {
+        dev.register(1, n);
+    }
+    let later = stats_line(&stats, &mut sim, |line| line["devices"][&asked]["requests"] == 60);
+    assert_eq!(later["devices"][&idle]["requests"], 0, "{later:#}");
+    assert_eq!(later["devices"][&asked]["connects"], 1, "{later:#}");
 }

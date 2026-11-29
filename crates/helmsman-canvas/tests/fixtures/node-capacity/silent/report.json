@@ -1,0 +1,72 @@
+{
+ "rung": "silent",
+ "seconds": 1799,
+ "samples": 1800,
+ "unanswered": 0,
+ "scans": 179894,
+ "late_scans": 2108,
+ "exec_us": {
+  "mean": 1634.3,
+  "max": 3456.0
+ },
+ "late_us_max": 25806.0,
+ "loops": 189109,
+ "loop_ms": {
+  "worst": 390.0,
+  "hist_scans": {
+   "h1": 129766,
+   "h2": 22489,
+   "h3": 4082,
+   "h4": 2535,
+   "h5": 1283,
+   "h10": 13904,
+   "h20": 14684,
+   "hmore": 366
+  },
+  "lost": 3528
+ },
+ "worst_by_device_ms": {
+  "moxa": 280.0,
+  "s01": 380.0,
+  "s02": 390.0,
+  "s03": 340.0,
+  "s04": 330.0,
+  "s05": 350.0,
+  "s06": 250.0,
+  "s07": 350.0,
+  "s08": 10.0,
+  "s09": 10.0,
+  "s10": 10.0,
+  "s11": 10.0,
+  "s12": 10.0,
+  "s13": 10.0,
+  "s14": 10.0
+ },
+ "heap_used_max": 221288,
+ "heap_peak": 512968,
+ "heap_external_used_max": 143464,
+ "samples_down_by_device": {
+  "s01": 2,
+  "s03": 1,
+  "s08": 1800,
+  "s09": 1800,
+  "s10": 1800,
+  "s11": 1800,
+  "s12": 1800,
+  "s13": 1800,
+  "s14": 1800
+ },
+ "api_ms_max": 1126.4,
+ "loop_pct": {
+  "one_scan": 68.62,
+  "over_20_scans": 0.194
+ },
+ "late_scans_pct": 1.172,
+ "sim": {
+  "requests": 5468702,
+  "resent_pct": 0.363,
+  "reconnects": 60871,
+  "round_mean_ms": 7.13,
+  "round_max_ms": 361.06
+ }
+}
