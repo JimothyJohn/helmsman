@@ -63,7 +63,15 @@ const E1213_PORT: u16 = 502;
 const SEED_CHASE: bool = option_env!("NODE_SEED_CHASE").is_some();
 
 const SCAN: Duration = Duration::from_millis(10);
-const REPORT_EVERY: Duration = Duration::from_secs(10);
+/// The bench build (`NODE_BENCH=1` at build time, for
+/// scripts/node-capacity-bench.py): the report line comes every second and
+/// carries where a scan's time goes over the whole run ([`Bench`]), and goes
+/// to `NODE_BENCH_SINK` (`a.b.c.d:port`) when the settings name no sink.
+const BENCH: bool = option_env!("NODE_BENCH").is_some();
+const BENCH_SINK: Option<&str> = option_env!("NODE_BENCH_SINK");
+/// Scans a bench build leaves out after a deploy (3 s).
+const BENCH_SETTLE: u32 = 300;
+const REPORT_EVERY: Duration = Duration::from_secs(if BENCH { 1 } else { 10 });
 /// The image a program is compiled against: the map's whole image each way
 /// (`iomap::IMAGE_BYTES`, 192) and 64 bytes of memory.
 const SIZES: ImageSizes = ImageSizes {
@@ -97,6 +105,104 @@ END_VAR
   seen := (di0 = do0) AND (di1 = do1) AND (di2 = do2);
 END_PROGRAM
 ";
+
+/// The time of one step of the scan over the run, µs.
+#[derive(Default, Clone, Copy)]
+struct Step {
+    sum: u64,
+    max: u32,
+}
+
+impl Step {
+    fn add(&mut self, from: Instant, to: Instant) {
+        let us = u32::try_from(to.saturating_duration_since(from).as_micros()).unwrap_or(u32::MAX);
+        self.sum += u64::from(us);
+        self.max = self.max.max(us);
+    }
+
+    /// `mean/max`.
+    fn text(&self, scans: u64) -> String {
+        alloc::format!("{}/{}", self.sum / scans.max(1), self.max)
+    }
+}
+
+/// Where the scans of a bench build spent their time since the program
+/// was loaded: the newest 128 scans of `/api/modules` cannot say what the
+/// worst scan of an hour was, or which step it was in.
+#[derive(Default)]
+struct Bench {
+    scans: u64,
+    /// Copying the input image and setting the bound inputs.
+    inputs: Step,
+    /// The program itself.
+    program: Step,
+    /// Reading the bound outputs into the image.
+    outputs: Step,
+    /// Building the signal list (every tenth scan).
+    signals: Step,
+    /// Publishing the scan's results under the lock.
+    publish: Step,
+    late_max: u32,
+    /// The shortest and longest time from one scan's start to the next.
+    gap_min: u32,
+    gap_max: u32,
+    /// Scans whose start came more than a scan after the one before.
+    gaps_over: u32,
+    /// Scans that started less than half a scan after the one before:
+    /// the ticker catching up after a stall.
+    gaps_short: u32,
+    last: Option<Instant>,
+    /// Scans still to skip: a deploy's compile and its write to flash
+    /// stall the scans after it, and those are not the run's.
+    settle: u32,
+}
+
+impl Bench {
+    /// A new run, counted from [`BENCH_SETTLE`] scans after now.
+    fn after_deploy() -> Self {
+        Self {
+            settle: BENCH_SETTLE,
+            ..Self::default()
+        }
+    }
+
+    /// Whether this scan counts.
+    fn start(&mut self, t0: Instant, late_us: u32) -> bool {
+        if self.settle > 0 {
+            self.settle -= 1;
+            return false;
+        }
+        self.scans += 1;
+        self.late_max = self.late_max.max(late_us);
+        if let Some(last) = self.last {
+            let gap = u32::try_from(t0.saturating_duration_since(last).as_micros()).unwrap_or(u32::MAX);
+            self.gap_min = if self.gap_min == 0 { gap } else { self.gap_min.min(gap) };
+            self.gap_max = self.gap_max.max(gap);
+            let scan = u32::try_from(SCAN.as_micros()).unwrap_or(u32::MAX);
+            self.gaps_over += u32::from(gap > 2 * scan);
+            self.gaps_short += u32::from(gap < scan / 2);
+        }
+        self.last = Some(t0);
+        true
+    }
+
+    fn text(&self) -> String {
+        alloc::format!(
+            " bench scans {} in {} prog {} out {} sig {} pub {} us mean/max, late max {} us, gap {}..{} us, {} over 2 scans, {} under half",
+            self.scans,
+            self.inputs.text(self.scans),
+            self.program.text(self.scans),
+            self.outputs.text(self.scans),
+            self.signals.text(self.scans),
+            self.publish.text(self.scans),
+            self.late_max,
+            self.gap_min,
+            self.gap_max,
+            self.gaps_over,
+            self.gaps_short,
+        )
+    }
+}
 
 static SHARED: StaticCell<Shared> = StaticCell::new();
 static MAP: StaticCell<IoMap> = StaticCell::new();
@@ -371,12 +477,19 @@ async fn main(spawner: Spawner) -> ! {
     }
 
     // The report line's UDP socket, if the settings name a sink.
-    let sink = settings.log_sink.map(|(ip, port)| {
-        IpEndpoint::new(
-            IpAddress::Ipv4(Ipv4Address::new(ip[0], ip[1], ip[2], ip[3])),
-            port,
-        )
-    });
+    let sink = settings
+        .log_sink
+        .map(|(ip, port)| {
+            IpEndpoint::new(
+                IpAddress::Ipv4(Ipv4Address::new(ip[0], ip[1], ip[2], ip[3])),
+                port,
+            )
+        })
+        .or_else(|| {
+            BENCH_SINK
+                .filter(|_| BENCH)
+                .and_then(helmsman_node_p4::report::parse_endpoint_port)
+        });
     let mut log = UdpSocket::new(
         stack,
         LOG_RX_META.init([PacketMetadata::EMPTY; 1]),
@@ -409,6 +522,7 @@ async fn main(spawner: Spawner) -> ! {
     let mut deadline = start + SCAN;
     let mut last_report = start;
     let mut scan_count: u64 = 0;
+    let mut bench = Bench::default();
     loop {
         ticker.next().await;
         let t0 = Instant::now();
@@ -419,6 +533,7 @@ async fn main(spawner: Spawner) -> ! {
         let late_us = u32::try_from(t0.saturating_duration_since(deadline).as_micros()).unwrap_or(u32::MAX);
         let was_late = t0 > deadline + SCAN;
         deadline += SCAN;
+        let mut counted = BENCH && bench.start(t0, late_us);
 
         // What a request asked for.
         let pending = state::with(shared, |live| live.pending.take());
@@ -447,6 +562,9 @@ async fn main(spawner: Spawner) -> ! {
                             live.module.lateness = state::Ring::default();
                         });
                         println!("deployed: {name}");
+                        // This scan held the compile: it is not the new run's.
+                        bench = Bench::after_deploy();
+                        counted = false;
                         Ok(())
                     }
                     Err(diags) => {
@@ -519,7 +637,9 @@ async fn main(spawner: Spawner) -> ! {
             let now = CoreDuration::from_micros(start.elapsed().as_micros());
             bind::apply_inputs(&binds, p, map, &inputs);
             bind::apply_share_inputs(&share_binds, p, shares, &bank_in);
+            let t_program = Instant::now();
             let result = p.scan_at(&mut image, now);
+            let t_outputs = Instant::now();
             // The shared outputs are collected outside the lock and moved
             // into the bank in the same short hold as the rest.
             let mut bank_out = [0u8; helmsman_nodecore::iomap::SHARE_BYTES];
@@ -528,6 +648,7 @@ async fn main(spawner: Spawner) -> ! {
                 bind::apply_share_outputs(&share_binds, p, shares, &mut bank_out);
             }
             let share_ok = result.is_ok();
+            let t_done = Instant::now();
             let exec_us = u32::try_from(t0.elapsed().as_micros()).unwrap_or(u32::MAX);
             scan_count += 1;
             let outputs: [u8; IO_BYTES] = image.q[..IO_BYTES].try_into().unwrap_or([0; IO_BYTES]);
@@ -537,6 +658,7 @@ async fn main(spawner: Spawner) -> ! {
                 state::signals_of(p, map, &inputs, &outputs, &links)
             });
             let faulted = result.as_ref().err().map(|f| alloc::format!("{f}"));
+            let t_publish = Instant::now();
             state::with(shared, |live| {
                 live.module.scans += 1;
                 live.module.exec.push(exec_us);
@@ -565,6 +687,13 @@ async fn main(spawner: Spawner) -> ! {
                     live.at = Some(t0);
                 }
             });
+            if counted {
+                bench.inputs.add(t0, t_program);
+                bench.program.add(t_program, t_outputs);
+                bench.outputs.add(t_outputs, t_done);
+                bench.signals.add(t_done, t_publish);
+                bench.publish.add(t_publish, Instant::now());
+            }
             if let Some(text) = faulted {
                 println!("fault: {text}");
                 stopped = true;
@@ -585,7 +714,7 @@ async fn main(spawner: Spawner) -> ! {
                 Some(cfg) => (true, Some(cfg.address.address().octets())),
                 None => (stack.is_link_up(), None),
             };
-            let line = state::with(shared, |live| {
+            let mut line = state::with(shared, |live| {
                 live.link_up = link_up;
                 live.ip = ip;
                 alloc::format!(
@@ -608,6 +737,9 @@ async fn main(spawner: Spawner) -> ! {
                     ota::report_text(live),
                 )
             });
+            if BENCH {
+                line.push_str(&bench.text());
+            }
             println!("{line}");
             if let Some(to) = sink {
                 let _ = log.send_to(line.as_bytes(), to).await;
