@@ -577,8 +577,12 @@ staged and slowly implemented specs.
   nothing is written, saved, run or deployed. The Agent tab shows its
   reason, its size ("3 blocks, 12 lines") and every output whose logic it
   changes by name ("switches MOTOR, LAMP"), then Show Changes, Apply and
-  Discard. Send is off while a change is pending ("Apply or Discard the
-  change first"). A pending change lives in the page; a reload drops it.
+  Discard. Send stays on while a change is pending, and its tip says that
+  sending replaces it (Nick, 2026-11-29): the new instruction drops the
+  pending change, and goes with what that change was (its instruction,
+  that it was proposed and not applied, and its warning or refusal) so the
+  next answer can build on it. A pending change lives in the page; a
+  reload drops it.
 - **Show Changes** puts the proposed version on screen without running it:
   the Code tab shows the proposed file read-only with its lines marked as a
   diff draws (`+` green tint, `−` red tint), and the canvas shows the
@@ -590,12 +594,18 @@ staged and slowly implemented specs.
   the whole time.
 - **One step is small.** The Agent is told to make the smallest change that
   does the one thing asked. A change can't be applied when it adds,
-  changes or removes more than 8 blocks or 30 lines, or when it changes
-  the logic of an output the instruction does not name (by its name, any
-  case, `_` or space, or by the block in focus). Apply is off and the tab
-  says why: "Too big for one step: 12 blocks, 48 lines (one step is at most
-  8 blocks or 30 lines). Ask for part of it." or "It changes VALVE, which
-  the instruction does not name. Name it, or ask for less."
+  changes or removes more than 8 blocks or 30 lines: Apply is off and the
+  tab says why, "Too big for one step: 12 blocks, 48 lines (one step is at
+  most 8 blocks or 30 lines). Ask for part of it." A change of the logic
+  of an output the instruction does not name is shown with a warning that
+  names the output, and Apply stays on (Nick, 2026-11-29). The
+  instruction names an output by its name (any case, `_` or space), by a
+  plural or -ed/-ing form of it ("enabled" names ENABLE), by the name of
+  the device the output belongs to in the project's io.map or, on a
+  Skipper's page, the Skipper's I/O list ("turn on the motor" names the
+  motor's ENABLE), or by the block in focus. A longer identifier is
+  another name: `motor_speed_limit` does not name MOTOR_SPEED, nor
+  `motor_2` the device `motor`.
 - **Apply** writes it as before: in the simulation one revision that runs
   at once; on a box the project's file (a PUT), which runs only once
   deployed. Apply refuses if the file changed since Send. Discard drops it

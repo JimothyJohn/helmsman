@@ -5705,6 +5705,82 @@ fn on_a_skippers_page_the_agent_gets_its_io_list() {
     assert!(first.contains("names of at most 32 characters"), "{first}");
 }
 
+/// Nick 2026-11-29, from a recording on a Skipper's page: "I want to turn
+/// on the motor" changed the drive's `enable` and Apply was locked. On a
+/// Skipper's page the devices of the Skipper's own I/O list name their
+/// outputs: the change is held with no warning and nothing refused, and
+/// Apply takes it.
+#[test]
+fn on_a_skippers_page_a_device_of_its_io_list_names_its_outputs() {
+    use crate::box_agent::Incoming;
+    use serde_json::json;
+
+    let mdrive = "PROGRAM main\nVAR_INPUT\n  light_switch : BOOL;\nEND_VAR\nVAR_OUTPUT\n  enable : BOOL;\n  vmax : INT;\nEND_VAR\nenable := FALSE;\nvmax := 0;\nEND_PROGRAM\n";
+    let b = Bench::new();
+    let jar = Jar::default();
+    let ctx = egui::Context::default();
+    let mut v = page(&b, &jar, Some(("alice", ALICE)));
+    make(&b, &jar, &mut v.projects, "line", &[("main.st", mdrive)]);
+    v.projects.open_file("main.st");
+    let run = |v: &mut BoxView, seen: &mut Vec<PReq>| {
+        for _ in 0..10 {
+            v.tick(&ctx);
+            seen.extend(v.psent.iter().cloned());
+            pump(&b, &jar, v, &ctx, 1.0);
+        }
+    };
+    let mut seen = Vec::new();
+    run(&mut v, &mut seen);
+    // The Skipper calls the drive `motor`; the project has no io.map.
+    v.watches_node = true;
+    v.state.io_map = Some(
+        "device motor enip-io 192.168.33.1 config=1\nin  light_switch bool motor in:0.0\nout enable bool motor out:0.0\nout vmax int motor out:8:u32\n"
+            .into(),
+    );
+    v.state.io_map_node = true;
+    v.tick(&ctx);
+
+    v.instruct.draft = "I want to turn on the motor".into();
+    v.send_instruction(&ctx);
+    assert_eq!(v.chat_sent.len(), 1, "{:?}", v.instruct.outcome);
+    let enabled = mdrive.replace("enable := FALSE;", "enable := light_switch;");
+    let scenario = "(* The drive is enabled while the light switch is on. *)\nPROGRAM test_enable\nVAR_INPUT enable : BOOL; END_VAR\nVAR_OUTPUT light_switch : BOOL; done : BOOL; END_VAR\nVAR n : INT; enabled_on : ASSERT; END_VAR\nlight_switch := TRUE;\nn := n + 1;\nIF n > 5 THEN enabled_on(COND := enable); done := TRUE; END_IF;\nEND_PROGRAM\n";
+    let answer = format!(
+        "Why: the light switch enables the drive.\n\n```st\n{enabled}```\n\n```st scenario\n{scenario}```\n"
+    );
+    let ev = |n: &str, d: Json| format!("event: {n}\ndata: {d}\n\n");
+    for _ in 0..3 {
+        let n = v.chat_sent.len();
+        let seq = v.chat_sent.last().expect("a message").seq;
+        let body = [
+            ev("session", json!({"id": "s1"})),
+            ev("text", json!({ "delta": answer })),
+            ev("done", json!({"stop": "end_turn", "why": null})),
+        ]
+        .concat();
+        v.agent.apply(Incoming::Chunk { seq, text: body });
+        v.agent.apply(Incoming::End { seq });
+        run(&mut v, &mut seen);
+        if !v.instruct.busy() || v.chat_sent.len() == n {
+            break;
+        }
+    }
+    let p = v
+        .instruct
+        .pending
+        .as_ref()
+        .unwrap_or_else(|| panic!("held: {:?}", v.instruct.outcome));
+    let outputs: Vec<String> = p.summary.outputs.iter().map(|o| o.to_lowercase()).collect();
+    assert_eq!(outputs, ["enable"], "{:?}", p.summary);
+    assert!(
+        p.summary.unnamed.is_empty(),
+        "the Skipper's `motor` names its `enable`: {:?}",
+        p.summary
+    );
+    assert_eq!(p.summary.refusal(), None);
+    apply_on_box(&mut v);
+}
+
 /// The Skipper's list as its `GET /api/io_map` gives it.
 const SKIPPER_LIST: &str =
     "device drive enip-io 192.168.33.1 config=1\nin  start bool drive in:0.0\nout lamp bool drive out:0.0\n";
@@ -6331,6 +6407,45 @@ fn on_a_box_the_answer_is_held_and_apply_saves_the_file_and_deploys_nothing() {
     );
     assert_eq!(deploys(&sent), 0, "nothing deployed: {sent:?}");
     assert_eq!(b.json("/api/running"), ran, "the box still runs what it ran");
+}
+
+/// On a box too, Send over a held change is on: it replaces the held
+/// change, and the message carries it as context: its instruction, and
+/// that it was proposed and not applied (Nick, 2026-11-29).
+#[test]
+fn on_a_box_send_over_a_held_change_replaces_it_and_carries_it() {
+    use crate::instruct_tests::LAMP;
+    let b = Bench::new();
+    let jar = Jar::default();
+    let (mut h, _, _) = box_held(&b, &jar);
+    let n = h.bv().chat_sent.len();
+    h.bv().instruct.draft = "comment it".into();
+    h.wait(0.1);
+    h.press("agent send");
+    settle_box(&b, &jar, &mut h);
+    assert_eq!(
+        h.bv().chat_sent.len(),
+        n + 1,
+        "sent with a change held: {:?}",
+        h.bv().instruct.outcome
+    );
+    assert!(h.bv().instruct.pending.is_none(), "the held change is replaced");
+    let j: Json = serde_json::from_str(&h.bv().chat_sent[n].body).unwrap();
+    let m = j["message"].as_str().unwrap_or_default().to_lowercase();
+    assert!(m.contains("comment it"), "{m}");
+    assert!(
+        m.contains("invert the lamp"),
+        "the replaced change's instruction: {m}"
+    );
+    assert!(
+        m.contains("not applied") && m.contains("propos"),
+        "proposed and not applied: {m}"
+    );
+    assert_eq!(
+        b.json("/api/projects/line/files/main.st")["text"],
+        LAMP,
+        "nothing written"
+    );
 }
 
 /// On a box the banner's Show current, Apply and Discard are clear of the

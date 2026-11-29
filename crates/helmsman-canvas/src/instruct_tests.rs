@@ -188,8 +188,8 @@ pub(crate) fn press_on_page(v: &mut PlaygroundView, key: &str) {
 }
 
 /// The change the Agent's answer made is held (docs/UI.md "Show Changes"):
-/// nothing of it written, no revision, nothing saved, and Send is off.
-/// Then Apply in the Describe tab, as a person presses it.
+/// nothing of it written, no revision, nothing saved. Then Apply in the
+/// Describe tab, as a person presses it.
 pub(crate) fn apply(v: &mut PlaygroundView) {
     assert!(
         v.instruct.pending.is_some(),
@@ -1424,6 +1424,165 @@ fn the_canvas_prompts_ask_for_the_nearest_thing_and_never_for_a_bare_refusal() {
         assert!(p.contains("Offer: instead "), "{p}");
         assert!(!p.contains("sentences that say why"), "{p}");
     }
+}
+
+/// Neither prompt promises that a change of an output the instruction
+/// does not name is refused (Nick, 2026-11-29: such a change is held with
+/// a warning and may be applied); the cap still is.
+#[test]
+fn the_prompts_do_not_promise_to_refuse_an_output_the_instruction_does_not_name() {
+    for p in [crate::claude::SYSTEM, instruct::BOX_RULES] {
+        for sentence in p.split(['.', ';', '\n']) {
+            let s = sentence.to_lowercase();
+            if s.contains("does not name") || s.contains("doesn't name") {
+                assert!(
+                    !s.contains("refus") && !s.contains("not apply") && !s.contains("won't apply"),
+                    "{sentence:?}"
+                );
+            }
+        }
+    }
+}
+
+// ---- a held change and the next instruction (Nick, 2026-11-29) ----
+
+/// [`LAMP`] with the lamp's logic changed and its behaviour kept: a change
+/// of LAMP that "tidy the file" does not name.
+fn tidier() -> String {
+    LAMP.replace("lamp := start;", "lamp := start AND TRUE;")
+}
+
+/// What a request body asks in its messages (the system prompt left out),
+/// JSON read and the tags' escapes undone.
+fn said_in(body: &str) -> String {
+    fn strings(v: &serde_json::Value, out: &mut String) {
+        match v {
+            serde_json::Value::String(s) => {
+                out.push_str(s);
+                out.push('\n');
+            }
+            serde_json::Value::Array(a) => a.iter().for_each(|v| strings(v, out)),
+            serde_json::Value::Object(o) => o.values().for_each(|v| strings(v, out)),
+            _ => {}
+        }
+    }
+    let body: serde_json::Value = serde_json::from_str(body).expect("a JSON body");
+    let mut out = String::new();
+    strings(&body["messages"], &mut out);
+    out.replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&apos;", "'")
+        .replace("&amp;", "&")
+}
+
+/// A change that switches an output the instruction does not name is held
+/// with a warning and taken all the same: only the cap, a change that
+/// cannot be read or a file that moved since Send stop it.
+#[test]
+fn a_held_change_with_an_unnamed_output_is_taken() {
+    let mut v = mine();
+    instruct(&mut v, "tidy the file", &[&st(&tidier())]);
+    let p = v
+        .instruct
+        .pending
+        .as_ref()
+        .unwrap_or_else(|| panic!("held: {:?}", v.instruct.outcome));
+    let unnamed: Vec<String> = p.summary.unnamed.iter().map(|n| n.to_lowercase()).collect();
+    assert_eq!(unnamed, ["lamp"], "{:?}", p.summary);
+    assert_eq!(p.summary.refusal(), None, "an unnamed output refuses nothing");
+    let now = v.proj.files["main.st"].clone();
+    let taken = v.instruct.take_pending(&now).map(|a| a.text);
+    assert_eq!(taken, Ok(tidier()), "taken with its warning");
+    assert!(v.instruct.pending.is_none());
+
+    // A file that moved since Send still stops it.
+    instruct(&mut v, "tidy the file", &[&st(&tidier())]);
+    assert!(v.instruct.pending.is_some(), "{:?}", v.instruct.outcome);
+    assert!(
+        v.instruct.take_pending(&format!("{now}(* mine *)\n")).is_err(),
+        "a moved file is still refused"
+    );
+}
+
+/// Send over a held change: it is not refused, it replaces the held
+/// change, and the request carries it as context: its instruction, that
+/// it was proposed and not applied (its warning, as the tab shows it:
+/// `ui_tests::show_changes`). Nothing of the replaced change is written;
+/// the new answer is held in its place.
+#[test]
+fn an_instruction_sent_over_a_held_change_replaces_it_and_carries_it() {
+    let mut fresh = mine();
+    let plain = instruct(&mut fresh, "comment it", &[&st(&commented())]);
+    let plain = said_in(&plain[0]).to_lowercase();
+    assert!(
+        !plain.contains("tidy the file") && !plain.contains("not applied"),
+        "nothing held, nothing carried: {plain}"
+    );
+
+    let mut v = mine();
+    instruct(&mut v, "tidy the file", &[&st(&tidier())]);
+    assert!(v.instruct.pending.is_some(), "held: {:?}", v.instruct.outcome);
+    v.instruct.draft = "comment it".into();
+    assert_eq!(v.instruct.refusal(), None, "a held change does not stop Send");
+    let files = v.proj.files.clone();
+    let bodies = instruct(&mut v, "comment it", &[&st(&commented())]);
+    let asked = said_in(&bodies[0]);
+    let low = asked.to_lowercase();
+    assert!(low.contains("comment it"), "{asked}");
+    assert!(
+        low.contains("tidy the file"),
+        "the replaced change's instruction: {asked}"
+    );
+    assert!(
+        low.contains("not applied") && low.contains("propos"),
+        "proposed and not applied: {asked}"
+    );
+    assert_eq!(v.proj.files, files, "nothing of either is written");
+    assert_eq!(
+        v.instruct.pending.as_ref().map(|p| p.apply.instruction.as_str()),
+        Some("comment it"),
+        "the new answer is held in its place"
+    );
+    assert_eq!(
+        v.instruct.pending.as_ref().map(|p| p.apply.text.clone()),
+        Some(commented())
+    );
+}
+
+/// With a change held, empty, white-space and over-long instructions are
+/// refused as before, in the same words, and a refused Send keeps it.
+#[test]
+fn with_a_change_held_a_bad_instruction_is_refused_as_before_and_keeps_it() {
+    let mut v = mine();
+    instruct(&mut v, "tidy the file", &[&st(&tidier())]);
+    assert!(v.instruct.pending.is_some(), "{:?}", v.instruct.outcome);
+    let n = v.link.sent.len();
+    for (draft, why) in [
+        (String::new(), "Type an instruction first."),
+        ("  \n\t ".to_string(), "Type an instruction first."),
+        ("x".repeat(instruct::MAX_INSTRUCTION + 1), "at most"),
+    ] {
+        v.instruct.draft.clone_from(&draft);
+        let r = v.instruct.refusal();
+        assert!(
+            r.as_deref().is_some_and(|r| r.contains(why)),
+            "{} chars: {r:?}",
+            draft.len()
+        );
+        v.send_instruction(&egui::Context::default());
+        assert_eq!(v.link.sent.len(), n, "{} chars: nothing sent", draft.len());
+        assert!(v.instruct.pending.is_some(), "{} chars: still held", draft.len());
+    }
+    // At the limit it goes.
+    v.instruct.draft = "y".repeat(instruct::MAX_INSTRUCTION);
+    assert_eq!(
+        v.instruct.refusal(),
+        None,
+        "{} chars may go",
+        instruct::MAX_INSTRUCTION
+    );
 }
 
 // ---- the arrows through the revisions (Nick, 2026-11-23) ----

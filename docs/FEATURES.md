@@ -60,15 +60,24 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   pending size`), the outputs it switches by name (`agent pending
   outputs`), and Show Changes, Apply, Discard (`agent show changes`,
   `agent apply`, `agent discard`). Nothing is written, saved, run or
-  deployed until Apply; Send is off ("Apply or Discard the change first").
+  deployed until Apply. Send stays on while a change is held, its tip
+  saying that sending replaces it: the new instruction drops the held
+  change, and its request carries that change's instruction, that it was
+  proposed and not applied, and its warning or refusal. An empty or
+  over-long instruction is refused as before and keeps the held change.
   Apply writes it as before (the simulation runs it at once; on a box it
   is the file's PUT, deployed only from the sheet below); Discard changes
   nothing; Apply refuses when the file changed since Send. One step is at
-  most 8 blocks or 30 lines and switches only outputs the instruction
-  names; past that Apply is off and `agent pending refusal` says why. A
-  current file that does not compile is held to the line cap, with `agent
-  pending note`. A new program from an example is not held. Tests:
-  `ui_tests::show_changes`, `box_projects_tests::on_a_box_*`.
+  most 8 blocks or 30 lines; past that Apply is off and `agent pending
+  refusal` says why. An output the instruction does not name (by its name
+  in any case, `_` or space, a plural or -ed/-ing form of it, the name of
+  its device in the project's io.map or the Skipper's I/O list, or the
+  block in focus) is a warning, `agent pending warning`, inside the
+  panel's width, and Apply stays on. A current file that does not
+  compile is held to the line cap, with `agent pending note`. A new
+  program from an example is not held. Tests: `ui_tests::show_changes`,
+  `instruct_tests::a_held_change_*`, `box_projects_tests::on_a_box_*`,
+  `box_projects_tests::on_a_skippers_page_a_device_*`.
 - **Show Changes.** `agent show changes` with a change held: the Code tab
   shows the proposed file read-only (`st proposed`, `changes code note`)
   and the canvas the proposed diagram under the banner "Proposed change,
