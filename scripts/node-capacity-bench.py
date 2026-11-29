@@ -856,10 +856,75 @@ def run_report(args):
         "samples_down_by_device": {d: c for d, c in down.items() if c},
         "api_ms_max": max(r["api_ms"] for r in good),
     }
+    out["loop_pct"] = {
+        "one_scan": round(100 * hist["h1"] / max(1, n), 2),
+        "over_20_scans": round(100 * hist["hmore"] / max(1, n), 3),
+    }
+    out["late_scans_pct"] = round(100 * out["late_scans"] / max(1, out["scans"]), 3)
+    sim = sim_summary(args.rung, first["t"], last["t"])
+    if sim:
+        out["sim"] = sim
     text = json.dumps(out, indent=1)
     with open(os.path.join(args.rung, "report.json"), "w") as f:
         f.write(text + "\n")
     print(text)
+
+
+def sim_summary(rung, t0, t1):
+    """The simulated devices' side of a rung, from the lines `sim --stats`
+    wrote while it was watched: replies sent again, connections, poll rounds."""
+    path = os.path.join(rung, "sim.jsonl")
+    if not os.path.exists(path) or not os.path.getsize(path):
+        return None
+    rows = [json.loads(line) for line in open(path)]
+    win = [r for r in rows if t0 <= r["t"] <= t1 + 11] or rows
+    first, last = win[0]["devices"], win[-1]["devices"]
+    req = sum(last[k]["requests"] - first[k]["requests"] for k in last)
+    res = sum(last[k]["resent"] - first[k]["resent"] for k in last)
+    con = sum(last[k]["connects"] - first[k]["connects"] for k in last)
+    up = [k for k in last if last[k]["mode"] == "up"]
+    means = [r["devices"][k]["round_mean_ms"] for r in win for k in up if r["devices"][k]["round_mean_ms"]]
+    return {
+        "requests": req,
+        "resent_pct": round(100 * res / max(1, req), 3),
+        "reconnects": con,
+        "round_mean_ms": round(sum(means) / max(1, len(means)), 2),
+        "round_max_ms": max((r["devices"][k]["round_max_ms"] for r in win for k in up), default=0),
+    }
+
+
+def dig(obj, path):
+    for key in path.split("."):
+        obj = obj[key]
+    return obj
+
+
+def run_check(args):
+    """A rung's report against its pass lines: exit 1 when one is crossed.
+
+    The baseline file holds, a rung, `max` and `min`: a dotted path into
+    report.json and the limit. A rung the file does not name is an error,
+    so a new rung cannot pass by having no line."""
+    report = json.load(open(os.path.join(args.rung, "report.json")))
+    name = args.name or report["rung"]
+    lines = json.load(open(args.baseline))["rungs"].get(name)
+    if lines is None:
+        raise SystemExit(f"{args.baseline}: no pass lines for rung {name}")
+    if report["seconds"] < lines.get("seconds_min", 0):
+        raise SystemExit(f"{name}: watched {report['seconds']} s, the pass lines want {lines['seconds_min']} s")
+    failed = 0
+    for kind, worse in (("max", lambda got, lim: got > lim), ("min", lambda got, lim: got < lim)):
+        for path, limit in sorted(lines.get(kind, {}).items()):
+            try:
+                got = dig(report, path)
+            except KeyError:
+                got = None
+            bad = got is None or worse(got, limit)
+            failed += bad
+            print(f"  {'FAIL' if bad else 'ok  '} {name} {path} = {got} ({kind} {limit})")
+    print(f"{name}: {'FAILED ' + str(failed) + ' pass line(s)' if failed else 'within its pass lines'}")
+    if failed:
+        sys.exit(1)
 
 
 def run_restore(args):
@@ -922,6 +987,12 @@ def main():
         if name == "restore":
             s.add_argument("--snapshot", required=True, help="a folder snapshot wrote")
         s.set_defaults(fn=fn)
+
+    s = sub.add_parser("check")
+    s.add_argument("--rung", required=True, help="the rung's folder, with its report.json")
+    s.add_argument("--baseline", required=True, help="the pass lines (JSON)")
+    s.add_argument("--name", help="the rung's name in the baseline (default: the report's)")
+    s.set_defaults(fn=run_check)
 
     s = sub.add_parser("sink")
     s.add_argument("--bind", default="192.168.33.10")

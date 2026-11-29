@@ -236,6 +236,18 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   answered: 2026-11-25
   decided: 2026-11-25 Nick: the account
 
+- [ ] **Skipper pass lines: how far from the baseline may a rung drift before `make node-bench-check` fails?** — The capacity run (PERFORMANCE.md, "The suite that holds the baseline") holds each rung to the numbers measured on 2026-11-28 plus a margin. Proposed and built: scan mean within 25 %; late scans, loops over 20 scans and the worst loop within twice the baseline, because two runs of one rung differed by half; no loop lost on a device that is up. Tighter lines catch smaller regressions and fail on a noisy run; round targets (say "worst loop 250 ms at 16 devices") would fail today.
+  options: baseline with these margins | tighter (10 % and 1.5 times, three runs to set them) | round targets, failing until the fixes land
+  result: the lines in scripts/node-capacity-baseline.json are yours
+  id: node-pass-lines
+  asked: 2026-11-29
+  by: strategist node-capacity
+- [ ] **Power the IMPACT67 and jumper port 0 pin 4 to port 1 pin 4, for the one loop measured through terminals** — The capacity run could not include the Murrelektronik 55089: it sent nothing in a 25 s capture on 2026-11-29 00:26 CT (no DHCP request, no answer to ListIdentity), so it is unpowered or unlinked. Every loop measured so far is network-level; the terminal loopback is the definition you asked for and needs an M12 jumper.
+  needs: your hands: the block powered and linked, the jumper fitted, then say so in a session
+  result: a `murr` rung in the ladder and its row in PERFORMANCE.md (`REAL=mdrive,e1213,murr MURR=<address> MURR_JUMPER=1 make node-bench`)
+  id: node-bench-murr-loopback
+  asked: 2026-11-29
+  by: strategist node-capacity
 - [ ] **Should a design build step that only adds a new file skip Show Changes' size cap?** — Since #670 (2026-11-27) a described change is held and can't be applied above 8 blocks or 30 lines; that cap applies to the steps of "Design a machine…" too ("Build steps 1 to 6 of 19"). A step that adds a whole new module (say a 12-block conveyor) is then refused outright, so the design flow can only build in pieces of 8 blocks. Exempting it would still hold the step, show it (code and diagram, marked) and need Apply; a step that edits logic already there stays capped.
   options: exempt a new-file step (recommended) — designs build as written; every step is still held and shown | keep the cap — the designer plans steps of 8 blocks or fewer; bigger modules need several steps | raise the cap for design steps only — say a number
   recommend: exempt a new-file step — a new file changes nothing already running until it is wired in, and it is still seen and applied by hand
@@ -1024,6 +1036,56 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   id: node-capacity
   asked: 2026-11-26
   by: claude-session 50f6a24e
+
+- [ ] **Skipper: a late scan skips, it never runs the scans it missed back to back** — Measured 2026-11-28/29 (PERFORMANCE.md, "Results"): about 1 800 scans in 30 minutes start under 5 ms after the one before with two devices, 49 266 with the API hammered, and after a 74 s stall thousands ran back to back. The scan loop is an embassy `Ticker` (crates/helmsman-node-p4/src/bin/node.rs:521), which catches up on missed ticks; PERFORMANCE.md and docs/EDGE.md promise the opposite, and a timer in a program runs fast through a burst. Skip to the next tick instead and count the skipped scans.
+  result: on the bench build, no scan starts under half a scan after the one before in any rung (`gaps under half` 0 in node-report.log); a pass line for it in scripts/node-capacity-baseline.json
+  depends: node-capacity
+  est: 3h
+  difficulty: med
+  id: node-scan-no-burst
+  asked: 2026-11-29
+  by: strategist node-capacity
+- [ ] **Skipper: sixteen devices at sixteen addresses run as they do at one** — Measured 2026-11-29: with an address a device the 16-device rung has half its scans late, one 74 s wait between scans, every device down in half the samples and 5 729 loops lost; the same devices on ports of one address lose none. The node keeps 8 neighbours (smoltcp's default; the build raises nothing) and 16 devices plus a programmer are 17. First prove the cause with a bench build that keeps 32, then find why a full table stalls the scan at all, which it must not.
+  needs: the aliases 192.168.34.1 to .16 on en0 (worktree scratch/31-sim-aliases.sh, sudo)
+  result: `WHERE=aliases make node-bench-check ARGS=sim16` within the pass lines of the one-address rung
+  depends: node-capacity
+  est: 4h
+  difficulty: high
+  id: node-neighbour-table
+  asked: 2026-11-29
+  by: strategist node-capacity
+- [ ] **Skipper: a reader of the API cannot make scans late** — Measured 2026-11-28: two connections asking as fast as they are answered (50 requests a second) make 17 % of scans late, the worst by 47 ms, take loops done in one scan from 61 % to 4 % and a device's poll round from 6.7 to 36 ms. The largest single effect measured. Find what an answer holds that the scan waits for (the signal list is copied on each request; its step reaches 2.5 ms) and bound it, or pace the answers.
+  result: the `hammer` rung within twice the `sim16` rung's late scans and worst loop; its pass lines lowered to that
+  depends: node-scan-no-burst
+  est: 1d
+  difficulty: high
+  id: node-api-off-the-scan
+  asked: 2026-11-29
+  by: strategist node-capacity
+- [ ] **Skipper: 24 receive frames in place of 10** — Measured 2026-11-28 at 16 devices: replies sent again fall from 1.23 % to 0.03 %, reconnects from 3 115 to none in 30 minutes, the worst loop from 730 to 280 ms. A frame costs 1.6 KB of statics and about 6.7 KB are free (the 2026-11-28 session's reading: check it), so the experiment took 24 KiB from the heap (288 to 264); the hammer rung peaked at 289 KB of heap on 10 frames, so the trade needs its own run.
+  result: `RX_FRAMES` 24 on dev (crates/helmsman-node-p4/src/ethernet.rs:34), the ladder's sim16 and hammer rungs run on it, their pass lines lowered to what it measures
+  depends: node-capacity
+  est: 3h
+  difficulty: med
+  id: node-rx-frames
+  asked: 2026-11-29
+  by: strategist node-capacity
+- [ ] **Skipper: a device that accepts a connection and never answers is not dialled five times a second** — Measured 2026-11-28 (`silent` rung): seven such devices took 60 871 connections in 30 minutes, one every 200 ms each (the Modbus request timeout), against the one failed dial every 2 s in the whole node that holds for a refused connection (dial.rs). Count a connection that never answered as a failed dial.
+  result: the `silent` rung's reconnects under 1 a second in all, with no healthy loop lost; a pass line for it
+  depends: node-capacity
+  est: 2h
+  difficulty: low
+  id: node-silent-redial
+  asked: 2026-11-29
+  by: strategist node-capacity
+- [ ] **Scan time per point: about 26 us on the Skipper, most of it in the program step** — Measured 2026-11-28: 0.14 ms at 4 points, 1.79 ms at 68, 5.7 ms at 173 (experiment image); the same probe scans about 195 times faster on the Studio. `Vm::set_input` (crates/helmsman-iec/src/lib.rs:621) uppercases the name into a new String and searches the variables in order on every call; whether the node calls it for every bound point every scan was the 2026-11-28 session's reading and is the first thing to check. Bind names to slots once at deploy.
+  result: the sim16 rung's scan mean under 1 ms (1.79 ms today), its pass line lowered; a host test that a scan allocates nothing
+  depends: node-capacity
+  est: 4h
+  difficulty: med
+  id: node-scan-per-point
+  asked: 2026-11-29
+  by: strategist node-capacity
 
 - [ ] **Point names per device, for when every device has an `enabled`** — Since feat/short-point-names a point the I/O tab adds is named by its channel alone (`di_00`, `enabled`); the device's name goes in front only when that name is taken. Nick, 2026-11-26: names like `enabled` and `di` will be common to many devices on one network, so this will need doing properly. The likely shape: the program reads a point through its device (`motor.enabled`), one structure per device, so a device rename changes one name and points stay short. That changes how the box, the Skipper (32-character names) and the compiler bind points, so it is a design before it is code.
   result: two devices with the same channel names sit in one project without prefixed names, and a device rename touches one name in the program

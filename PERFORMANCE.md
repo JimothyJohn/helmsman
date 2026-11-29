@@ -126,7 +126,9 @@ large machines by station and hand off through `share`.
   hardwired; a device's own comms-loss state is the machine's protection
   when a node goes silent (docs/EDGE.md, "The short answer").
 - **The scan stays bounded**: the instruction budget and a wall-time
-  watchdog; a late scan skips, it never bursts.
+  watchdog; a late scan skips, it never bursts. (Not what the firmware
+  does today: scans bunch after every stall, "Results" below. It stays the
+  guarantee; the fix is the first card of "What to fix".)
 - **Old maps and programs still load.** A one-device bool map keeps its
   addresses (`iomap/tests.rs` pins them); a firmware rolled back past a
   change must not misread what a newer one stored (the 2048 to 4096
@@ -298,7 +300,7 @@ needs nothing set up. `WHERE=aliases` gives each its own address,
 hand-off) and is the case that fills the Skipper's table of neighbours
 (eight entries, smoltcp's default).
 
-## Results (bench, 2026-11-28 night)
+## Results (bench, 2026-11-28 night and 2026-11-29 morning)
 
 Measured with `scratch/overnight.sh` in the run's worktree: the ladder at
 1800 s a rung on a bench build of dev 7ec9b14b (`bench3`), then the two
@@ -312,9 +314,12 @@ only, never enabled). Simulated devices: Modbus TCP servers on ports of
 
 **Not run:** the IMPACT67 (it sent nothing in a 25 s capture on
 2026-11-29 00:26 CT, no DHCP request and no answer to ListIdentity, so it
-was unpowered or unlinked); the terminal loopback (no M12 jumper); the
-first `hammer` rung (the harness's simulator found its ports still held
-by the rung before; the ladder now waits for it to exit).
+was unpowered or unlinked); the terminal loopback (no M12 jumper). The
+night's `hammer` rung on 10 receive frames did not start (the harness's
+simulator found its ports still held by the rung before; the ladder now
+waits for it to exit) and was run again in the morning
+(`scratch/morning.sh`: `target/bench/morning-a`, `morning-alias`,
+`morning-big1`, and `alias2` from `scratch/alias2.sh`).
 
 | Rung | Devices / points | Scan mean / max (ms) | Late scans of 179 894 | Longest gap between scans (ms) | Loops in 1 scan | Loops over 20 scans | Worst loop (ms) |
 |---|---|---|---|---|---|---|---|
@@ -326,6 +331,11 @@ by the rung before; the ladder now waits for it to exit).
 | `silent` (7 of 14 accept and never answer) | 16 / 68 | 1.63 / 3.46 | 2 108 | 24.3 | 68.6 % | 0.19 % | 390 |
 | `sim16`, 24 receive frames | 16 / 68 | 1.94 / 3.99 | 2 263 | 25.4 | 61.4 % | 0.005 % | 280 |
 | `hammer`, 24 receive frames | 16 / 68 | 2.39 / 4.53 | 31 390 | 42.6 | 4.1 % | 2.79 % | 650 |
+| `hammer`, 10 receive frames | 16 / 68 | 2.35 / 4.37 | 21 366 | 44.8 | 9.5 % | 18.1 % | 1 450 |
+| `sim4`, an address a device (6 addresses, 600 s) | 6 / 28 | ALIAS4 |
+| `sim8`, an address a device (10 addresses, 600 s) | 10 / 52 | ALIAS8 |
+| `sim16`, an address a device (16 addresses) | 16 / 70 | 1.80 / 3.63 | 92 519 | 74 029 | 77.8 % | 0.56 % | 2 990 (5 729 lost) |
+| Experiment image `big1`: 20 devices, 24 receive frames | 20 / 173 | 5.68 / 8.14 | 11 551 | 52.8 | 0 % | 34.0 % | 1 010 |
 
 What the rows say:
 
@@ -375,3 +385,113 @@ What the rows say:
   points with a program that uses them do not fit.
 - **Heap.** Internal use peaked at 198 to 229 KB of 288 KB in the ladder
   rungs; PSRAM in use grew from 44 KB (2 devices) to 149 KB (16).
+- **Sixteen devices at sixteen addresses do not run.** The same rung
+  with an address a device (192.168.34.1 to .14) in place of ports of one
+  address: half the scans late, one wait of 74 s between two scans, every
+  device (the two real ones too) reported down in about half the samples,
+  5 729 loops given up, 260 of 1 800 API samples unanswered (one answer
+  took 13 s). After each stall the scans it missed ran back to back
+  (93 806 started under 5 ms after the one before). The Skipper keeps
+  eight neighbours (smoltcp 0.13.1's default, build.rs
+  `IFACE_NEIGHBOR_CACHE_COUNT`; nothing in the firmware's build raises
+  it), and sixteen devices and this machine are seventeen. That the table
+  is the cause is a reading of the count, not something this run proved.
+  ALIASNOTE
+- **Two runs of one rung differ.** `hammer` gave 17 % and 12 % late scans
+  on two builds that differ only in receive frames, which the 16-device
+  rungs say does not move late scans. Late scans and worst loops need a
+  wide pass line; the scan's mean time repeats within a few percent.
+- **The target machine, forced onto the board.** `big1` is not a release
+  build: device cap 20, point cap 192, 256 numeric bytes, 24 receive
+  frames, heap 252 KiB, and the 16-axis machine's map (5.5 KB) and program
+  (11.3 KB) compiled in because the slot cannot hold them. It ran for
+  30 minutes with no loop lost: scan 5.7 ms mean and 8.1 ms at worst of the
+  10 ms; 6.4 % of scans late; no loop closed in one scan and a third took
+  more than 20; a device's poll round 114 ms on average; internal heap
+  250 KB and PSRAM 251 KB in use. It is past what one Skipper should be
+  asked to do at a 10 ms scan.
+
+## What to expect from one Skipper (the baseline)
+
+On dev 7ec9b14b, a 10 ms scan, the stock caps (16 devices, 96 points, an
+8 140 B slot for map and program together), with nothing reading the API
+harder than a page does. "Loop" is output written to input read back, as
+the program sees it.
+
+| Machine | Scan | Late scans | Loop through a Modbus TCP device | Verdict |
+|---|---|---|---|---|
+| Up to 6 devices, 28 points | 0.55 ms mean, 1.8 ms worst | 1 in 10 000, by up to 13 ms | next scan 88 % of the time; worst 110 ms | Expect this |
+| 10 devices, 52 points | 1.1 ms mean, 2.7 ms worst | 3 in 1 000, by up to 19 ms | next scan 84 %; 0.1 % over 200 ms; worst 420 ms | The most to promise today |
+| 16 devices, 68 points, one or few addresses | 1.8 ms mean, 3.5 ms worst | 1 in 92, by up to 25 ms | next scan 55 %; 1.6 % over 200 ms; worst 730 ms; each device reconnects about every 8 s | Runs, degraded: wait for the receive-frame fix |
+| 16 devices at 16 addresses | | half | devices down half the time | Does not run |
+
+**The highest expectation, as a sentence:** one Skipper runs a station of
+up to ten Ethernet devices and about fifty points on a 10 ms scan, sees an
+input one scan after it changes five times in six, and never waits more
+than half a second for a healthy Modbus device; an EtherNet/IP device
+answers in about two of its own cycles (the E1213 at 100 ms: 110 to
+200 ms). ADDRLINE
+
+**What not to promise:** a scan every 10 ms exactly (the wait between two
+scans reached 17 ms with two devices and 25 ms with sixteen); a loop
+faster than a device's own cycle; the numbers above while something polls
+the API at tens of requests a second; more points than a program that
+uses them fits in the slot (68 with the probe).
+
+## What moves the numbers
+
+| Variable | Measured over | Effect | Kind |
+|---|---|---|---|
+| Points a program touches | 4 to 68 (173 on `big1`) | scan time: about 26 us a point (0.14 ms at 4, 1.79 ms at 68, 5.7 ms at 173) | linear, repeats within a few percent |
+| Devices | 2, 6, 10, 16 | late scans: 0, 18, 543, 1 965 in 30 minutes; loops over 200 ms: 0, 0.001 %, 0.10 %, 1.6 % | worse than linear |
+| Device addresses | 3, 6, 10, 16 | ADDRROW | a cliff |
+| Receive frames | 10, 24 at 16 devices | replies sent again 1.23 % to 0.03 %; reconnects 3 115 to 0; worst loop 730 to 280 ms; late scans unmoved | a threshold |
+| API requests | a page's 1 a second, 50 a second | late scans 1.3 % to 17 %; loops in one scan 61 % to 4 %; poll round 6.7 to 36 ms | the largest single effect |
+| A device's own cycle | E1213 at RPI 100 ms | every loop 11 to 20 scans, whatever else runs | fixed by the device |
+| Devices that are away | 7 of 16 refusing, 7 of 16 silent | no healthy loop lost; a silent device is dialled 5 times a second | small |
+| Program and map size | 2.2 to 8.1 KB | the slot refuses at 8 140 B: 68 points with the probe | a wall |
+
+Not varied yet: the scan period (10 ms throughout), EtherNet/IP RPIs
+other than 100 ms, the real IMPACT67, the terminal loopback, more than
+two API connections.
+
+## The suite that holds the baseline
+
+Two layers, because a board cannot run in CI.
+
+- **On the bench: `make node-bench-check`.** The ladder at 1800 s a rung
+  with `BASELINE=scripts/node-capacity-baseline.json`; each rung's
+  `report.json` is held to that file's pass lines
+  (`scripts/node-capacity-bench.py check`) and the run exits 1 when one is
+  crossed. A rung the file does not name fails, so a new rung cannot pass
+  by having no line. It runs before a Skipper firmware release and after
+  any change to the node's scan loop, I/O tasks, network setup or caps.
+- **In CI: host tests** (crates/helmsman-canvas/tests/node_capacity_bench.rs
+  and beside it) for what a board is not needed for and a clock is not
+  used for: the bytes of slot a generated rung takes, the harness's own
+  arithmetic, the check's verdicts on kept reports.
+
+**The pass lines** are the measured baseline with a margin, not round
+targets: the scan's mean within 25 %; late scans, loops over 20 scans and
+the worst loop within twice the baseline (they differ run to run); no
+loop lost on a device that is up; no sample unanswered beyond the
+baseline's. A fix that improves a number lowers its line in the same
+change, with the run that shows it. The lines are Nick's to move.
+
+## What to fix, in order (cards under `node-capacity` in TODO.md)
+
+1. `node-scan-no-burst`: a late scan skips. It is a guarantee the firmware
+   does not keep, and every other fix is measured through it.
+2. `node-neighbour-table`: sixteen addresses. Until it lands, the supported
+   machine has few device addresses, whatever the device cap says.
+3. `node-api-off-the-scan`: a programmer's page, a trend or a script must
+   not cost the machine its scan.
+4. `node-rx-frames`: 24 receive frames, which makes 16 devices behave as 10
+   do today.
+5. `node-silent-redial` and `node-scan-per-point`: smaller, independent.
+
+Raising the caps (points, numeric bytes, the program slot through a new
+partition table: TODO.md `node-p4-followups`) comes after these. The
+experiment image shows the target machine's 20 devices and 173 points fit
+in RAM and scan in 5.7 ms, and that at that size no loop closes in one
+scan: more capacity without items 1 to 4 buys a slower machine.

@@ -21,6 +21,9 @@
 #   RUN          the run's name (default the UTC time)
 #   SINK         1 with a bench build on the Skipper (NODE_BENCH=1): keep
 #                its one-a-second report lines beside each rung
+#   BASELINE     a file of pass lines (scripts/node-capacity-baseline.json):
+#                each rung is checked against it, and the run exits 1 after
+#                the last rung when one crossed a line
 #
 # Rungs, all by default: real sim4 sim8 sim16 refuse silent hammer.
 # The Skipper's own map and program are saved before the first rung
@@ -45,6 +48,7 @@ mkdir -p "$base"
 
 sim_pid=""
 sink_pid=""
+crossed=""
 stop_sim() {
   # Wait for it: the next rung binds the same ports, and one started while
   # this was still closing its connections died "Address already in use"
@@ -101,6 +105,9 @@ rung() {
   [ -n "$hammer_pid" ] && wait "$hammer_pid"
   "${bench[@]}" report --rung "$dir" > /dev/null
   stop_sim
+  if [ -n "${BASELINE:-}" ]; then
+    "${bench[@]}" check --rung "$dir" --baseline "$BASELINE" || crossed="$crossed $name"
+  fi
   /usr/bin/python3 -I -c 'import json,sys; r=json.load(open(sys.argv[1])); print("  loops", r["loops"], "worst", r["loop_ms"]["worst"], "ms, lost", r["loop_ms"]["lost"], "| scan mean", r["exec_us"]["mean"], "max", r["exec_us"]["max"], "us, late max", r["late_us_max"], "us, late scans", r["late_scans"])' "$dir/report.json"
 }
 
@@ -132,3 +139,7 @@ if [ "${KEEP:-0}" != 1 ]; then
   "${bench[@]}" restore --snapshot "$base/original"
 fi
 echo "done: $base"
+if [ -n "$crossed" ]; then
+  echo "PASS LINES CROSSED:$crossed" >&2
+  exit 1
+fi
