@@ -56,6 +56,15 @@ const DESCRIBE_REFUSED_HELP: &str = "agent refused help";
 struct Skipper {
     view: NodeView,
     calls: Vec<PReq>,
+    /// Its program's source is not answered (the read is slow or lost):
+    /// the page knows a module runs, not what it is.
+    hold_source: bool,
+    /// The box's answers to the open project's file reads are held here,
+    /// unanswered, while this is set ([`release`] delivers them).
+    hold_files: bool,
+    held: Vec<PReq>,
+    /// Every mismatch line a [`step`] saw on screen.
+    lines_seen: Vec<String>,
 }
 
 impl Skipper {
@@ -77,6 +86,10 @@ impl Skipper {
         Self {
             view,
             calls: Vec::new(),
+            hold_source: false,
+            hold_files: false,
+            held: Vec::new(),
+            lines_seen: Vec::new(),
         }
     }
 
@@ -188,11 +201,15 @@ impl Skipper {
 /// Skipper's calls answered by `sk`, the projects by the box.
 fn step(b: &Bench, jar: &Jar, sk: &mut Skipper, h: &mut Harness) {
     h.frame(vec![]);
+    if let Some(l) = mismatch(h) {
+        sk.lines_seen.push(l);
+    }
     let cmds = std::mem::take(&mut h.bv().sent);
     let reqs = std::mem::take(&mut h.bv().psent);
     let mut msgs = Vec::new();
     for c in cmds {
         match c {
+            Cmd::Get(Fetch::Module(_) | Fetch::Source(_), _) if sk.hold_source => {}
             Cmd::Get(what, _) => {
                 let a = sk.get(&what);
                 msgs.push(Msg::Got(what, a));
@@ -212,7 +229,11 @@ fn step(b: &Bench, jar: &Jar, sk: &mut Skipper, h: &mut Harness) {
     }
     let answers = reqs
         .into_iter()
-        .map(|q| {
+        .filter_map(|q| {
+            if sk.hold_files && matches!(q.call, crate::box_projects::PCall::File { .. }) {
+                sk.held.push(q);
+                return None;
+            }
             assert!(
                 !(q.method == "POST" && q.url.starts_with("/api/modules/") && !q.call.on_node()),
                 "a module control went to the box, not the Skipper: {q:?}"
@@ -222,11 +243,44 @@ fn step(b: &Bench, jar: &Jar, sk: &mut Skipper, h: &mut Harness) {
             } else {
                 b.send(jar, &q)
             };
-            (q.call, a)
+            Some((q.call, a))
         })
         .collect();
     let (ctx, now) = (h.ctx.clone(), h.time);
     h.bv().step_all(&ctx, msgs, answers, now);
+}
+
+/// The mismatch lines [`step`] saw that name `first_time` (project
+/// `other`, open on the way, really is another program).
+fn first_time_lines(sk: &Skipper) -> Vec<String> {
+    sk.lines_seen
+        .iter()
+        .filter(|l| l.contains("first_time"))
+        .cloned()
+        .collect()
+}
+
+/// The file reads [`Skipper::hold_files`] held, answered by the box now.
+fn release(b: &Bench, jar: &Jar, sk: &mut Skipper, h: &mut Harness) {
+    sk.hold_files = false;
+    let answers = std::mem::take(&mut sk.held)
+        .into_iter()
+        .map(|q| {
+            let a = b.send(jar, &q);
+            (q.call, a)
+        })
+        .collect();
+    let (ctx, now) = (h.ctx.clone(), h.time);
+    h.bv().step_all(&ctx, Vec::new(), answers, now);
+    steps(b, jar, sk, h, 5);
+}
+
+/// The Skipper's module list alone, read again (its state, not its source).
+fn skipper_lists(sk: &Skipper, h: &mut Harness) {
+    let msgs = vec![Msg::Got(Fetch::Modules, sk.get(&Fetch::Modules))];
+    let (ctx, now) = (h.ctx.clone(), h.time);
+    h.bv().step_all(&ctx, msgs, Vec::new(), now);
+    h.frame(vec![]);
 }
 
 /// `n` rounds of [`step`].
@@ -988,4 +1042,228 @@ fn the_line_the_refusal_and_the_question_leave_the_panels_their_width() {
     }
     let line = mismatch(&h).unwrap_or_default();
     assert!(!says_agent(&line), "{line:?}");
+}
+
+// ---- F. Run fails closed while the page cannot tell (2026-11-29) ----
+
+/// The Skipper's module stopped, the page unable to confirm it runs the
+/// open project's program (`case`): Run asks with the same question and
+/// sends nothing, Cancel sends nothing; once running, Stop goes at once.
+/// `equal`: what the page will find once it can tell is the project's own
+/// program, so no "different program" line may show meanwhile.
+fn fails_closed(b: &Bench, jar: &Jar, sk: &mut Skipper, h: &mut Harness, case: &str, equal: bool) {
+    assert_eq!(
+        sk.view.module.as_ref().map(|m| m.state.clone()),
+        Some(State::Stopped),
+        "setup: {case}: the Skipper's module is stopped"
+    );
+    let before = sk.controls().len();
+    press_run(b, jar, sk, h);
+    assert_eq!(
+        sk.controls()[before..].to_vec(),
+        Vec::<(String, String)>::new(),
+        "{case}: Run sends nothing while the page cannot confirm the Skipper runs first_time's program"
+    );
+    assert!(
+        asking(h),
+        "{case}: Run asks ({ASK}) as on a mismatch; on screen: {:?}",
+        h.app.chrome.hits.iter().map(|(k, _)| k).collect::<Vec<_>>()
+    );
+    for k in [ASK_DEPLOY, ASK_ANYWAY, ASK_CANCEL] {
+        assert!(h.app.chrome.rect(k).is_some(), "{case}: {k} on the question");
+    }
+    let q = text_in(h, ASK);
+    assert!(
+        q.contains("first_time"),
+        "{case}: the question names the project: {q:?}"
+    );
+    if equal {
+        assert_eq!(
+            mismatch(h),
+            None,
+            "{case}: no \"different program\" line while the page cannot tell"
+        );
+    }
+    h.press(ASK_CANCEL);
+    steps(b, jar, sk, h, 3);
+    h.wait(0.2);
+    assert!(!asking(h), "{case}: Cancel closes it");
+    assert_eq!(sk.controls().len(), before, "{case}: Cancel sends nothing");
+
+    // Running: Stop is never asked.
+    sk.view.module.as_mut().unwrap().state = State::Running;
+    skipper_lists(sk, h);
+    steps(b, jar, sk, h, 3);
+    h.wait(0.2);
+    press_run(b, jar, sk, h);
+    assert_eq!(
+        sk.controls()[before..].to_vec(),
+        [("main".to_string(), "stop".to_string())],
+        "{case}: Stop is sent at once"
+    );
+    assert!(!asking(h), "{case}: no question for a stop");
+    skipper_lists(sk, h);
+    steps(b, jar, sk, h, 3);
+    h.wait(0.2);
+}
+
+/// Case 1: a file of the open project has not loaded yet (the page was
+/// opening it), though the Skipper runs exactly that program. Once the
+/// file is in, Run goes at once.
+#[test]
+fn run_asks_while_a_file_of_the_open_project_has_not_loaded() {
+    let b = Bench::new();
+    let jar = Jar::default();
+    let mut sk = Skipper::new(Some(("main", PROJ, State::Stopped)), "");
+    let mut h = skipper_page(&b, &jar, &mut sk, &Made::With(&[("main.st", PROJ)]));
+    h.bv().projects.open_project("other");
+    steps(&b, &jar, &mut sk, &mut h, 10);
+    sk.hold_files = true;
+    h.bv().projects.open_project("first_time");
+    steps(&b, &jar, &mut sk, &mut h, 10);
+    h.wait(0.2);
+    {
+        let o = h.bv().projects.open.as_ref();
+        assert_eq!(
+            o.map(|o| o.name.as_str()),
+            Some("first_time"),
+            "setup: first_time open"
+        );
+        assert!(
+            o.is_some_and(|o| o.bufs.is_empty() || o.bufs.values().any(|f| !f.loaded)),
+            "setup: a file of first_time has not loaded"
+        );
+    }
+    assert!(!sk.held.is_empty(), "setup: the file reads are held");
+    fails_closed(&b, &jar, &mut sk, &mut h, "a file not loaded", true);
+
+    release(&b, &jar, &mut sk, &mut h);
+    h.wait(0.2);
+    assert!(
+        h.bv()
+            .projects
+            .open
+            .as_ref()
+            .is_some_and(|o| o.bufs.values().all(|f| f.loaded)),
+        "setup: every file loaded"
+    );
+    let before = sk.controls().len();
+    press_run(&b, &jar, &mut sk, &mut h);
+    assert_eq!(
+        sk.controls()[before..].to_vec(),
+        [("main".to_string(), "run".to_string())],
+        "both known and the same: Run is sent at once"
+    );
+    assert!(!asking(&h));
+    assert!(
+        first_time_lines(&sk).is_empty(),
+        "no mismatch line at any step: {:?}",
+        first_time_lines(&sk)
+    );
+}
+
+/// Case 2: the Skipper's module is listed but its source has not been
+/// read. Space asks too. Once the source is in and is the project's, Run
+/// goes at once.
+#[test]
+fn run_asks_while_the_skippers_source_has_not_been_read() {
+    let b = Bench::new();
+    let jar = Jar::default();
+    let mut sk = Skipper::new(Some(("main", PROJ, State::Stopped)), "");
+    sk.hold_source = true;
+    let mut h = skipper_page(&b, &jar, &mut sk, &Made::With(&[("main.st", PROJ)]));
+    {
+        let s = &h.bv().state;
+        assert!(!s.modules.is_empty(), "setup: the Skipper lists its module");
+        assert!(s.lowered.is_none(), "setup: its source is not read");
+    }
+    fails_closed(&b, &jar, &mut sk, &mut h, "the source not read", true);
+
+    // Space, the toolbar's key, asks the same.
+    space(&mut h);
+    steps(&b, &jar, &mut sk, &mut h, 3);
+    if h.drew("Start the machine?") {
+        h.key(egui::Key::Enter);
+        h.wait(0.2);
+        steps(&b, &jar, &mut sk, &mut h, 3);
+    }
+    assert_eq!(sk.runs(), 0, "Space runs nothing while the page cannot tell");
+    assert!(asking(&h), "Space asks");
+    h.press(ASK_CANCEL);
+    steps(&b, &jar, &mut sk, &mut h, 3);
+    h.wait(0.2);
+    assert_eq!(sk.runs(), 0);
+
+    sk.hold_source = false;
+    skipper_says(&sk, &mut h);
+    steps(&b, &jar, &mut sk, &mut h, 5);
+    h.wait(0.2);
+    assert!(h.bv().state.lowered.is_some(), "setup: the source is read now");
+    let before = sk.controls().len();
+    press_run(&b, &jar, &mut sk, &mut h);
+    assert_eq!(
+        sk.controls()[before..].to_vec(),
+        [("main".to_string(), "run".to_string())],
+        "both known and the same: Run is sent at once"
+    );
+    assert!(!asking(&h));
+    assert!(
+        first_time_lines(&sk).is_empty(),
+        "no mismatch line at any step: {:?}",
+        first_time_lines(&sk)
+    );
+}
+
+/// Case 3: the Skipper's source will not lower on the page (here the
+/// project holds the very same text): the page cannot confirm what runs.
+#[test]
+fn run_asks_while_the_skippers_source_will_not_lower_on_the_page() {
+    const BROKEN: &str = "PROGRAM main\nVAR_OUTPUT\n  lamp : BOOL;\nEND_VAR\nlamp := ;\nEND_PROGRAM\n";
+    let b = Bench::new();
+    let jar = Jar::default();
+    let mut sk = Skipper::new(Some(("main", BROKEN, State::Stopped)), "");
+    let mut h = skipper_page(&b, &jar, &mut sk, &Made::With(&[("main.st", BROKEN)]));
+    {
+        let s = &h.bv().state;
+        assert!(!s.modules.is_empty(), "setup: the Skipper lists its module");
+        assert!(
+            s.lowered.is_none(),
+            "setup: the source did not lower: {:?}",
+            s.problem
+        );
+    }
+    fails_closed(&b, &jar, &mut sk, &mut h, "the source will not lower", false);
+}
+
+/// An ordinary load where the two turn out the same: no mismatch line at
+/// any step, and Run goes at once (a project made with the page, and a
+/// new project from File › New beside a Skipper running the starter).
+#[test]
+fn an_ordinary_load_of_the_same_program_never_shows_a_mismatch_line_and_run_goes_at_once() {
+    for (way, made, src) in [
+        (
+            "a project made with the page",
+            Made::With(&[("main.st", PROJ)]),
+            PROJ,
+        ),
+        ("File › New project", Made::New, crate::sim_projects::STARTER),
+    ] {
+        let b = Bench::new();
+        let jar = Jar::default();
+        let mut sk = Skipper::new(Some(("main", src, State::Stopped)), "");
+        let mut h = skipper_page(&b, &jar, &mut sk, &made);
+        assert!(
+            first_time_lines(&sk).is_empty(),
+            "{way}: no mismatch line during the load: {:?}",
+            first_time_lines(&sk)
+        );
+        assert_eq!(mismatch(&h), None, "{way}");
+        press_run(&b, &jar, &mut sk, &mut h);
+        assert_eq!(
+            sk.controls(),
+            [("main".to_string(), "run".to_string())],
+            "{way}: loaded and the same: Run at once"
+        );
+        assert!(!asking(&h), "{way}");
+    }
 }
