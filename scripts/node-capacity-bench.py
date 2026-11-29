@@ -13,9 +13,11 @@ session or over SSH (CLAUDE.md).
 
     sim     simulated Modbus TCP devices, one a local address (192.168.34.1..)
     gen     write the map and the probe program of a rung to a folder
-    load    snapshot the Skipper, check and save the map, deploy the probe
+    snapshot  save what the Skipper holds (map, program, settings) to a folder
+    load    check and save a rung's map, deploy its probe program
     watch   sample the Skipper once a second into samples.jsonl
     hammer  ask the API as fast as it answers, on N connections
+    sink    keep a bench build's report lines (UDP, one a second)
     report  one rung's numbers from its samples
     restore put a snapshot's map and program back
 
@@ -42,6 +44,24 @@ SIM_COILS = 2  # looped back to discrete inputs 0..1
 SIM_HR = 1  # looped back to input register 0
 MAX_DEVICES = 16
 MAX_POINTS = 96
+
+
+
+def endpoints(where, count):
+    """The simulated devices' (address, port) list.
+
+    `aliases`: one address a device, 192.168.34.1.. (scratch hand-off
+    31-sim-aliases.sh adds them to en0): the case that fills the node's
+    table of neighbours. `ports:ADDR`: every device on one address of this
+    machine, a port each from 1502: needs nothing set up, and tells nothing
+    about neighbours.
+    """
+    if where == "aliases":
+        return [(SIM_NET + str(i), SIM_PORT) for i in range(1, count + 1)]
+    if where.startswith("ports:"):
+        return [(where[6:], SIM_PORT + i) for i in range(count)]
+    raise SystemExit(f"--where: aliases or ports:ADDR, not {where}")
+
 
 # ---------------------------------------------------------------- the node
 
@@ -137,6 +157,19 @@ def deploy(node, name, source):
 # ------------------------------------------------------ simulated devices
 
 
+def retransmits(conn):
+    """Packets this machine sent again on `conn`: a reply the node did not
+    acknowledge, which is a frame it lost. macOS only (TCP_CONNECTION_INFO,
+    the 64-bit counter at byte 104 of struct tcp_connection_info); 0 where
+    the option is not there.
+    """
+    try:
+        info = conn.getsockopt(socket.IPPROTO_TCP, 0x106, 112)
+    except OSError:
+        return 0
+    return struct.unpack_from("<Q", info, 104)[0] if len(info) >= 112 else 0
+
+
 class SimDevice:
     """A Modbus TCP server whose inputs are its own outputs.
 
@@ -160,6 +193,7 @@ class SimDevice:
         self.gap_max = 0.0
         self.gap_sum = 0.0
         self.gaps = 0
+        self.resent_closed = 0
 
     def listen(self, sel):
         s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
@@ -179,6 +213,7 @@ class SimDevice:
             self.listener = None
 
     def drop(self, sel, conn):
+        self.resent_closed += retransmits(conn)
         self.conns.discard(conn)
         try:
             sel.unregister(conn)
@@ -258,6 +293,7 @@ class SimDevice:
             "mode": self.mode,
             "connects": self.connects,
             "requests": self.requests,
+            "resent": self.resent_closed + sum(retransmits(c) for c in self.conns),
             "round_max_ms": round(self.gap_max * 1000, 2),
             "round_mean_ms": round(self.gap_sum / self.gaps * 1000, 2) if self.gaps else None,
         }
@@ -268,10 +304,10 @@ class SimDevice:
 
 def run_sim(args):
     sel = selectors.DefaultSelector()
-    devices = [SimDevice(args.net + str(i), args.port) for i in range(1, args.count + 1)]
+    devices = [SimDevice(a, p) for a, p in endpoints(args.where, args.count)]
     for d in devices:
         d.listen(sel)
-    print(f"sim: {len(devices)} device(s) on {args.net}1..{len(devices)} port {args.port}", flush=True)
+    print(f"sim: {len(devices)} device(s), {devices[0].addr}:{devices[0].port} .. {devices[-1].addr}:{devices[-1].port}", flush=True)
     control = args.control
     stats_at = time.monotonic() + args.stats_every
     seen_control = None
@@ -313,7 +349,7 @@ def run_sim(args):
                     print("sim: " + " ".join(f"{i}:{d.mode}" for i, d in enumerate(devices, start=1)), flush=True)
         if out and time.monotonic() >= stats_at:
             stats_at += args.stats_every
-            row = {"t": time.time(), "devices": {d.addr: d.take_stats() for d in devices}}
+            row = {"t": time.time(), "devices": {f"{d.addr}:{d.port}": d.take_stats() for d in devices}}
             out.write(json.dumps(row) + "\n")
             out.flush()
 
@@ -426,18 +462,18 @@ BINS = ["h1", "h2", "h3", "h4", "h5", "h10", "h20", "hmore"]
 SLOT = 8140  # program and map together (helmsman-nodecore program::MAX_SOURCE)
 
 
-def generate(real, sims, murr_addr=None, murr_jumper=False, fill=True):
+def generate(real, sims, murr_addr=None, murr_jumper=False, fill=True, where="aliases"):
     """(map text, program text, [loop names]) of a rung: as many points as
     the point cap and the program slot both allow."""
     cap = MAX_POINTS if fill else 0
     while True:
-        text, program, loops = generate_capped(real, sims, murr_addr, murr_jumper, cap)
+        text, program, loops = generate_capped(real, sims, murr_addr, murr_jumper, cap, where)
         if len(text) + len(program) <= SLOT or cap <= 0:
             return text, program, loops
         cap -= 2
 
 
-def generate_capped(real, sims, murr_addr, murr_jumper, cap):
+def generate_capped(real, sims, murr_addr, murr_jumper, cap, where):
     lines, loops = [], []
     points = 0
     for name in real:
@@ -456,9 +492,9 @@ def generate_capped(real, sims, murr_addr, murr_jumper, cap):
     if n_dev > MAX_DEVICES:
         raise SystemExit(f"{n_dev} devices: a node drives at most {MAX_DEVICES}")
     load = []
-    for i in range(1, sims + 1):
+    for i, (addr, port) in enumerate(endpoints(where, sims), start=1):
         d = f"s{i:02d}"
-        lines.append(f"device {d} modbus-tcp {SIM_NET}{i}:{SIM_PORT}")
+        lines.append(f"device {d} modbus-tcp {addr}:{port}")
         lines.append(f"out {d}_o bool {d} coil:0")
         lines.append(f"in  {d}_i bool {d} di:0")
         points += 2
@@ -523,7 +559,7 @@ def generate_capped(real, sims, murr_addr, murr_jumper, cap):
 
 def run_gen(args):
     real = [r for r in args.real.split(",") if r]
-    text, program, loops = generate(real, args.sims, args.murr, args.murr_jumper, not args.no_fill)
+    text, program, loops = generate(real, args.sims, args.murr, args.murr_jumper, not args.no_fill, args.where)
     os.makedirs(args.out, exist_ok=True)
     with open(os.path.join(args.out, "io.map"), "w") as f:
         f.write(text)
@@ -538,13 +574,16 @@ def run_gen(args):
 # ------------------------------------------------------------ the bench
 
 
+def run_snapshot(args):
+    kept = snapshot(Node(args.node), args.out)
+    names = ", ".join(f"{n} ({len(m['source'])} B)" for n, m in kept["programs"].items()) or "no program"
+    print(f"{args.out}: map {len(kept['io_map']['text'])} B, {names}")
+
+
 def run_load(args):
     node = Node(args.node)
     if not node.token:
         raise SystemExit("set NODE_TOKEN")
-    before = os.path.join(args.rung, "before")
-    if not os.path.exists(os.path.join(before, "snapshot.json")):
-        snapshot(node, before)
     text = open(os.path.join(args.rung, "io.map")).read()
     program = open(os.path.join(args.rung, "main.st")).read()
     print("map:", save_map(node, text))
@@ -630,6 +669,19 @@ def run_hammer(args):
     }))
 
 
+def run_sink(args):
+    """A bench build (NODE_BENCH=1) sends its report line here every second."""
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock.bind((args.bind, args.port))
+    with open(args.out, "a") as out:
+        while True:
+            data, _ = sock.recvfrom(2048)
+            # The node's text is data: control characters out, one line a datagram.
+            text = "".join(c for c in data.decode("utf-8", "replace") if c.isprintable())
+            out.write(f"{time.time():.3f} {text}\n")
+            out.flush()
+
+
 def run_report(args):
     rows = [json.loads(line) for line in open(os.path.join(args.rung, "samples.jsonl"))]
     good = [r for r in rows if "error" not in r]
@@ -700,8 +752,7 @@ def main():
 
     s = sub.add_parser("sim")
     s.add_argument("--count", type=int, default=13)
-    s.add_argument("--port", type=int, default=SIM_PORT)
-    s.add_argument("--net", default=SIM_NET, help="the first three octets, with the dot")
+    s.add_argument("--where", default="aliases", help="aliases, or ports:ADDR (see endpoints)")
     s.add_argument("--control", help="a JSON file naming the devices that are away")
     s.add_argument("--stats", help="append a line of each device's poll gaps here")
     s.add_argument("--stats-every", type=float, default=10.0)
@@ -710,11 +761,17 @@ def main():
     s = sub.add_parser("gen")
     s.add_argument("--real", default="", help="comma list of mdrive, e1213, murr")
     s.add_argument("--sims", type=int, default=0)
+    s.add_argument("--where", default="aliases", help="aliases, or ports:ADDR (as sim)")
     s.add_argument("--murr", help="the IMPACT67's address")
     s.add_argument("--murr-jumper", action="store_true", help="port 0 pin 4 is wired to port 1 pin 4")
     s.add_argument("--no-fill", action="store_true", help="only the loop points, not the point cap")
     s.add_argument("--out", required=True)
     s.set_defaults(fn=run_gen)
+
+    s = sub.add_parser("snapshot")
+    s.add_argument("--node", default=os.environ.get("NODE", "192.168.33.56"))
+    s.add_argument("--out", required=True)
+    s.set_defaults(fn=run_snapshot)
 
     for name, fn in (("load", run_load), ("watch", run_watch), ("report", run_report), ("hammer", run_hammer), ("restore", run_restore)):
         s = sub.add_parser(name)
@@ -728,8 +785,14 @@ def main():
         if name == "hammer":
             s.add_argument("--connections", type=int, default=2)
         if name == "restore":
-            s.add_argument("--snapshot", required=True, help="a folder load wrote (RUNG/before)")
+            s.add_argument("--snapshot", required=True, help="a folder snapshot wrote")
         s.set_defaults(fn=fn)
+
+    s = sub.add_parser("sink")
+    s.add_argument("--bind", default="192.168.33.10")
+    s.add_argument("--port", type=int, default=9514)
+    s.add_argument("--out", required=True)
+    s.set_defaults(fn=run_sink)
 
     args = p.parse_args()
     args.fn(args)
