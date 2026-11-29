@@ -255,6 +255,9 @@ pub struct App {
     /// The Start/Stop question on a box (Space): whether it stops, and the
     /// targets it names.
     confirm: Option<(bool, Vec<String>)>,
+    /// The question Run asks when the Skipper runs another program than
+    /// the open project: the Skipper's module and the project's name.
+    run_ask: Option<(String, String)>,
     /// The guided tour, while it runs (`?tour`, Help › Take the tour).
     pub tour: Option<crate::tour::Tour>,
 }
@@ -360,6 +363,7 @@ impl App {
             ctl: None,
             space: None,
             confirm: None,
+            run_ask: None,
             tour: None,
         }
     }
@@ -747,6 +751,7 @@ impl App {
         self.tour_ui(&ctx);
         self.box_popup(&ctx, now);
         self.confirm_ui(&ctx, now);
+        self.run_ask_ui(&ctx, now);
         theme::pointer_cursor(&ctx);
     }
 
@@ -804,7 +809,11 @@ impl App {
     /// field has the keyboard or the question is up. In the simulation it
     /// is the run glyph; on a box it asks first ([`Self::confirm_ui`]).
     fn space_key(&mut self, ctx: &egui::Context) {
-        if ctx.egui_wants_keyboard_input() || self.confirm.is_some() || self.screen == Screen::Proposals {
+        if ctx.egui_wants_keyboard_input()
+            || self.confirm.is_some()
+            || self.run_ask.is_some()
+            || self.screen == Screen::Proposals
+        {
             self.space = None;
             return;
         }
@@ -885,6 +894,74 @@ impl App {
         } else if yes {
             self.confirm = None;
             self.box_control(Action::RunStop, &targets, now);
+        }
+    }
+
+    /// The question Run asks when the Skipper runs another program than
+    /// the open project. Only its buttons answer it (Esc cancels); Enter
+    /// does nothing, so a habit never runs the old program.
+    fn run_ask_ui(&mut self, ctx: &egui::Context, now: f64) {
+        let Some((module, project)) = self.run_ask.clone() else {
+            return;
+        };
+        let (mut deploy, mut anyway, mut cancel) = (false, false, false);
+        let m = egui::Modal::new(egui::Id::unique("skipper run ask")).show(ctx, |ui| {
+            let t = theme(ui);
+            ui.set_max_width(460.0);
+            let r = ui.add(
+                egui::Label::new(
+                    RichText::new(format!(
+                        "The Skipper is running {module}, a different program from {project}. Run {module} anyway?"
+                    ))
+                    .size(18.0)
+                    .color(t.fg),
+                )
+                .wrap(),
+            );
+            self.chrome.hit("skipper run ask", r.rect);
+            ui.add_space(10.0);
+            ui.horizontal_wrapped(|ui| {
+                let r = ui
+                    .add(egui::Button::new(RichText::new("Deploy").size(18.0)).min_size(egui::vec2(0.0, 28.0)))
+                    .tip("Opens the deploy sheet for the project. Nothing is run.");
+                self.chrome.hit("skipper run ask deploy", r.rect);
+                deploy = r.clicked();
+                let r = ui
+                    .add(egui::Button::new(RichText::new("Run anyway").size(18.0)).min_size(egui::vec2(0.0, 28.0)))
+                    .tip("Runs the program the Skipper has now, not the project's.");
+                self.chrome.hit("skipper run ask anyway", r.rect);
+                anyway = r.clicked();
+                let r = ui
+                    .add(egui::Button::new(RichText::new("Cancel").size(18.0)).min_size(egui::vec2(0.0, 28.0)))
+                    .tip("Sends nothing. Esc does the same.");
+                self.chrome.hit("skipper run ask cancel", r.rect);
+                cancel = r.clicked();
+            });
+        });
+        if deploy {
+            self.run_ask = None;
+            if let Some(b) = self.boxv.as_mut() {
+                b.projects.open_sheet();
+            }
+        } else if anyway {
+            self.run_ask = None;
+            if let Some(b) = self.boxv.as_mut() {
+                let states = b
+                    .state
+                    .modules
+                    .iter()
+                    .filter(|x| x.name == module)
+                    .map(|x| (x.name.clone(), x.state.clone()))
+                    .collect();
+                self.ctl = Some(ControlSent {
+                    until: now + CONTROL_HOLD,
+                    op: "run",
+                    states,
+                });
+                b.projects.control(&module, "run");
+            }
+        } else if cancel || m.should_close() {
+            self.run_ask = None;
         }
     }
 
@@ -1129,6 +1206,13 @@ impl App {
             Action::Restart => ("restart", targets.to_vec()),
             _ => return,
         };
+        // A run of a program that is not the open project's asks first.
+        if op == "run"
+            && let Some(ask) = b.skipper_differs()
+        {
+            self.run_ask.get_or_insert(ask);
+            return;
+        }
         if self
             .ctl
             .as_ref()

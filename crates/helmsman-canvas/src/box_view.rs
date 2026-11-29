@@ -174,6 +174,8 @@ pub struct BoxView {
     /// A project New project made, until it is deployed or another opens:
     /// the diagram (what runs, another program) is not shown for it.
     fresh: Option<String>,
+    /// The project the last deploy was refused for (its refusal stays on the canvas).
+    refused_for: Option<String>,
     /// The revision Back and Forward (the Agent tab, the Code tab) last
     /// showed; `None`: the newest.
     history_at: Option<u32>,
@@ -461,6 +463,7 @@ impl BoxView {
             clock: crate::skipper_clock::SkipperClock::default(),
             agent_pending: false,
             fresh: None,
+            refused_for: None,
             history_at: None,
             code_at: None,
         }
@@ -483,6 +486,11 @@ impl BoxView {
             self.start_afresh(name);
         }
         let open = self.projects.open.as_ref().map(|o| o.name.as_str());
+        self.refused_for = match (&self.projects.deploy, self.refused_for.take()) {
+            (Deploy::Failed(_), None) => open.map(str::to_string),
+            (Deploy::Failed(_), kept) => kept,
+            _ => None,
+        };
         if self.fresh.as_deref() != open || matches!(self.projects.deploy, Deploy::Done(_)) {
             self.fresh = None;
         }
@@ -2712,10 +2720,98 @@ impl BoxView {
         self.state.selected.clone().unwrap_or_else(|| "This box".into())
     }
 
+    /// This page watches a Skipper that runs a program.
+    fn skipper_runs(&self) -> bool {
+        self.watches_node && self.state.lowered.is_some()
+    }
+
+    /// The Skipper's module and the open project's name, when the Skipper
+    /// runs a program whose source is not the project's (compared with the
+    /// ends trimmed). Only on a Skipper's page.
+    #[must_use]
+    pub fn skipper_differs(&self) -> Option<(String, String)> {
+        if !self.watches_node {
+            return None;
+        }
+        let o = self.projects.open.as_ref()?;
+        let l = self.state.lowered.as_ref()?;
+        if o.bufs.values().any(|b| !b.loaded) || crate::box_projects::node_source(o).trim() == l.src.trim() {
+            return None;
+        }
+        let module = self
+            .state
+            .selected
+            .clone()
+            .or_else(|| self.state.modules.first().map(|m| m.name.clone()))?;
+        Some((module, o.name.clone()))
+    }
+
+    /// On a Skipper's page: the line that says the Skipper runs another
+    /// program than the project, and the last deploy's refusal with what
+    /// to do next, kept on the canvas until a deploy goes through.
+    fn skipper_notes(&mut self, ui: &mut egui::Ui, chrome: &mut Chrome) {
+        if !self.watches_node {
+            return;
+        }
+        let t = theme(ui);
+        if let Some((_, project)) = self.skipper_differs() {
+            let project: String = project.chars().take(80).collect();
+            let r = ui
+                .add(
+                    egui::Label::new(
+                        RichText::new(format!("The Skipper is running a different program, not {project}.")).color(t.ink(WARN)),
+                    )
+                    .wrap(),
+                )
+                .tip("What the diagram shows is the program on the Skipper now. Deploy the project to replace it.");
+            chrome.hit("skipper mismatch", r.rect);
+        }
+        let Deploy::Failed(why) = &self.projects.deploy else {
+            return;
+        };
+        if self.projects.open.as_ref().map(|o| &o.name) != self.refused_for.as_ref() {
+            return;
+        }
+        let why: String = why
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .chars()
+            .take(300)
+            .collect();
+        let mut ask = false;
+        let block = egui::Frame::group(ui.style()).show(ui, |ui| {
+            ui.add(
+                egui::Label::new(RichText::new(format!("Deploy refused: {why}")).color(t.ink(RED))).wrap(),
+            );
+            ui.add(
+                egui::Label::new(
+                    RichText::new(
+                        "The Skipper still runs what it ran before. Fix what this names and deploy again.",
+                    )
+                    .color(t.fg),
+                )
+                .wrap(),
+            );
+            let r = ui
+                .button("Ask Help")
+                .tip("Opens Help with this refusal as the question.");
+            chrome.hit("deploy refused help", r.rect);
+            ask = r.clicked();
+        });
+        chrome.hit("deploy refused", block.response.rect);
+        if ask {
+            let ctx = ui.ctx().clone();
+            self.help_about(&why, &ctx, chrome);
+        }
+    }
+
     /// What the empty canvas says.
     #[must_use]
     pub fn waiting(&self) -> String {
-        if let Some(name) = &self.fresh {
+        if let Some(name) = &self.fresh
+            && !self.skipper_runs()
+        {
             return format!("{name} has not run yet. Deploy it to see it here.");
         }
         let s = &self.state;
@@ -4333,6 +4429,7 @@ impl Body for BoxView {
             return;
         }
         self.banner(ui, chrome);
+        self.skipper_notes(ui, chrome);
         self.assign_context();
         let scan = live_scan(&self.state);
         let mut jump = None;
@@ -4347,7 +4444,7 @@ impl Body for BoxView {
             .map(|b| b.text.clone());
         let menus = self.devices_ui.port_menus(&self.assign_write());
         match &mut self.view {
-            Some(v) if v.drawable() && self.fresh.is_none() => {
+            Some(v) if v.drawable() && (self.fresh.is_none() || self.watches_node) => {
                 v.icons.update(icons.as_deref());
                 v.assign = menus;
                 v.menu_open = self.dmenu.is_open();
