@@ -678,6 +678,9 @@ fn the_skippers_program_changing_while_asked_still_runs_once_on_run_anyway() {
     assert_eq!(sk.runs(), 1, "run anyway still runs: {:?}", sk.controls());
 
     // The module gone while asked: no crash, and no run of nothing twice.
+    // A box of its own: the first half made its projects on that one.
+    let b = Bench::new();
+    let jar = Jar::default();
     let (mut h, mut sk) = asked(&b, &jar, State::Stopped);
     sk.view.module = None;
     skipper_says(&sk, &mut h);
