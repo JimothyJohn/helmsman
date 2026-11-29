@@ -533,7 +533,7 @@ async fn main(spawner: Spawner) -> ! {
         let late_us = u32::try_from(t0.saturating_duration_since(deadline).as_micros()).unwrap_or(u32::MAX);
         let was_late = t0 > deadline + SCAN;
         deadline += SCAN;
-        let counted = BENCH && bench.start(t0, late_us);
+        let mut counted = BENCH && bench.start(t0, late_us);
 
         // What a request asked for.
         let pending = state::with(shared, |live| live.pending.take());
@@ -562,7 +562,9 @@ async fn main(spawner: Spawner) -> ! {
                             live.module.lateness = state::Ring::default();
                         });
                         println!("deployed: {name}");
+                        // This scan held the compile: it is not the new run's.
                         bench = Bench::after_deploy();
+                        counted = false;
                         Ok(())
                     }
                     Err(diags) => {

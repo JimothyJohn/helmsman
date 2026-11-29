@@ -387,6 +387,7 @@ REAL = {
 LOOP_FB = """FUNCTION_BLOCK LoopProbe
 VAR_INPUT
 seen : BOOL;
+arm : BOOL;
 END_VAR
 VAR_OUTPUT
 cmd : BOOL;
@@ -406,13 +407,13 @@ IF waiting THEN
 t := t + 1;
 IF seen = cmd THEN
 scans := t;
-IF t > worst THEN worst := t; END_IF;
-done := TRUE;
+IF arm AND t > worst THEN worst := t; END_IF;
+done := arm;
 waiting := FALSE;
 turn := turn + 1;
 dwell := 1 + (turn MOD 7);
 ELSIF t >= 300 THEN
-lost := lost + 1;
+IF arm THEN lost := lost + 1; END_IF;
 waiting := FALSE;
 dwell := 50;
 END_IF;
@@ -459,6 +460,7 @@ END_FUNCTION_BLOCK
 BINS = ["h1", "h2", "h3", "h4", "h5", "h10", "h20", "hmore"]
 
 
+WARM_SCANS = 3000
 SLOT = 8140  # program and map together (helmsman-nodecore program::MAX_SOURCE)
 
 
@@ -527,10 +529,12 @@ def generate_capped(real, sims, murr_addr, murr_jumper, cap, where):
             outs.append(f"{d}_w : INT;")
     outs += ["n : DINT;", "lost : DINT;", "worst : DINT;"] + [f"{b} : DINT;" for b in BINS]
     outs += [f"w_{d} : DINT;" for d, _, _, _ in loops]
-    body = ["tick := tick + 1;", "lost := 0;"]
+    # Nothing counts for the first 30 s: the devices are dialled one every
+    # 2 s after a restart, and a deploy stalls the scans after it.
+    body = ["tick := tick + 1;", f"arm := tick > {WARM_SCANS};", "lost := 0;"]
     for d, o, _, seen in loops:
         body += [
-            f"p_{d}(seen := {seen});",
+            f"p_{d}(seen := {seen}, arm := arm);",
             f"{o} := p_{d}.cmd;",
             f"lost := lost + p_{d}.lost;",
             f"w_{d} := p_{d}.worst;",
@@ -548,7 +552,7 @@ def generate_capped(real, sims, murr_addr, murr_jumper, cap, where):
         + "\n".join(ins)
         + "\nEND_VAR\nVAR_OUTPUT\n"
         + "\n".join(outs)
-        + "\nEND_VAR\nVAR\ntick : DINT;\nsq : BOOL;\nrg : INT;\nta : Tally;\n"
+        + "\nEND_VAR\nVAR\ntick : DINT;\narm : BOOL;\nsq : BOOL;\nrg : INT;\nta : Tally;\n"
         + "\n".join(f"p_{d} : LoopProbe;" for d, _, _, _ in loops)
         + "\nEND_VAR\n"
         + "\n".join(body)

@@ -83,7 +83,8 @@ rung() {
   "${bench[@]}" load --rung "$dir"
   # Every device answered the check; now some go away.
   [ -n "$away" ] && echo "$away" > "$dir/control.json"
-  sleep 20
+  # The probe counts nothing for its first 30 s (WARM_SCANS).
+  sleep 40
   local hammer_pid=""
   if [ -n "$hammer" ]; then
     "${bench[@]}" hammer --seconds "$seconds" --connections 2 > "$dir/hammer.json" &
