@@ -961,27 +961,6 @@ fn grey_not_subtext(h: &Harness, name: &str) -> Vec<(String, f32)> {
 #[test]
 fn an_open_cards_grey_lines_are_16_pt_and_its_name_keeps_its_size() {
     let mut h = sim_with(MIXER);
-    // An input's details: what it affects, where it is, how often it is named.
-    click_card(&mut h, "io card start");
-    for needle in ["affects", "named 5 times in the code"] {
-        let sizes = sizes_on(&h, "start", needle);
-        assert!(
-            all_at(&sizes, SUBTEXT_PT),
-            "start: {needle:?} at {sizes:?} pt, want {SUBTEXT_PT}"
-        );
-    }
-    let bad = grey_not_subtext(&h, "start");
-    assert!(
-        bad.is_empty(),
-        "start: grey lines not at {SUBTEXT_PT} pt: {bad:?}"
-    );
-    let name = sizes_on(&h, "start", "start");
-    assert!(
-        name.iter().any(|s| (s - crate::theme::BODY).abs() < 0.01),
-        "the name stays at {} pt: {name:?}",
-        crate::theme::BODY
-    );
-    click_card(&mut h, "io card start");
     // An output's: what drives it, that it is kept.
     click_card(&mut h, "io card motor");
     for needle in ["driven by", "kept", "times in the code"] {
@@ -1011,6 +990,29 @@ fn an_open_cards_grey_lines_are_16_pt_and_its_name_keeps_its_size() {
         grey_not_subtext(&h, "spare").is_empty(),
         "{:?}",
         grey_not_subtext(&h, "spare")
+    );
+    // Closed again (a click low on an open input's card would land on its
+    // Simulate… button, so the input comes last and stays open).
+    click_card(&mut h, "io card spare");
+    // An input's details: what it affects, where it is, how often it is named.
+    click_card(&mut h, "io card start");
+    for needle in ["affects", "named 5 times in the code"] {
+        let sizes = sizes_on(&h, "start", needle);
+        assert!(
+            all_at(&sizes, SUBTEXT_PT),
+            "start: {needle:?} at {sizes:?} pt, want {SUBTEXT_PT}"
+        );
+    }
+    let bad = grey_not_subtext(&h, "start");
+    assert!(
+        bad.is_empty(),
+        "start: grey lines not at {SUBTEXT_PT} pt: {bad:?}"
+    );
+    let name = sizes_on(&h, "start", "start");
+    assert!(
+        name.iter().any(|s| (s - crate::theme::BODY).abs() < 0.01),
+        "the name stays at {} pt: {name:?}",
+        crate::theme::BODY
     );
     // Nothing anywhere drops under the floor.
     assert_eq!(h.small_text(), Vec::<(f32, String)>::new(), "nothing below 16 pt");
