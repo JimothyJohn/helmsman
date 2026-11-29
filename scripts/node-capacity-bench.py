@@ -47,7 +47,7 @@ MAX_POINTS = 96
 
 
 
-def endpoints(where, count):
+def endpoints(where, count, port=SIM_PORT):
     """The simulated devices' (address, port) list.
 
     `aliases`: one address a device, 192.168.34.1.. (scratch hand-off
@@ -57,9 +57,9 @@ def endpoints(where, count):
     about neighbours.
     """
     if where == "aliases":
-        return [(SIM_NET + str(i), SIM_PORT) for i in range(1, count + 1)]
+        return [(SIM_NET + str(i), port) for i in range(1, count + 1)]
     if where.startswith("ports:"):
-        return [(where[6:], SIM_PORT + i) for i in range(count)]
+        return [(where[6:], port + i) for i in range(count)]
     raise SystemExit(f"--where: aliases or ports:ADDR, not {where}")
 
 
@@ -304,7 +304,7 @@ class SimDevice:
 
 def run_sim(args):
     sel = selectors.DefaultSelector()
-    devices = [SimDevice(a, p) for a, p in endpoints(args.where, args.count)]
+    devices = [SimDevice(a, p) for a, p in endpoints(args.where, args.count, args.port)]
     for d in devices:
         d.listen(sel)
     print(f"sim: {len(devices)} device(s), {devices[0].addr}:{devices[0].port} .. {devices[-1].addr}:{devices[-1].port}", flush=True)
@@ -886,6 +886,7 @@ def main():
     s = sub.add_parser("sim")
     s.add_argument("--count", type=int, default=13)
     s.add_argument("--where", default="aliases", help="aliases, or ports:ADDR (see endpoints)")
+    s.add_argument("--port", type=int, default=SIM_PORT, help="the first device's port (gen writes maps for the default)")
     s.add_argument("--control", help="a JSON file naming the devices that are away")
     s.add_argument("--stats", help="append a line of each device's poll gaps here")
     s.add_argument("--stats-every", type=float, default=10.0)

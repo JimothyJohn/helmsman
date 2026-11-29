@@ -297,3 +297,81 @@ needs nothing set up. `WHERE=aliases` gives each its own address,
 192.168.34.1 and up, which needs those addresses on en0 first (sudo, so a
 hand-off) and is the case that fills the Skipper's table of neighbours
 (eight entries, smoltcp's default).
+
+## Results (bench, 2026-11-28 night)
+
+Measured with `scratch/overnight.sh` in the run's worktree: the ladder at
+1800 s a rung on a bench build of dev 7ec9b14b (`bench3`), then the two
+heaviest rungs on the same build with 24 receive frames in place of 10
+(`bench3-rx24`, an experiment, not in this change). Real devices: the
+E1213 (RPI 100 ms, DO-00 switching, nothing wired) and the MDrive (read
+only, never enabled). Simulated devices: Modbus TCP servers on ports of
+192.168.33.10. Every number below is measured; the raw files are
+`target/bench/night-a` and `night-b` (`report.json`, `samples.jsonl`,
+`sim.jsonl`, `node-report.log`), which stay on the Studio.
+
+**Not run:** the IMPACT67 (it sent nothing in a 25 s capture on
+2026-11-29 00:26 CT, no DHCP request and no answer to ListIdentity, so it
+was unpowered or unlinked); the terminal loopback (no M12 jumper); the
+first `hammer` rung (the harness's simulator found its ports still held
+by the rung before; the ladder now waits for it to exit).
+
+| Rung | Devices / points | Scan mean / max (ms) | Late scans of 179 894 | Longest gap between scans (ms) | Loops in 1 scan | Loops over 20 scans | Worst loop (ms) |
+|---|---|---|---|---|---|---|---|
+| `real` | 2 / 4 | 0.14 / 1.08 | 0 | 17.5 | (E1213 only: all 11 to 20) | 0 | 190 |
+| `sim4` | 6 / 28 | 0.55 / 1.83 | 18 | 19.2 | 87.8 % | 0.001 % | 280 |
+| `sim8` | 10 / 52 | 1.10 / 2.66 | 543 | 22.5 | 84.4 % | 0.10 % | 420 |
+| `sim16` | 16 / 68 | 1.79 / 3.51 | 1 965 | 24.7 | 54.6 % | 1.58 % | 730 |
+| `refuse` (7 of 14 simulated stop listening) | 16 / 68 | 1.76 / 3.65 | 2 178 | 25.5 | 75.7 % | 0.07 % | 2 790 |
+| `silent` (7 of 14 accept and never answer) | 16 / 68 | 1.63 / 3.46 | 2 108 | 24.3 | 68.6 % | 0.19 % | 390 |
+| `sim16`, 24 receive frames | 16 / 68 | 1.94 / 3.99 | 2 263 | 25.4 | 61.4 % | 0.005 % | 280 |
+| `hammer`, 24 receive frames | 16 / 68 | 2.39 / 4.53 | 31 390 | 42.6 | 4.1 % | 2.79 % | 650 |
+
+What the rows say:
+
+- **The scan itself is not the limit.** Sixteen devices and 68 points with
+  a program that touches every point cost 1.8 ms of the 10 ms scan, 3.5 ms
+  at worst. The time grows with the points: the program step is 0.12 ms
+  with 4 points and 1.0 ms with 68, inputs 0.30 ms, outputs 0.49 ms, the
+  signal list 0.20 ms (2.5 ms at worst). The same probe program scans in
+  4.3 us on the Studio, about 195 times faster.
+- **Scans arrive late as devices are added, though each is short.** None
+  late with 2 devices, 1 in 92 with 16. The longest wait between two scans
+  was 17 to 25 ms in every rung, so something other than the scan holds
+  the processor for up to a scan and a half.
+- **Scans bunch after a stall.** About 1 800 scans a rung started less
+  than 5 ms after the one before, in the 2-device rung as well (2 829 with
+  16 devices, 49 266 with the API hammered). The scan loop is an embassy
+  `Ticker` (bin/node.rs:521), which catches up on ticks it missed. "A late
+  scan skips, it never bursts" under "Guarantees" above is not what the
+  firmware does.
+- **Ten receive frames are too few for sixteen devices.** With 10
+  (ethernet.rs:34) the simulated devices re-sent 1.23 % of their replies
+  and the Skipper reconnected 3 115 times in 30 minutes (a reply lost, the
+  200 ms Modbus timeout, a new connection). With 24: 0.03 % re-sent, no
+  reconnect, the worst loop 280 ms instead of 730 ms, loops over 20 scans
+  down from 1.58 % to 0.005 %. It did nothing for late scans (2 263). A
+  20 s capture during the 10-frame rung is
+  `scratch/skipper-20261129T062834Z.pcap`.
+- **A reader of the API is the heaviest load measured.** Two connections
+  asking as fast as they were answered got 50 requests a second; 17 % of
+  scans were late, the worst by 47 ms; loops done in one scan fell from
+  61 % to 4 %; a device's poll round went from 6.7 ms to 35.8 ms; five
+  simulated devices dropped for a second or more; internal heap peaked at
+  246 KB of 288 KB with 242 KB of PSRAM in use.
+- **Absent devices: the healthy ones kept working, with two exceptions to
+  "a device that is down costs the others nothing".** No healthy device
+  lost a loop in either rung (the 3 528 lost loops are the seven absent
+  devices', 504 each). One healthy device (`s01`) saw one 2.79 s loop when
+  seven refused connections. And a device that accepts a connection and
+  never answers is dialled again after every 200 ms timeout: 60 871
+  connections in 30 minutes, about 34 a second, against the "one failed
+  dial every 2 s in the whole node" that holds for a refused one.
+- **The E1213's loop is its RPI.** At 100 ms each way every loop took 11
+  to 20 scans, 190 ms at worst alone and 570 ms with 16 devices and 10
+  receive frames.
+- **The program slot refuses the target before the point cap does.** 16
+  devices, 68 points and the probe are 8 053 B of the 8 140 B slot; 96
+  points with a program that uses them do not fit.
+- **Heap.** Internal use peaked at 198 to 229 KB of 288 KB in the ladder
+  rungs; PSRAM in use grew from 44 KB (2 devices) to 149 KB (16).

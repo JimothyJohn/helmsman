@@ -46,7 +46,13 @@ mkdir -p "$base"
 sim_pid=""
 sink_pid=""
 stop_sim() {
-  [ -n "$sim_pid" ] && kill "$sim_pid" 2>/dev/null || true
+  # Wait for it: the next rung binds the same ports, and one started while
+  # this was still closing its connections died "Address already in use"
+  # (the first hammer rung of 2026-11-29).
+  if [ -n "$sim_pid" ]; then
+    kill "$sim_pid" 2>/dev/null || true
+    wait "$sim_pid" 2>/dev/null || true
+  fi
   sim_pid=""
 }
 cleanup() {
