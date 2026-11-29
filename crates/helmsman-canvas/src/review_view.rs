@@ -662,7 +662,7 @@ struct Out {
 }
 
 /// What the session note under the sign-in said, now the heading's tooltip.
-const SESSION: &str = "The box keeps the session (1 h, or 15 min unused) in a cookie this page \
+const SESSION: &str = "The box keeps the session (12 h, or 12 h unused; a PIN's, 1 h or 15 min unused) in a cookie this page \
                        cannot read; signing out ends it on the box. Approvals are made as who \
                        is signed in.";
 

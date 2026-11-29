@@ -32,7 +32,8 @@
 //! same PBKDF2 as a known one, and every comparison is constant-time.
 //!
 //! **Sessions**: 32 random bytes as hex, held server-side only as their
-//! SHA-256, ending after [`SESSION_TTL`], after [`SESSION_IDLE`] unused,
+//! SHA-256, ending after [`SESSION_TTL`], after [`SESSION_IDLE`] unused
+//! (a role-PIN session: [`PIN_SESSION_TTL`], [`PIN_SESSION_IDLE`]),
 //! on logout, or when the account changes. A session carries its
 //! account's role; nothing a request says can change it.
 //!
@@ -70,10 +71,15 @@ pub const PASSWORD_LEN: (usize, usize) = (8, 128);
 /// A login password longer than this, in bytes, is wrong without being
 /// hashed as given (PBKDF2 rehashes a long key every iteration).
 pub const MAX_PASSWORD_BYTES: usize = 1024;
-/// A session ends this long after its login, however busy.
-pub const SESSION_TTL: Duration = Duration::from_hours(1);
-/// A session ends after this long unused.
-pub const SESSION_IDLE: Duration = Duration::from_mins(15);
+/// An account session (user and password) ends this long after its login,
+/// however busy: a working day.
+pub const SESSION_TTL: Duration = Duration::from_hours(12);
+/// An account session ends after this long unused.
+pub const SESSION_IDLE: Duration = Duration::from_hours(12);
+/// A role-PIN session ends this long after its login, however busy.
+pub const PIN_SESSION_TTL: Duration = Duration::from_hours(1);
+/// A role-PIN session ends after this long unused.
+pub const PIN_SESSION_IDLE: Duration = Duration::from_mins(15);
 /// Most sessions the box holds at once.
 pub const MAX_SESSIONS: usize = 256;
 /// Most sessions one account holds; a further login ends its oldest.
@@ -531,7 +537,10 @@ pub struct Logins {
     min_iterations: u32,
     lockout: Lockout,
     clock: Clock,
+    /// What an account session (password) lasts.
     limits: SessionLimits,
+    /// What a role-PIN session lasts.
+    pin_limits: SessionLimits,
     state: Mutex<LoginState>,
     /// By the SHA-256 of the token: the token itself is never kept.
     sessions: Mutex<HashMap<[u8; 32], Session>>,
@@ -578,6 +587,11 @@ impl Logins {
             lockout,
             clock,
             limits: SessionLimits::default(),
+            pin_limits: SessionLimits {
+                ttl: PIN_SESSION_TTL,
+                idle: PIN_SESSION_IDLE,
+                ..SessionLimits::default()
+            },
             state: Mutex::new(LoginState::default()),
             sessions: Mutex::new(HashMap::new()),
         }
@@ -586,12 +600,23 @@ impl Logins {
     #[must_use]
     pub const fn with_limits(mut self, limits: SessionLimits) -> Self {
         self.limits = limits;
+        self.pin_limits = limits;
         self
     }
 
+    /// The limits of an account session; see [`Self::limits_for`].
     #[must_use]
     pub const fn limits(&self) -> SessionLimits {
         self.limits
+    }
+
+    /// The limits of a session proven by `proof`.
+    #[must_use]
+    pub const fn limits_for(&self, proof: Proof) -> SessionLimits {
+        match proof {
+            Proof::Password => self.limits,
+            Proof::Pin => self.pin_limits,
+        }
     }
 
     /// What the box takes now, from the accounts file as it is on disk.
@@ -718,10 +743,10 @@ impl Logins {
     fn issue(&self, who: Principal, stamp: [u8; 32], now: Instant) -> Result<Issued, LoginRefused> {
         let token = random_token().map_err(|e| LoginRefused::Unavailable(format!("random token: {e}")))?;
         let mut ss = lock(&self.sessions);
-        let limits = self.limits;
+        let limits = self.limits_for(who.proof);
         ss.retain(|_, s| {
-            now.saturating_duration_since(s.created) < limits.ttl
-                && now.saturating_duration_since(s.last) < limits.idle
+            let l = self.limits_for(s.who.proof);
+            now.saturating_duration_since(s.created) < l.ttl && now.saturating_duration_since(s.last) < l.idle
         });
         let mut mine: Vec<([u8; 32], Instant)> = ss
             .iter()
@@ -766,8 +791,9 @@ impl Logins {
         let Some(s) = ss.get_mut(&k) else {
             return Err(SessionRefused::Unknown);
         };
-        if now.saturating_duration_since(s.created) >= self.limits.ttl
-            || now.saturating_duration_since(s.last) >= self.limits.idle
+        let l = self.limits_for(s.who.proof);
+        if now.saturating_duration_since(s.created) >= l.ttl
+            || now.saturating_duration_since(s.last) >= l.idle
         {
             ss.remove(&k);
             return Err(SessionRefused::Expired);
@@ -797,8 +823,9 @@ impl Logins {
         let Some(s) = ss.get(key) else {
             return false;
         };
-        if now.saturating_duration_since(s.created) >= self.limits.ttl
-            || now.saturating_duration_since(s.last) >= self.limits.idle
+        let l = self.limits_for(s.who.proof);
+        if now.saturating_duration_since(s.created) >= l.ttl
+            || now.saturating_duration_since(s.last) >= l.idle
         {
             return false;
         }

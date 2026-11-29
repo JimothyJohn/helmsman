@@ -1236,7 +1236,7 @@ impl App {
                             // Where the title would be: the programs' lamps and
                             // names, elided to what is left of the row.
                             self.monitor_status(ui, &mut hits, true);
-                        } else if !narrow || ui.available_width() >= TITLE_ROOM {
+                        } else if ui.available_width() >= TITLE_ROOM {
                             let r = ui
                                 .add(egui::Label::new(RichText::new(&title).strong().color(t.fg)).truncate())
                                 .tip("The open project.");

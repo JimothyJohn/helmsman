@@ -32,7 +32,7 @@ use helmsman_diagram::{Source, SourceKind};
 use crate::assign::Designation;
 use crate::editor::Chrome;
 use crate::glyphs::Icon;
-use crate::theme::{BODY, theme};
+use crate::theme::{BODY, SUBTEXT, theme};
 use crate::tips::Tip;
 
 /// What the tab leaves free at its right for the scroll bar, pt.
@@ -277,7 +277,7 @@ fn chip(ui: &mut egui::Ui, text: String, fill: Color32, tip: String) {
 fn links_ui(ui: &mut egui::Ui, links: &Links) {
     let t = theme(ui);
     let word = |ui: &mut egui::Ui, w: &str, tip: &str| {
-        ui.label(RichText::new(w).size(BODY).color(t.muted))
+        ui.label(RichText::new(w).size(SUBTEXT).color(t.muted))
             .tip(tip.to_string());
     };
     match links {
@@ -517,13 +517,13 @@ pub fn show<R>(
                 badge(ui, chrome, row);
             }
             if let Some((text, tip)) = &row.real {
-                let label = egui::Label::new(RichText::new(text).size(BODY).color(t.muted)).wrap();
+                let label = egui::Label::new(RichText::new(text).size(SUBTEXT).color(t.muted)).wrap();
                 let l = ui.add(label).tip(tip.clone());
                 chrome.hit(format!("wired {}", row.key), l.rect);
             }
             ui.horizontal_wrapped(|ui| links_ui(ui, &row.links));
             if !row.place.is_empty() {
-                ui.add(egui::Label::new(RichText::new(row.place).size(BODY).color(t.muted)).wrap())
+                ui.add(egui::Label::new(RichText::new(row.place).size(SUBTEXT).color(t.muted)).wrap())
                     .tip("Where the program's point is: the device and channel, or the simulation.");
             }
             ui.horizontal_wrapped(|ui| {
@@ -533,12 +533,12 @@ pub fn show<R>(
                         1 => "named once in the code".to_string(),
                         n => format!("named {n} times in the code"),
                     };
-                    ui.label(RichText::new(text).size(BODY).color(t.muted))
+                    ui.label(RichText::new(text).size(SUBTEXT).color(t.muted))
                         .tip("How often the program's code names it. The < > glyph steps through them in the open file.");
                 }
                 if row.simulate {
                     let b = ui
-                        .button(RichText::new("Simulate…").size(BODY))
+                        .button(RichText::new("Simulate…").size(SUBTEXT))
                         .tip("Simulates this input as a device: a sensor that follows an output, a fault, a missing signal.");
                     chrome.hit(format!("io simulate {name}"), b.rect);
                     asked.simulate = b.clicked();
@@ -615,7 +615,7 @@ fn designation_line(ui: &mut egui::Ui, chrome: &mut Chrome, row: &Row) {
         Some(Designation::Simulated) => badge(ui, chrome, row),
         Some(d @ Designation::Physical { .. }) => {
             let name = row.key.to_ascii_lowercase();
-            let text = RichText::new(d.label()).size(BODY).color(t.muted);
+            let text = RichText::new(d.label()).size(SUBTEXT).color(t.muted);
             let r = ui
                 .add(egui::Label::new(text).truncate().selectable(false))
                 .tip(format!("{name} is on {}.", d.label()));
