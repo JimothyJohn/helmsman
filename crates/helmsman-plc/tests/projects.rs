@@ -3466,6 +3466,7 @@ fn a_project_replay_takes_every_body_sent_to_it_today() {
         ("an empty object", b"{}".to_vec()),
         ("an object with spaces", b" {\r\n} ".to_vec()),
         ("a null replay", br#"{"replay": null}"#.to_vec()),
+        ("a replay number", br#"{"replay": 7}"#.to_vec()),
         ("a map", json!({ "io_map": MAP }).to_string().into_bytes()),
     ] {
         let r = replay_raw(&b, Some(&s), &body);
@@ -3742,6 +3743,7 @@ fn a_replay_on_a_given_map_runs_unrecorded_inputs_at_zero_and_names_them() {
         "the program ran on zeros and the recorded start for the whole replay: {lamp:?}: {r}"
     );
     assert_eq!(j["stand_ins"], json!(["extra", "level", "rate"]), "{r}");
+    assert_eq!(j["recorded_inputs"], json!(["start"]), "{r}");
     assert_eq!(j["every_module_ran"], true, "{r}");
     assert_eq!(j["faults"], json!([]), "{r}");
     // It does not say the opposite beside them.
@@ -3754,6 +3756,7 @@ fn a_replay_on_a_given_map_runs_unrecorded_inputs_at_zero_and_names_them() {
     // What is kept says so too.
     let kept = get(b.addr, &format!("/api/replays/{}", j["replay"])).json();
     assert_eq!(kept["stand_ins"], j["stand_ins"], "kept: {kept}");
+    assert_eq!(kept["recorded_inputs"], j["recorded_inputs"], "kept: {kept}");
     assert_eq!(kept["every_module_ran"], true, "kept: {kept}");
 }
 
@@ -3787,6 +3790,7 @@ fn an_input_recorded_as_another_type_or_as_an_output_is_a_stand_in() {
             "{what}: it ran at zero: {lamp:?}: {r}"
         );
         assert_eq!(j["stand_ins"], json!([name]), "{what}: {r}");
+        assert_eq!(j["recorded_inputs"], json!([]), "{what}: {r}");
         assert_eq!(j["every_module_ran"], true, "{what}: {r}");
     }
 }
@@ -3815,6 +3819,7 @@ fn recorded_inputs_placeholders_and_module_outputs_are_no_stand_ins() {
         "the reader saw the module's own output: {r}"
     );
     assert_eq!(j["stand_ins"], json!([]), "{r}");
+    assert_eq!(j["recorded_inputs"], json!(["start"]), "{r}");
     assert_eq!(j["every_module_ran"], true, "{r}");
 }
 
@@ -4020,4 +4025,166 @@ fn a_box_that_runs_nothing_replays_for_a_skipper_with_little_or_more_recorded() 
         scanned && j["window_ms"].as_u64().unwrap() >= 1000
     });
     assert!(replays > 1, "the first had almost nothing recorded");
+}
+
+// ---- which recorded values count for a real input (Nick, 2026-11-30) ----
+//
+// Case G1. A recorded value counts for a real input only when it came from
+// a real device: the box's running map has the point on one, the device
+// gave it a value, and nobody forced it in the recording. Anything else is
+// a stand-in. `recorded_inputs` (sorted, `[]` for none) names the real
+// inputs a module read from the box's recording.
+//
+// What the box knows: a recording has each signal's name, type and role
+// and no source. A `sim` input is not recorded, and a reload starts the
+// recording again without its value. A point on a device that never
+// answered is recorded with no value, and a forced one with the forced
+// value, as if the device had read it.
+
+/// `lamp` follows `extra`, `horn` is its opposite: on zeros `horn` is lit,
+/// held neither is, and any TRUE of `extra` lights `lamp`.
+const FOLLOWS_EXTRA: &str = "\
+PROGRAM conveyor
+VAR_INPUT extra : BOOL; END_VAR
+VAR_OUTPUT lamp : BOOL; horn : BOOL; END_VAR
+  lamp := extra;
+  horn := NOT extra;
+END_PROGRAM
+";
+
+/// The Skipper's map: `extra` is real there, on loopback's closed port 1.
+const SKIPPERS_EXTRA: &str = "\
+device rio modbus-tcp 127.0.0.1:1 unit=1
+in  extra bool rio di:0
+out lamp  bool rio coil:0
+out horn  bool rio coil:1
+";
+
+/// `extra` on `at` (a device and a point, or `sim`), on the box.
+fn extra_on(at: &str) -> String {
+    format!(
+        "device rio modbus-tcp 127.0.0.1:1 unit=1\nin  extra bool {at}\nout lamp bool sim\nout horn bool sim\n"
+    )
+}
+
+/// A box running `p` ([`FOLLOWS_EXTRA`]) with `extra` on `at`.
+fn extra_bench(at: &str) -> (Bench, String) {
+    let b = Bench::build(FLOOR, true);
+    let s = b.login("alice", ALICE);
+    b.project(&s, "p", &[("main.st", FOLLOWS_EXTRA), ("io.map", &extra_on(at))]);
+    let r = b.deploy(&s, "p");
+    assert_eq!(r.status, 200, "setup: {r}");
+    (b, s)
+}
+
+/// The replay for the Skipper, once the recording has at least `ms` of it.
+fn for_the_skipper(b: &Bench, s: &str, ms: u64) -> Json {
+    let mut j = Json::Null;
+    wait("a recorded window", || {
+        let r = replay_with(b, Some(s), &json!({ "io_map": SKIPPERS_EXTRA }));
+        if r.status == 409 {
+            return false;
+        }
+        assert_eq!(r.status, 201, "{r}");
+        j = r.json();
+        j["window_ms"].as_u64().unwrap() >= ms
+    });
+    j
+}
+
+/// `extra` was at zero for the whole replay, named, and the module ran.
+#[track_caller]
+fn stood_in(j: &Json, what: &str) {
+    let (lamp, horn) = (driven(j, "lamp"), driven(j, "horn"));
+    assert!(
+        lamp.iter().all(|v| v != true),
+        "{what}: `extra` was never on: lamp {lamp:?}"
+    );
+    assert!(
+        !horn.is_empty() && horn.iter().all(|v| v == true),
+        "{what}: the program ran at zero throughout: horn {horn:?}: {}",
+        j["reload"]
+    );
+    assert_eq!(j["stand_ins"], json!(["extra"]), "{what}");
+    assert_eq!(j["recorded_inputs"], json!([]), "{what}");
+    assert_eq!(j["every_module_ran"], true, "{what}");
+    assert!(
+        !j["reload"]["note"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("fed every signal"),
+        "{what}: {}",
+        j["reload"]
+    );
+}
+
+/// The box had `extra` as a placeholder set on, and a reload then put it
+/// on a real device that has not answered: neither the value set nor the
+/// empty recording after it counts.
+#[test]
+fn a_value_recorded_while_the_point_was_simulated_never_counts_after_a_reload() {
+    let (b, s) = extra_bench("sim");
+    let r = send(
+        b.addr,
+        "PUT",
+        "/api/signals/extra",
+        Some(&s),
+        "application/json",
+        br#"{"value": true}"#,
+    );
+    assert_eq!(r.status, 200, "setup: {r}");
+    wait("the program on that value", || {
+        b.cmd("lamp") == Some(Value::Bool(true))
+    });
+    stood_in(&for_the_skipper(&b, &s, 50), "a placeholder on the box");
+    let r = put_file(b.addr, &s, "p", "io.map", &extra_on("rio di:0"), None);
+    assert_eq!(r.status, 200, "setup: {r}");
+    let r = b.deploy(&s, "p");
+    assert_eq!(r.status, 200, "setup: the reload: {r}");
+    // At once, with almost nothing recorded, and after a while.
+    for ms in [0, 100] {
+        stood_in(
+            &for_the_skipper(&b, &s, ms),
+            "after the reload onto a real device",
+        );
+    }
+}
+
+/// A real device that never answered gave no value to count.
+#[test]
+fn an_input_of_a_device_that_never_answered_is_a_stand_in() {
+    let (b, s) = extra_bench("rio di:0");
+    stood_in(&for_the_skipper(&b, &s, 100), "never answered");
+}
+
+/// A forced value is a person's, not the device's: while the force holds
+/// and, released, while it is still in the recording. Before it, the
+/// device's own values count. A replay with no `io_map` is as it was.
+#[test]
+fn a_forced_value_never_counts_as_a_recording_of_the_real_input() {
+    let (b, s) = extra_bench("box di:0");
+    let mut before = Json::Null;
+    wait("the device's own values", || {
+        before = for_the_skipper(&b, &s, 50);
+        driven(&before, "horn").last() == Some(&json!(true))
+    });
+    let r = force(b.addr, &s, &json!({ "signal": "extra", "value": true }));
+    assert_eq!(r.status, 201, "setup: {r}");
+    wait("the force in the recording", || {
+        let r = replay_with(&b, Some(&s), &json!({}));
+        assert_eq!(r.status, 201, "with no io_map, as it was: {r}");
+        driven(&r.json(), "lamp").contains(&json!(true))
+    });
+    stood_in(&for_the_skipper(&b, &s, 0), "while it is forced");
+    let r = release(b.addr, &s, "/api/forces");
+    assert_eq!(r.status, 200, "setup: {r}");
+    wait("the release", || b.forces().is_empty());
+    stood_in(&for_the_skipper(&b, &s, 0), "released, still in the recording");
+    assert_eq!(
+        before["recorded_inputs"],
+        json!(["extra"]),
+        "before the force: {}",
+        before["reload"]
+    );
+    assert_eq!(before["stand_ins"], json!([]), "before the force");
 }
