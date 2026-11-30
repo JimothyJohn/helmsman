@@ -37,9 +37,9 @@ struct Base {
 /// A time to show, and where it came from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Shown {
-    /// `14:03:27`, in the browser's time zone.
+    /// `2:03:27 PM`, in the browser's time zone.
     pub time: String,
-    /// `2026-11-26 14:03:27`.
+    /// `2026-11-26 2:03:27 PM`.
     pub dated: String,
     /// The Skipper's own clock said it (else the browser's did).
     pub from_node: bool,
@@ -188,7 +188,13 @@ fn parts(unix_ms: u64) -> (i64, u32, u32, u32, u32, u32) {
 
 fn clock_text(unix_ms: u64) -> String {
     let (_, _, _, h, m, s) = parts(unix_ms);
-    format!("{h:02}:{m:02}:{s:02}")
+    let (h12, half) = match h % 24 {
+        0 => (12, "AM"),
+        h @ 1..=11 => (h, "AM"),
+        12 => (12, "PM"),
+        h => (h - 12, "PM"),
+    };
+    format!("{h12}:{m:02}:{s:02} {half}")
 }
 
 fn date_text(unix_ms: u64) -> String {
