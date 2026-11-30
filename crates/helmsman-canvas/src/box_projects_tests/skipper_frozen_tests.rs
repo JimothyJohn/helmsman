@@ -6,10 +6,12 @@
 //!
 //! The choices the contract leaves open, as these tests hold them (the
 //! safer one for someone standing at the machine):
-//! - Until the I/O list is saved on the Skipper, a change to the project
-//!   stops the deploy, which says the project changed. The machine runs
-//!   what it ran, and nobody who saw a mistake and typed over it finds the
-//!   mistake running.
+//! - Until the I/O list is saved on the Skipper, any edit or save of the
+//!   open project stops the deploy, which says the project changed, even
+//!   if the text is typed back (G3: the box replays its own files, so the
+//!   text alone does not say what it replayed). The machine runs what it
+//!   ran, and nobody who saw a mistake and typed over it finds the mistake
+//!   running.
 //! - Once the list is saved the Skipper restarts with its old program on
 //!   the new list. Nothing the page does then may leave it like that: the
 //!   program that was replayed with that list still goes.
@@ -24,7 +26,7 @@
 //! the last replay before it, byte for byte ([`only_what_was_replayed`]).
 
 use super::skipper_running_tests::{
-    Made, Skipper, Write, answer_late, frame_at, skipper_page, step, text_rects_in,
+    Made, Skipper, Write, answer_again, answer_late, frame_at, skipper_page, step, text_rects_in,
 };
 use super::*;
 use crate::skipper_map_tests::{DRIVE, lines_of, recorded};
@@ -333,41 +335,33 @@ fn box_wants_a_replay(b: &Bench, jar: &Jar) -> bool {
     j["approval"]["needs"]["replay"].as_bool().unwrap()
 }
 
-/// The box says a change of one parameter needs no replay: that is about
+/// The box says a project it runs already needs no replay: that is about
 /// what the box runs, not the Skipper. The deploy to the Skipper is
-/// replayed all the same, after Deploy is pressed and before anything is
-/// put on it.
+/// replayed all the same, before anything is put on it. (A parameter, the
+/// other such change, stops a Skipper deploy: G4.)
 #[test]
-fn a_change_the_box_needs_no_replay_for_is_replayed_before_the_skipper() {
-    let five = speed(5);
+fn a_project_the_box_runs_already_is_replayed_before_the_skipper() {
     let mut r = Rig::on(
         Bench::build(true),
         &recorded(),
-        &[
-            ("main.st", WITH_PARAM),
-            (helmsman_project::IO_MAP, PARAM_MAP),
-            ("project.settings", &five),
-        ],
+        &[("main.st", WITH_PARAM), (helmsman_project::IO_MAP, PARAM_MAP)],
     );
     run_on_the_box(&r.b);
-    r.p().open_file("project.settings");
-    r.p().current_mut().unwrap().text = speed(6);
-    r.p().save();
-    r.steps(6);
     assert!(
         !box_wants_a_replay(&r.b, &r.jar),
         "setup: the box needs no replay for this"
     );
-    r.press_deploy();
+    // Not from the sheet, which G7 is about.
+    r.p().deploy();
     r.steps(80);
     let statuses: Vec<u16> = r.sk.replays.iter().map(|x| x.status).collect();
     assert_eq!(
         statuses,
         [201],
-        "one replay after Deploy; put on the Skipper: {:?}",
+        "one replay; put on the Skipper: {:?}",
         r.sk.writes
     );
-    r.only_what_was_replayed("a parameter");
+    r.only_what_was_replayed("the box runs it already");
     assert!(matches!(r.deploy(), Deploy::Done(_)), "{:?}", r.deploy());
 }
 
@@ -530,10 +524,12 @@ fn typing_while_the_skipper_checks_the_list_saves_nothing_and_says_so() {
     typing_stops_it(BEFORE_THE_SAVE[3], "main.st", &second());
 }
 
-/// A change that is saved and then typed back before the replay's answer:
-/// the page holds the text it began with, but the box replayed the other.
+/// Saved and then typed back before the replay's answer: the page holds
+/// the text it began with, but the box replayed the other. The save ended
+/// the deploy.
 #[test]
 fn a_change_saved_and_typed_back_never_sends_a_program_the_box_did_not_replay() {
+    let case = "saved, then typed back";
     let mut r = Rig::recording();
     r.deploy_until(is_check);
     r.p().open_file("main.st");
@@ -548,8 +544,72 @@ fn a_change_saved_and_typed_back_never_sends_a_program_the_box_did_not_replay() 
     r.p().current_mut().unwrap().text = MAIN_ST.into();
     r.steps(1);
     r.late(is_check);
-    r.only_what_was_replayed("saved, then typed back");
-    r.not_busy("saved, then typed back");
+    r.only_what_was_replayed(case);
+    r.nothing_sent(case);
+    r.not_busy(case);
+    assert!(r.reason(case).to_lowercase().contains("chang"), "{case}");
+}
+
+/// Typed and typed back, never saved, the text the same at the answer:
+/// the edit ended the deploy all the same.
+#[test]
+fn an_edit_typed_back_still_ends_the_deploy() {
+    for (when, hold) in BEFORE_THE_SAVE {
+        let case = format!("typed back {when}");
+        let mut r = Rig::recording();
+        r.deploy_until(hold);
+        let before = r.sk.writes.len();
+        r.p().open_file("main.st");
+        r.p().current_mut().unwrap().text = second();
+        r.steps(2);
+        r.p().current_mut().unwrap().text = MAIN_ST.into();
+        r.steps(2);
+        r.late(hold);
+        nothing_changed_on_it(&r, before, &case);
+        r.not_busy(&case);
+        assert!(r.reason(&case).to_lowercase().contains("chang"), "{case}");
+    }
+}
+
+/// Any file of the project: here the device's profile.
+#[test]
+fn an_edit_of_any_file_of_the_project_ends_the_deploy() {
+    typing_stops_it(
+        BEFORE_THE_SAVE[1],
+        "moxa-iologik-e1213.device",
+        &format!("{PROFILE}# typed\n"),
+    );
+}
+
+/// An edit while the deploy's own save is out. That save is the deploy's
+/// and ends nothing; the typing after it does.
+#[test]
+fn typing_during_the_deploys_own_save_ends_it() {
+    fn is_save(q: &PReq) -> bool {
+        q.method == "PUT" && q.url == "/api/projects/first_time/files/main.st"
+    }
+    for typed in [None, Some(MAIN_ST.replace("light_switch;", "FALSE;"))] {
+        let case = format!("typed during its own save: {typed:?}");
+        let mut r = Rig::recording();
+        r.p().open_file("main.st");
+        r.p().current_mut().unwrap().text = second();
+        r.p().deploy();
+        r.hold_next(is_save);
+        if let Some(t) = &typed {
+            r.p().current_mut().unwrap().text.clone_from(t);
+            r.steps(2);
+        }
+        r.late(is_save);
+        r.steps(60);
+        r.not_busy(&case);
+        if typed.is_some() {
+            r.nothing_sent(&case);
+            assert!(r.reason(&case).to_lowercase().contains("chang"), "{case}");
+        } else {
+            r.only_what_was_replayed(&case);
+            assert!(matches!(r.deploy(), Deploy::Done(_)), "{case}: {:?}", r.deploy());
+        }
+    }
 }
 
 fn is_others_file(q: &PReq) -> bool {
@@ -965,6 +1025,100 @@ fn a_late_replay_of_a_cancelled_sheet_never_drives_a_deploy() {
     the_late_one_drives_nothing(&mut r, is_replay, "the cancelled sheet's replay");
 }
 
+/// Delivered whatever the page does: an earlier deploy (or sheet) ends as
+/// usual, a copy of its `pick` answer is kept, and that copy is given to
+/// its own call again while the next deploy, of another program and list,
+/// waits for its own. The page sees that call's answer come late. Nothing
+/// may move until the later deploy's own answer comes.
+#[track_caller]
+fn the_copy_drives_nothing(pick: fn(&PReq) -> bool, from_the_sheet: bool, case: &str) {
+    let mut r = Rig::recording();
+    if from_the_sheet {
+        r.sk.copy = Some(pick);
+        r.h.press("code deploy");
+        r.steps(12);
+        r.h.frame(vec![]);
+        r.h.press("deploy sheet cancel");
+        r.steps(4);
+    } else {
+        r.press_deploy();
+        r.sk.copy = Some(pick);
+        r.steps(80);
+        assert!(
+            matches!(r.deploy(), Deploy::Done(_)),
+            "setup: {case}: the first deploy ended as usual: {:?}",
+            r.deploy()
+        );
+    }
+    r.sk.copy = None;
+    assert!(!r.sk.copies.is_empty(), "setup: {case}: its answer is kept");
+    assert!(!r.deploy().busy(), "setup: {case}: {:?}", r.deploy());
+    r.sk.writes.clear();
+    // Another program and another list, saved, so the edits are no part
+    // of the later deploy.
+    for (file, text) in [
+        (
+            helmsman_project::IO_MAP,
+            format!("{MAP_IO}in  spare bool IO ch:DI-01\n"),
+        ),
+        ("main.st", second()),
+    ] {
+        r.p().open_file(file);
+        r.p().current_mut().unwrap().text = text;
+    }
+    r.p().save();
+    r.steps(8);
+    assert!(!r.p().dirty(), "setup: {case}: saved");
+    r.deploy_until(pick);
+    let now = |r: &Rig| {
+        (
+            r.deploy().clone(),
+            r.sk.writes.clone(),
+            r.sk.replays.len(),
+            r.sk.late.len(),
+            // Reading how a check went is a step of the deploy too: the
+            // late start of one check is not this one's.
+            r.sk.calls.iter().filter(|q| is_map_result(q)).count(),
+        )
+    };
+    let before = now(&r);
+    assert!(before.0.busy(), "setup: {case}: the later one waits");
+    answer_again(&mut r.sk, &mut r.h);
+    r.steps(3);
+    assert_eq!(now(&r), before, "{case}: the late answer moved the later deploy");
+    r.late(pick);
+    r.steps(60);
+    r.only_what_was_replayed(case);
+    assert!(matches!(r.deploy(), Deploy::Done(_)), "{case}: {:?}", r.deploy());
+    assert_eq!(r.sk.view.module.as_ref().unwrap().source, second(), "{case}");
+    assert!(r.sk.view.io_map.contains("spare"), "{case}: {}", r.sk.view.io_map);
+}
+
+#[test]
+fn a_copy_of_an_earlier_deploys_check_drives_nothing() {
+    the_copy_drives_nothing(is_check, false, "its check");
+}
+
+#[test]
+fn a_copy_of_an_earlier_deploys_replay_drives_nothing() {
+    the_copy_drives_nothing(is_replay, false, "its replay");
+}
+
+#[test]
+fn a_copy_of_the_skippers_answer_to_an_earlier_map_check_drives_nothing() {
+    the_copy_drives_nothing(is_map_check, false, "its map check's start");
+}
+
+#[test]
+fn a_copy_of_the_skippers_earlier_map_result_drives_nothing() {
+    the_copy_drives_nothing(is_map_result, false, "its map check's result");
+}
+
+#[test]
+fn a_copy_of_a_cancelled_sheets_replay_drives_nothing() {
+    the_copy_drives_nothing(is_replay, true, "a cancelled sheet's replay");
+}
+
 // ---- C: no io.map, every port on the Skipper's list ----
 
 /// A project with no io.map whose every port the Skipper's list has is
@@ -1156,6 +1310,7 @@ fn a_deploy_whose_input_the_box_never_recorded_runs_it_on_a_stand_in_and_goes() 
         .unwrap_or_else(|| panic!("no replay: {:?}", r.deploy()))
         .said;
     assert_eq!(said["stand_ins"], serde_json::json!(["light_switch"]), "{said}");
+    assert_eq!(said["recorded_inputs"], serde_json::json!([]), "{said}");
     assert_eq!(said["every_module_ran"], true, "{said}");
     assert_eq!(said["faults"], serde_json::json!([]), "{said}");
     r.only_what_was_replayed("on a stand-in");
@@ -1168,7 +1323,8 @@ fn a_replay_that_does_not_say_what_ran_sends_nothing() {
     fn without(j: &mut Json, key: &str) {
         j.as_object_mut().unwrap().remove(key);
     }
-    let cases: [Altered; 5] = [
+    let cases: [Altered; 6] = [
+        ("no recorded_inputs", |j| without(j, "recorded_inputs")),
         ("no stand_ins", |j| without(j, "stand_ins")),
         ("stand_ins that are no list", |j| j["stand_ins"] = "none".into()),
         ("no every_module_ran", |j| without(j, "every_module_ran")),
@@ -1198,20 +1354,17 @@ fn a_replay_in_which_a_module_never_ran_sends_nothing() {
     );
 }
 
-/// A program that divides by zero on its first scan, with `map`: nothing
-/// is sent, and the refusal names the module and its fault. Not from the
-/// sheet, which may have Deploy off once it knows.
+/// `main`, which divides by zero on its first scan, deployed with `map`:
+/// nothing is sent, and the refusal names the module, its fault and each
+/// of the inputs `simulated` (G2: a fault on a simulated 0 can then be
+/// understood), or speaks of none. Not from the sheet, which may have
+/// Deploy off once it knows.
 #[track_caller]
-fn a_fault_sends_nothing(case: &str, map: &str) {
-    let faults = MAIN_ST.replace(
-        "END_VAR\nlamp_on",
-        "END_VAR\nVAR\n  n : INT;\n  z : INT;\nEND_VAR\nn := 10 / z;\nlamp_on",
-    );
-    assert_ne!(faults, MAIN_ST, "setup");
+fn a_fault_sends_nothing(case: &str, main: &str, map: &str, simulated: &[&str]) {
     let mut r = Rig::new(
         &recorded(),
         &[
-            ("main.st", &faults),
+            ("main.st", main),
             (helmsman_project::IO_MAP, map),
             ("moxa-iologik-e1213.device", PROFILE),
         ],
@@ -1226,17 +1379,38 @@ fn a_fault_sends_nothing(case: &str, map: &str) {
     r.nothing_sent(case);
     r.not_busy(case);
     let why = r.reason(case);
+    let low = why.to_lowercase();
     assert!(
-        why.contains("first_time") && why.to_lowercase().contains("division by zero"),
+        why.contains("first_time") && low.contains("division by zero"),
         "{case}: names the module and its fault: {why}"
     );
+    assert_eq!(
+        low.contains("simulated"),
+        !simulated.is_empty(),
+        "{case}: says whether inputs were simulated: {why}"
+    );
+    for name in simulated {
+        assert!(why.contains(name), "{case}: lists {name}: {why}");
+    }
+}
+
+/// [`MAIN_ST`] dividing by a variable that is zero.
+fn divides_by_its_own_zero() -> String {
+    let main = MAIN_ST.replace(
+        "END_VAR\nlamp_on",
+        "END_VAR\nVAR\n  n : INT;\n  z : INT;\nEND_VAR\nn := 10 / z;\nlamp_on",
+    );
+    assert_ne!(main, MAIN_ST, "setup");
+    main
 }
 
 #[test]
 fn a_program_that_faults_in_the_replay_sends_nothing_and_names_the_fault() {
     a_fault_sends_nothing(
         "on placeholders",
+        &divides_by_its_own_zero(),
         "in  light_switch bool sim\nout lamp_on bool sim\n",
+        &[],
     );
 }
 
@@ -1244,7 +1418,40 @@ fn a_program_that_faults_in_the_replay_sends_nothing_and_names_the_fault() {
 /// hide its fault until the Skipper ran it.
 #[test]
 fn an_unrecorded_input_never_hides_a_fault_from_the_replay() {
-    a_fault_sends_nothing("on an input never recorded", MAP_IO);
+    a_fault_sends_nothing(
+        "on an input never recorded",
+        &divides_by_its_own_zero(),
+        MAP_IO,
+        &["light_switch"],
+    );
+}
+
+/// A good program that faults only because `position` was simulated at 0:
+/// the refusal lists every simulated input, `position` among them.
+#[test]
+fn a_fault_on_a_simulated_zero_lists_the_simulated_inputs() {
+    let main = "PROGRAM first_time\nVAR_INPUT\n  enabled : BOOL;\n  position : INT;\nEND_VAR\nVAR_OUTPUT\n  lamp_on : BOOL;\nEND_VAR\nlamp_on := enabled AND (1000 / position) > 3;\nEND_PROGRAM\n";
+    a_fault_sends_nothing(
+        "on a simulated zero",
+        main,
+        "out lamp_on bool sim\n",
+        &["enabled", "position"],
+    );
+}
+
+/// One frame at `size`, with `events`.
+fn frame_with(h: &mut Harness, size: Vec2, events: Vec<Event>) {
+    let input = RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+        time: Some(h.time),
+        events,
+        ..Default::default()
+    };
+    h.time += 1.0 / 60.0;
+    let Harness { ctx, app, .. } = h;
+    let mut out = ctx.run_ui(input, |ui| app.show(ui));
+    out.textures_delta.clear();
+    h.shapes = out.shapes;
 }
 
 /// The sheet open on a replay whose stand-ins `alter` sets, at `size`.
@@ -1268,6 +1475,40 @@ fn sheet_with(alter: fn(&mut Json), size: Vec2) -> Rig {
     r
 }
 
+/// Scrolls the sheet until its words on the replay are all above its
+/// buttons, as a person does on a short window.
+#[track_caller]
+fn scroll_to_the_replay(h: &mut Harness, size: Vec2) {
+    let over = h.rect("deploy sheet counts").center();
+    for _ in 0..60 {
+        if h.rect("deploy sheet replay").bottom() <= h.rect("deploy sheet deploy").top() {
+            return;
+        }
+        frame_with(
+            h,
+            size,
+            vec![
+                Event::PointerMoved(over),
+                Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: Vec2::new(0.0, -40.0),
+                    phase: egui::TouchPhase::Move,
+                    modifiers: Modifiers::NONE,
+                    source: egui::MouseWheelSource::Wheel,
+                },
+            ],
+        );
+        for _ in 0..20 {
+            frame_with(h, size, vec![]);
+        }
+    }
+    panic!(
+        "{size:?}: the replay's words cannot be scrolled clear of Deploy: {:?}, {:?}",
+        h.rect("deploy sheet replay"),
+        h.rect("deploy sheet deploy")
+    );
+}
+
 /// The sheet's words on the replay, on one line.
 fn replay_words(h: &Harness) -> String {
     text_in(h, "deploy sheet replay")
@@ -1276,23 +1517,57 @@ fn replay_words(h: &Harness) -> String {
         .join(" ")
 }
 
-fn many_inputs() -> Vec<String> {
-    (0..40)
-        .map(|n| format!("conveyor_{n:02}_photo_eye_blocked"))
+/// Every text the sheet drew, its diagram and diffs aside. (`deploy sheet`
+/// itself is only the title; the diagram has the column's width.)
+fn sheet_lines(h: &Harness) -> Vec<String> {
+    fn walk(s: &egui::Shape, area: Rect, skip: &[Rect], out: &mut Vec<String>) {
+        match s {
+            egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, area, skip, out)),
+            egui::Shape::Text(t) => {
+                let at = t.visual_bounding_rect().center();
+                if area.contains(at) && !skip.iter().any(|k| k.contains(at)) {
+                    out.push(t.galley.text().split_whitespace().collect::<Vec<_>>().join(" "));
+                }
+            }
+            _ => {}
+        }
+    }
+    let parts = || {
+        h.app
+            .chrome
+            .hits
+            .iter()
+            .filter(|(k, _)| k.starts_with("deploy sheet"))
+    };
+    let drawn = |k: &str| k.contains("diagram") || k.contains("diff");
+    let skip: Vec<Rect> = parts().filter(|(k, _)| drawn(k)).map(|(_, r)| *r).collect();
+    let area = parts().map(|(_, r)| *r).reduce(Rect::union).expect("the sheet");
+    let mut out = Vec::new();
+    for c in &h.shapes {
+        walk(&c.shape, area.expand(4.0), &skip, &mut out);
+    }
+    out
+}
+
+fn many_inputs(of: &str) -> Vec<String> {
+    (0..20)
+        .map(|n| format!("{of}_{n:02}_photo_eye_blocked"))
         .collect()
 }
 
 /// The default window and a laptop's.
 const SIZES: [Vec2; 2] = [Vec2::new(1400.0, 1180.0), Vec2::new(1280.0, 800.0)];
 
-/// The sheet names each input with no recording, says they were simulated
-/// at 0 or FALSE and that the recorded values came from the box, and
-/// claims nothing of the machine.
+/// The sheet names each simulated input ("simulated at 0 or FALSE") and
+/// each one that used the box's recording (G1), says that came from the
+/// box and that conditions needing another value may not have run (G2),
+/// and claims nothing of the machine.
 #[test]
-fn the_sheet_names_the_simulated_inputs_and_says_where_the_values_came_from() {
+fn the_sheet_names_the_simulated_and_the_recorded_inputs_and_claims_no_more() {
     let r = sheet_with(
         |j| {
             j["stand_ins"] = serde_json::json!(["guard_closed", "level"]);
+            j["recorded_inputs"] = serde_json::json!(["start_button", "stop_button"]);
             j["every_module_ran"] = true.into();
         },
         SIZES[0],
@@ -1303,6 +1578,9 @@ fn the_sheet_names_the_simulated_inputs_and_says_where_the_values_came_from() {
         "guard_closed",
         "level",
         "simulated at 0 or false",
+        "may not have run",
+        "start_button",
+        "stop_button",
         "recorded",
         "box",
     ] {
@@ -1314,61 +1592,80 @@ fn the_sheet_names_the_simulated_inputs_and_says_where_the_values_came_from() {
     let r = sheet_with(
         |j| {
             j["stand_ins"] = serde_json::json!([]);
+            j["recorded_inputs"] = serde_json::json!(["start_button"]);
+            j["every_module_ran"] = true.into();
+        },
+        SIZES[0],
+    );
+    let words = replay_words(&r.h);
+    let low = words.to_lowercase();
+    assert!(low.contains("start_button") && low.contains("box"), "{words:?}");
+    assert!(
+        !low.contains("simulated at") && !low.contains("may not have run"),
+        "none were simulated: {words:?}"
+    );
+    // No input used the recording: it is not said to have.
+    let r = sheet_with(
+        |j| {
+            j["stand_ins"] = serde_json::json!(["level"]);
+            j["recorded_inputs"] = serde_json::json!([]);
             j["every_module_ran"] = true.into();
         },
         SIZES[0],
     );
     let words = replay_words(&r.h);
     assert!(
-        !words.to_lowercase().contains("simulated at"),
-        "none were simulated: {words:?}"
-    );
-    assert!(
-        words.to_lowercase().contains("box"),
-        "the values still came from the box: {words:?}"
+        words.contains("level") && !words.to_lowercase().contains("of recorded values"),
+        "nothing recorded was used: {words:?}"
     );
 }
 
-/// Forty long names wrap at both widths: each is there, none past the
-/// sheet's edge, the sheet no wider, and Deploy still in the window.
+/// Twenty long names in each list wrap at both widths: each is there, none
+/// past the column's edge, the column no wider, and Deploy in the window.
+/// On the short window the sheet scrolls to them.
 #[test]
-fn a_long_list_of_simulated_inputs_wraps_inside_the_sheet() {
+fn long_lists_of_inputs_wrap_inside_the_sheet() {
     for size in SIZES {
         let one = sheet_with(
             |j| {
                 j["stand_ins"] = serde_json::json!(["level"]);
+                j["recorded_inputs"] = serde_json::json!(["start_button"]);
                 j["every_module_ran"] = true.into();
             },
             size,
         );
-        let width = one.h.rect("deploy sheet").width();
-        let r = sheet_with(
+        let width = one.h.rect("deploy sheet diagram").width();
+        let mut r = sheet_with(
             |j| {
-                j["stand_ins"] = many_inputs().into();
+                j["stand_ins"] = many_inputs("simulated").into();
+                j["recorded_inputs"] = many_inputs("recorded").into();
                 j["every_module_ran"] = true.into();
             },
             size,
         );
-        let sheet = r.h.rect("deploy sheet");
+        let column = r.h.rect("deploy sheet diagram");
+        assert!(
+            (column.width() - width).abs() <= 1.0,
+            "{size:?}: the sheet grew from {width} to {}",
+            column.width()
+        );
+        scroll_to_the_replay(&mut r.h, size);
         let words = replay_words(&r.h);
-        for name in many_inputs() {
+        for name in many_inputs("simulated")
+            .into_iter()
+            .chain(many_inputs("recorded"))
+        {
             assert!(words.contains(&name), "{size:?}: {name}: {words:?}");
         }
         for (text, at) in text_rects_in(&r.h, "deploy sheet replay") {
             assert!(
-                at.left() >= sheet.left() - 0.5 && at.right() <= sheet.right() + 0.5,
-                "{size:?}: past the sheet {sheet:?}: {at:?} {text:?}"
+                at.left() >= column.left() - 1.0 && at.right() <= column.right() + 1.0,
+                "{size:?}: past the column {column:?}: {at:?} {text:?}"
             );
         }
-        assert!(
-            (sheet.width() - width).abs() <= 1.0,
-            "{size:?}: the sheet grew from {width} to {}",
-            sheet.width()
-        );
-        let window = Rect::from_min_size(Pos2::ZERO, size);
         let deploy = r.h.rect("deploy sheet deploy");
         assert!(
-            window.contains_rect(deploy),
+            Rect::from_min_size(Pos2::ZERO, size).contains_rect(deploy),
             "{size:?}: Deploy is out of the window: {deploy:?}"
         );
     }
@@ -1382,10 +1679,13 @@ fn a_long_list_of_simulated_inputs_wraps_inside_the_sheet() {
 /// on the real one.
 #[test]
 fn a_placeholder_under_a_real_outputs_name_is_refused_until_its_line_is_deleted() {
-    let main = OLD.replace(
-        "enable := 0;",
-        "IF enabled THEN\n  enable := 1;\nELSE\n  enable := 0;\nEND_IF;",
-    );
+    // The program uses both, so neither is cleaned out first (G7).
+    let main = OLD
+        .replace("  enabled : BOOL;\n", "  enabled : BOOL;\n  spare : BOOL;\n")
+        .replace(
+            "enable := 0;",
+            "IF enabled AND spare THEN\n  enable := 1;\nELSE\n  enable := 0;\nEND_IF;",
+        );
     let rest = format!("{}\nin  spare bool sim\n", crate::placeholders::HEADER);
     let map = format!("{rest}out ENABLE int sim\n");
     let mut r = Rig::new(
@@ -1425,4 +1725,256 @@ fn a_placeholder_under_a_real_outputs_name_is_refused_until_its_line_is_deleted(
         "{}",
         r.sk.view.io_map
     );
+}
+
+/// The same kind of placeholder the program no longer uses is cleaned out
+/// first, as it always was, and refuses nothing (G7).
+#[test]
+fn an_unused_placeholder_under_a_real_points_name_is_cleaned_out_and_stops_nothing() {
+    let map = format!(
+        "{}\nin  light_switch bool sim\nout lamp_on bool sim\nout SLEW int sim\n",
+        crate::placeholders::HEADER
+    );
+    let mut r = Rig::new(
+        &recorded(),
+        &[("main.st", MAIN_ST), (helmsman_project::IO_MAP, &map)],
+    );
+    r.p().deploy();
+    r.steps(80);
+    assert!(matches!(r.deploy(), Deploy::Done(_)), "{:?}", r.deploy());
+    r.only_what_was_replayed("an unused placeholder");
+    let own = r.b.json("/api/projects/first_time/files/io.map")["text"].to_string();
+    assert!(!own.contains("SLEW"), "cleaned out: {own}");
+    assert!(
+        lines_of(&r.sk.view.io_map)
+            .iter()
+            .any(|l| l == "out slew int drive out:20:i32"),
+        "the real one stays: {}",
+        r.sk.view.io_map
+    );
+}
+
+// ---- G4: a Skipper gets no project settings ----
+
+const TWO_PARAMS: &str = "PROGRAM first_time\nVAR_INPUT\n  light_switch : BOOL;\n  speed : INT;\n  top : INT;\nEND_VAR\nVAR_OUTPUT\n  lamp_on : BOOL;\nEND_VAR\nlamp_on := light_switch AND speed < top;\nEND_PROGRAM\n";
+const SIMS: &str = "in  light_switch bool sim\nout lamp_on bool sim\n";
+
+/// A parameter's value never reaches a Skipper, whose port would be a
+/// placeholder at 0. Refused by name before anything is sent, saying where
+/// the value goes: under VAR. (`VAR_INPUT speed : INT := 5` is no way out:
+/// the port still gets a placeholder, which sets it to 0.)
+#[test]
+fn a_project_that_sets_a_parameter_is_not_sent_to_a_skipper() {
+    let sims = format!("{SIMS}in  speed int sim\nin  top int sim\n");
+    let cases: [(&str, &[&str]); 3] = [
+        (
+            "param first_time speed int 5 min=0 max=10\nparam first_time top int 9 min=0 max=10\n",
+            &["speed", "top"],
+        ),
+        (
+            "param FIRST_TIME speed int 5 min=0 max=10\nparam First_Time top int 9 min=0 max=10\n",
+            &["speed", "top"],
+        ),
+        (
+            "author Nick\nprogram first_time scan_ms=10\nparam first_time speed int 5 min=0 max=10\n",
+            &["speed"],
+        ),
+    ];
+    for (settings, names) in cases {
+        let mut r = Rig::new(
+            &recorded(),
+            &[
+                ("main.st", TWO_PARAMS),
+                (helmsman_project::IO_MAP, &sims),
+                ("project.settings", settings),
+            ],
+        );
+        // The box builds and takes it: nothing else stops this deploy.
+        box_wants_a_replay(&r.b, &r.jar);
+        r.p().deploy();
+        r.steps(80);
+        r.nothing_sent(settings);
+        r.not_busy(settings);
+        let why = r.reason(settings);
+        for name in names {
+            assert!(why.contains(name), "{settings}: names {name}: {why}");
+        }
+        assert!(
+            why.contains("Skipper") && (why.contains("project settings") || why.contains("project.settings")),
+            "{settings}: the Skipper does not use project settings: {why}"
+        );
+        assert!(
+            why.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                .any(|w| w == "VAR"),
+            "{settings}: the value goes under VAR in the program: {why}"
+        );
+    }
+}
+
+/// What the refusal says to do works: the value under VAR, the line gone.
+#[test]
+fn a_parameter_moved_under_var_deploys_with_its_value() {
+    let main = WITH_PARAM.replace("  speed : INT;\n", "").replace(
+        "END_VAR\nlamp_on",
+        "END_VAR\nVAR\n  speed : INT := 5;\nEND_VAR\nlamp_on",
+    );
+    let mut r = Rig::new(
+        &recorded(),
+        &[
+            ("main.st", &main),
+            (helmsman_project::IO_MAP, SIMS),
+            ("project.settings", "# speed is in the program now\n"),
+        ],
+    );
+    r.p().deploy();
+    r.steps(80);
+    assert!(matches!(r.deploy(), Deploy::Done(_)), "{:?}", r.deploy());
+    r.only_what_was_replayed("under VAR");
+    let got = &r.sk.view;
+    assert!(
+        got.module.as_ref().unwrap().source.contains("speed : INT := 5") && !got.io_map.contains("speed"),
+        "{}",
+        got.io_map
+    );
+}
+
+/// The settings that set no parameter do not stop a deploy, what an
+/// imported L5X's task rates become among them.
+#[test]
+fn settings_without_a_parameter_do_not_stop_a_skipper_deploy() {
+    let (imported, _) = helmsman_project::settings::set_scans("", &[("first_time".into(), 50)]);
+    for settings in [
+        imported.as_str(),
+        "author Nick\n# param first_time light_switch bool true\nprogram first_time scan_ms=50 m=64\n",
+    ] {
+        let mut r = Rig::new(
+            &recorded(),
+            &[
+                ("main.st", MAIN_ST),
+                (helmsman_project::IO_MAP, SIMS),
+                ("project.settings", settings),
+            ],
+        );
+        r.p().deploy();
+        r.steps(80);
+        assert!(
+            matches!(r.deploy(), Deploy::Done(_)),
+            "{settings}: {:?}",
+            r.deploy()
+        );
+        r.only_what_was_replayed(settings);
+    }
+}
+
+/// A Skipper scans every 10 ms whatever the project says. The sheet gives
+/// both scan times in one line when the replay's is another (the
+/// project's, or else the box's own, 2 ms here), and nothing when not.
+#[test]
+fn the_sheet_gives_both_scan_times_when_they_differ() {
+    let scans = |ms| helmsman_project::settings::set_scans("", &[("first_time".into(), ms)]).0;
+    for (settings, replay) in [
+        (scans(50), Some(50)),
+        ("# none\n".into(), Some(2)),
+        (scans(10), None),
+    ] {
+        let mut r = Rig::new(
+            &recorded(),
+            &[
+                ("main.st", MAIN_ST),
+                (helmsman_project::IO_MAP, SIMS),
+                ("project.settings", &settings),
+            ],
+        );
+        assert!(
+            (r.sk.view.module.as_ref().unwrap().scan_ms - 10.0).abs() < 1e-9,
+            "setup: the Skipper's scan time"
+        );
+        r.h.press("code deploy");
+        r.steps(12);
+        r.h.frame(vec![]);
+        let lines = sheet_lines(&r.h);
+        let scan: Vec<&String> = lines
+            .iter()
+            .filter(|l| l.to_lowercase().contains("scan") && l.contains(" ms"))
+            .collect();
+        match replay {
+            Some(ms) => assert!(
+                scan.iter().any(|l| l.contains("Skipper")
+                    && l.contains(" 10 ms")
+                    && l.contains(&format!(" {ms} ms"))),
+                "{settings}: the Skipper's 10 ms and the replay's {ms} ms: {lines:?}"
+            ),
+            None => assert!(scan.is_empty(), "{settings}: they are the same: {scan:?}"),
+        }
+    }
+}
+
+// ---- G6, G7: the sheet before a Skipper deploy ----
+
+/// No io.map, and placeholders on the Skipper's list that the merge drops:
+/// the list is another, so the sheet says the Skipper's I/O list changes,
+/// and it is saved as any changed list is, then the program.
+#[test]
+fn dropping_the_skippers_placeholders_is_shown_and_saved() {
+    let main = OLD.replace(
+        "enable := 0;",
+        "IF enabled THEN\n  enable := 1;\nELSE\n  enable := 0;\nEND_IF;",
+    );
+    let mut r = Rig::new(&recorded(), &[("main.st", &main)]);
+    // Straight to the deploy first: what is put on the Skipper.
+    r.p().deploy();
+    r.steps(80);
+    assert!(matches!(r.deploy(), Deploy::Done(_)), "{:?}", r.deploy());
+    r.only_what_was_replayed("no io.map");
+    assert!(
+        matches!(
+            r.sk.writes.as_slice(),
+            [
+                (Write::Check(_), _),
+                (Write::Save(_), _),
+                (Write::Program { .. }, _)
+            ]
+        ),
+        "{:?}",
+        r.sk.writes
+    );
+    let list = lines_of(&r.sk.view.io_map);
+    assert!(
+        !list.iter().any(|l| l.ends_with(" sim")),
+        "its placeholders are gone: {list:?}"
+    );
+    let mut r = Rig::new(&recorded(), &[("main.st", &main)]);
+    r.h.press("code deploy");
+    r.steps(12);
+    r.h.frame(vec![]);
+    let lines = sheet_lines(&r.h);
+    assert!(
+        lines.iter().any(|l| {
+            let low = l.to_lowercase();
+            low.contains("skipper") && low.contains("i/o list") && low.contains("chang")
+        }),
+        "the sheet says the Skipper's I/O list changes: {lines:?}"
+    );
+}
+
+/// "The box already runs this program" is about the box: Deploy on the
+/// sheet still goes to the Skipper, which runs another.
+#[test]
+fn deploy_stays_on_for_a_skipper_when_the_box_already_runs_the_program() {
+    let mut r = Rig::on(
+        Bench::build(true),
+        &recorded(),
+        &[("main.st", WITH_PARAM), (helmsman_project::IO_MAP, PARAM_MAP)],
+    );
+    run_on_the_box(&r.b);
+    r.steps(4);
+    r.press_deploy();
+    r.steps(80);
+    assert!(
+        matches!(r.deploy(), Deploy::Done(_)),
+        "Deploy on the sheet went to the Skipper: {:?}",
+        r.deploy()
+    );
+    r.only_what_was_replayed("the box runs it already");
+    assert_eq!(r.sk.view.module.as_ref().unwrap().source, WITH_PARAM);
 }

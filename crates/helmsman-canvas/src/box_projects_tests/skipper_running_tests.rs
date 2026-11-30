@@ -124,6 +124,10 @@ pub(super) struct Skipper {
     /// `late`, for [`answer_late`]: a slow answer.
     pub(super) hold: Option<fn(&PReq) -> bool>,
     pub(super) late: Vec<(PReq, Answer)>,
+    /// A call this picks is answered as usual, and a copy of it and its
+    /// answer is kept in `copies`, for [`answer_again`].
+    pub(super) copy: Option<fn(&PReq) -> bool>,
+    pub(super) copies: Vec<(PReq, Answer)>,
     /// More modules than a Skipper has (a hostile module list).
     extra: Vec<helmsman_nodecore::api::ModuleView>,
     pub(super) calls: Vec<PReq>,
@@ -186,6 +190,8 @@ impl Skipper {
             alter_replay: None,
             hold: None,
             late: Vec::new(),
+            copy: None,
+            copies: Vec::new(),
             extra: Vec::new(),
             calls: Vec::new(),
             hold_source: false,
@@ -472,6 +478,14 @@ pub(super) fn answer_late(sk: &mut Skipper, h: &mut Harness, pick: fn(&PReq) -> 
     h.bv().step_all(&ctx, Vec::new(), vec![(q.call, a)], now);
 }
 
+/// The last answer [`Skipper::copy`] kept, given to its own call again: to
+/// the page, that call's answer come late, however its deploy ended.
+pub(super) fn answer_again(sk: &mut Skipper, h: &mut Harness) {
+    let (q, a) = sk.copies.pop().expect("setup: an answer was copied");
+    let (ctx, now) = (h.ctx.clone(), h.time);
+    h.bv().step_all(&ctx, Vec::new(), vec![(q.call, a)], now);
+}
+
 /// One frame, then everything the page asked: the live view and the
 /// Skipper's calls answered by `sk`, the projects by the box.
 pub(super) fn step(b: &Bench, jar: &Jar, sk: &mut Skipper, h: &mut Harness) {
@@ -547,6 +561,9 @@ pub(super) fn step(b: &Bench, jar: &Jar, sk: &mut Skipper, h: &mut Harness) {
                 return None;
             }
             let a = carry(b, jar, sk, &q);
+            if sk.copy.is_some_and(|picks| picks(&q)) {
+                sk.copies.push((q.clone(), a.clone()));
+            }
             if sk.hold.is_some_and(|picks| picks(&q)) {
                 sk.late.push((q, a));
                 return None;

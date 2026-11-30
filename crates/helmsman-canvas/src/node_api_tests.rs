@@ -598,6 +598,7 @@ fn replayed(q: &crate::box_projects::PReq) -> crate::box_projects::Answer {
     answer(
         201,
         &serde_json::json!({"replay": 7, "io_map_sha256": hash, "stand_ins": [],
+            "recorded_inputs": [],
             "every_module_ran": true, "faults": []}),
     )
 }

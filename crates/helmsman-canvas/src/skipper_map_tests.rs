@@ -1096,9 +1096,9 @@ fn any_merge_that_succeeds_binds_each_project_point_where_the_project_put_it() {
 // name of a real Skipper point is refused, naming the point and the
 // Skipper's device and channel, with the two ways out. It never becomes
 // the real point, and the real one is never dropped for it. The Skipper's
-// own `sim` points are as they were. Not pinned: a name that a rename in
-// the same map frees, used by a placeholder (D lets it be used again, F2
-// refuses it as written).
+// own `sim` points are as they were. A name this deploy's renames free is
+// still refused to a placeholder (case G7): until the new list is saved it
+// is the real point's. (A real point may take one, case D.)
 
 /// One refusal has all of `words` and says both ways out.
 fn refused_for_a_real_point(m: &crate::skipper_map::ForSkipper, words: &[&str]) -> Result<(), String> {
@@ -1191,5 +1191,27 @@ fn a_placeholder_under_the_name_of_a_skippers_placeholder_goes_as_before() {
         assert!(m.refused.is_empty(), "{project}: {:?}", m.refused);
         both_take(&m.map);
         has_line(&m.map, line);
+    }
+}
+
+/// The Skipper's `start` goes as `go`, which frees the name for a real
+/// point, never for a placeholder: it is on the Skipper's list now.
+#[test]
+fn a_placeholder_may_not_take_a_real_points_name_that_a_rename_frees() {
+    let node = format!("{DRIVE_LINE}in  start bool drive in:0.0\nin  stop bool drive in:0.1\n");
+    for sim in [
+        "in  start bool sim\n",
+        "in  START bool sim\n",
+        "out start bool sim\n",
+    ] {
+        for project in [
+            format!("{DRIVE_LINE}in  go bool drive in:0.0\n{sim}"),
+            format!("{sim}{DRIVE_LINE}in  go bool drive in:0.0\n"),
+        ] {
+            let m = for_skipper(Some(&project), &node, &profiles, &nothing);
+            if let Err(e) = refused_for_a_real_point(&m, &["start", "drive", "in:0.0"]) {
+                panic!("{project}{e}");
+            }
+        }
     }
 }
