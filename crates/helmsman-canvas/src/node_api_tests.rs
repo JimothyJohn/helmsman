@@ -319,7 +319,7 @@ fn several_devices_in_mixed_states_and_numeric_points_read_as_a_boxs_do() {
 }
 
 /// What the page sends for an edited module, as the node's router reads it.
-fn routed(q: &crate::box_projects::PReq, token: &str) -> helmsman_nodecore::router::Outcome {
+pub(crate) fn routed(q: &crate::box_projects::PReq, token: &str) -> helmsman_nodecore::router::Outcome {
     use helmsman_nodecore::http::{Read, parse};
     let settings = Settings {
         token: "bench-token-2026".into(),

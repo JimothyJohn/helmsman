@@ -155,6 +155,10 @@ pub enum PCall {
     /// `GET /api/devices/library?vendor=&product=`: a found device's
     /// profile for the quick form (answered by the view, not here).
     Library,
+    /// `GET /api/devices/library?vendor=&product=` for a device of the
+    /// map: its profile, for the channels `+ Add I/O` offers (answered by
+    /// the view, not here).
+    LibraryOf(u16, u16),
     /// `GET /api/devices/library?wired=VENDOR/MODEL`: what the library
     /// knows of the sensor or actuator a point is wired to (answered by
     /// the view, not here).
@@ -523,6 +527,11 @@ pub struct BoxProjects {
     /// view fills it in each frame).
     pub found_hosts: Vec<(String, String)>,
     map_send: Option<MapSend>,
+    /// The map the last [`Self::add_placeholders`] made for the Skipper
+    /// (the project's lines with the Skipper's own, under the project's
+    /// names): what the deploy sends, as the project's io.map keeps only
+    /// the project's own lines.
+    to_send: Option<String>,
     /// Page time as of the last [`Self::tick`].
     now: f64,
     /// Deploy sends the checked project to the watched node (a page a box
@@ -682,6 +691,40 @@ const MAP_RESTART_S: f64 = 8.0;
 /// Reads of a check's result before giving up (one a second).
 const MAP_POLLS: u32 = 60;
 
+/// `own` (a project's io.map) with the placeholder lines `a` adds, and
+/// the ones it drops out: nothing else of it changes.
+fn with_placeholders(own: &str, a: &crate::placeholders::Added) -> String {
+    let mut kept: Vec<&str> = own
+        .lines()
+        .filter(|l| {
+            let w: Vec<&str> = l.split('#').next().unwrap_or("").split_whitespace().collect();
+            !matches!(w.as_slice(), ["in" | "out", name, _, "sim", ..]
+                if a.dropped.iter().any(|d| d.eq_ignore_ascii_case(name)))
+        })
+        .collect();
+    if !kept.iter().any(|l| l.split_whitespace().nth(3) == Some("sim")) && a.lines.is_empty() {
+        kept.retain(|l| l.trim() != crate::placeholders::HEADER);
+    }
+    let mut text = kept.join("\n");
+    if a.lines.is_empty() {
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        return text;
+    }
+    let mut text = text.trim_end().to_string();
+    if !text.is_empty() {
+        text.push('\n');
+    }
+    if !text.lines().any(|l| l.trim() == crate::placeholders::HEADER) {
+        text.push_str(crate::placeholders::HEADER);
+        text.push('\n');
+    }
+    text.push_str(&a.lines.join("\n"));
+    text.push('\n');
+    text
+}
+
 /// What a node is sent for a project: every ST file but the requirement
 /// tests (`test_*.st`), in name order, one after another.
 #[must_use]
@@ -804,12 +847,13 @@ impl BoxProjects {
         // (Nick, 2026-11-24: an I/O change the Agent made never reached
         // the Skipper): its devices are checked from the Skipper, it is
         // saved, the Skipper restarts on it, then the program goes.
-        let map = self
-            .open
-            .as_ref()
-            .and_then(|o| o.bufs.get(helmsman_project::IO_MAP))
-            .map(|b| b.text.clone())
-            .filter(|m| !m.trim().is_empty());
+        let map = self.to_send.clone().or_else(|| {
+            self.open
+                .as_ref()
+                .and_then(|o| o.bufs.get(helmsman_project::IO_MAP))
+                .map(|b| b.text.clone())
+                .filter(|m| !m.trim().is_empty())
+        });
         if let Some(map) = map.filter(|m| self.node_map.as_deref().is_none_or(|n| n.trim() != m.trim())) {
             self.deploy = Deploy::Deploying;
             self.queue.push(PReq::json(
@@ -997,6 +1041,14 @@ impl BoxProjects {
     pub fn library(&mut self, vendor: u16, product: u16) {
         self.queue.push(PReq::get(
             PCall::Library,
+            format!("/api/devices/library?vendor={vendor}&product={product}"),
+        ));
+    }
+
+    /// Asks the box for the library's entry on a device of the map.
+    pub fn library_of(&mut self, vendor: u16, product: u16) {
+        self.queue.push(PReq::get(
+            PCall::LibraryOf(vendor, product),
             format!("/api/devices/library?vendor={vendor}&product={product}"),
         ));
     }
@@ -1451,6 +1503,21 @@ impl BoxProjects {
         ));
     }
 
+    /// A new file of the open project, held here at once (so an edit made
+    /// before the box answers lands on it) and saved as a new file.
+    pub fn start_file(&mut self, file: &str, text: &str) {
+        let Some(o) = &mut self.open else { return };
+        o.bufs.insert(
+            file.to_string(),
+            Buf {
+                text: text.to_string(),
+                loaded: true,
+                ..Buf::default()
+            },
+        );
+        self.save_file(file);
+    }
+
     /// Renames a file of the open project: written under the new name
     /// (never over another file), then the old one deleted.
     pub fn rename_file(&mut self, from: &str, to: &str) {
@@ -1761,6 +1828,7 @@ impl BoxProjects {
     /// is not read yet, or the program does not build; `Ok(words)` for the
     /// Messages; `Err` when part of the map cannot go to a Skipper.
     pub fn add_placeholders(&mut self) -> Result<Option<String>, Unsent> {
+        self.to_send = None;
         // A map not read yet is not written over.
         let Some(o) = self
             .open
@@ -1774,11 +1842,6 @@ impl BoxProjects {
         };
         let program = node_source(o);
         let sizes = o.runs.map_or(crate::playground::SIZES, |r| r.sizes);
-        let project = o
-            .bufs
-            .get(helmsman_project::IO_MAP)
-            .map(|b| b.text.clone())
-            .filter(|t| !t.trim().is_empty());
         if !made.refused.is_empty() {
             let why = made.words().unwrap_or_default();
             return Err(if made.unfound {
@@ -1794,9 +1857,7 @@ impl BoxProjects {
         if let Some(a) = &added {
             let mut why = Vec::new();
             for name in a.lines.iter().filter_map(|l| l.split_whitespace().nth(1)) {
-                if let Some((p, sp)) = made.same.iter().find(|(p, _)| p.eq_ignore_ascii_case(name)) {
-                    why.push(crate::skipper_map::same_words(p, sp));
-                } else if name.len() > crate::skipper_map::NAME_MAX {
+                if name.len() > crate::skipper_map::NAME_MAX {
                     why.push(format!(
                         "{name} is {} characters, and a Skipper names a point in at most {}: give it a shorter name in the program",
                         name.len(),
@@ -1811,15 +1872,39 @@ impl BoxProjects {
                 )));
             }
         }
+        let Some(o) = self.open.as_ref() else {
+            return Ok(None);
+        };
+        // The project keeps its own lines, in its words: the merged map is
+        // what the Skipper is sent (`node_map_to_send`). A project with no
+        // io.map gets the list shown (the Skipper's) and the placeholders;
+        // one with a map gets the placeholders only.
+        let has_map = o.bufs.contains_key(helmsman_project::IO_MAP);
+        let own = o.bufs.get(helmsman_project::IO_MAP).map(|b| b.text.clone());
+        let own_text = own.as_deref().is_some_and(|t| !t.trim().is_empty());
+        let send = (own_text || added.is_some())
+            .then(|| added.as_ref().map_or_else(|| made.map.clone(), |a| a.map.clone()));
+        // A port that neither the project's lines nor the Skipper's own list
+        // back gets its placeholder, in the project's lines too.
+        let text = match (
+            added
+                .as_ref()
+                .filter(|a| !a.lines.is_empty() || !a.dropped.is_empty()),
+            has_map,
+        ) {
+            (Some(a), false) => Some(a.map.clone()),
+            (Some(a), true) => own.as_deref().map(|t| with_placeholders(t, a)),
+            (None, _) => None,
+        };
+        self.to_send = send;
         let Some(o) = self.open.as_mut() else {
             return Ok(None);
         };
-        let map = added.as_ref().map_or(made.map.as_str(), |a| a.map.as_str());
-        let write = added
-            .as_ref()
-            .is_some_and(|a| !a.lines.is_empty() || !a.dropped.is_empty())
-            || project.as_deref().is_some_and(|p| p.trim() != map.trim());
-        if write {
+        if let Some(text) = text
+            && o.bufs
+                .get(helmsman_project::IO_MAP)
+                .is_none_or(|b| b.text != text)
+        {
             let b = o
                 .bufs
                 .entry(helmsman_project::IO_MAP.to_string())
@@ -1827,13 +1912,26 @@ impl BoxProjects {
                     loaded: true,
                     ..Buf::default()
                 });
-            b.text = map.to_string();
+            b.text = text;
         }
         let words: Vec<String> = [made.words(), added.as_ref().and_then(crate::placeholders::said)]
             .into_iter()
             .flatten()
             .collect();
         Ok((!words.is_empty()).then(|| words.join(" ")))
+    }
+
+    /// Whether `ports` (not empty) are all points of the map the Skipper
+    /// is sent.
+    fn skipper_backs(&self, ports: &[String]) -> bool {
+        let Some(map) = &self.to_send else {
+            return false;
+        };
+        let have = helmsman_project::iomap::skim(map);
+        !ports.is_empty()
+            && ports
+                .iter()
+                .all(|p| have.signals.iter().any(|s| s.name.eq_ignore_ascii_case(p)))
     }
 
     /// The map a deploy would send the watched Skipper for the open
@@ -2592,6 +2690,11 @@ impl BoxProjects {
                 // For a Skipper, in plain words (Nick, 2026-11-24, at "the
                 // replay cannot run: modules do not fit together: drive:
                 // port SEEN: no signal of that name").
+                // Ports only the Skipper's own list backs: the replay here
+                // cannot see them, and the Skipper runs the program.
+                None if self.to_node && self.skipper_backs(&unbound_ports(&error_of(a))) => {
+                    self.send_to_node();
+                }
                 None if self.to_node && !unbound_ports(&error_of(a)).is_empty() => {
                     let ports = unbound_ports(&error_of(a));
                     let (names, verb, them) = (
@@ -2781,6 +2884,7 @@ impl BoxProjects {
             | PCall::Trend
             | PCall::Discover
             | PCall::Library
+            | PCall::LibraryOf(..)
             | PCall::Wired(_)
             | PCall::FindWired
             | PCall::Wiring(_)

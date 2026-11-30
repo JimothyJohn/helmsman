@@ -178,6 +178,16 @@ impl Bench {
 
     /// `links`: run device links, so a deploy may change the map.
     pub fn build(links: bool) -> Self {
+        Self::build_with(links, None)
+    }
+
+    /// A box whose device library is the index at `library` (no network
+    /// scan), as `--devices-index URL` runs it.
+    pub fn with_library(library: &str) -> Self {
+        Self::build_with(false, Some(library.to_string()))
+    }
+
+    fn build_with(links: bool, library: Option<String>) -> Self {
         let d = Defaults {
             period: Duration::from_millis(2),
             i: Window::new(0, 0),
@@ -284,6 +294,10 @@ impl Bench {
         let more = More {
             projects: Some(Projects::in_state_dir(&state).unwrap()),
             forces: Some(Arc::clone(&forces)),
+            discovery: helmsman_plc::api::discover::Discovery {
+                library,
+                ..helmsman_plc::api::discover::Discovery::default()
+            },
             ..More::default()
         };
         let api = Api::start_box(cfg, shared, Extras::default(), None, more).unwrap();
@@ -5705,9 +5719,11 @@ fn on_a_skippers_page_the_agent_gets_its_io_list() {
     assert!(first.contains("names of at most 32 characters"), "{first}");
 }
 
-/// The Skipper's list as its `GET /api/io_map` gives it.
-const SKIPPER_LIST: &str =
-    "device drive enip-io 192.168.33.1 config=1\nin  start bool drive in:0.0\nout lamp bool drive out:0.0\n";
+/// The Skipper's list as its `GET /api/io_map` gives it: the bench drive's
+/// line whole (2026-11-29: `config=1` alone is no line a Skipper holds;
+/// its own parser and router refuse it, "explicit needs config=, o2t= and
+/// t2o=").
+const SKIPPER_LIST: &str = "device drive enip-io 192.168.33.1 config=1 o2t=112:36 t2o=100:16 rpi_ms=20\nin  start bool drive in:0.0\nout lamp bool drive out:0.0\n";
 
 /// Nick 2026-11-24: "you really need a way to create simulated, place
 /// holder inputs and outputs". Deploy on a Skipper writes a placeholder
@@ -5765,6 +5781,8 @@ fn deploying_to_a_skipper_adds_placeholder_points_for_ports_no_point_backs() {
 /// E1213 in the project by its profile. The deploy now sends the Skipper
 /// its own list with the E1213 on top in the Skipper's form (the profile's
 /// EtherNet/IP transport, the address the scan saw, `di:0` for DI-00).
+/// Since 2026-11-29 that map is what the Skipper is sent, and the
+/// project's io.map keeps the E1213 as the user added it.
 #[test]
 fn a_device_added_by_its_profile_goes_to_a_skipper_in_its_form() {
     let b = Bench::new();
@@ -5804,25 +5822,28 @@ fn a_device_added_by_its_profile_goes_to_a_skipper_in_its_form() {
     // The scan finds it: the deploy goes on, made for the Skipper.
     p.scanned(vec![("cip=991:515:0x2a629eae".into(), "192.168.33.60".into())]);
     assert!(p.deploy.busy(), "{:?}", p.deploy);
-    let sent = p.poll();
-    let save = sent
-        .iter()
-        .find(|q| q.method == "PUT" && q.url.ends_with("/files/io.map"))
-        .unwrap_or_else(|| panic!("no io.map save: {sent:?}"));
-    let body: Json = serde_json::from_slice(save.body.as_ref().unwrap()).unwrap();
+    // The deploy reaches the Skipper with its list and the E1213 in its
+    // form, and the Skipper's router takes that map.
+    let q = skipper_names::on_to_the_skipper(&b, &jar, p)
+        .unwrap_or_else(|| panic!("nothing reached the Skipper: {:?}", p.deploy));
     assert_eq!(
-        body["text"],
+        skipper_names::checked_text(&q),
         format!(
             "{}\ndevice iologik_e1213 enip-io 192.168.33.60 profile=moxa-e1213 rpi_ms=100\nin  part bool iologik_e1213 di:0\n",
             SKIPPER_LIST.trim_end(),
         )
     );
+    // The project's io.map is the user's, as it was.
+    assert_eq!(text_of(p, "io.map"), map);
+    assert_eq!(b.json("/api/projects/line/files/io.map")["text"], map);
 }
 
 /// Nick 2026-11-24: `"liberty_lexium_mdrive_ethernet_lmd_ether": a name is
 /// letters, digits and '_', at most 32` from the Skipper. That port is the
-/// drive's `enabled` channel, which the Skipper has as `enabled`: Deploy
-/// stops before sending and says to use the Skipper's name.
+/// drive's `enabled` channel, which the Skipper has as `enabled`. Deploy
+/// stops before sending. Since 2026-11-29 (the project's name wins on the
+/// same channel) it stops for the name's length alone, never to say "use
+/// the Skipper's name".
 #[test]
 fn a_port_that_is_a_skipper_point_under_another_name_stops_the_deploy() {
     let node = "device drive enip-io 192.168.33.1 config=1 o2t=112:36 t2o=100:16 rpi_ms=20\nin  enabled bool drive in:0.0\nout slew int drive out:20:i32\n";
@@ -5856,7 +5877,7 @@ fn a_port_that_is_a_skipper_point_under_another_name_stops_the_deploy() {
     p.found_hosts = vec![("cip=243:15362:0x3cad8920".into(), "192.168.33.1".into())];
     p.deploy();
     assert!(
-        matches!(&p.deploy, Deploy::Failed(w) if w.contains(&format!("{long} is the Skipper's enabled (the same channel): use enabled, not {long}, in the program"))),
+        matches!(&p.deploy, Deploy::Failed(w) if w.contains(long) && w.contains("at most 32 characters") && !w.contains("the same channel")),
         "{:?}",
         p.deploy
     );
@@ -6614,4 +6635,978 @@ fn the_sheet_names_the_outputs_whose_logic_changes() {
         !outputs.to_ascii_uppercase().contains("LAMP"),
         "a comment switches no output: {outputs:?}"
     );
+}
+
+// ---- the project's names on a Skipper's page (Nick, 2026-11-29) ----
+//
+// From a screen recording: a page this box served edited a new project
+// `first_time` (no io.map) and watched a Skipper running `drive` (the
+// MDrive, eight points), `iologik_e1213` (one point) and a `sim` group,
+// which the Devices tab showed. Renaming `drive` to `motor` made io.map
+// with `motor` alone and no points; the E1213 added as `IO` with DI-00
+// named `light_switch` was refused on Deploy ("the same channel"), and
+// the deploy wrote the Skipper's names back into io.map. The contract:
+// A. the first edit starts from what is shown; B. the project's names
+// survive a deploy and an Apply; C. the project's name wins on the same
+// device or channel in the map sent; D. a device the library knows by
+// its identity offers its points; (E, the point rows' pencil, is in
+// ui_tests/device_rename.rs).
+
+mod skipper_names {
+    use super::*;
+    use crate::skipper_map_tests::{DRIVE_POINTS, lines_of, recorded, renamed};
+
+    const E1213_PROFILE: &str = include_str!("../../../docs/devices/moxa-iologik-e1213.device");
+    const MDRIVE_PROFILE: &str = include_str!("../../../docs/devices/novanta-mdrive.device");
+
+    /// The program of `first_time` in the recording's last state.
+    const FIRST: &str = "PROGRAM first_time\nVAR_INPUT\n  light_switch : BOOL;\nEND_VAR\nVAR_OUTPUT\n  lamp_on : BOOL;\nEND_VAR\nlamp_on := light_switch;\nEND_PROGRAM\n";
+
+    const MOTOR_LINE: &str = "device motor enip-io 192.168.33.1 config=1 o2t=112:36 t2o=100:16 rpi_ms=20";
+    const DRIVE_LINE: &str = "device drive enip-io 192.168.33.1 config=1 o2t=112:36 t2o=100:16 rpi_ms=20";
+    const SKIPPER_E1213_LINE: &str =
+        "device iologik_e1213 enip-io 192.168.33.60 profile=moxa-e1213 rpi_ms=100";
+    const SKIPPER_DI_00: &str = "in iologik_e1213_di_00 bool iologik_e1213 di:0";
+
+    /// `first_time` open on a page this box served, signed in as an
+    /// engineer, watching the recording's Skipper, the Devices tab up.
+    fn skippers_page(b: &Bench, jar: &Jar, files: &[(&str, &str)]) -> Harness {
+        let mut v = page(b, jar, Some(("alice", ALICE)));
+        make(b, jar, &mut v.projects, "first_time", files);
+        v.watches_node = true;
+        // As the Skipper's `GET /api/io_map` leaves it.
+        v.state.io_map = Some(recorded());
+        v.state.io_map_node = true;
+        let session = v.session.clone();
+        let mut h = Harness::new(v, session);
+        h.press("pane devices");
+        h.wait(0.3);
+        h
+    }
+
+    /// What the page asks of the box, answered, until it asks nothing
+    /// more. A call to the watched Skipper is not the box's: dropped.
+    fn quiet(b: &Bench, jar: &Jar, h: &mut Harness) {
+        for _ in 0..30 {
+            let reqs: Vec<PReq> = h.sent().into_iter().filter(|q| !q.call.on_node()).collect();
+            if reqs.is_empty() {
+                h.wait(0.2);
+                return;
+            }
+            deliver(b, jar, &mut h.bv().projects, reqs);
+        }
+        panic!("the page never went quiet");
+    }
+
+    /// The project's io.map as the page holds it.
+    fn io_map(h: &mut Harness) -> Option<String> {
+        h.bv()
+            .projects
+            .open
+            .as_ref()
+            .and_then(|o| o.bufs.get(helmsman_project::IO_MAP))
+            .map(|b| b.text.clone())
+    }
+
+    #[track_caller]
+    fn has_line(map: &str, want: &str) {
+        assert!(
+            lines_of(map).iter().any(|l| l == want),
+            "no `{want}` in io.map:\n{map}"
+        );
+    }
+
+    /// No device line or point names `name` as its name or its device.
+    #[track_caller]
+    fn names_nothing(map: &str, name: &str) {
+        for l in lines_of(map) {
+            let w: Vec<&str> = l.split(' ').collect();
+            let named = match w.first() {
+                Some(&"device") => w.get(1) == Some(&name),
+                Some(&"in" | &"out") => w.get(1) == Some(&name) || w.get(3) == Some(&name),
+                _ => false,
+            };
+            assert!(!named, "`{l}` names {name}:\n{map}");
+        }
+    }
+
+    /// Selects what `field` holds and types `text` over it.
+    fn type_over(h: &mut Harness, field: &str, text: &str) {
+        h.press(field);
+        h.frame(vec![Event::Key {
+            key: egui::Key::A,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::COMMAND,
+        }]);
+        h.frame(vec![Event::Text(text.into())]);
+        h.wait(0.2);
+    }
+
+    fn rename_device(h: &mut Harness, from: &str, to: &str) {
+        h.press(&format!("edit device {from}"));
+        h.wait(0.3);
+        assert!(
+            h.app.chrome.rect("device form").is_some(),
+            "Edit opens {from}'s form"
+        );
+        type_over(h, "device name", to);
+        h.press("device ok");
+        h.wait(0.3);
+        assert!(
+            h.app.chrome.rect("device form").is_none(),
+            "the form closed: {:?}",
+            h.bv().devices_ui.adding.as_ref().map(|d| &d.error)
+        );
+    }
+
+    /// Everything the Skipper's list has, the drive under `drive_as`
+    /// with `points` (the eight, as edited), the rest as shown.
+    #[track_caller]
+    fn the_shown_map_with(map: &str, drive_as: &str, points: &[String]) {
+        assert_eq!(helmsman_project::iomap::skim(map).odd, 0, "{map}");
+        has_line(map, &DRIVE_LINE.replace(" drive ", &format!(" {drive_as} ")));
+        for p in points {
+            has_line(map, p);
+        }
+        has_line(map, SKIPPER_E1213_LINE);
+        has_line(map, "in start bool sim");
+        has_line(map, "out running bool sim");
+        if drive_as != "drive" {
+            names_nothing(map, "drive");
+        }
+    }
+
+    fn drive_points(dev: &str) -> Vec<String> {
+        DRIVE_POINTS
+            .iter()
+            .map(|(dir, name, ty, at)| format!("{dir} {name} {ty} {dev} {at}"))
+            .collect()
+    }
+
+    /// A: the recording's first edit. The tab showed the Skipper's list;
+    /// renaming `drive` makes io.map from that list with the rename:
+    /// `motor` and its eight points, the E1213 and its point, the `sim`
+    /// group.
+    #[test]
+    fn the_first_rename_on_a_skippers_map_makes_io_map_from_the_map_shown() {
+        let b = Bench::new();
+        let jar = Jar::default();
+        let mut h = skippers_page(&b, &jar, &[("main.st", FIRST)]);
+        assert_eq!(io_map(&mut h), None, "a new project, no io.map yet");
+        assert!(
+            h.app.chrome.rect("edit device drive").is_some(),
+            "the Skipper's drive is shown"
+        );
+        rename_device(&mut h, "drive", "motor");
+        quiet(&b, &jar, &mut h);
+        let map = io_map(&mut h).expect("the rename made io.map");
+        the_shown_map_with(&map, "motor", &drive_points("motor"));
+        has_line(&map, SKIPPER_DI_00);
+        for k in [
+            "device motor",
+            "point enabled",
+            "point slew",
+            "device iologik_e1213",
+            "point iologik_e1213_di_00",
+        ] {
+            assert!(h.app.chrome.rect(k).is_some(), "the tab shows {k}");
+        }
+        assert!(h.app.chrome.rect("device drive").is_none());
+        // On the box as well, once saved.
+        let on_box = b.json("/api/projects/first_time/files/io.map");
+        if let Some(t) = on_box["text"].as_str() {
+            the_shown_map_with(t, "motor", &drive_points("motor"));
+        }
+    }
+
+    /// A, with a name typed with a space: saved with `_`, the eight
+    /// points under it.
+    #[test]
+    fn the_first_rename_to_a_name_with_a_space_saves_it_with_an_underscore() {
+        let b = Bench::new();
+        let jar = Jar::default();
+        let mut h = skippers_page(&b, &jar, &[("main.st", FIRST)]);
+        rename_device(&mut h, "drive", "my motor");
+        quiet(&b, &jar, &mut h);
+        let map = io_map(&mut h).expect("the rename made io.map");
+        assert!(!map.contains("my motor"), "{map}");
+        the_shown_map_with(&map, "my_motor", &drive_points("my_motor"));
+    }
+
+    /// A, a point renamed first (its row's menu): io.map is the shown
+    /// map with the rename.
+    #[test]
+    fn a_first_point_rename_on_a_skippers_map_starts_from_the_map_shown() {
+        {
+            let b = Bench::new();
+            let jar = Jar::default();
+            let mut h = skippers_page(&b, &jar, &[("main.st", FIRST)]);
+            h.right_click(h.rect("point moving").center());
+            h.press("menu rename point");
+            h.wait(0.2);
+            assert!(h.app.chrome.rect("rename form").is_some());
+            type_over(&mut h, "rename name", "running_now");
+            h.press("rename ok");
+            h.wait(0.3);
+            quiet(&b, &jar, &mut h);
+            let map = io_map(&mut h).expect("the rename made io.map");
+            let points: Vec<String> = drive_points("drive")
+                .into_iter()
+                .map(|p| p.replace(" moving ", " running_now "))
+                .collect();
+            the_shown_map_with(&map, "drive", &points);
+            has_line(&map, SKIPPER_DI_00);
+            names_nothing(&map, "moving");
+        }
+    }
+
+    /// A, a point removed first: io.map is the shown map without it.
+    #[test]
+    fn a_first_point_removal_on_a_skippers_map_starts_from_the_map_shown() {
+        {
+            let b = Bench::new();
+            let jar = Jar::default();
+            let mut h = skippers_page(&b, &jar, &[("main.st", FIRST)]);
+            h.right_click(h.rect("point position").center());
+            h.press("menu remove point");
+            h.wait(0.2);
+            h.press("remove io ok");
+            h.wait(0.3);
+            quiet(&b, &jar, &mut h);
+            let map = io_map(&mut h).expect("the removal made io.map");
+            let points: Vec<String> = drive_points("drive")
+                .into_iter()
+                .filter(|p| !p.contains(" position "))
+                .collect();
+            the_shown_map_with(&map, "drive", &points);
+            has_line(&map, SKIPPER_DI_00);
+            names_nothing(&map, "position");
+        }
+    }
+
+    /// A, a point added first (to the Skipper's E1213): io.map is the
+    /// shown map with it.
+    #[test]
+    fn a_first_point_added_on_a_skippers_map_starts_from_the_map_shown() {
+        {
+            let b = Bench::new();
+            let jar = Jar::default();
+            let mut h = skippers_page(&b, &jar, &[("main.st", FIRST)]);
+            h.press("add io iologik_e1213");
+            h.wait(0.3);
+            h.press("io add DI1");
+            h.wait(0.3);
+            h.press("io done");
+            h.wait(0.3);
+            quiet(&b, &jar, &mut h);
+            let map = io_map(&mut h).expect("the add made io.map");
+            the_shown_map_with(&map, "drive", &drive_points("drive"));
+            has_line(&map, SKIPPER_DI_00);
+            assert_eq!(
+                lines_of(&map)
+                    .iter()
+                    .filter(|l| l.starts_with("in ") && l.split(' ').nth(3) == Some("iologik_e1213"))
+                    .count(),
+                2,
+                "DI-00 and the one added: {map}"
+            );
+        }
+    }
+
+    /// A, a device added from the tab: io.map is the shown map with it.
+    #[test]
+    fn a_first_device_added_on_a_skippers_map_keeps_the_map_shown() {
+        let b = Bench::new();
+        let jar = Jar::default();
+        let mut h = skippers_page(&b, &jar, &[("main.st", FIRST)]);
+        h.right_click(h.rect("devices blank").center());
+        h.press("menu new device");
+        h.wait(0.2);
+        assert!(h.app.chrome.rect("device form").is_some());
+        type_over(&mut h, "device name", "IO");
+        h.press("device modbus-tcp");
+        h.wait(0.2);
+        type_over(&mut h, "device endpoint", "192.168.33.70");
+        h.press("device ok");
+        h.wait(0.3);
+        assert!(
+            h.app.chrome.rect("device form").is_none(),
+            "{:?}",
+            h.bv().devices_ui.adding.as_ref().map(|d| &d.error)
+        );
+        quiet(&b, &jar, &mut h);
+        let map = io_map(&mut h).expect("the new device made io.map");
+        the_shown_map_with(&map, "drive", &drive_points("drive"));
+        has_line(&map, SKIPPER_DI_00);
+        assert!(
+            lines_of(&map)
+                .iter()
+                .any(|l| l.starts_with("device IO modbus-tcp 192.168.33.70")),
+            "{map}"
+        );
+    }
+
+    /// io.map there but empty is the user's: the tab does not show the
+    /// Skipper's devices as the project's, and a deploy does not fill it
+    /// with them.
+    #[test]
+    fn an_empty_io_map_stays_the_users_and_is_not_filled_from_the_skipper() {
+        let b = Bench::new();
+        let jar = Jar::default();
+        let mut h = skippers_page(&b, &jar, &[("main.st", FIRST), (helmsman_project::IO_MAP, "")]);
+        assert!(
+            h.app.chrome.rect("edit device drive").is_none(),
+            "the project's map is shown"
+        );
+        let p = &mut h.bv().projects;
+        p.node_map = Some(recorded());
+        p.to_node = true;
+        let _ = to_the_skipper(&b, &jar, p);
+        let map = io_map(&mut h).unwrap_or_default();
+        assert!(
+            !lines_of(&map).iter().any(|l| l.starts_with("device ")),
+            "no device of the Skipper's in the user's io.map:\n{map}"
+        );
+        names_nothing(&map, "iologik_e1213_di_00");
+        names_nothing(&map, "enabled");
+    }
+
+    /// A deploy run against the real box until its first call to the
+    /// Skipper (returned) or until it stops (`None`).
+    fn to_the_skipper(b: &Bench, jar: &Jar, p: &mut BoxProjects) -> Option<PReq> {
+        p.deploy();
+        on_to_the_skipper(b, jar, p)
+    }
+
+    /// A deploy under way, carried on as [`to_the_skipper`].
+    pub(super) fn on_to_the_skipper(b: &Bench, jar: &Jar, p: &mut BoxProjects) -> Option<PReq> {
+        for _ in 0..40 {
+            let reqs = p.poll();
+            if reqs.is_empty() {
+                return None;
+            }
+            for q in reqs {
+                if q.call.on_node() {
+                    return Some(q);
+                }
+                let a = b.send(jar, &q);
+                p.answer(q.call, &a);
+            }
+        }
+        panic!("the deploy never stopped: {:?}", p.deploy);
+    }
+
+    /// The text a Skipper's router reads from the page's map check.
+    pub(super) fn checked_text(q: &PReq) -> String {
+        use helmsman_nodecore::router::{Effect, Outcome};
+        assert_eq!(
+            (q.method, q.url.as_str()),
+            ("POST", "/api/io_map/check"),
+            "the map goes first: {q:?}"
+        );
+        match crate::node_api_tests::routed(q, crate::node_map_tests::TOKEN) {
+            Outcome::Effect(Effect::CheckIoMap { text, .. }) => text,
+            other => panic!("the Skipper's router did not take the map: {other:?}"),
+        }
+    }
+
+    /// The user's own lines of `renamed()` are all in `map`, by their
+    /// words, and none of the Skipper's names for them.
+    #[track_caller]
+    fn the_users_names_are_in(map: &str) {
+        for l in lines_of(&renamed()) {
+            has_line(map, &l);
+        }
+        names_nothing(map, "drive");
+        names_nothing(map, "iologik_e1213");
+        names_nothing(map, "iologik_e1213_di_00");
+    }
+
+    /// B and C: the recording's deploy. The project names the drive
+    /// `motor` and the E1213 `IO` with `light_switch` on DI-00. Deploy is
+    /// not refused, the map the Skipper is sent has the project's names
+    /// (one connection a unit), and the project's io.map, on the page
+    /// and on the box, still has every name the user gave.
+    #[test]
+    fn the_recordings_deploy_reaches_the_skipper_under_the_projects_names_and_keeps_them() {
+        let b = Bench::new();
+        let jar = Jar::default();
+        let mut h = skippers_page(
+            &b,
+            &jar,
+            &[
+                ("main.st", FIRST),
+                (helmsman_project::IO_MAP, &renamed()),
+                ("moxa-iologik-e1213.device", E1213_PROFILE),
+            ],
+        );
+        let p = &mut h.bv().projects;
+        p.node_map = Some(recorded());
+        p.to_node = true;
+        let sent = to_the_skipper(&b, &jar, p);
+        let q = sent.unwrap_or_else(|| panic!("nothing reached the Skipper: {:?}", p.deploy));
+        assert!(!matches!(p.deploy, Deploy::Failed(_)), "{:?}", p.deploy);
+        let text = checked_text(&q);
+        has_line(&text, MOTOR_LINE);
+        for l in drive_points("motor") {
+            has_line(&text, &l);
+        }
+        has_line(&text, "in light_switch bool IO di:0");
+        assert!(
+            lines_of(&text)
+                .iter()
+                .any(|l| l.starts_with("device IO enip-io 192.168.33.60 ")),
+            "{text}"
+        );
+        names_nothing(&text, "drive");
+        names_nothing(&text, "iologik_e1213_di_00");
+        assert_eq!(text.matches("192.168.33.1 ").count(), 1, "{text}");
+        assert_eq!(text.matches("192.168.33.60 ").count(), 1, "{text}");
+
+        let map = io_map(&mut h).expect("io.map");
+        the_users_names_are_in(&map);
+        let on_box = b.json("/api/projects/first_time/files/io.map")["text"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        the_users_names_are_in(&on_box);
+    }
+
+    /// B, a deploy that is refused (a channel the E1213's profile lacks)
+    /// leaves io.map with the user's names too, and nothing is sent.
+    #[test]
+    fn a_refused_deploy_leaves_the_users_names_in_io_map() {
+        let b = Bench::new();
+        let jar = Jar::default();
+        let users = format!("{}in  extra bool IO ch:DI-99\n", renamed());
+        let mut h = skippers_page(
+            &b,
+            &jar,
+            &[
+                ("main.st", FIRST),
+                (helmsman_project::IO_MAP, &users),
+                ("moxa-iologik-e1213.device", E1213_PROFILE),
+            ],
+        );
+        let p = &mut h.bv().projects;
+        p.node_map = Some(recorded());
+        p.to_node = true;
+        let sent = to_the_skipper(&b, &jar, p);
+        assert!(sent.is_none(), "nothing goes to the Skipper: {sent:?}");
+        let Deploy::Failed(why) = p.deploy.clone() else {
+            panic!("refused: {:?}", p.deploy)
+        };
+        assert!(why.contains("extra") && why.contains("DI-99"), "{why}");
+        assert!(!why.contains("the same channel"), "{why}");
+        let map = io_map(&mut h).expect("io.map");
+        the_users_names_are_in(&map);
+        has_line(&map, "in extra bool IO ch:DI-99");
+        let on_box = b.json("/api/projects/first_time/files/io.map")["text"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        the_users_names_are_in(&on_box);
+    }
+
+    /// B, after a Describe answer is applied on the Skipper's page: the
+    /// io.map written (its placeholder added) still has the user's names.
+    #[test]
+    fn an_applied_answer_on_a_skipper_keeps_the_users_names_in_io_map() {
+        use crate::box_agent::Incoming;
+        use crate::instruct_tests::LAMP;
+        use serde_json::json;
+
+        let b = Bench::new();
+        let jar = Jar::default();
+        let ctx = egui::Context::default();
+        let mut v = page(&b, &jar, Some(("alice", ALICE)));
+        make(
+            &b,
+            &jar,
+            &mut v.projects,
+            "first_time",
+            &[
+                ("main.st", LAMP),
+                (helmsman_project::IO_MAP, &renamed()),
+                ("moxa-iologik-e1213.device", E1213_PROFILE),
+            ],
+        );
+        v.projects.open_file("main.st");
+        let run = |v: &mut BoxView, seen: &mut Vec<PReq>| {
+            for _ in 0..10 {
+                v.tick(&ctx);
+                seen.extend(v.psent.iter().cloned());
+                pump(&b, &jar, v, &ctx, 1.0);
+            }
+        };
+        let mut seen = Vec::new();
+        run(&mut v, &mut seen);
+        v.watches_node = true;
+        v.state.io_map = Some(recorded());
+        v.state.io_map_node = true;
+        v.tick(&ctx);
+
+        v.instruct.draft = "hold the lamp off while jog is on".into();
+        v.send_instruction(&ctx);
+        assert_eq!(v.chat_sent.len(), 1, "{:?}", v.instruct.outcome);
+        let jogged = LAMP
+            .replace("  start : BOOL;\n", "  start : BOOL;\n  jog : BOOL;\n")
+            .replace("lamp := start;", "lamp := start AND NOT jog;");
+        let scenario = "(* The lamp stays off while jog is on. *)\nPROGRAM test_jog\nVAR_INPUT lamp : BOOL; END_VAR\nVAR_OUTPUT start : BOOL; jog : BOOL; done : BOOL; END_VAR\nVAR n : INT; off_with_jog : ASSERT; END_VAR\nstart := TRUE;\njog := TRUE;\nn := n + 1;\nIF n > 3 THEN off_with_jog(COND := NOT lamp); done := TRUE; END_IF;\nEND_PROGRAM\n";
+        let answer =
+            format!("Why: jog holds the lamp off.\n\n```st\n{jogged}```\n\n```st scenario\n{scenario}```\n");
+        let seq = v.chat_sent[0].seq;
+        let ev = |n: &str, d: Json| format!("event: {n}\ndata: {d}\n\n");
+        let body = [
+            ev("session", json!({"id": "s1"})),
+            ev("text", json!({ "delta": answer })),
+            ev("done", json!({"stop": "end_turn", "why": null})),
+        ]
+        .concat();
+        v.agent.apply(Incoming::Chunk { seq, text: body });
+        v.agent.apply(Incoming::End { seq });
+        let mut sent = Vec::new();
+        run(&mut v, &mut sent);
+        apply_on_box(&mut v);
+        run(&mut v, &mut sent);
+        for q in sent
+            .iter()
+            .filter(|q| q.method == "PUT" && q.url.ends_with("/files/io.map"))
+        {
+            let body: Json = serde_json::from_slice(q.body.as_ref().unwrap()).unwrap();
+            the_users_names_are_in(body["text"].as_str().unwrap());
+        }
+        let map = v.projects.open.as_ref().unwrap().bufs[helmsman_project::IO_MAP]
+            .text
+            .clone();
+        the_users_names_are_in(&map);
+        let on_box = b.json("/api/projects/first_time/files/io.map")["text"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        the_users_names_are_in(&on_box);
+    }
+
+    // ---- D: a device the library knows offers its points ----
+
+    /// A static file server on loopback (`path -> body`, else 404): the
+    /// device library's index and files, as helmsman-plc's
+    /// tests/discover.rs serves them.
+    struct Files {
+        addr: SocketAddr,
+        stop: Arc<AtomicBool>,
+        thread: Option<JoinHandle<()>>,
+    }
+
+    impl Files {
+        fn serve(files: BTreeMap<&'static str, String>) -> Self {
+            let l = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+            let addr = l.local_addr().unwrap();
+            l.set_nonblocking(true).unwrap();
+            let stop = Arc::new(AtomicBool::new(false));
+            let s2 = Arc::clone(&stop);
+            let thread = thread::spawn(move || {
+                while !s2.load(Ordering::Relaxed) {
+                    let Ok((mut c, _)) = l.accept() else {
+                        thread::sleep(Duration::from_millis(5));
+                        continue;
+                    };
+                    // An accepted socket inherits the listener's
+                    // non-blocking mode on macOS.
+                    c.set_nonblocking(false).unwrap();
+                    c.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+                    let mut buf = [0u8; 4096];
+                    let n = c.read(&mut buf).unwrap_or(0);
+                    let head = String::from_utf8_lossy(&buf[..n]).to_string();
+                    let path = head.split_whitespace().nth(1).unwrap_or("/");
+                    let (status, body) = match files.get(path) {
+                        Some(b) => ("200 OK", b.clone()),
+                        None => ("404 Not Found", String::new()),
+                    };
+                    let _ = write!(
+                        c,
+                        "HTTP/1.1 {status}\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                }
+            });
+            Self {
+                addr,
+                stop,
+                thread: Some(thread),
+            }
+        }
+
+        fn url(&self, path: &str) -> String {
+            format!("http://{}{path}", self.addr)
+        }
+    }
+
+    impl Drop for Files {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::Relaxed);
+            if let Some(t) = self.thread.take() {
+                let _ = t.join();
+            }
+        }
+    }
+
+    /// The library's entry for the `MDrive` (helmsman-project devlib.rs's
+    /// fixture: vendor 243, product 15362, profile novanta-mdrive.device).
+    const INDEX: &str = r#"{ "format": "helmsman-devices-index 1", "devices": [
+      { "folder": "devices/novanta/lexium-mdrive-ethernet", "vendor": "Novanta IMS",
+        "model": "Liberty / Lexium MDrive Ethernet (LMD), EtherNet/IP", "kind": "drive",
+        "profile": "novanta-mdrive.device",
+        "identity": { "enip": { "vendor_id": 243, "product_code": 15362 } },
+        "protocols": { "enip": { "driver": "enip-io" } } } ] }"#;
+
+    fn library() -> Files {
+        Files::serve(BTreeMap::from([
+            ("/index.json", INDEX.to_string()),
+            (
+                "/devices/novanta/lexium-mdrive-ethernet/novanta-mdrive.device",
+                MDRIVE_PROFILE.to_string(),
+            ),
+        ]))
+    }
+
+    /// A page on a box with the library, `first_time` open with `map`,
+    /// the Devices tab up and every ask answered.
+    fn with_library(b: &Bench, jar: &Jar, map: &str) -> Harness {
+        let mut v = page(b, jar, Some(("alice", ALICE)));
+        make(
+            b,
+            jar,
+            &mut v.projects,
+            "first_time",
+            &[("main.st", FIRST), (helmsman_project::IO_MAP, map)],
+        );
+        let session = v.session.clone();
+        let mut h = Harness::new(v, session);
+        h.press("pane devices");
+        h.wait(0.3);
+        settle_page(b, jar, &mut h);
+        h
+    }
+
+    /// Frames and the box's answers (through the page, as the browser's
+    /// transports deliver them) until a frame asks nothing more.
+    fn settle_page(b: &Bench, jar: &Jar, h: &mut Harness) {
+        for _ in 0..30 {
+            h.frame(vec![]);
+            if h.bv().psent.is_empty() && h.bv().sent.is_empty() {
+                h.frame(vec![]);
+                if h.bv().psent.is_empty() {
+                    return;
+                }
+            }
+            let Harness { ctx, app, time, .. } = h;
+            pump(b, jar, app.boxv.as_mut().unwrap(), ctx, *time);
+        }
+        panic!("the page never went quiet");
+    }
+
+    /// The renamed drive by the identity a scan writes: two of its eight
+    /// points in the project.
+    const MOTOR_BY_IDENTITY: &str = "device motor enip-io cip=243:15362:0x3cad8920 config=1 o2t=112:36 t2o=100:16 rpi_ms=20\nin  enabled bool motor in:0.0\nout slew int motor out:20:i32\n";
+
+    /// D: the `MDrive` is known to the library by its identity, so + Add
+    /// I/O lists its named points (the six the project lacks), as the
+    /// E1213's does, and a click adds one; no address is asked for.
+    #[test]
+    fn a_device_the_library_knows_by_its_identity_offers_its_named_points() {
+        let lib = library();
+        let b = Bench::with_library(&lib.url("/index.json"));
+        let jar = Jar::default();
+        let mut h = with_library(&b, &jar, MOTOR_BY_IDENTITY);
+        let left = h.rect("left").right();
+        assert!(h.app.chrome.rect("add io motor").is_some());
+        assert!(
+            h.drew("6 more available"),
+            "the row counts the six the project lacks"
+        );
+        h.press("add io motor");
+        h.wait(0.3);
+        settle_page(&b, &jar, &mut h);
+        assert!(h.app.chrome.rect("io form").is_some());
+        assert!(
+            h.app.chrome.rect("io custom point").is_none(),
+            "no address asked for a device the library knows"
+        );
+        for c in [
+            "moving",
+            "position",
+            "error-code",
+            "max-velocity",
+            "enable",
+            "run-current",
+        ] {
+            assert!(
+                h.app.chrome.rect(&format!("io add {c}")).is_some(),
+                "{c} is offered"
+            );
+        }
+        for c in ["enabled", "slew"] {
+            assert!(
+                h.app.chrome.rect(&format!("io add {c}")).is_none(),
+                "{c} is in the project already"
+            );
+        }
+        h.press("io add moving");
+        h.wait(0.3);
+        h.press("io done");
+        h.wait(0.3);
+        let map = io_map(&mut h).expect("io.map");
+        let added: Vec<String> = lines_of(&map)
+            .into_iter()
+            .filter(|l| l.starts_with("in moving bool motor "))
+            .collect();
+        assert_eq!(added.len(), 1, "{map}");
+        assert!(
+            added[0].ends_with(" in:0.1") || added[0].ends_with(" ch:moving"),
+            "moving at its place in the profile: {map}"
+        );
+        assert!(
+            (h.rect("left").right() - left).abs() <= 1.0,
+            "the pane kept its width"
+        );
+    }
+
+    /// D, negative: an identity the library has no entry for (vendor 244)
+    /// takes a point by its address, as a device nobody knows does.
+    #[test]
+    fn an_identity_the_library_does_not_know_takes_a_point_by_its_address() {
+        let lib = library();
+        let b = Bench::with_library(&lib.url("/index.json"));
+        let jar = Jar::default();
+        let mut h = with_library(&b, &jar, &MOTOR_BY_IDENTITY.replace("cip=243:", "cip=244:"));
+        assert!(!h.drew("more available"));
+        h.press("add io motor");
+        h.wait(0.3);
+        settle_page(&b, &jar, &mut h);
+        assert!(h.app.chrome.rect("io form").is_some());
+        assert!(h.app.chrome.rect("io custom point").is_some(), "by its address");
+        assert!(h.app.chrome.rect("io search").is_none(), "no list");
+    }
+    // ---- D2: a device a scan on this page identified (Nick, 2026-11-29) ----
+    //
+    // The Skipper's own drive line carries no identity (`enip-io
+    // 192.168.33.1 config=1 ...`), but the page had scanned and listed that
+    // host as the library's `MDrive`. Such a device offers the entry's points
+    // as a `cip=` line does. Without a scan result for its host it asks for
+    // an address, and an `eds=` param alone identifies nothing.
+
+    /// What a real box answered `POST /api/devices/discover` with on
+    /// 2026-11-29: helmsman-plc with the library index of [`INDEX`],
+    /// sweeping a simulated adapter that has the bench `MDrive`'s identity
+    /// (vendor 243, device type 43, product 15362, revision 2.36, serial
+    /// 0x3cad8920). The simulator answered on 127.0.0.1;
+    /// [`scan_answer`] puts the unit at the recording's address.
+    const RECORDED_SCAN: &str = r#"{"age_ms":3,"devices":[{"address":"127.0.0.1","cip":"cip=243:15362:0x3cad8920","device_type":43,"library":{"driver":"enip-io","eds":null,"folder":"devices/novanta/lexium-mdrive-ethernet","kind":"drive","map":null,"model":"Liberty / Lexium MDrive Ethernet (LMD), EtherNet/IP","networked":true,"products":[],"profile":null,"profile_file":"novanta-mdrive.device","vendor":"Novanta IMS","wired":"novanta/lexium-mdrive-ethernet"},"mac":null,"mapped":null,"product_code":15362,"product_name":"MDrive Ethernet","revision":"2.36","serial":"0x3cad8920","vendor_id":243}],"found":[{"address":"127.0.0.1","identities":[{"address":"127.0.0.1","device_type":43,"identity":"cip=243:15362:0x3cad8920","product_code":15362,"product_name":"MDrive Ethernet","protocol":"ethernet-ip","revision":"2.36","serial":"0x3cad8920","vendor_id":243}],"library":{"driver":"enip-io","eds":null,"folder":"devices/novanta/lexium-mdrive-ethernet","kind":"drive","map":null,"model":"Liberty / Lexium MDrive Ethernet (LMD), EtherNet/IP","networked":true,"products":[],"profile":null,"profile_file":"novanta-mdrive.device","vendor":"Novanta IMS","wired":"novanta/lexium-mdrive-ethernet"},"mac":null,"mapped":null}],"library":{"devices":1},"protocols":[{"looked":true,"protocol":"ethernet-ip"},{"looked":false,"protocol":"modbus-tcp","why":"Modbus was not looked for: this box does not probe for Modbus devices"},{"looked":false,"protocol":"profinet","why":"PROFINET was not looked for: this build cannot send raw Ethernet frames (it is built without profinet-io)"}]}"#;
+
+    /// [`RECORDED_SCAN`] with the `MDrive` found at `host`.
+    fn scan_answer(host: &str) -> String {
+        RECORDED_SCAN.replace("127.0.0.1", host)
+    }
+
+    /// The recording's drive line after the rename to `motor`: the
+    /// Skipper's own line (no identity), with `points` of its eight.
+    fn skippers_motor(points: &[&str]) -> String {
+        let mut m =
+            String::from("device motor enip-io 192.168.33.1 config=1 o2t=112:36 t2o=100:16 rpi_ms=20\n");
+        for (dir, name, ty, at) in DRIVE_POINTS.iter().filter(|p| points.contains(&p.1)) {
+            let _ = writeln!(m, "{dir:<3} {name} {ty} motor {at}");
+        }
+        m
+    }
+
+    /// Scan for Device pressed, and the box's scan answered with `body`
+    /// (the other asks go to the real box); the page then settles.
+    fn scanned(b: &Bench, jar: &Jar, h: &mut Harness, body: &str) {
+        h.press("devices scan");
+        let mut answered = false;
+        for _ in 0..10 {
+            h.frame(vec![]);
+            let reqs = std::mem::take(&mut h.bv().psent);
+            let mut answers = Vec::new();
+            for q in reqs {
+                if matches!(q.call, crate::box_projects::PCall::Discover) {
+                    answered = true;
+                    answers.push((
+                        q.call,
+                        Answer {
+                            status: 200,
+                            retry_after: None,
+                            body: body.to_string(),
+                        },
+                    ));
+                } else if !q.call.on_node() {
+                    let a = b.send(jar, &q);
+                    answers.push((q.call, a));
+                }
+            }
+            let Harness { ctx, app, time, .. } = h;
+            app.boxv.as_mut().unwrap().step_all(ctx, vec![], answers, *time);
+            if answered {
+                break;
+            }
+        }
+        assert!(answered, "Scan for Device asked the box nothing");
+        h.wait(0.3);
+        settle_page(b, jar, h);
+        assert!(
+            h.drew("Novanta IMS"),
+            "the scan lists the MDrive by vendor and model"
+        );
+    }
+
+    /// Hovers `key` until its tip would show.
+    fn hover(h: &mut Harness, key: &str) {
+        let at = h.rect(key).center();
+        h.frame(vec![Event::PointerMoved(at)]);
+        h.wait(1.0);
+    }
+
+    /// D2, the recording's case: the Skipper's drive line renamed `motor`,
+    /// all eight of its points in the project. The scan identified
+    /// 192.168.33.1 as the `MDrive`, whose profile has eight channels, each
+    /// at the address one of the eight points has: none is left to add.
+    /// The row then says nothing more is available as the E1213's does
+    /// with every channel taken (no "N more available", + Add I/O opens
+    /// nothing) and never asks for an address.
+    #[test]
+    fn the_skippers_drive_a_scan_identified_with_every_point_taken_asks_for_no_address() {
+        let lib = library();
+        let b = Bench::with_library(&lib.url("/index.json"));
+        let jar = Jar::default();
+        let all: Vec<&str> = DRIVE_POINTS.iter().map(|p| p.1).collect();
+        let mut h = with_library(&b, &jar, &skippers_motor(&all));
+        scanned(&b, &jar, &mut h, &scan_answer("192.168.33.1"));
+        assert!(h.app.chrome.rect("add io motor").is_some());
+        assert!(!h.drew("more available"), "nothing is left to add");
+        hover(&mut h, "add io motor");
+        assert!(
+            !h.drew("by its address"),
+            "a device the library knows is not added to by its address"
+        );
+        h.press("add io motor");
+        h.wait(0.3);
+        settle_page(&b, &jar, &mut h);
+        assert!(
+            h.app.chrome.rect("io custom point").is_none(),
+            "no address asked for"
+        );
+        assert!(
+            h.app.chrome.rect("io form").is_none(),
+            "+ Add I/O is off when no channel is left, as on the E1213"
+        );
+    }
+
+    /// D2 with two of the eight left out: "2 more available", and the
+    /// picker offers those two by the profile's names, not the six the
+    /// project has at their addresses.
+    #[test]
+    fn the_skippers_drive_a_scan_identified_offers_the_profiles_points_it_lacks() {
+        let lib = library();
+        let b = Bench::with_library(&lib.url("/index.json"));
+        let jar = Jar::default();
+        let six = ["enabled", "moving", "fault", "vmax", "enable", "current"];
+        let mut h = with_library(&b, &jar, &skippers_motor(&six));
+        let left = h.rect("left").right();
+        scanned(&b, &jar, &mut h, &scan_answer("192.168.33.1"));
+        assert!(h.drew("2 more available"), "position and slew are left to add");
+        h.press("add io motor");
+        h.wait(0.3);
+        settle_page(&b, &jar, &mut h);
+        assert!(h.app.chrome.rect("io form").is_some());
+        assert!(
+            h.app.chrome.rect("io custom point").is_none(),
+            "no address asked for"
+        );
+        for c in ["position", "slew"] {
+            assert!(
+                h.app.chrome.rect(&format!("io add {c}")).is_some(),
+                "{c} is offered"
+            );
+        }
+        for c in [
+            "enabled",
+            "moving",
+            "error-code",
+            "max-velocity",
+            "enable",
+            "run-current",
+        ] {
+            assert!(
+                h.app.chrome.rect(&format!("io add {c}")).is_none(),
+                "{c} is in the project already, at its address"
+            );
+        }
+        h.press("io add slew");
+        h.wait(0.3);
+        h.press("io done");
+        h.wait(0.3);
+        let map = io_map(&mut h).expect("io.map");
+        let added: Vec<String> = lines_of(&map)
+            .into_iter()
+            .filter(|l| l.starts_with("out slew int motor "))
+            .collect();
+        assert_eq!(added.len(), 1, "{map}");
+        assert!(
+            added[0].ends_with(" out:20:i32") || added[0].ends_with(" ch:slew"),
+            "slew at its place in the profile: {map}"
+        );
+        assert!(
+            (h.rect("left").right() - left).abs() <= 1.0,
+            "the pane kept its width"
+        );
+    }
+
+    /// D2, negative: the scan found the `MDrive` at another host, so this
+    /// device (192.168.33.1) is not known by it, and is added to by its
+    /// address.
+    #[test]
+    fn a_scan_that_found_the_mdrive_at_another_host_does_not_identify_this_device() {
+        let lib = library();
+        let b = Bench::with_library(&lib.url("/index.json"));
+        let jar = Jar::default();
+        let six = ["enabled", "moving", "fault", "vmax", "enable", "current"];
+        let mut h = with_library(&b, &jar, &skippers_motor(&six));
+        scanned(&b, &jar, &mut h, &scan_answer("192.168.33.2"));
+        assert!(!h.drew("more available"));
+        hover(&mut h, "add io motor");
+        assert!(h.drew("by its address"), "the tip says how it is added");
+        h.press("add io motor");
+        h.wait(0.3);
+        settle_page(&b, &jar, &mut h);
+        assert!(h.app.chrome.rect("io custom point").is_some(), "by its address");
+        assert!(h.app.chrome.rect("io search").is_none(), "no list");
+    }
+
+    /// D2, negative: no scan on this page, and a line whose only clue is
+    /// an `eds=` param: both are added to by their address.
+    #[test]
+    fn without_a_scan_or_with_an_eds_alone_the_skippers_drive_takes_a_point_by_its_address() {
+        let lib = library();
+        let six = ["enabled", "moving", "fault", "vmax", "enable", "current"];
+        for map in [
+            skippers_motor(&six),
+            skippers_motor(&six).replacen(" rpi_ms=20\n", " rpi_ms=20 eds=SEM_MDrivever1_2.eds\n", 1),
+        ] {
+            let b = Bench::with_library(&lib.url("/index.json"));
+            let jar = Jar::default();
+            let mut h = with_library(&b, &jar, &map);
+            assert!(!h.drew("more available"), "{map}");
+            h.press("add io motor");
+            h.wait(0.3);
+            settle_page(&b, &jar, &mut h);
+            assert!(
+                h.app.chrome.rect("io custom point").is_some(),
+                "by its address: {map}"
+            );
+            assert!(h.app.chrome.rect("io search").is_none(), "no list: {map}");
+        }
+    }
 }

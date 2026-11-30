@@ -90,3 +90,32 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   Deploy is off. Deploy in the simulation is unchanged, with no sheet.
   Tests: `box_projects_tests` (`every_way_to_deploy_*`, `cancel_while_*`,
   `deploy_on_the_sheet_*`, `the_sheet_names_*`).
+- **Devices on a Skipper's page keep the project's names.** A page a box
+  served, watching a Skipper, with a project open. With no io.map in the
+  project the Devices tab shows the Skipper's list; the first edit there
+  (a device renamed with its pencil, `edit device <name>`, or added from
+  the blank space's New device…; a point renamed, removed, or added with
+  + Add I/O) makes io.map from that list with the edit applied, every
+  device, point and `sim` placeholder in it. An io.map that is there but
+  empty is the user's and stays so. Deploy and an applied Describe
+  change never write the Skipper's names over the project's io.map: the
+  map sent to the Skipper uses the project's device and point names where
+  a project device has a Skipper device's address or a project point a
+  Skipper point's channel (the Skipper's other points on that device go
+  under the project's device name), and the deploy is not refused for it.
+  A device of the project with a Skipper device's name at another
+  address is not sent, and the deploy says which point it left out.
+  Tests: `skipper_map_tests`, `box_projects_tests::skipper_names`.
+- **+ Add I/O from the device library.** A device whose map line names
+  a library entry (by its EtherNet/IP identity, `cip=VENDOR:PRODUCT:...`,
+  or by `device:STEM` with its profile in the project) lists that entry's
+  named points under + Add I/O (`add io <device>`, `io add <channel>`),
+  with "N more available" on its row; only a device nothing knows asks
+  for an address (`io custom point`). Tests:
+  `box_projects_tests::skipper_names::a_device_the_library_knows_*`,
+  `ui_tests::device_io`.
+- **Rename a point with its pencil.** Each point row in the Devices tab
+  has a pencil (`rename point <name>`), enabled as its device row's
+  pencil is, that opens the rename question a double click opens
+  (`rename form`); a name typed with spaces is saved with `_`. The pane
+  keeps its default width. Tests: `ui_tests::device_rename`.
