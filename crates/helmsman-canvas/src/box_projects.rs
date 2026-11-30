@@ -137,7 +137,7 @@ pub enum PCall {
     Control(String, &'static str),
     /// `GET /api/modules/{name}` on the watched node: the source it runs
     /// now, read before a Run.
-    NodeSource(String),
+    NodeSource(String, u64),
     /// The signed-in person's trend pins (`box_trend.rs`), read.
     TrendPins,
     /// ... and saved.
@@ -238,7 +238,7 @@ impl PCall {
             Self::DeployModule(_)
                 | Self::NodeMap(_)
                 | Self::Control(..)
-                | Self::NodeSource(_)
+                | Self::NodeSource(..)
                 | Self::NodeMapSend(_)
                 | Self::SetSim(_)
                 | Self::NodeInfo
@@ -1996,10 +1996,10 @@ impl BoxProjects {
     }
 
     /// Reads the source the watched node runs as `module`, for the Run
-    /// check ([`PCall::NodeSource`]).
-    pub fn read_node_source(&mut self, module: &str) {
+    /// check ([`PCall::NodeSource`]); `seq` names the press that asks.
+    pub fn read_node_source(&mut self, module: &str, seq: u64) {
         self.queue.push(PReq::get(
-            PCall::NodeSource(module.to_string()),
+            PCall::NodeSource(module.to_string(), seq),
             crate::remote::module_url(module),
         ));
     }
@@ -2820,7 +2820,7 @@ impl BoxProjects {
             | PCall::DropPaneLayout(_)
             | PCall::NodeMap(_)
             | PCall::NodeInfo
-            | PCall::NodeSource(_)
+            | PCall::NodeSource(..)
             | PCall::SetTime
             | PCall::Desk
             | PCall::SaveDesk => {}

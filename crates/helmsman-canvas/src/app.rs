@@ -757,7 +757,8 @@ impl App {
         self.tour_ui(&ctx);
         self.box_popup(&ctx, now);
         self.confirm_ui(&ctx, now);
-        self.run_read_ui(now);
+        self.run_read_ui(&ctx, now);
+        self.run_checking_ui(&ctx);
         self.run_ask_ui(&ctx, now);
         theme::pointer_cursor(&ctx);
     }
@@ -1248,10 +1249,36 @@ impl App {
         }
     }
 
+    /// While a Run's read is out, the page says it is checking what the
+    /// Skipper runs, beside the diagram's top left (the controls stay put).
+    fn run_checking_ui(&mut self, ctx: &egui::Context) {
+        if !self.boxv.as_ref().is_some_and(BoxView::run_read_pending) {
+            return;
+        }
+        let at = if self.chrome.diagram == Rect::NOTHING {
+            egui::pos2(220.0, 64.0)
+        } else {
+            self.chrome.diagram.left_top() + Vec2::new(8.0, 8.0)
+        };
+        let r = egui::Area::new(egui::Id::unique("skipper run checking"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(at)
+            .show(ctx, |ui| {
+                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    ui.add(egui::Label::new("Checking what the Skipper runs…").wrap());
+                });
+            });
+        self.chrome.hit("skipper run checking", r.response.rect);
+    }
+
     /// The answer to a Run's read of the Skipper: the run goes out when the
     /// Skipper runs the project's program, the question otherwise.
-    fn run_read_ui(&mut self, now: f64) {
+    fn run_read_ui(&mut self, ctx: &egui::Context, now: f64) {
         let Some(b) = self.boxv.as_mut() else { return };
+        // The wait ends on its own time, whatever else moves.
+        if let Some(d) = b.run_read_due_in(now) {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(d + 0.05));
+        }
         match b.run_read_poll(now) {
             Some(crate::box_view::RunVerdict::Run(names)) => {
                 let states: Vec<(String, String)> = b

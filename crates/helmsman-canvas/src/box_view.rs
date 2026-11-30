@@ -176,6 +176,8 @@ pub struct BoxView {
     fresh: Option<String>,
     /// A Run waiting for the Skipper's source, read afresh.
     run_read: Option<RunRead>,
+    /// Counts the Runs' reads: an answer belongs to the press that asked.
+    run_seq: u64,
     /// The revision Back and Forward (the Agent tab, the Code tab) last
     /// showed; `None`: the newest.
     history_at: Option<u32>,
@@ -464,6 +466,7 @@ impl BoxView {
             agent_pending: false,
             fresh: None,
             run_read: None,
+            run_seq: 0,
             history_at: None,
             code_at: None,
         }
@@ -550,7 +553,7 @@ impl BoxView {
                         .node_info(&a, now, crate::sim_projects::wall_ms(), self.node_token);
                 }
                 PCall::SetTime => self.clock.time_set(&a),
-                PCall::NodeSource(m) => self.run_read_got(&m, a.status, &a.body),
+                PCall::NodeSource(m, seq) => self.run_read_got(&m, seq, a.status, &a.body),
                 PCall::NodeMap(op) => self.devices_ui.node_map.answer(op, a.status, &a.body),
                 PCall::DesignProject(name) => self.design_project_answer(&name, &a),
                 call => self.projects.answer_for(call, &a, signed_in),
@@ -2750,21 +2753,31 @@ impl BoxView {
         if self.run_read.is_some() {
             return;
         }
-        let wait = if matches!(self.skipper_program(), SkipperProgram::Unknown(..)) {
-            RUN_READ_WAIT_UNKNOWN
-        } else {
-            RUN_READ_WAIT
-        };
+        self.run_seq += 1;
         for m in &modules {
-            self.projects.read_node_source(m);
+            self.projects.read_node_source(m, self.run_seq);
         }
         self.run_read = Some(RunRead {
             project,
             modules,
             got: std::collections::BTreeMap::new(),
             since: now,
-            wait,
+            seq: self.run_seq,
         });
+    }
+
+    /// A Run is waiting for the Skipper's source.
+    #[must_use]
+    pub const fn run_read_pending(&self) -> bool {
+        self.run_read.is_some()
+    }
+
+    /// Seconds until the waiting Run stops waiting for answers.
+    #[must_use]
+    pub fn run_read_due_in(&self, now: f64) -> Option<f64> {
+        self.run_read
+            .as_ref()
+            .map(|r| (r.since + RUN_READ_WAIT - now).max(0.0))
     }
 
     /// The Run waiting is dropped (a Stop, or the question took over).
@@ -2772,8 +2785,10 @@ impl BoxView {
         self.run_read = None;
     }
 
-    fn run_read_got(&mut self, module: &str, status: u16, body: &str) {
-        let Some(r) = &mut self.run_read else { return };
+    fn run_read_got(&mut self, module: &str, seq: u64, status: u16, body: &str) {
+        let Some(r) = self.run_read.as_mut().filter(|r| r.seq == seq) else {
+            return;
+        };
         let text = (200..300)
             .contains(&status)
             .then(|| serde_json::from_str::<serde_json::Value>(body).ok())
@@ -2791,7 +2806,7 @@ impl BoxView {
             self.run_read = None;
             return None;
         }
-        if r.got.len() < r.modules.len() && now - r.since < r.wait {
+        if r.got.len() < r.modules.len() && now - r.since < RUN_READ_WAIT {
             return None;
         }
         let r = self.run_read.take()?;
@@ -3609,9 +3624,6 @@ impl Workspace for BoxView {
 
 /// How long a Run waits for the Skipper's source, s.
 const RUN_READ_WAIT: f64 = 4.0;
-/// ...when the page cannot tell what the Skipper runs anyway: the answer
-/// is not hoped for long before the question.
-const RUN_READ_WAIT_UNKNOWN: f64 = 0.2;
 
 /// A Run waiting for the Skipper's source, read afresh.
 #[derive(Debug)]
@@ -3621,8 +3633,8 @@ struct RunRead {
     /// Each module's source as the Skipper returned it (`None`: it did not).
     got: std::collections::BTreeMap<String, Option<String>>,
     since: f64,
-    /// Seconds after `since` the missing answers stop being waited for.
-    wait: f64,
+    /// The press this read belongs to.
+    seq: u64,
 }
 
 /// What a Run's read came to.
