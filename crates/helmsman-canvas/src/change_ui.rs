@@ -60,6 +60,7 @@ pub fn banner(
     chrome: &mut crate::editor::Chrome,
     refusal: Option<&str>,
     warning: Option<&str>,
+    waiting: bool,
 ) -> Option<Act> {
     let t = crate::theme::theme(ui);
     // Below the run controls, which float over the top of the canvas.
@@ -89,12 +90,16 @@ pub fn banner(
                 let r = crate::glyphs::button(
                     ui,
                     crate::glyphs::Icon::Apply,
-                    refusal.is_none(),
+                    refusal.is_none() && !waiting,
                     false,
-                    refusal.unwrap_or("Apply: writes the change into the file."),
+                    refusal.unwrap_or(if waiting {
+                        "Apply waits for the answer to the instruction under way."
+                    } else {
+                        "Apply: writes the change into the file."
+                    }),
                 );
                 chrome.hit("changes apply", r.rect);
-                if r.clicked() && refusal.is_none() {
+                if r.clicked() && refusal.is_none() && !waiting {
                     act = Some(Act::ApplyChange);
                 }
                 let r = crate::glyphs::button(

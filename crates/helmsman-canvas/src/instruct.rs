@@ -522,11 +522,19 @@ impl Pending {
     }
 }
 
+/// Why Build is off while a change is held.
+pub const HELD_BLOCKS_BUILD: &str = "Apply or discard the held change first.";
+
+/// Why Apply is off while a request is in flight.
+const WAITS: &str = "Apply waits for the answer to the instruction under way.";
+
 /// The tab's state.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Instruct {
     /// The change waiting for Apply or Discard.
     pub pending: Option<Pending>,
+    /// The label of the design batch last built, as its change carries it.
+    pub batch_label: String,
     /// A hash of the file the instruction under way changes, as it was at
     /// Send ([`crate::change::hash`]): Apply refuses when it moved.
     pub sent: u64,
@@ -608,12 +616,27 @@ impl Instruct {
     /// again. Only into an empty box: what the engineer has typed since
     /// is theirs. Says whether it did.
     pub fn recall(&mut self) -> bool {
-        if self.busy() || self.last.is_empty() || !self.draft.trim().is_empty() {
+        let last = self.last.clone();
+        self.recall_text(&last)
+    }
+
+    /// Puts back the instruction of a change that was held, unless it was a
+    /// design batch's label, which is no instruction to say again.
+    fn recall_held(&mut self, text: &str) {
+        if text != self.batch_label {
+            self.recall_text(text);
+        }
+    }
+
+    /// [`Self::recall`] for the instruction `text`, which is not always the
+    /// newest.
+    fn recall_text(&mut self, text: &str) -> bool {
+        if self.busy() || text.is_empty() || !self.draft.trim().is_empty() {
             return false;
         }
-        self.draft.clone_from(&self.last);
+        self.draft = text.to_string();
         // The arrows through the revisions may still replace it.
-        self.stepped = Some(self.last.clone());
+        self.stepped = Some(text.to_string());
         true
     }
 
@@ -694,7 +717,7 @@ impl Instruct {
         all.extend(self.talk.iter().map(Said::entry));
         // A change still held stays held until a new one takes its place;
         // the request says it was proposed, with what the page showed on it.
-        if let Some(p) = &self.pending {
+        if let Some(p) = self.pending.as_ref().filter(|p| p.apply.project == env.project) {
             all.push(p.entry());
         }
         let earlier: Vec<String> = fit(&all, HISTORY_TOKENS);
@@ -861,6 +884,8 @@ impl Instruct {
         }
         self.outcome = None;
         self.pending = None;
+        self.run_sent = None;
+        self.batch_label = label.to_string();
         self.design_named.clear();
         self.sent = crate::change::hash(
             env.scope
@@ -1418,14 +1443,18 @@ impl Instruct {
         if let Some(why) = p.summary.refusal() {
             return Err(why);
         }
+        if self.busy() {
+            return Err(WAITS.into());
+        }
         if crate::change::hash(file_now) != self.sent {
             let file = p.apply.file.clone();
+            let instruction = p.apply.instruction.clone();
             self.pending = None;
             let why = format!("{file} changed since this was asked for. Nothing was applied: ask again.");
             let mut o = Outcome::new(Kind::Refused, format!("{} is unchanged.", capital(&file)));
             o.problems = vec![why.clone()];
             self.outcome = Some(o);
-            self.recall();
+            self.recall_held(&instruction);
             return Err(why);
         }
         self.pending
@@ -1442,13 +1471,12 @@ impl Instruct {
             Kind::Said,
             format!("Discarded. {} is unchanged.", capital(&p.apply.file)),
         ));
-        self.recall();
+        self.recall_held(&p.apply.instruction);
     }
 
     /// `apply` was written, saved as a revision; `undo` the revision
     /// before it, if there is one to go back to.
     pub fn applied(&mut self, apply: &Apply, undo: Option<Undo>) {
-        self.run = None;
         // The talk led to this change, whose History page stands for it.
         self.talk.clear();
         let mut o = Outcome::new(Kind::Applied, apply.status.clone());
@@ -1460,13 +1488,9 @@ impl Instruct {
 
     /// A green answer the caller could not write, and why.
     pub fn not_written(&mut self, file: &str, why: &str) {
-        let back = self.run.take().is_some();
         let mut o = Outcome::new(Kind::Refused, format!("{} is unchanged.", capital(file)));
         o.problems = vec![why.to_string()];
         self.outcome = Some(o);
-        if back {
-            self.recall();
-        }
     }
 
     /// The request could not be made, was stopped, or its answer broke:
@@ -3339,10 +3363,15 @@ fn answer_area(
     }
     if let Some(run) = &s.run {
         progress_ui(ui, chrome, run, v.progress.as_ref());
+        // A change held beside the request: Apply waits, Discard does not.
+        if let Some(p) = &s.pending {
+            ui.add_space(8.0);
+            act = pending_ui(ui, chrome, p, true).or(act);
+        }
         return act;
     }
     if let Some(p) = &s.pending {
-        act = pending_ui(ui, chrome, p).or(act);
+        act = pending_ui(ui, chrome, p, false).or(act);
         // The answer to a later instruction, while the change stays held.
         if let Some(o) = &s.outcome {
             ui.add_space(8.0);
@@ -3397,7 +3426,12 @@ fn answer_area(
 /// outputs it moves, and Show Changes, Apply and Discard. Apply is off,
 /// with the reason on the page, when the change is too big for one step
 /// (an output the instruction does not name is a warning, Apply stays on).
-fn pending_ui(ui: &mut egui::Ui, chrome: &mut crate::editor::Chrome, p: &Pending) -> Option<Act> {
+fn pending_ui(
+    ui: &mut egui::Ui,
+    chrome: &mut crate::editor::Chrome,
+    p: &Pending,
+    waiting: bool,
+) -> Option<Act> {
     use egui::RichText;
 
     use crate::st_view::brand::RED;
@@ -3464,13 +3498,18 @@ fn pending_ui(ui: &mut egui::Ui, chrome: &mut crate::editor::Chrome, p: &Pending
         if r.clicked() {
             act = Some(Act::ShowChanges);
         }
-        let r = crate::glyphs::action_wide(ui, crate::glyphs::Icon::Apply, refusal.is_none(), true, wide).tip(
-            refusal
-                .clone()
-                .unwrap_or_else(|| "Apply: writes the change into the file.".to_string()),
+        let on = refusal.is_none() && !waiting;
+        let r = crate::glyphs::action_wide(ui, crate::glyphs::Icon::Apply, on, true, wide).tip(
+            refusal.clone().unwrap_or_else(|| {
+                if waiting {
+                    WAITS.to_string()
+                } else {
+                    "Apply: writes the change into the file.".to_string()
+                }
+            }),
         );
         chrome.hit("agent apply", r.rect);
-        if r.clicked() && refusal.is_none() {
+        if r.clicked() && on {
             act = Some(Act::ApplyChange);
         }
         let r = crate::glyphs::action_wide(ui, crate::glyphs::Icon::Clear, true, false, wide)

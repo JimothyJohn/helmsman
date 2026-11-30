@@ -1394,9 +1394,14 @@ impl BoxView {
             .map(|b| b.text.clone())?;
         let built = self.design_built.get(&o.name).copied().unwrap_or(0);
         let blocked = self.agent_blocked().or_else(|| {
-            self.instruct
-                .busy()
-                .then(|| "Still working on the last instruction.".to_string())
+            if self.instruct.busy() {
+                Some("Still working on the last instruction.".to_string())
+            } else {
+                self.instruct
+                    .pending
+                    .is_some()
+                    .then(|| crate::instruct::HELD_BLOCKS_BUILD.to_string())
+            }
         });
         let (d, problems) = self.design_cache.get(&text);
         Some(crate::design_step::kept_view(d, problems, built, blocked))
@@ -1406,7 +1411,7 @@ impl BoxView {
     /// steps run on this box's Agent, `Design::step_brief` as each step's
     /// instruction.
     pub fn build_design(&mut self, ctx: &egui::Context) {
-        if self.agent_blocked().is_some() || self.instruct.busy() {
+        if self.agent_blocked().is_some() || self.instruct.busy() || self.instruct.pending.is_some() {
             return;
         }
         let Some((project, text)) = self.projects.open.as_ref().and_then(|o| {
@@ -4330,7 +4335,13 @@ impl Body for BoxView {
         if self.shown_change.is_some() {
             let refusal = self.instruct.pending.as_ref().and_then(|p| p.summary.refusal());
             let warning = self.instruct.pending.as_ref().and_then(|p| p.summary.warning());
-            let act = crate::change_ui::banner(ui, chrome, refusal.as_deref(), warning.as_deref());
+            let act = crate::change_ui::banner(
+                ui,
+                chrome,
+                refusal.as_deref(),
+                warning.as_deref(),
+                self.instruct.busy(),
+            );
             if let Some(sh) = &mut self.shown_change {
                 sh.viewer.canvas(ui, None);
             }
