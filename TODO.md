@@ -1295,6 +1295,24 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   asked: 2026-11-30
   by: session 538cea33
 
+- [ ] **A log server that does not answer can freeze the Skipper's scan loop** — Found in review on 2026-11-30 and confirmed in both firmwares' source, not tried on hardware. The scan loop waits for its report line to be sent (P4 src/bin/node.rs ~745, ESP32 ~526), and the send buffer is small. On the P4's network library, packets to a local address that does not answer stay queued, so after a few reports the send can wait for good. Devices then keep getting the last outputs, a Stop gets a 503, and whatever is still waiting can run if the log server comes back. The bench Skipper had no log server set on 2026-11-30. Leave it unset until this is fixed.
+  needs: nothing. It is fixed on fix/stop-survives-restart (U11 in the brief)
+  result: the scan loop never waits for the network on either board, shown with a log server that does not answer
+  est: 2h
+  difficulty: high
+  id: skipper-log-sink-stall
+  asked: 2026-11-30
+  by: session 538cea33
+
+- [ ] **The page says "nothing changed" when a Skipper command timed out** — Found in review on 2026-11-30 and confirmed in the source. When the Skipper answers 503 "did not take ... in time", the request stays queued and can still be carried out: a Run can start the machine later, and a deploy can be running although its reply said it failed (a reboot then runs the old program). The page says "the old version keeps running" and "The Skipper still runs what it ran before". The Skipper side is U10 of the stop fix, and the page side is H6 of #684.
+  needs: nothing. Both parts are in those briefs
+  result: no page or reply says nothing happened unless that is known, and a timed-out Run, Restart or Deploy cannot start later
+  est: 6h
+  difficulty: high
+  id: skipper-timeout-not-no
+  asked: 2026-11-30
+  by: session 538cea33
+
 ## Canvas overhaul (interview 2026-11-21)
 
 Nick's notes, 2026-11-21: turn the node map into 3D with height as abstraction, dive into blocks, bloom, fast snap navigation, device-library graphics on connections, and convert technical drawings (panel layouts, CAD, DXF, schematics) into matched components, "starting now". Decided in the interview that day: (1) one 3D stack for every level: plant and devices on top, programs and POUs in the middle, the ST diagram's blocks at the bottom; a dive goes down a level; (2) rendered by egui on glow with our own GL pass through a paint callback (camera, picking, two-pass bloom), no engine crate and no backend change; (3) for engineers and demos first: 3D on a desktop GPU, the 2D view kept reachable and tested; (4) two tracks at once: drawings now, and the 3D canvas, then navigation, then device graphics; (5) dive: a fly-through by default and a free orbit over the whole stack as a second mode, both offered; (6) drawings start with ASCII DXF panel layouts, read by a small reader of our own (no new crate, wasm-safe), built against DXFs vendors publish for parts already in the library; (7) a drawing gives devices matched to the library with a draft io.map, their placement in the 3D map and its wiring as connections; (8) a part not in the library or matching more than one record is shown and the engineer decides: never a guessed model; (9) device graphics are line art per device family in the canvas's own style (the library has no images, and vendor photos are not ours to publish); (10) first milestone: the playground's example in 3D behind a toggle, 2D still the default.
