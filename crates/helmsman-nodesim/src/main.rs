@@ -1,8 +1,253 @@
-//! The stand-in Skipper: not built yet (card `node-sim`). This file is the
-//! smallest thing the tests in `tests/stand_in` can start and fail on.
+//! The stand-in Skipper (card `node-sim`): the P4 node's API and behaviour
+//! on loopback, with a control port for tests. It does what the firmware
+//! does today, including what is unsafe about it, and drives no device.
+//!
+//! ```text
+//! helmsman-nodesim [--listen ADDR] [--control ADDR] [--token T]
+//!                  [--io-map FILE] [--program NAME=FILE] [--reboot-ms N]
+//! ```
+//!
+//! The first line on stdout is `{"api":"127.0.0.1:P","control":"127.0.0.1:Q"}`.
+//! `HELMSMAN_EXIT_WITH_STDIN=1` ends it when its stdin closes.
+//! docs/ARCHITECTURE.md has the map of what follows the firmware where.
+//!
+//! Where the stand-in is not the firmware:
+//! - The settings record is the factory one with the token from `--token`;
+//!   a settings save answers 500 and changes nothing (a save that took would
+//!   move the node's address). The firmware writes it and restarts.
+//! - A firmware update answers 404, as a board with one app slot does; the
+//!   P4 has two slots and fetches the image.
+//! - There are no device links. Each device is up unless the control port
+//!   says otherwise (a Modbus device with no points stays unknown), real
+//!   inputs stay zero (a sim input takes what `PUT /api/signals` sets), and
+//!   the driven outputs are written to no device. No Modbus server on 502
+//!   (the share binding still runs), no beacon, no report line, no trial.
+//! - The scan loop is a host thread on a 10 ms sleep, not the esp-rtos
+//!   executor: timing, lateness and overrun counts say nothing about the
+//!   board. The firmware's single executor cannot run a request between a
+//!   scan loop taking it and publishing its result; `Boot::applying` stands
+//!   in for that.
+//! - `helmsman-iec` is the std build here, the `libm` one on the board: a
+//!   float function can differ in the last bits.
+//! - Heap figures are 0, the board name, MAC and address are fixed.
+//! - A reset is `--reboot-ms` of a closed API port, not a boot (no link
+//!   wait). The flash never fails, except that a program or map that does
+//!   not fit the slot (`helmsman_nodecore::program::encode`) is refused as
+//!   on the board.
+//! - A fifth connection is accepted and closed unanswered; the board
+//!   refuses it. `drop` closes the connection; the board has no such step.
+//! - A check takes about a millisecond a device; the board dials, waits
+//!   its turn after a silent device (dial.rs) and can take seconds.
+//! - A stored program or map that no longer compiles or parses is reported
+//!   on stderr and the node boots without it (the factory map), as the
+//!   firmware prints to its serial line.
 #![forbid(unsafe_code)]
 
-fn main() {
-    eprintln!("helmsman-nodesim: not built yet");
-    std::process::exit(70);
+extern crate alloc;
+
+mod api;
+mod control;
+mod node;
+
+/// The firmware's own glue between a program's ports and the I/O map
+/// (crates/helmsman-node-p4/src/bind.rs), compiled here unchanged: it
+/// needs only helmsman-iec and helmsman-nodecore, so the stand-in runs the
+/// code the node runs.
+#[path = "../../helmsman-node-p4/src/bind.rs"]
+mod bind;
+
+use std::collections::HashMap;
+use std::io::{Read, Write};
+use std::net::{IpAddr, SocketAddr, TcpListener};
+use std::process::ExitCode;
+use std::sync::atomic::{AtomicBool, AtomicU64};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Instant;
+
+use helmsman_nodecore::settings::Settings;
+
+use node::{Boot, Live, Sim, Store};
+
+/// What the command line asked for.
+struct Config {
+    listen: SocketAddr,
+    control: SocketAddr,
+    token: String,
+    io_map: Option<String>,
+    program: Option<(String, String)>,
+    reboot_ms: u64,
+}
+
+fn refuse(msg: &str) -> ExitCode {
+    eprintln!("helmsman-nodesim: {msg}");
+    ExitCode::from(2)
+}
+
+fn loopback(flag: &str, value: &str) -> Result<SocketAddr, String> {
+    let addr: SocketAddr = value
+        .parse()
+        .map_err(|_| format!("{flag}: {value:?} is not an address like 127.0.0.1:0"))?;
+    if !addr.ip().is_loopback() {
+        return Err(format!(
+            "{flag}: {addr} is not a loopback address; the stand-in listens on loopback only"
+        ));
+    }
+    Ok(addr)
+}
+
+fn read_file(flag: &str, path: &str) -> Result<String, String> {
+    std::fs::read_to_string(path).map_err(|e| format!("{flag}: cannot read {path:?}: {e}"))
+}
+
+fn parse_args(args: &[String]) -> Result<Config, String> {
+    let mut cfg = Config {
+        listen: SocketAddr::new(IpAddr::from([127, 0, 0, 1]), 0),
+        control: SocketAddr::new(IpAddr::from([127, 0, 0, 1]), 0),
+        token: String::new(),
+        io_map: None,
+        program: None,
+        reboot_ms: 1500,
+    };
+    let mut it = args.iter();
+    while let Some(arg) = it.next() {
+        let (flag, inline) = match arg.split_once('=') {
+            Some((f, v)) if f.starts_with("--") => (f, Some(v.to_string())),
+            _ => (arg.as_str(), None),
+        };
+        if !matches!(
+            flag,
+            "--listen" | "--control" | "--token" | "--io-map" | "--program" | "--reboot-ms"
+        ) {
+            return Err(format!("unknown flag {arg:?}"));
+        }
+        let value = match inline {
+            Some(v) => v,
+            None => it
+                .next()
+                .cloned()
+                .ok_or_else(|| format!("{flag} needs a value"))?,
+        };
+        match flag {
+            "--listen" => cfg.listen = loopback(flag, &value)?,
+            "--control" => cfg.control = loopback(flag, &value)?,
+            "--token" => cfg.token = value,
+            "--io-map" => cfg.io_map = Some(read_file(flag, &value)?),
+            "--program" => {
+                let (name, file) = value
+                    .split_once('=')
+                    .ok_or_else(|| format!("{flag}: want NAME=FILE, got {value:?}"))?;
+                if name.is_empty() {
+                    return Err(format!("{flag}: the NAME before = is empty"));
+                }
+                cfg.program = Some((name.to_string(), read_file(flag, file)?));
+            }
+            "--reboot-ms" => {
+                cfg.reboot_ms = value
+                    .parse()
+                    .map_err(|_| format!("{flag}: {value:?} is not a number of milliseconds"))?;
+            }
+            _ => unreachable!("every flag is matched above"),
+        }
+    }
+    Ok(cfg)
+}
+
+/// A node that was set up before: the factory record with the token the
+/// flag gives, and whatever program and map the flags put "on flash".
+fn build(cfg: &Config) -> Result<Arc<Sim>, String> {
+    let mut settings = Settings::factory();
+    settings.token.clone_from(&cfg.token);
+    settings.api_port = cfg.listen.port();
+    if let Err(e) = settings.validate() {
+        // `Invalid` names the field and never the value.
+        return Err(format!("--token: {e}"));
+    }
+    let store = match (&cfg.program, &cfg.io_map) {
+        (None, None) => Store::default(),
+        (program, map) => {
+            let (name, source) = program
+                .as_ref()
+                .map_or(("", ""), |(n, s)| (n.as_str(), s.as_str()));
+            let map = map.as_deref().unwrap_or("");
+            Store::seeded(name, source, map).map_err(|e| {
+                let flag = if cfg.program.is_some() {
+                    "--program"
+                } else {
+                    "--io-map"
+                };
+                format!("{flag}: {e}")
+            })?
+        }
+    };
+    let placeholder = Arc::new(Boot {
+        started: Instant::now(),
+        alive: AtomicBool::new(false),
+        live: Mutex::new(Live::default()),
+        applying: Mutex::new(()),
+        map: helmsman_nodecore::iomap::IoMap::factory([0; 4], "rio"),
+        settings: settings.clone(),
+        conns: Mutex::new(HashMap::new()),
+    });
+    let sim = Arc::new(Sim {
+        settings,
+        reboot_ms: cfg.reboot_ms,
+        store: Mutex::new(store),
+        faults: Mutex::new(HashMap::new()),
+        answers: Mutex::new(HashMap::new()),
+        log: Mutex::new(Vec::new()),
+        boots: AtomicU64::new(0),
+        boot: Mutex::new(placeholder),
+        rebooting: AtomicBool::new(false),
+        released: Mutex::new(0),
+        release_cv: Condvar::new(),
+        conn_ids: AtomicU64::new(0),
+    });
+    let first = node::boot(&sim);
+    *node::lock(&sim.boot) = first;
+    Ok(sim)
+}
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let cfg = match parse_args(&args) {
+        Ok(c) => c,
+        Err(e) => return refuse(&e),
+    };
+    let api_listener = match TcpListener::bind(cfg.listen) {
+        Ok(l) => l,
+        Err(e) => return refuse(&format!("--listen: cannot bind {}: {e}", cfg.listen)),
+    };
+    let control_listener = match TcpListener::bind(cfg.control) {
+        Ok(l) => l,
+        Err(e) => return refuse(&format!("--control: cannot bind {}: {e}", cfg.control)),
+    };
+    let (Ok(api_at), Ok(control_at)) = (api_listener.local_addr(), control_listener.local_addr()) else {
+        return refuse("cannot read the bound addresses");
+    };
+    let mut cfg = cfg;
+    cfg.listen = api_at;
+    let sim = match build(&cfg) {
+        Ok(s) => s,
+        Err(e) => return refuse(&e),
+    };
+
+    if std::env::var("HELMSMAN_EXIT_WITH_STDIN").is_ok_and(|v| v == "1") {
+        std::thread::spawn(|| {
+            let mut sink = [0u8; 256];
+            let mut stdin = std::io::stdin();
+            while matches!(stdin.read(&mut sink), Ok(n) if n > 0) {}
+            std::process::exit(0);
+        });
+    }
+
+    let line = serde_json::json!({"api": api_at.to_string(), "control": control_at.to_string()});
+    {
+        let mut out = std::io::stdout().lock();
+        let _ = writeln!(out, "{line}");
+        let _ = out.flush();
+    }
+    let for_control = Arc::clone(&sim);
+    std::thread::spawn(move || control::accept_loop(&for_control, &control_listener));
+    api::accept_loop(&sim, &api_listener);
+    ExitCode::SUCCESS
 }
