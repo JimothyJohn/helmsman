@@ -149,6 +149,63 @@ impl Replay {
     }
 }
 
+impl Replay {
+    /// A replay on a Skipper's map as a sentence: what ran the same, and
+    /// which inputs the box had a recording of and which it had none of
+    /// (run at 0 or FALSE). A recorded value is the box's own input of that
+    /// name and type, which may be wired to another device than the
+    /// Skipper's: the sentence says it came from the box, and no more.
+    #[must_use]
+    pub fn skipper(j: &Json) -> Self {
+        let list = |k: &str| -> Vec<String> {
+            j[k].as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect()
+        };
+        let (stand_ins, recorded) = (list("stand_ins"), list("recorded_inputs"));
+        let Self::Done { sentence, differs } = Self::parse(j) else {
+            return Self::NotNeeded;
+        };
+        // "Replayed 30 s of recorded values: ..." says the box recorded what
+        // the program reads; say so only when it did.
+        let head = "Replayed ";
+        let rest = sentence
+            .split_once(" of recorded values: ")
+            .map_or(sentence.as_str(), |(_, r)| r);
+        let secs = sentence
+            .strip_prefix(head)
+            .and_then(|s| s.split_once(" s"))
+            .map_or("0", |(n, _)| n);
+        let mut out = if recorded.is_empty() {
+            format!("Replayed {secs} s on the box, which recorded none of the inputs the program reads: {rest}")
+        } else {
+            format!("Replayed {secs} s of values recorded on the box: {rest}")
+        };
+        if !recorded.is_empty() {
+            let _ = write!(
+                out,
+                " Fed from what the box recorded, by name and type: {}. These are the box's own inputs of those names, which may be wired to other devices than the Skipper's.",
+                recorded.join(", ")
+            );
+        }
+        if !stand_ins.is_empty() {
+            let _ = write!(
+                out,
+                " The box has no recording of {}: {} simulated at 0 or FALSE, so conditions that need {} at another value may not have run.",
+                stand_ins.join(", "),
+                if stand_ins.len() == 1 { "it was" } else { "they were" },
+                if stand_ins.len() == 1 { "it" } else { "them" },
+            );
+        }
+        Self::Done {
+            sentence: out,
+            differs: differs || !stand_ins.is_empty(),
+        }
+    }
+}
+
 /// One file of the project against the module the box runs from it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileDiff {
@@ -318,6 +375,13 @@ pub struct Sheet {
     /// Opening it saved edits the page held (the check reads the saved
     /// project): its first line says so only then.
     pub saved: bool,
+    /// The deploy goes to a Skipper, which does not run what the box runs:
+    /// "the box already runs this" never turns Deploy off.
+    pub to_skipper: bool,
+    /// The Skipper's scan time and the replay's, ms, when they differ.
+    pub scan_ms: Option<(u64, u64)>,
+    /// The deploy changes the Skipper's I/O list.
+    pub list_changes: bool,
 }
 
 impl Sheet {
@@ -402,7 +466,7 @@ impl Sheet {
         if self.replay == Replay::Running {
             return Some("The replay is still running.".into());
         }
-        if self.same() {
+        if self.same() && !self.to_skipper {
             return Some("The box already runs this program: nothing to deploy.".into());
         }
         None
@@ -543,6 +607,12 @@ fn body(ui: &mut egui::Ui, chrome: &mut Chrome, sheet: &Sheet, c: &mut Context<'
         );
         chrome.hit("deploy sheet same", r.rect);
     }
+    // A Skipper's replay comes first: what it fed the program is what the
+    // deploy rests on, and a long list of inputs is read from the top of the
+    // sheet, not scrolled to below the diffs.
+    if sheet.to_skipper && sheet.check.is_some() {
+        replay_part(ui, chrome, sheet);
+    }
     let Some(report) = &sheet.report else { return };
     // What changes, in numbers and names.
     let (a, ch, rm) = report.blocks;
@@ -663,20 +733,8 @@ fn body(ui: &mut egui::Ui, chrome: &mut Chrome, sheet: &Sheet, c: &mut Context<'
                 ui.add(egui::Label::new(RichText::new(why).color(t.muted)).wrap());
             }
         }
-        match &sheet.replay {
-            Replay::NotNeeded if check.needs_replay => {}
-            Replay::NotNeeded => {}
-            Replay::Running => {
-                ui.horizontal(|ui| {
-                    ui.spinner();
-                    ui.label(RichText::new("Replaying in the simulation…").color(t.muted));
-                });
-            }
-            Replay::Done { sentence, differs } => {
-                let color = if *differs { t.fg } else { t.ink(GREEN) };
-                let r = ui.add(egui::Label::new(RichText::new(sentence).color(color)).wrap());
-                chrome.hit("deploy sheet replay", r.rect);
-            }
+        if !sheet.to_skipper {
+            replay_part(ui, chrome, sheet);
         }
     }
     if let Some(why) = blocked.filter(|_| !sheet.same()) {
@@ -697,6 +755,52 @@ fn body(ui: &mut egui::Ui, chrome: &mut Chrome, sheet: &Sheet, c: &mut Context<'
             .default_open(n + g <= 60)
             .show(ui, |ui| rows(ui, &f.lines));
         chrome.hit(format!("deploy sheet diff {}", f.file), r.header_response.rect);
+    }
+}
+
+/// The replay's line, and for a Skipper what its scan time and its I/O
+/// list make of the deploy.
+fn replay_part(ui: &mut egui::Ui, chrome: &mut Chrome, sheet: &Sheet) {
+    use crate::st_view::brand::GREEN;
+    let t = crate::theme::theme(ui);
+    match &sheet.replay {
+        Replay::NotNeeded => {}
+        Replay::Running => {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(RichText::new("Replaying in the simulation…").color(t.muted));
+            });
+        }
+        Replay::Done { sentence, differs } => {
+            let color = if *differs { t.fg } else { t.ink(GREEN) };
+            let r = ui.add(egui::Label::new(RichText::new(sentence).color(color)).wrap());
+            chrome.hit("deploy sheet replay", r.rect);
+        }
+    }
+    if !sheet.to_skipper {
+        return;
+    }
+    if let Some((skipper, replay)) = sheet.scan_ms {
+        ui.add(
+            egui::Label::new(
+                RichText::new(format!(
+                    "The replay scanned every {replay} ms; the Skipper scans every {skipper} ms, so timers and counts may behave differently there."
+                ))
+                .color(t.fg),
+            )
+            .wrap(),
+        );
+    }
+    if sheet.list_changes {
+        ui.add(
+            egui::Label::new(
+                RichText::new(
+                    "This deploy changes the Skipper's I/O list: it saves it first and restarts on it, then the program is sent.",
+                )
+                .color(t.fg),
+            )
+            .wrap(),
+        );
     }
 }
 

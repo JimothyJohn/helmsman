@@ -49,6 +49,29 @@ pub const fn map_type(ty: Ty) -> Option<&'static str> {
     }
 }
 
+/// The placeholders of `list` that no port of `program` uses: what [`add`]
+/// takes out. Empty when the program does not build (nothing is judged
+/// unused on a program that cannot be read).
+#[must_use]
+pub fn unused(program: &str, sizes: helmsman_iec::ImageSizes, list: &str) -> Vec<String> {
+    let Ok(compiled) = helmsman_iec::compile(program, sizes) else {
+        return Vec::new();
+    };
+    list.lines()
+        .filter_map(|l| {
+            let w: Vec<&str> = l.split('#').next().unwrap_or("").split_whitespace().collect();
+            match w.as_slice() {
+                ["in" | "out", name, _, "sim", ..]
+                    if !compiled.ports().iter().any(|p| p.name.eq_ignore_ascii_case(name)) =>
+                {
+                    Some((*name).to_string())
+                }
+                _ => None,
+            }
+        })
+        .collect()
+}
+
 /// What adding placeholders to `list` for `program` gives.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Added {

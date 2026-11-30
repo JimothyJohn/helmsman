@@ -268,11 +268,11 @@ struct Pending {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Merged {
     pub out: ForSkipper,
-    /// The project's points (lower case) on a device that has the
+    /// The project's points (lower-case name, and its device) on a device that has the
     /// Skipper's device's name at another address: left out, or kept at
     /// the old address by the Skipper's own line. A program that uses one
     /// is refused by the deploy, which sees the program.
-    pub moved: Vec<String>,
+    pub moved: Vec<(String, String)>,
 }
 
 /// The map a deploy sends a Skipper that runs `node`, for the project's
@@ -607,7 +607,7 @@ fn place(
     theirs: &[MapSignal],
     via: &BTreeMap<String, Option<Via>>,
     names: &mut Names,
-    moved: &mut Vec<String>,
+    moved: &mut Vec<(String, String)>,
     out: &mut ForSkipper,
 ) -> Vec<Option<String>> {
     let via_of = |p: &Pending| via.get(&p.s.device.to_ascii_lowercase());
@@ -690,7 +690,7 @@ fn place(
             ..
         }) = v
         {
-            moved.push(lower.clone());
+            moved.push((lower.clone(), s.device.clone()));
             if !taken.contains_key(&lower) {
                 out.notes.push(format!(
                     "{name} is left out: its device is the Skipper's {n}, whose points are its own."
