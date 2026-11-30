@@ -102,6 +102,8 @@ fn each_refusal_has_its_status_and_a_reason() {
     for (why, status) in [
         (Refused::Busy, 503),
         (Refused::Restarting, 503),
+        (Refused::Updating, 503),
+        (Refused::Scanning, 409),
         (Refused::TooSoon, 429),
         (Refused::NoProgram, 404),
     ] {

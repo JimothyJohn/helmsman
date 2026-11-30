@@ -123,6 +123,7 @@ pub(crate) fn view() -> NodeView {
         check: None,
         firmware: None,
         keeps_stop: false,
+        stopped: None,
     }
 }
 

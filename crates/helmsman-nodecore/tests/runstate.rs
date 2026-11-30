@@ -9,7 +9,8 @@
 //! way to take it over.
 
 use helmsman_nodecore::program::{Found, Stored};
-use helmsman_nodecore::runstate::{Event, OnFlash, RunState, at_boot, may_restart, next, settle};
+use helmsman_nodecore::restart::Cause;
+use helmsman_nodecore::runstate::{Boot, Event, OnFlash, RunState, at_boot, may_restart, next, settle};
 use helmsman_nodecore::settings::Slot;
 
 const EVENTS: [Event; 8] = [
@@ -55,30 +56,36 @@ fn stored(stopped: bool, source: &str) -> Stored {
     }
 }
 
+const CAUSES: [Cause; 3] = [Cause::PowerOn, Cause::Planned, Cause::Other];
+
+/// Every cause with every record: one starts, and only after a power-on or
+/// a planned restart. The cause changes nothing but that.
 #[test]
-fn only_a_good_record_that_says_running_starts_at_boot() {
+fn only_a_good_record_that_says_running_starts_and_not_after_a_crash() {
     let p = "PROGRAM p\nEND_PROGRAM\n";
-    let running = at_boot(&Found::Good(stored(false, p)), true);
-    assert_eq!(running, rs(false, Some(false), true));
-    for (found, usable, recorded, kept) in [
-        (Found::Good(stored(true, p)), true, Some(true), true),
-        (Found::Good(stored(true, p)), false, Some(true), false),
-        // It does not compile, or its map does not read: nothing is
-        // loaded, and the record still says running until it is written.
-        (Found::Good(stored(false, p)), false, Some(false), false),
-        (Found::Doubt(stored(false, p)), true, None, true),
-        (Found::Doubt(stored(true, p)), true, None, true),
-        (Found::Doubt(stored(false, p)), false, None, false),
-        // A map and no program: a restart has nothing to start.
-        (Found::Good(stored(false, "")), true, Some(true), false),
-        (Found::Blank, true, Some(true), false),
-        (Found::Bad, true, None, false),
-    ] {
-        assert_eq!(
-            at_boot(&found, usable),
-            rs(true, recorded, kept),
-            "{found:?}, usable {usable}"
-        );
+    for cause in CAUSES {
+        for loads in [true, false] {
+            for map_ok in [true, false] {
+                let boot = Boot { loads, map_ok, cause };
+                for (found, recorded, program) in [
+                    (Found::Good(stored(false, p)), Some(false), true),
+                    (Found::Good(stored(true, p)), Some(true), true),
+                    (Found::Doubt(stored(false, p)), None, true),
+                    (Found::Doubt(stored(true, p)), None, true),
+                    // A map and no program: a restart starts nothing.
+                    (Found::Good(stored(false, "")), Some(true), false),
+                    (Found::Blank, Some(true), false),
+                    (Found::Bad, None, false),
+                ] {
+                    let starts = recorded == Some(false) && loads && map_ok && cause != Cause::Other;
+                    assert_eq!(
+                        at_boot(&found, boot),
+                        rs(!starts, recorded, program && loads),
+                        "{found:?}, {boot:?}"
+                    );
+                }
+            }
+        }
     }
 }
 
