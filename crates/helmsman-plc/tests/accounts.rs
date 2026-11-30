@@ -1692,16 +1692,30 @@ fn cookie_sessions_expire_idle_and_old_and_are_cleared() {
     let b = Bench::with_accounts(None);
     let id = b.param(0.5);
     let apply = format!("/api/proposals/{id}/apply");
+    // A PIN session's own limits: 15 min idle, 1 h to live, as before
+    // 2026-11-29 (an account's are 12 h).
+    assert_eq!(account::PIN_SESSION_IDLE, Duration::from_mins(15));
+    assert_eq!(account::PIN_SESSION_TTL, Duration::from_hours(1));
+    let idle = account::PIN_SESSION_IDLE.as_secs();
+    // Unused 1 s inside its idle limit: still in, and that use restarts it.
     let s = pin_login(b.addr, "operator", OPERATOR_PIN).session();
-    b.clock
-        .fetch_add(account::SESSION_IDLE.as_secs(), Ordering::SeqCst);
+    b.clock.fetch_add(idle - 1, Ordering::SeqCst);
+    assert_eq!(page(b.addr, "GET", "/api/session", &s, "").status, 200);
+    // Unused for its idle limit, well inside the hour: refused and cleared.
+    b.clock.fetch_add(idle, Ordering::SeqCst);
     let r = page(b.addr, "POST", &apply, &s, "{}");
     assert_eq!(
         (r.status, r.error().as_str()),
         (401, "session expired; log in again"),
-        "{r:?}"
+        "unused {idle} s, {} s from the login: {r:?}",
+        2 * idle - 1
     );
     assert!(r.cleared());
+    assert_eq!(
+        page(b.addr, "GET", "/api/session", &s, "").status,
+        401,
+        "and a replay of it is refused"
+    );
     // Used every 14 minutes it stays, until the hour is up.
     let s = pin_login(b.addr, "operator", OPERATOR_PIN).session();
     for _ in 0..4 {

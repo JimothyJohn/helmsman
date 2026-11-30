@@ -885,10 +885,11 @@ fn an_inputs_bool_is_green_when_on_and_grey_when_off() {
 // ---- the details' grey lines at 16 pt (Nick, 2026-11-29) ---------------------
 //
 // The muted lines under a card (what it affects or what drives it, what
-// is wired to it, where it is, how often the code names it, Simulate…,
-// and a tile's device and channel) are drawn at 16 pt, the floor for
-// readable text (theme::MIN_TEXT); the card's name and value keep their
-// sizes (the name at theme::BODY, a number at theme::MONO).
+// is wired to it, where it is, how often the code names it, and a tile's
+// device and channel) are drawn at 16 pt, the floor for readable text
+// (theme::MIN_TEXT); the card's name and value keep their sizes (the name
+// at theme::BODY, a number at theme::MONO), and so does the Simulate…
+// button (theme::BODY, the buttons' size).
 
 /// The smaller size of the details' grey lines.
 const SUBTEXT_PT: f32 = 16.0;
@@ -1018,8 +1019,11 @@ fn an_open_cards_grey_lines_are_16_pt_and_its_name_keeps_its_size() {
     assert_eq!(h.small_text(), Vec::<(f32, String)>::new(), "nothing below 16 pt");
 }
 
+/// Simulate… is a button, not grey subtext: it keeps the buttons' size
+/// (`theme::BODY`) while the grey lines beside it are 16 pt (Nick,
+/// 2026-11-29, the reviewer's read of PR #682).
 #[test]
-fn an_inputs_simulate_button_in_its_details_is_16_pt() {
+fn an_inputs_simulate_button_keeps_the_button_size_beside_16_pt_lines() {
     let mut h = sim_with(MIXER);
     click_card(&mut h, "io card start");
     assert!(
@@ -1028,10 +1032,15 @@ fn an_inputs_simulate_button_in_its_details_is_16_pt() {
     );
     let sizes = sizes_on(&h, "start", "Simulate");
     assert!(
-        all_at(&sizes, SUBTEXT_PT),
-        "Simulate… at {sizes:?} pt, want {SUBTEXT_PT}"
+        all_at(&sizes, crate::theme::BODY),
+        "Simulate… at {sizes:?} pt, want the buttons' {} pt",
+        crate::theme::BODY
     );
-    // Still reachable and still works at the smaller size.
+    let beside = sizes_on(&h, "start", "named 5 times in the code");
+    assert!(
+        all_at(&beside, SUBTEXT_PT),
+        "the grey line beside it at {beside:?} pt, want {SUBTEXT_PT}"
+    );
     h.press("io simulate start");
     h.frame(vec![]);
     assert!(h.app.sim.as_ref().unwrap().sim_popup.is_some());

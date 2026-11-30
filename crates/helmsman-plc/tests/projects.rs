@@ -2325,10 +2325,10 @@ fn forces_end_on_logout_on_expiry_and_on_deploy() {
     assert_eq!(left[0]["address"], "%IX0.1");
     wait("the lamp on", || b.cmd("lamp") == Some(Value::Bool(true)));
     assert!(b.audited("released by the box (its session ended): signal start"));
-    // Idle past the limit: the sweep ends Carol's.
-    b.clock
-        .fetch_add(account::SESSION_IDLE.as_secs(), Ordering::SeqCst);
-    wait("the expired session's force gone", || b.forces().is_empty());
+    // Carol's session left unused for 15 min (it stays signed in for its
+    // 12 h): the sweep ends her force.
+    b.clock.fetch_add(ABANDONED_S, Ordering::SeqCst);
+    wait("the abandoned session's force gone", || b.forces().is_empty());
     assert!(b.audited("released by the box (its session ended): %IX0.1"));
     // A deploy ends every force.
     let a = b.alice();
@@ -2346,6 +2346,101 @@ fn forces_end_on_logout_on_expiry_and_on_deploy() {
     wait("the lamp on under the new program", || {
         b.cmd("lamp") == Some(Value::Bool(true))
     });
+}
+
+/// How long a force outlives the last request of the session that made
+/// it: 15 min, whatever that session's own limits (an account's session
+/// lasts 12 h since 2026-11-29; a force left behind by a closed laptop
+/// must not), plus a second.
+const ABANDONED_S: u64 = 15 * 60 + 1;
+
+/// The session `s` asks the box something: a request of its own.
+fn touch(b: &Bench, s: &str) -> Resp {
+    send(b.addr, "GET", "/api/session", Some(s), "application/json", b"")
+}
+
+/// The forces of signal `name`.
+fn forced(b: &Bench, name: &str) -> usize {
+    b.forces().iter().filter(|f| f["signal"] == name).count()
+}
+
+/// A sweep of the forces has run at the box's clock now: Carol signs in,
+/// forces %IX0.1 and logs out (a logout sweeps), and her force is gone.
+fn swept(b: &Bench) {
+    let c = b.login("carol", CAROL);
+    let r = force(b.addr, &c, &json!({ "address": "%IX0.1", "value": true }));
+    assert_eq!(r.status, 201, "{r:?}");
+    let r = post_json(b.addr, "/api/logout", Some(&c), &json!({}));
+    assert_eq!(r.status, 200, "{r:?}");
+    assert!(
+        b.forces().iter().all(|f| f["address"] != "%IX0.1"),
+        "the witness's force went with its logout: {:?}",
+        b.forces()
+    );
+}
+
+#[test]
+fn an_abandoned_sessions_force_goes_after_15_minutes_while_the_session_stays_signed_in() {
+    let b = Bench::new();
+    let a = b.alice();
+    let r = force(b.addr, &a, &json!({ "signal": "start", "value": false }));
+    assert_eq!(r.status, 201, "{r:?}");
+    wait("the lamp off", || b.cmd("lamp") == Some(Value::Bool(false)));
+    // 14 min 59 s with no request from Alice: still forced.
+    b.clock.fetch_add(ABANDONED_S - 2, Ordering::SeqCst);
+    swept(&b);
+    assert_eq!(forced(&b, "start"), 1, "14 min 59 s unused: {:?}", b.forces());
+    assert_eq!(b.cmd("lamp"), Some(Value::Bool(false)));
+    // 15 min 1 s: released by the box, the lamp follows the read again.
+    b.clock.fetch_add(2, Ordering::SeqCst);
+    wait("the abandoned force released", || forced(&b, "start") == 0);
+    wait("the lamp on", || b.cmd("lamp") == Some(Value::Bool(true)));
+    assert!(
+        get(b.addr, "/api/audit?limit=1000")
+            .json()
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| {
+                let d = e["detail"].as_str().unwrap_or_default();
+                d.contains("released by the box") && d.contains("signal start")
+            }),
+        "the release is audited as the box's"
+    );
+    // Alice herself is still signed in, and may force again.
+    let r = touch(&b, &a);
+    assert_eq!(r.status, 200, "the session outlives its force: {r:?}");
+    let r = force(b.addr, &a, &json!({ "signal": "start", "value": false }));
+    assert_eq!(r.status, 201, "{r:?}");
+}
+
+#[test]
+fn a_session_that_keeps_asking_keeps_its_force_for_hours() {
+    let b = Bench::new();
+    let a = b.alice();
+    let r = force(b.addr, &a, &json!({ "signal": "start", "value": false }));
+    assert_eq!(r.status, 201, "{r:?}");
+    wait("the lamp off", || b.cmd("lamp") == Some(Value::Bool(false)));
+    // A request every 14 min 59 s, for 3 h.
+    let gap = ABANDONED_S - 2;
+    for k in 1..=12 {
+        b.clock.fetch_add(gap, Ordering::SeqCst);
+        let r = touch(&b, &a);
+        assert_eq!(r.status, 200, "{k}: {r:?}");
+        swept(&b);
+        assert_eq!(
+            forced(&b, "start"),
+            1,
+            "{} s in, asked {gap} s ago: {:?}",
+            k * gap,
+            b.forces()
+        );
+    }
+    assert_eq!(b.cmd("lamp"), Some(Value::Bool(false)), "still forced off");
+    // Then left: gone 15 min after the last request.
+    b.clock.fetch_add(ABANDONED_S, Ordering::SeqCst);
+    wait("the force released", || forced(&b, "start") == 0);
+    assert_eq!(touch(&b, &a).status, 200, "the session itself stays");
 }
 
 fn seed(state: &Path, args: &[&str]) -> (bool, String) {

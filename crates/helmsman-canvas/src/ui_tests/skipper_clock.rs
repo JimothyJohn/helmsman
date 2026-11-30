@@ -489,6 +489,12 @@ fn any_reading_shows_a_well_formed_12_hour_time_or_none() {
 /// A box page reading a Skipper whose clock says `unix_ms`, `width` pt
 /// wide: the header as drawn, and where the clock's text is (if drawn).
 fn toolbar_at(width: f32, unix_ms: u64) -> (Harness, Option<eframe::egui::Rect>) {
+    toolbar_with(width, unix_ms, false)
+}
+
+/// [`toolbar_at`], with an engineer signed in and a project open when
+/// `working` (what a person at the bench has on the page).
+fn toolbar_with(width: f32, unix_ms: u64, working: bool) -> (Harness, Option<eframe::egui::Rect>) {
     use eframe::egui::Shape;
     fn walk(s: &Shape, want: &str, out: &mut Option<eframe::egui::Rect>) {
         match s {
@@ -511,6 +517,20 @@ fn toolbar_at(width: f32, unix_ms: u64) -> (Harness, Option<eframe::egui::Rect>)
         let r = h.app.review.as_mut().unwrap();
         r.remote = Some("http://192.168.33.56:8080".into());
         r.token_held = true;
+        if working {
+            r.state.session = Some(crate::review::Session {
+                user: Some("alice".into()),
+                role: "engineer".into(),
+            });
+        }
+    }
+    if working {
+        let v = h.app.boxv.as_mut().unwrap();
+        v.projects.available = Some(true);
+        v.projects.open = Some(crate::box_projects::OpenProject {
+            name: "conveyor_line_2".into(),
+            ..crate::box_projects::OpenProject::default()
+        });
     }
     h.wait(0.1);
     let now = h.time;
@@ -597,4 +617,40 @@ fn the_12_hour_clock_keeps_the_header_one_row_and_clear_of_its_controls() {
             naive(unix)
         );
     }
+}
+
+/// The header keeps the project's title on an ordinary laptop's window
+/// beside the widest 12-hour label, a person signed in and a project open
+/// (the reviewer's read of PR #682: the title now goes whenever less than
+/// its room is left, at any width).
+#[test]
+fn the_title_stays_beside_the_12_hour_clock_at_laptop_widths() {
+    let widest = MIDNIGHT + (22 * 3600 + 58 * 60 + 58) * 1000;
+    let mut missing = Vec::new();
+    for width in [1400.0, 1280.0, 1200.0] {
+        let (h, clock) = toolbar_with(width, widest, true);
+        let clock = clock.unwrap_or_else(|| panic!("no clock drawn at {width} pt"));
+        let Some(title) = h.app.chrome.rect("title") else {
+            let header = h.rect("header");
+            let drawn: Vec<String> = h
+                .app
+                .chrome
+                .hits
+                .iter()
+                .filter(|(k, r)| k != "header" && header.contains_rect(*r))
+                .map(|(k, r)| format!("{k} {:.0}..{:.0}", r.left(), r.right()))
+                .collect();
+            missing.push(format!(
+                "{width} pt: no title; clock {:.0}..{:.0}; header {drawn:?}",
+                clock.left(),
+                clock.right()
+            ));
+            continue;
+        };
+        assert!(
+            title.width() > 8.0 && !title.intersects(clock),
+            "{width} pt: the title {title:?} beside the clock {clock:?}"
+        );
+    }
+    assert!(missing.is_empty(), "{}", missing.join("\n"));
 }
