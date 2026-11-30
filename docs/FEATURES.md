@@ -103,9 +103,20 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   a project device has a Skipper device's address or a project point a
   Skipper point's channel (the Skipper's other points on that device go
   under the project's device name), and the deploy is not refused for it.
-  A device of the project with a Skipper device's name at another
-  address is not sent, and the deploy says which point it left out.
-  Tests: `skipper_map_tests`, `box_projects_tests::skipper_names`.
+  A project point on a Skipper device's channel the Skipper lists no
+  point for is sent on that device under the project's names, with no
+  `sim` placeholder for it; one on a channel the unit does not have is
+  refused by name. A project point always keeps the channel the project
+  gives it: a Skipper point of the same name on another channel does not
+  keep that name. A device of the project with a Skipper device's name at
+  another address is not sent, and the deploy says which point it left
+  out. A deploy to a Skipper sends nothing (no map check, no map, no
+  program) until the page has read the Skipper's list, and says why; and
+  it sends the program only after a replay of it ran on the box and
+  passed, with a simulated stand-in for each port the Skipper's list
+  backs and the project's io.map does not name (no stand-in is saved in
+  io.map); a replay refused for anything else sends nothing. Tests:
+  `skipper_map_tests`, `box_projects_tests::skipper_names`.
 - **+ Add I/O from the device library.** A device whose map line names
   a library entry (by its EtherNet/IP identity, `cip=VENDOR:PRODUCT:...`,
   or by `device:STEM` with its profile in the project) lists that entry's

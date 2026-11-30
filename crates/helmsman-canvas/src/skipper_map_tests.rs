@@ -121,7 +121,10 @@ fn made_twice_it_is_the_same() {
     assert!(once.refused.is_empty(), "{:?}", once.refused);
     let twice = for_skipper(Some(&once.map), &node, &profiles, &scan);
     assert_eq!(twice.map, once.map);
-    assert!(twice.refused.is_empty(), "{twice:?}");
+    assert!(
+        twice.refused.is_empty() && twice.notes.is_empty(),
+        "made from its own map it has nothing more to say: {twice:?}"
+    );
     no_same_channel(&twice);
 }
 
@@ -488,4 +491,84 @@ fn a_skipper_line_that_does_not_parse_does_not_cost_the_project_its_names() {
         "{}",
         m.map
     );
+}
+
+// ---- round two (Nick, 2026-11-29, review of draft PR #684) ----
+
+/// The recording's E1213 as `IO`, `light_switch` on DI-00, and the user
+/// adds DO-00 as `lamp` from + Add I/O. The Skipper lists only di:0 on that
+/// unit. `lamp` goes to the Skipper on `IO` at do:0; it is not left out,
+/// and no placeholder stands in for it.
+#[test]
+fn a_new_point_on_a_skippers_device_is_sent_on_that_device() {
+    let project = "device IO device:moxa-iologik-e1213 192.168.33.60\nin  light_switch bool IO ch:DI-00\nout lamp bool IO ch:DO-00 safe=false\n";
+    let m = for_skipper(Some(project), &recorded(), &profiles, &nothing);
+    assert!(m.refused.is_empty(), "{:?}", m.refused);
+    both_take(&m.map);
+    assert!(
+        lines_of(&m.map)
+            .iter()
+            .any(|l| l.starts_with("out lamp bool IO do:0")),
+        "lamp on IO at do:0:\n{}",
+        m.map
+    );
+    has_line(&m.map, "in light_switch bool IO di:0");
+    assert!(
+        !lines_of(&m.map)
+            .iter()
+            .any(|l| l.starts_with("out lamp bool sim")),
+        "{}",
+        m.map
+    );
+    let said = format!("{:?} {:?}", m.words(), m.notes);
+    assert!(!said.contains("lamp"), "lamp is sent, not left out: {said}");
+}
+
+/// The same point on a channel the unit does not have: the deploy is
+/// refused naming the point and the channel, never left out quietly.
+#[test]
+fn a_new_point_on_a_channel_the_skippers_device_lacks_is_refused_by_name() {
+    let project = "device IO device:moxa-iologik-e1213 192.168.33.60\nin  light_switch bool IO ch:DI-00\nout lamp bool IO ch:DO-99 safe=false\n";
+    let m = for_skipper(Some(project), &recorded(), &profiles, &nothing);
+    assert!(
+        m.refused
+            .iter()
+            .any(|r| r.contains("lamp") && r.contains("DO-99")),
+        "refused by name: {:?} (notes {:?})",
+        m.refused,
+        m.notes
+    );
+}
+
+/// The Skipper has `light` on in:0.0 and `start` on in:0.1; the project
+/// says `start` is in:0.0. The map sent has `start` on in:0.0 as the
+/// project says, one `start` only, and the Skipper's in:0.1 point does not
+/// keep that name quietly: it is dropped with words naming `start` and
+/// in:0.1, or the deploy is refused naming `start`.
+#[test]
+fn a_project_point_takes_its_own_channel_never_the_skippers_point_of_that_name() {
+    let line = "device drive enip-io 192.168.33.1 config=1 o2t=112:36 t2o=100:16 rpi_ms=20\n";
+    let node = format!("{line}in  light bool drive in:0.0\nin  start bool drive in:0.1\n");
+    let project = format!("{line}in  start bool drive in:0.0\n");
+    let m = for_skipper(Some(&project), &node, &profiles, &nothing);
+    let starts: Vec<String> = lines_of(&m.map)
+        .into_iter()
+        .filter(|l| l.split(' ').nth(1) == Some("start"))
+        .collect();
+    assert!(
+        !starts.iter().any(|l| l.ends_with(" in:0.1")),
+        "start is bound to a channel the project did not give it:\n{}",
+        m.map
+    );
+    if m.refused.is_empty() {
+        both_take(&m.map);
+        assert_eq!(starts, ["in start bool drive in:0.0"], "{}", m.map);
+        let said = format!("{:?} {:?}", m.words(), m.notes);
+        assert!(
+            said.contains("start") && said.contains("in:0.1"),
+            "the Skipper's start on in:0.1 is dropped in words: {said}"
+        );
+    } else {
+        assert!(m.refused.iter().any(|r| r.contains("start")), "{:?}", m.refused);
+    }
 }

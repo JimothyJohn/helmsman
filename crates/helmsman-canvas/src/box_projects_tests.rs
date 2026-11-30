@@ -6814,11 +6814,12 @@ mod skipper_names {
             assert!(h.app.chrome.rect(k).is_some(), "the tab shows {k}");
         }
         assert!(h.app.chrome.rect("device drive").is_none());
-        // On the box as well, once saved.
+        // On the box as well: the first edit saved it.
         let on_box = b.json("/api/projects/first_time/files/io.map");
-        if let Some(t) = on_box["text"].as_str() {
-            the_shown_map_with(t, "motor", &drive_points("motor"));
-        }
+        let t = on_box["text"]
+            .as_str()
+            .unwrap_or_else(|| panic!("io.map was not saved on the box: {on_box}"));
+        the_shown_map_with(t, "motor", &drive_points("motor"));
     }
 
     /// A, with a name typed with a space: saved with `_`, the eight
@@ -7608,5 +7609,358 @@ mod skipper_names {
             );
             assert!(h.app.chrome.rect("io search").is_none(), "no list: {map}");
         }
+    }
+    // ---- round two (Nick, 2026-11-29, review of draft PR #684) ----
+
+    use crate::box_projects::PCall;
+
+    /// The recording's E1213 as `IO`, `light_switch` on DI-00, and the
+    /// output's placeholder the user keeps: a project whose io.map does
+    /// not name the Skipper's drive.
+    fn io_only() -> String {
+        "device IO device:moxa-iologik-e1213 192.168.33.60\nin  light_switch bool IO ch:DI-00\nout lamp_on bool sim\n"
+            .to_string()
+    }
+
+    /// The recording's project with its output's placeholder kept: every
+    /// port of `FIRST` has a point in the project's own io.map, so a page
+    /// that fell back to that map alone would send the Skipper a list
+    /// without its drive.
+    fn deployable() -> String {
+        format!("{}out lamp_on bool sim\n", renamed())
+    }
+
+    /// A program that reads the Skipper's `enabled` (on its drive, which
+    /// the project's io.map does not name) and the project's
+    /// `light_switch`.
+    const READS_ENABLED: &str = "PROGRAM first_time\nVAR_INPUT\n  light_switch : BOOL;\n  enabled : BOOL;\nEND_VAR\nVAR_OUTPUT\n  lamp_on : BOOL;\nEND_VAR\nlamp_on := enabled AND light_switch;\nEND_PROGRAM\n";
+
+    /// A deploy against the real box until its first call to the Skipper
+    /// (returned) or until it stops, with every call the box answered and
+    /// the status it answered.
+    fn to_the_skipper_logged(b: &Bench, jar: &Jar, p: &mut BoxProjects) -> (Option<PReq>, Vec<(PCall, u16)>) {
+        p.deploy();
+        let mut log = Vec::new();
+        for _ in 0..40 {
+            let reqs = p.poll();
+            if reqs.is_empty() {
+                return (None, log);
+            }
+            for q in reqs {
+                if q.call.on_node() {
+                    return (Some(q), log);
+                }
+                let a = b.send(jar, &q);
+                log.push((q.call.clone(), a.status));
+                p.answer(q.call, &a);
+            }
+        }
+        panic!("the deploy never stopped: {:?}", p.deploy);
+    }
+
+    /// The replays the box was asked for, by the status it answered.
+    fn replays(log: &[(PCall, u16)]) -> Vec<u16> {
+        log.iter()
+            .filter(|(c, _)| matches!(c, PCall::Replay(_)))
+            .map(|(_, s)| *s)
+            .collect()
+    }
+
+    /// 1: a program reading a point only the Skipper's list has goes to
+    /// the Skipper only after a replay of it ran on the box and passed
+    /// (201, a replay id). The replay is given a stand-in for `enabled`;
+    /// none is saved: io.map ends up exactly the user's lines.
+    #[test]
+    fn a_skipper_only_point_is_replayed_with_a_stand_in_before_anything_goes_to_the_skipper() {
+        let b = Bench::new();
+        let jar = Jar::default();
+        let users = io_only();
+        let mut h = skippers_page(
+            &b,
+            &jar,
+            &[
+                ("main.st", READS_ENABLED),
+                (helmsman_project::IO_MAP, &users),
+                ("moxa-iologik-e1213.device", E1213_PROFILE),
+            ],
+        );
+        let p = &mut h.bv().projects;
+        p.node_map = Some(recorded());
+        p.to_node = true;
+        let (sent, log) = to_the_skipper_logged(&b, &jar, p);
+        let rs = replays(&log);
+        assert!(
+            rs.last() == Some(&201),
+            "a replay ran (201) before the Skipper: replays answered {rs:?}, deploy {:?}, sent {:?}",
+            p.deploy,
+            sent.as_ref().map(|q| &q.url)
+        );
+        let q = sent.unwrap_or_else(|| panic!("nothing reached the Skipper: {:?}", p.deploy));
+        let text = checked_text(&q);
+        has_line(&text, "in enabled bool drive in:0.0");
+        has_line(&text, "in light_switch bool IO di:0");
+        assert_eq!(
+            io_map(&mut h).as_deref(),
+            Some(users.as_str()),
+            "no stand-in saved"
+        );
+        assert_eq!(
+            b.json("/api/projects/first_time/files/io.map")["text"],
+            users,
+            "no stand-in saved on the box"
+        );
+    }
+
+    /// 1: the recording's own deploy runs its replay on the box (201)
+    /// before the Skipper is sent anything.
+    #[test]
+    fn the_recordings_deploy_is_replayed_on_the_box_before_the_skipper() {
+        let b = Bench::new();
+        let jar = Jar::default();
+        let mut h = skippers_page(
+            &b,
+            &jar,
+            &[
+                ("main.st", FIRST),
+                (helmsman_project::IO_MAP, &renamed()),
+                ("moxa-iologik-e1213.device", E1213_PROFILE),
+            ],
+        );
+        let p = &mut h.bv().projects;
+        p.node_map = Some(recorded());
+        p.to_node = true;
+        let (sent, log) = to_the_skipper_logged(&b, &jar, p);
+        assert!(sent.is_some(), "{:?}", p.deploy);
+        assert_eq!(replays(&log).last(), Some(&201), "{log:?}");
+    }
+
+    /// 1: a replay refused for a type mismatch beside a port the
+    /// Skipper's list backs stops the deploy: nothing goes to the Skipper.
+    #[test]
+    fn a_replay_refusal_for_a_type_mismatch_beside_a_backed_port_sends_nothing() {
+        let b = Bench::new();
+        let jar = Jar::default();
+        let main = READS_ENABLED
+            .replace("  light_switch : BOOL;", "  light_switch : INT;")
+            .replace("enabled AND light_switch", "enabled AND light_switch > 0");
+        let mut h = skippers_page(
+            &b,
+            &jar,
+            &[
+                ("main.st", &main),
+                (helmsman_project::IO_MAP, &io_only()),
+                ("moxa-iologik-e1213.device", E1213_PROFILE),
+            ],
+        );
+        let p = &mut h.bv().projects;
+        p.node_map = Some(recorded());
+        p.to_node = true;
+        let (sent, log) = to_the_skipper_logged(&b, &jar, p);
+        assert!(sent.is_none(), "sent to the Skipper: {sent:?} after {log:?}");
+        let Deploy::Failed(why) = p.deploy.clone() else {
+            panic!("refused: {:?}", p.deploy)
+        };
+        assert!(
+            why.to_ascii_lowercase().contains("light_switch"),
+            "names the port that does not fit: {why}"
+        );
+    }
+
+    /// 2: a page that has not read the Skipper's list sends it nothing and
+    /// says why; a read that failed (500) is not a list either; once the
+    /// list is read the deploy goes as usual.
+    #[test]
+    fn no_deploy_to_a_skipper_before_its_list_is_read() {
+        use crate::remote::Fetch;
+        let b = Bench::new();
+        let jar = Jar::default();
+        let ctx = egui::Context::default();
+        let mut v = page(&b, &jar, Some(("alice", ALICE)));
+        make(
+            &b,
+            &jar,
+            &mut v.projects,
+            "first_time",
+            &[
+                ("main.st", FIRST),
+                (helmsman_project::IO_MAP, &deployable()),
+                ("moxa-iologik-e1213.device", E1213_PROFILE),
+            ],
+        );
+        v.watches_node = true;
+        let try_deploy = |v: &mut BoxView, what: &str| {
+            v.tick(&ctx);
+            v.projects.to_node = true;
+            let (sent, log) = to_the_skipper_logged(&b, &jar, &mut v.projects);
+            assert!(
+                sent.is_none(),
+                "{what}: the Skipper was sent {:?} after {log:?}",
+                sent.as_ref().map(|q| &q.url)
+            );
+            let Deploy::Failed(why) = v.projects.deploy.clone() else {
+                panic!("{what}: {:?}", v.projects.deploy)
+            };
+            assert!(
+                why.contains("Skipper") && !why.contains("node_map") && !why.contains("io_map"),
+                "{what}: said in plain words: {why}"
+            );
+        };
+        // The page has just loaded: nothing read.
+        try_deploy(&mut v, "unread");
+        // The read failed once.
+        v.state
+            .apply(crate::remote::Msg::Got(Fetch::IoMap, Err("HTTP 500".into())), 1.0);
+        try_deploy(&mut v, "a 500");
+        // The list arrives: the deploy goes on, with the Skipper's drive.
+        let body = serde_json::json!({ "text": recorded(), "snapshot": "node" }).to_string();
+        v.state
+            .apply(crate::remote::Msg::Got(Fetch::IoMap, Ok(body)), 2.0);
+        v.tick(&ctx);
+        v.projects.to_node = true;
+        let (sent, _) = to_the_skipper_logged(&b, &jar, &mut v.projects);
+        let q = sent.unwrap_or_else(|| panic!("read: nothing reached the Skipper: {:?}", v.projects.deploy));
+        has_line(&checked_text(&q), MOTOR_LINE);
+    }
+
+    /// 2, through the page: Deploy on the sheet while the Skipper's list
+    /// is unread sends the Skipper nothing; the list arrives while the
+    /// sheet is open, and Deploy then goes as usual.
+    #[test]
+    fn the_skippers_list_arriving_while_the_sheet_is_open_lets_the_deploy_go() {
+        use crate::remote::Fetch;
+        let b = Bench::new();
+        let jar = Jar::default();
+        let mut v = page(&b, &jar, Some(("alice", ALICE)));
+        make(
+            &b,
+            &jar,
+            &mut v.projects,
+            "first_time",
+            &[
+                ("main.st", FIRST),
+                (helmsman_project::IO_MAP, &deployable()),
+                ("moxa-iologik-e1213.device", E1213_PROFILE),
+            ],
+        );
+        v.projects.open_file("main.st");
+        v.watches_node = true;
+        let session = v.session.clone();
+        let mut h = Harness::new(v, session);
+        // A page this box served, watching the Skipper by address with its
+        // token held, as the sign-in panel holds it.
+        let r = h.app.review.as_mut().unwrap();
+        r.token_held = true;
+        r.remote = Some("http://192.168.33.10:8088".into());
+        h.app.chrome.show_code();
+        h.wait(0.3);
+        assert!(h.bv().watches_node, "the page watches the Skipper");
+        // Every call the page makes, the box's answered by the box, until
+        // the first to the Skipper (returned) or quiet.
+        let drive = |h: &mut Harness| -> Option<PReq> {
+            for _ in 0..60 {
+                h.frame(vec![]);
+                let reqs = std::mem::take(&mut h.bv().psent);
+                if reqs.is_empty() {
+                    h.frame(vec![]);
+                    if h.bv().psent.is_empty() {
+                        return None;
+                    }
+                    continue;
+                }
+                let mut answers = Vec::new();
+                for q in reqs {
+                    // The Skipper's clock and uptime are read too: only a
+                    // deploy's calls are what this waits for.
+                    if matches!(q.call, PCall::NodeMapSend(_) | PCall::DeployModule(_)) {
+                        return Some(q);
+                    }
+                    if q.call.on_node() {
+                        continue;
+                    }
+                    let a = b.send(&jar, &q);
+                    answers.push((q.call, a));
+                }
+                let Harness { ctx, app, time, .. } = h;
+                app.boxv.as_mut().unwrap().step_all(ctx, vec![], answers, *time);
+            }
+            panic!("the page never went quiet");
+        };
+        h.press("code deploy");
+        assert!(drive(&mut h).is_none());
+        h.wait(0.3);
+        assert!(h.app.chrome.rect("deploy sheet").is_some(), "the sheet is up");
+        if let Some(r) = h.app.chrome.rect("deploy sheet deploy") {
+            h.click(r.center());
+        }
+        let sent = drive(&mut h);
+        assert!(
+            sent.is_none(),
+            "unread: the Skipper was sent {:?}",
+            sent.as_ref().map(|q| &q.url)
+        );
+        // Open again, and the list arrives while it is up.
+        h.wait(0.3);
+        if h.app.chrome.rect("deploy sheet").is_none() {
+            h.press("code deploy");
+            assert!(drive(&mut h).is_none());
+            h.wait(0.3);
+        }
+        assert!(
+            h.app.chrome.rect("deploy sheet").is_some(),
+            "the sheet is up again"
+        );
+        let body = serde_json::json!({ "text": recorded(), "snapshot": "node" }).to_string();
+        let t = h.time;
+        h.bv()
+            .state
+            .apply(crate::remote::Msg::Got(Fetch::IoMap, Ok(body)), t);
+        h.wait(0.3);
+        assert!(drive(&mut h).is_none());
+        h.wait(0.3);
+        h.press("deploy sheet deploy");
+        let q = drive(&mut h)
+            .unwrap_or_else(|| panic!("read: nothing reached the Skipper: {:?}", h.bv().projects.deploy));
+        has_line(&checked_text(&q), MOTOR_LINE);
+    }
+
+    /// 3, deployed: the user adds DO-00 of `IO` as `lamp` from + Add I/O;
+    /// the Skipper lists only di:0 on that unit. `lamp` is in the map the
+    /// Skipper is sent, on `IO` at do:0, and no `sim` placeholder stands
+    /// in for it, on the page, on the box or in the map sent.
+    #[test]
+    fn a_point_added_on_a_skippers_device_is_deployed_on_it_not_as_a_placeholder() {
+        let b = Bench::new();
+        let jar = Jar::default();
+        let users = "device IO device:moxa-iologik-e1213 192.168.33.60\nin  light_switch bool IO ch:DI-00\nout lamp bool IO ch:DO-00 safe=false\n";
+        let main = "PROGRAM first_time\nVAR_INPUT\n  light_switch : BOOL;\nEND_VAR\nVAR_OUTPUT\n  lamp : BOOL;\nEND_VAR\nlamp := light_switch;\nEND_PROGRAM\n";
+        let mut h = skippers_page(
+            &b,
+            &jar,
+            &[
+                ("main.st", main),
+                (helmsman_project::IO_MAP, users),
+                ("moxa-iologik-e1213.device", E1213_PROFILE),
+            ],
+        );
+        let p = &mut h.bv().projects;
+        p.node_map = Some(recorded());
+        p.to_node = true;
+        let (sent, log) = to_the_skipper_logged(&b, &jar, p);
+        let deploy = p.deploy.clone();
+        assert_eq!(
+            io_map(&mut h).as_deref(),
+            Some(users),
+            "no placeholder for lamp ({deploy:?})"
+        );
+        assert_eq!(b.json("/api/projects/first_time/files/io.map")["text"], users);
+        let q = sent.unwrap_or_else(|| panic!("nothing reached the Skipper: {deploy:?} after {log:?}"));
+        let text = checked_text(&q);
+        assert!(
+            lines_of(&text)
+                .iter()
+                .any(|l| l.starts_with("out lamp bool IO do:0")),
+            "lamp on IO at do:0:\n{text}"
+        );
+        assert!(!text.contains("lamp bool sim"), "{text}");
     }
 }
