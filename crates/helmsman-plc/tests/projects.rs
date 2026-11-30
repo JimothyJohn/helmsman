@@ -4826,6 +4826,15 @@ fn an_input_with_no_value_at_the_start_of_the_window_is_a_stand_in_throughout() 
     let j = for_a_skipper(&b, &s, &map, 100);
     stood_in(&j, "its first reading came later");
     partial(&b, &j, &["extra"], "a value for part of the window");
+    // This box keeps ten minutes, so however late the next replay is on a
+    // busy machine, the readings are still in it, and still not all of it.
+    drop(unit);
+    wait("the input is missing", || {
+        get(b.addr, "/api/signals/extra").json()["value"].is_null()
+    });
+    let j = for_a_skipper(&b, &s, &map, 100);
+    stood_in(&j, "and then it was lost");
+    partial(&b, &j, &["extra"], "and then it was lost");
 }
 
 /// The readings fill the window, then the unit goes away: none for the
@@ -4842,7 +4851,6 @@ fn an_input_lost_during_the_window_is_a_stand_in_throughout() {
     });
     let j = for_a_skipper(&b, &s, &map, 100);
     stood_in(&j, "lost at the end of the window");
-    partial(&b, &j, &["extra"], "lost at the end");
     let lost = Instant::now();
     wait("a window without it", || lost.elapsed() > SHORT * 2);
     let j = for_a_skipper(&b, &s, &map, 100);
