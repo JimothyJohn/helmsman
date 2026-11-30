@@ -1268,6 +1268,14 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   asked: 2026-11-29
   by: session 538cea33
 
+- [ ] **A program input with a starting value becomes 0 on a Skipper when nothing is wired to it** — With `VAR_INPUT speed : INT := 5` and no point called `speed`, deploying to a Skipper adds a simulated point that starts at 0, and it sets the input before every scan. So the program runs with 0 where its source says 5. The #684 tester saw the page add the point on 2026-11-30. The 0 and the per-scan write are from the docs and firmware source, not tried on hardware. The point does show on the I/O tab. Until this is fixed, a fixed value belongs under VAR. Decide what the point should start at (the program's own value is the obvious choice) and whether the deploy sheet says so. Check box deploys too.
+  result: a program never runs with a different starting value from the one in its source unless the sheet says so
+  est: 6h
+  difficulty: high
+  id: placeholder-start-value
+  asked: 2026-11-30
+  by: session 538cea33
+
 ## Canvas overhaul (interview 2026-11-21)
 
 Nick's notes, 2026-11-21: turn the node map into 3D with height as abstraction, dive into blocks, bloom, fast snap navigation, device-library graphics on connections, and convert technical drawings (panel layouts, CAD, DXF, schematics) into matched components, "starting now". Decided in the interview that day: (1) one 3D stack for every level: plant and devices on top, programs and POUs in the middle, the ST diagram's blocks at the bottom; a dive goes down a level; (2) rendered by egui on glow with our own GL pass through a paint callback (camera, picking, two-pass bloom), no engine crate and no backend change; (3) for engineers and demos first: 3D on a desktop GPU, the 2D view kept reachable and tested; (4) two tracks at once: drawings now, and the 3D canvas, then navigation, then device graphics; (5) dive: a fly-through by default and a free orbit over the whole stack as a second mode, both offered; (6) drawings start with ASCII DXF panel layouts, read by a small reader of our own (no new crate, wasm-safe), built against DXFs vendors publish for parts already in the library; (7) a drawing gives devices matched to the library with a draft io.map, their placement in the 3D map and its wiring as connections; (8) a part not in the library or matching more than one record is shown and the engineer decides: never a guessed model; (9) device graphics are line art per device family in the canvas's own style (the library has no images, and vendor photos are not ours to publish); (10) first milestone: the playground's example in 3D behind a toggle, 2D still the default.
