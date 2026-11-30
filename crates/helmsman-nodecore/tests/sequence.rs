@@ -308,6 +308,17 @@ impl Node {
         assert!(!self.seq.scans(), "{step:?} while the program scans");
     }
 
+    /// A restart now would start nothing, or only what was running.
+    fn must_be_recorded(&self, step: Step) {
+        let s = self.state();
+        let says = self.found().recorded();
+        assert_eq!(says, s.recorded, "{step:?} on a record it does not know");
+        assert!(
+            says == Some(true) || (says == Some(false) && !s.stopped && s.kept),
+            "{step:?}: a restart would start what was not running: {s:?}"
+        );
+    }
+
     /// One step, or the end of the one under way. False: nothing to do.
     fn go(&mut self, flash: Flash, choice: u8) -> bool {
         if let Some(step) = self.under_way.take() {
@@ -333,10 +344,7 @@ impl Node {
             }
             Step::Reset => {
                 self.must_be_quiet(step);
-                let s = self.state();
-                let says = self.found().recorded();
-                assert_eq!(says, s.recorded, "reset on a record it does not know");
-                assert!(says == Some(true) || (says == Some(false) && !s.stopped && s.kept));
+                self.must_be_recorded(step);
                 assert!(
                     self.open.values().all(|(ask, _)| !matches!(ask, Ask::Stop)),
                     "reset with a Stop not answered"
@@ -344,8 +352,15 @@ impl Node {
                 self.resets += 1;
                 self.boot(true);
             }
-            Step::Write { .. } | Step::Change(_) => {
+            Step::Write { .. } => {
                 self.must_be_quiet(step);
+                self.under_way = Some(step);
+            }
+            // Once a new image's slot is selected any reset boots it, so
+            // the record must be right before and not only at the reset.
+            Step::Change(_) => {
+                self.must_be_quiet(step);
+                self.must_be_recorded(step);
                 self.under_way = Some(step);
             }
             Step::AwaitZeros | Step::Compile(_) | Step::Restore | Step::Flush => self.under_way = Some(step),
@@ -681,6 +696,63 @@ fn a_save_that_fails_restarts_nothing_and_resumes_nothing() {
     }
 }
 
+/// The same for a program that is not the stored one, where the record
+/// says stopped already and there is nothing to write.
+#[test]
+fn a_save_that_fails_does_not_resume_an_unkept_program() {
+    let mut n = Node::new(Some(false));
+    n.ask(Ask::Deploy).unwrap();
+    n.until(|s| matches!(s, Step::Compile(_)));
+    n.go(Flash::Lands, 0); // too big
+    n.drain();
+    assert!(n.seq.scans() && !n.state().kept);
+    n.ask(Ask::Save(Save::Other)).unwrap();
+    n.until(|s| matches!(s, Step::Change(_)));
+    n.go(Flash::Lands, 255);
+    n.drain();
+    assert_eq!((n.resets, n.seq.scans()), (0, false));
+    let not_saved = Answer::NotSaved { stopped_saved: true };
+    assert_eq!(n.answers.last(), Some(&(Ask::Save(Save::Other), not_saved)));
+}
+
+/// New settings and a new image's slot wait for the flag: after a Stop
+/// that could not be saved, and when one comes in before the change. If
+/// the flag cannot be written, they are not changed at all.
+#[test]
+fn settings_and_a_new_image_wait_for_the_flag() {
+    for works in [true, false] {
+        for stop_first in [true, false] {
+            let mut n = Node::new(Some(false));
+            if stop_first {
+                n.ask(Ask::Stop).unwrap();
+                n.until(is_write);
+                n.go(Flash::Unread(false), 3);
+                n.drain();
+                n.ask(Ask::Save(Save::Other)).unwrap();
+            } else {
+                n.ask(Ask::Save(Save::Other)).unwrap();
+                n.until(|s| s == Step::AwaitZeros);
+                n.ask(Ask::Stop).unwrap();
+            }
+            let what = format!("flash works {works}, stopped before the save {stop_first}");
+            let mut changed = false;
+            for _ in 0..50 {
+                let step = n.under_way;
+                changed |= step.is_some_and(|s| matches!(s, Step::Change(_)));
+                let flash = if works { Flash::Lands } else { Flash::Unread(false) };
+                if !n.go(flash, 3) || n.resets > 0 {
+                    break;
+                }
+            }
+            assert_eq!((changed, n.resets), (works, usize::from(works)), "{what}");
+            assert!(!n.seq.scans(), "{what}");
+            let not_saved = Answer::NotSaved { stopped_saved: false };
+            let refused = n.answers.contains(&(Ask::Save(Save::Other), not_saved));
+            assert_eq!(refused, !works, "{what}: {:?}", n.answers);
+        }
+    }
+}
+
 /// A program too big to keep runs with the stored one recorded as stopped
 /// first, and Run on it later leaves that record alone.
 #[test]
@@ -800,7 +872,10 @@ fn a_write_for_each_change_and_none_without_one() {
 /// start that was let through: that bounds both.
 #[test]
 fn alternating_run_and_stop_is_held_back_at_run_and_never_at_stop() {
-    const { assert!(START_BURST >= 10 && START_EVERY_MS >= 1000) };
+    // Each start let through costs up to two writes, its own and the next
+    // Stop's: an erase of each slot. Faster than one a minute wears a
+    // sector out in weeks. The count is in memory, so a restart ends it.
+    const { assert!(START_BURST >= 10 && START_BURST <= 50 && START_EVERY_MS >= 60_000) };
     let mut n = Node::new(Some(true));
     let alternate = |n: &mut Node, times: u32| {
         let mut started = 0;
