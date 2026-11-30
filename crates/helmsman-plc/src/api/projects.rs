@@ -13,7 +13,7 @@
 //! POST   /api/projects/{p}/check              token or session: build it as a deploy would; nothing changes
 //! POST   /api/projects/{p}/tests              token or session: run its requirement tests (test_*.st) in the simulation; nothing changes
 //! POST   /api/projects/{p}/requirements       engineer: {text, name?}: one requirement; the agent writes its test (an event stream, see [`super::requirements`])
-//! POST   /api/projects/{p}/replay             engineer: {io_map?}: sim replay of deploying it (evidence a deploy can cite); io_map is a map text used for this replay in place of the project's own io.map, never stored (a text no io.map may hold: 422; not a string: 400)
+//! POST   /api/projects/{p}/replay             engineer: {io_map?}: sim replay of deploying it (evidence a deploy can cite); io_map is a map text used for this replay in place of the project's own io.map, never stored (a text no io.map may hold: 422; a body that is not an object with io_map and replay only: 400); the 201 has io_map_sha256 of the map text replayed (null: the project has none) and, with a given map, stand_ins, recorded_inputs and every_module_ran
 //! POST   /api/projects/{p}/deploy             engineer: {replay?}: tests, build, apply through the approval policy, commit, hot-swap; a red test is named in the answer (`red`) and the audit trail, and refuses nothing; a blocking lint (`helmsman_iec::lint`) that no pragma overrides refuses it (422, `held`), and an override's reason goes to the audit trail
 //! GET    /api/projects/{p}/zip                the project as a .zip
 //! POST   /api/projects/{p}/zip[?replace=true] engineer: a .zip as project p (new, or in place of it)
