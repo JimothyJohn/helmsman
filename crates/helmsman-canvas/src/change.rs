@@ -121,13 +121,18 @@ impl Summary {
                 self.size_line()
             ));
         }
-        if !self.unnamed.is_empty() {
-            return Some(format!(
-                "It changes {}, which the instruction does not name. Name it, or ask for less.",
-                join_names(&self.unnamed)
-            ));
-        }
         None
+    }
+
+    /// An output the instruction does not name: shown, never blocking.
+    #[must_use]
+    pub fn warning(&self) -> Option<String> {
+        (!self.unnamed.is_empty()).then(|| {
+            format!(
+                "It changes {}, which the instruction does not name. Check it before you apply.",
+                join_names(&self.unnamed)
+            )
+        })
     }
 }
 
@@ -144,14 +149,39 @@ fn join_names(names: &[String]) -> String {
 /// (a run of letters, digits and `_`), where each `_` of the name may also
 /// be written as spaces (`motor_speed` is named by "motor speed" and by
 /// `motor_speed` itself). A longer identifier does not name it: `motor_speed_limit`
-/// is not `motor_speed`.
+/// is not `motor_speed`. The last word of the name also matches its simple
+/// inflections: -s, -es, -ed, -d, -ing ("enable" is named by "enabled").
+#[cfg(test)]
 #[must_use]
 pub fn named(text: &str, name: &str) -> bool {
-    let name: Vec<char> = name.trim().to_lowercase().chars().collect();
+    let name = name.trim().to_lowercase();
     if name.is_empty() {
         return false;
     }
-    let text: Vec<char> = text.to_lowercase().chars().collect();
+    named_in(&text.to_lowercase().chars().collect::<Vec<_>>(), &name)
+}
+
+/// `named` for `text` already lower case and in characters.
+fn named_in(text: &[char], name: &str) -> bool {
+    let name = name.trim().to_lowercase();
+    if name.is_empty() {
+        return false;
+    }
+    let mut forms = vec![name.clone()];
+    let stem = name.strip_suffix('e');
+    let s_ending = ["s", "x", "z", "ch", "sh"].iter().any(|e| name.ends_with(e));
+    forms.push(format!("{name}{}", if s_ending { "es" } else { "s" }));
+    forms.push(format!("{name}ed"));
+    forms.push(format!("{}ing", stem.unwrap_or(&name)));
+    if stem.is_some() {
+        forms.push(format!("{name}d"));
+    }
+    forms.iter().any(|f| named_exact(text, f))
+}
+
+/// `named` for one spelling, `text` already lower case.
+fn named_exact(text: &[char], name: &str) -> bool {
+    let name: Vec<char> = name.chars().collect();
     let word = |c: char| c.is_alphanumeric() || c == '_';
     (0..text.len()).any(|start| {
         if start > 0 && word(text[start - 1]) {
@@ -421,6 +451,32 @@ pub fn summarize(
     sizes: ImageSizes,
     named_by: &[&str],
 ) -> (Summary, Option<Drawn>) {
+    summarize_with(old, new, file, sizes, named_by, None)
+}
+
+/// The device each signal of the maps belongs to, as `(signal, device)`,
+/// once each: a pseudo-device (`box`, `sim`, ...) or a token that is no
+/// device name owns nothing.
+fn device_of(maps: &[&str]) -> std::collections::BTreeSet<(String, String)> {
+    use helmsman_project::iomap::{RESERVED, device_name_ok};
+    maps.iter()
+        .flat_map(|m| helmsman_project::iomap::skim(m).signals)
+        .filter(|s| device_name_ok(&s.device) && !RESERVED.iter().any(|r| s.device.eq_ignore_ascii_case(r)))
+        .map(|s| (s.name.to_lowercase(), s.device))
+        .collect()
+}
+
+/// `summarize`, and `node_map`: the I/O list of the Skipper the page shows,
+/// whose devices also name their outputs.
+#[must_use]
+pub fn summarize_with(
+    old: &Files,
+    new: &Files,
+    file: &str,
+    sizes: ImageSizes,
+    named_by: &[&str],
+    node_map: Option<&str>,
+) -> (Summary, Option<Drawn>) {
     let mut s = Summary::default();
     let lines = diff::lines(
         old.get(file).map_or("", String::as_str),
@@ -453,10 +509,28 @@ pub fn summarize(
         }
     }
     s.outputs = outs.into_iter().filter(|o| moved.contains(&base(o))).collect();
+    let maps: Vec<&str> = old
+        .get("io.map")
+        .map(String::as_str)
+        .into_iter()
+        .chain(node_map)
+        .collect();
+    let owners = device_of(&maps);
+    let texts: Vec<Vec<char>> = named_by
+        .iter()
+        .map(|t| t.to_lowercase().chars().collect())
+        .collect();
+    let by = |t: &[char], o: &str| {
+        named_in(t, o)
+            || owners
+                .iter()
+                .filter(|(sig, _)| sig.eq_ignore_ascii_case(o))
+                .any(|(_, dev)| named_in(t, dev))
+    };
     s.unnamed = s
         .outputs
         .iter()
-        .filter(|o| !named_by.iter().any(|t| named(t, o)))
+        .filter(|o| !texts.iter().any(|t| by(t, o)))
         .cloned()
         .collect();
     (s, Some(drawn))
@@ -478,13 +552,26 @@ pub fn proposed(old: &Files, apply: &crate::instruct::Apply) -> Files {
 /// the engineer named: its instruction and the blocks in focus at Send.
 #[must_use]
 pub fn of_apply(old: &Files, apply: &crate::instruct::Apply, focus: &str, sizes: ImageSizes) -> Summary {
+    of_apply_with(old, apply, focus, sizes, None)
+}
+
+/// `of_apply` on a Skipper's page, with the Skipper's own I/O list.
+#[must_use]
+pub fn of_apply_with(
+    old: &Files,
+    apply: &crate::instruct::Apply,
+    focus: &str,
+    sizes: ImageSizes,
+    node_map: Option<&str>,
+) -> Summary {
     let scoped = scope_text(&apply.scope, old);
-    summarize(
+    summarize_with(
         old,
         &proposed(old, apply),
         &apply.file,
         sizes,
         &[apply.instruction.as_str(), focus, scoped.as_str()],
+        node_map,
     )
     .0
 }
@@ -543,14 +630,12 @@ mod tests {
     }
 
     #[test]
-    fn an_output_the_instruction_does_not_name_is_refused() {
+    fn an_output_the_instruction_does_not_name_is_a_warning_not_a_refusal() {
         let new = BASE.replace("valve := stop;", "valve := NOT stop;");
         let s = change(&new, &["make the lamp blink"]);
         assert_eq!(s.unnamed, vec!["VALVE".to_string()], "{s:?}");
-        assert_eq!(
-            s.refusal().as_deref(),
-            Some("It changes VALVE, which the instruction does not name. Name it, or ask for less.")
-        );
+        assert_eq!(s.refusal(), None);
+        assert!(s.warning().is_some_and(|w| w.contains("VALVE")), "{s:?}");
     }
 
     #[test]
@@ -564,7 +649,7 @@ mod tests {
     fn a_name_is_matched_in_any_case_with_underscore_and_space_alike() {
         assert!(named("Turn on MOTOR_RUN when asked", "motor_run"));
         assert!(named("turn on motor run when asked", "MOTOR_RUN"));
-        assert!(!named("the motors", "motor"));
+        assert!(named("the motors", "motor"));
         assert!(!named("", "motor"));
         assert!(!named("anything", ""));
     }

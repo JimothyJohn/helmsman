@@ -60,22 +60,51 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   pending size`), the outputs it switches by name (`agent pending
   outputs`), and Show Changes, Apply, Discard (`agent show changes`,
   `agent apply`, `agent discard`). Nothing is written, saved, run or
-  deployed until Apply; Send is off ("Apply or Discard the change first").
+  deployed until Apply. Send stays on while a change is held, its tip
+  saying that a new change will replace it: the request carries the held
+  change's instruction, that it was proposed and not applied, and every
+  line of its warning and refusal. The held change stays held, and
+  Apply still writes it, until an answer brings a new change to hold;
+  after Stop, a failed request, a refused answer or a reply that is only
+  words, it is still held and the reply is shown. While that request is
+  in flight, Apply for the held change is off in the tab and on the
+  banner, its tip saying it waits for the answer; Discard stays on and
+  leaves the request alone; after the answer or Stop, Apply is on again
+  for whatever is held. Discard, and Apply refused for a moved file, put
+  the held change's own instruction back in the empty box. A held change
+  goes only with its own project's instructions: with another project
+  open, Apply for it is off in the tab and on the banner, its tip naming
+  the project to open; Send there is refused with a reason naming that
+  project (the page holds one change); Discard still discards and leaves
+  the open project's box as it is. With a change held,
+  Build on a kept design (`design build`) is off, its tip saying to apply
+  or discard the change first. An empty or over-long instruction is
+  refused as before and keeps the held change; a second Send while one is
+  in flight is refused as busy.
   Apply writes it as before (the simulation runs it at once; on a box it
   is the file's PUT, deployed only from the sheet below); Discard changes
   nothing; Apply refuses when the file changed since Send. One step is at
-  most 8 blocks or 30 lines and switches only outputs the instruction
-  names; past that Apply is off and `agent pending refusal` says why. A
-  current file that does not compile is held to the line cap, with `agent
-  pending note`. A new program from an example is not held. Tests:
-  `ui_tests::show_changes`, `box_projects_tests::on_a_box_*`.
+  most 8 blocks or 30 lines; past that Apply is off and `agent pending
+  refusal` says why. An output the instruction does not name (by its name
+  in any case, `_` or space, a plural or -ed/-ing form of it, the name of
+  its device in the project's io.map or the Skipper's I/O list, or the
+  block in focus; io.map's reserved words box, screen, sim and module,
+  and a token that is no device name, name nothing) is a warning,
+  `agent pending warning`, inside the panel's width, and Apply stays on. A current file that does not
+  compile is held to the line cap, with `agent pending note`. A new
+  program from an example is not held. Tests: `ui_tests::show_changes`,
+  `instruct_tests::a_held_change_*`, `box_projects_tests::on_a_box_*`,
+  `box_projects_tests::on_a_skippers_page_a_device_*`.
 - **Show Changes.** `agent show changes` with a change held: the Code tab
   shows the proposed file read-only (`st proposed`, `changes code note`)
   and the canvas the proposed diagram under the banner "Proposed change,
   not applied: the machine runs the current program" (`changes banner`),
   with Show current, Apply, Discard (`changes show current`, `changes
-  apply`, `changes discard`). The simulation or the box runs the current
-  program the whole time. Tests: `ui_tests::show_changes`.
+  apply`, `changes discard`), and beside the banner's Apply the same
+  warning as the tab's for an output the instruction does not name
+  (`changes warning`), inside the banner. The simulation or the box runs
+  the current program the whole time. Tests: `ui_tests::show_changes`,
+  `box_projects_tests::on_a_box_the_banner_shows_the_warning_beside_its_apply`.
 - **What changes on the machine.** On a box, the Code header's deploy
   arrow, File › Deploy, a file's right-click Deploy and Ctrl/⌘ Shift Enter
   open the sheet (`deploy sheet`) and deploy nothing. It shows each file's

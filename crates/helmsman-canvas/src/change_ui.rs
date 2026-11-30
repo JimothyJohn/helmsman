@@ -55,7 +55,13 @@ impl Shown {
 /// The banner over the canvas: what is on show, and Show current, Apply
 /// and Discard. Apply is off, with its reason in the tip, when the change
 /// cannot be applied.
-pub fn banner(ui: &mut egui::Ui, chrome: &mut crate::editor::Chrome, refusal: Option<&str>) -> Option<Act> {
+pub fn banner(
+    ui: &mut egui::Ui,
+    chrome: &mut crate::editor::Chrome,
+    refusal: Option<&str>,
+    warning: Option<&str>,
+    off: Option<&str>,
+) -> Option<Act> {
     let t = crate::theme::theme(ui);
     // Below the run controls, which float over the top of the canvas.
     let (strip, top) = (chrome.glyph_strip, ui.cursor().top());
@@ -63,7 +69,7 @@ pub fn banner(ui: &mut egui::Ui, chrome: &mut crate::editor::Chrome, refusal: Op
         ui.add_space(strip.bottom() - top + 4.0);
     }
     let mut act = None;
-    egui::Frame::new()
+    let framed = egui::Frame::new()
         .fill(t.rule)
         .corner_radius(6.0)
         .inner_margin(egui::Margin::symmetric(8, 4))
@@ -84,12 +90,14 @@ pub fn banner(ui: &mut egui::Ui, chrome: &mut crate::editor::Chrome, refusal: Op
                 let r = crate::glyphs::button(
                     ui,
                     crate::glyphs::Icon::Apply,
-                    refusal.is_none(),
+                    refusal.is_none() && off.is_none(),
                     false,
-                    refusal.unwrap_or("Apply: writes the change into the file."),
+                    refusal
+                        .or(off)
+                        .unwrap_or("Apply: writes the change into the file."),
                 );
                 chrome.hit("changes apply", r.rect);
-                if r.clicked() && refusal.is_none() {
+                if r.clicked() && refusal.is_none() && off.is_none() {
                     act = Some(Act::ApplyChange);
                 }
                 let r = crate::glyphs::button(
@@ -105,10 +113,21 @@ pub fn banner(ui: &mut egui::Ui, chrome: &mut crate::editor::Chrome, refusal: Op
                 }
                 // The words after the buttons, which sit at the left, clear
                 // of what pops up under the save glyph at the right.
-                let r = ui.add(egui::Label::new(RichText::new(BANNER).strong().color(t.fg)).wrap());
-                chrome.hit("changes banner", r.rect);
+                ui.add(egui::Label::new(RichText::new(BANNER).strong().color(t.fg)).wrap());
             });
+            if let Some(w) = warning {
+                let r = ui.add(
+                    egui::Label::new(
+                        RichText::new(w)
+                            .strong()
+                            .color(t.ink(crate::st_view::brand::WARN)),
+                    )
+                    .wrap(),
+                );
+                chrome.hit("changes warning", r.rect);
+            }
         });
+    chrome.hit("changes banner", framed.response.rect);
     act
 }
 
