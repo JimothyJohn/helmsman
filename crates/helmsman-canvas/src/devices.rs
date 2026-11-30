@@ -1029,6 +1029,9 @@ pub struct DevicesUi {
     /// The project's device profiles and the channels each lists
     /// ([`DevicesUi::set_profiles`], each frame).
     pub profiles: crate::device_io::Profiles,
+    /// What the library said of each identity (vendor, product) a map
+    /// device has, or a scan gave its address.
+    pub library: BTreeMap<(u16, u16), crate::device_io::Library>,
     /// The project has a program a new variable can be declared in: the
     /// view fills it in each frame with `program`.
     pub can_declare: bool,
@@ -1180,27 +1183,6 @@ pub(crate) fn menu_item(
     false
 }
 
-/// One row of the tree, cut at the pane's edge so a long address never
-/// widens it (CLAUDE.md: a resizable egui panel grows to any row that
-/// overflows it).
-/// A tree row: `text` after `indent`, with a glyph of the library before
-/// it in `color` when it has one.
-fn glyph_row(
-    ui: &mut egui::Ui,
-    glyph: Option<(&str, Color32)>,
-    text: RichText,
-    indent: f32,
-) -> egui::Response {
-    ui.horizontal(|ui| {
-        ui.add_space(indent);
-        if let Some((g, color)) = glyph {
-            crate::glyph_lib::show(ui, g, crate::glyphs::ROW, color, crate::glyph_lib::tip(g));
-        }
-        ui.add(egui::Label::new(text).truncate().sense(Sense::click()))
-    })
-    .inner
-}
-
 impl DevicesUi {
     /// The tree, then the blank space whose right-click adds a device.
     /// `write`: why a device cannot be added, if it cannot. `source`:
@@ -1284,6 +1266,7 @@ impl DevicesUi {
             // (the box, the screen and other modules are not devices to edit).
             let declared = self.map.devices.iter().any(|d| d.name == n.name);
             let editable = crate::devices::NewDevice::from_map(&self.map, &n.name, &self.program);
+            let editable_device = editable.is_some();
             let mut asked = (false, false);
             // Edit and Delete laid out from the right edge first, then the
             // name in exactly what is left, cut at its end: a guessed width
@@ -1407,9 +1390,57 @@ impl DevicesUi {
                 };
                 let glyph =
                     crate::glyph_lib::for_point(&p.signal, p.dir == "in", p.ty.eq_ignore_ascii_case("bool"));
-                let r = glyph_row(ui, Some((glyph, color)), RichText::new(text).color(color), 22.0);
+                // The pencil as on the device's row: drawn when the device
+                // is declared, enabled when its Edit is, laid out from the
+                // right edge first so the pane does not widen.
+                let (r, pencil) = ui
+                    .horizontal(|ui| {
+                        let row = |ui: &mut egui::Ui| {
+                            let h = ui.spacing().interact_size.y;
+                            ui.allocate_ui_with_layout(
+                                Vec2::new(ui.available_width(), h),
+                                egui::Layout::left_to_right(egui::Align::Center),
+                                |ui| {
+                                    ui.add_space(22.0);
+                                    crate::glyph_lib::show(
+                                        ui,
+                                        glyph,
+                                        crate::glyphs::ROW,
+                                        color,
+                                        crate::glyph_lib::tip(glyph),
+                                    );
+                                    ui.add(
+                                        egui::Label::new(RichText::new(text.as_str()).color(color))
+                                            .truncate()
+                                            .sense(Sense::click()),
+                                    )
+                                },
+                            )
+                            .inner
+                        };
+                        if !declared {
+                            return (row(ui), false);
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let e = crate::glyphs::button_sized(
+                                ui,
+                                crate::glyphs::Icon::Edit,
+                                crate::glyphs::ROW,
+                                write.is_ok() && editable_device,
+                                false,
+                                write.as_ref().err().map_or(
+                                    "Rename: opens the name of this input or output, in io.map and in the program.",
+                                    String::as_str,
+                                ),
+                            );
+                            chrome.hit(format!("rename point {}", p.signal), e.rect);
+                            (row(ui), e.clicked())
+                        })
+                        .inner
+                    })
+                    .inner;
                 chrome.hit(format!("point {}", p.signal), r.rect);
-                if write.is_ok() && r.double_clicked() {
+                if write.is_ok() && (r.double_clicked() || (pencil && editable_device)) {
                     self.renaming = Some((p.signal.clone(), p.signal.clone()));
                 }
                 let (mut renamed, mut pick) = (false, false);
