@@ -2764,10 +2764,17 @@ fn an_engineer_stops_runs_and_restarts_the_box_program_from_the_monitor() {
         monitor_pump(&b, &jar, &mut h);
         run_of(&h) == Run::Stopped(Some("alice (engineer)".into()))
     });
+    // It says stopped, and nothing of the outputs, which the reply does
+    // not tell (card stop-press-page, 2026-11-30).
     let (msg, err) = h.bv().projects.notice.clone().unwrap();
-    assert!(!err && msg.contains("safe values"), "{msg}");
+    assert!(!err && msg.contains("stopped") && !msg.contains("safe"), "{msg}");
 
-    // The same button runs it again.
+    // The same button runs it again, once the Stop press is two seconds
+    // old (card stop-press-page).
+    let end = h.time + 2.2;
+    while h.time < end {
+        monitor_pump(&b, &jar, &mut h);
+    }
     h.press("run");
     let reqs = h.sent();
     assert_eq!(reqs.len(), 1, "{reqs:?}");
@@ -2859,7 +2866,9 @@ fn the_editor_has_the_box_run_stop_and_restart_for_an_engineer() {
         values(&b, h.app.boxv.as_mut().unwrap(), t);
         h.app.boxv.as_ref().unwrap().state.modules[0].state == "stopped"
     });
-    h.frame(vec![]);
+    // Run is back two seconds after the Stop press (card stop-press-page).
+    h.wait(2.2);
+    let _ = h.sent();
     h.press("run");
     let reqs = h.sent();
     assert_eq!(reqs[0].url, "/api/modules/conveyor/run", "{reqs:?}");
@@ -6294,7 +6303,9 @@ fn space_on_a_box_then_enter_stops_it_and_space_again_asks_to_start_it() {
         values(&b, h.app.boxv.as_mut().unwrap(), t);
         h.app.boxv.as_ref().unwrap().state.modules[0].state == "stopped"
     });
-    h.wait(0.3);
+    // Until the Stop's answer is two seconds old, Space asks about Stop
+    // (card stop-press-page).
+    h.wait(2.2);
     space(&mut h);
     assert!(h.drew("Start the machine?"), "stopped, Space asks to start it");
     // Space confirms too.

@@ -2532,3 +2532,5 @@ fn the_checking_note_covers_no_note_or_control_and_sits_alike_on_the_monitor() {
         "the note sits at {a:?} on the Monitor from the Editor and at {b:?} opened directly"
     );
 }
+
+mod stop_press_tests;
