@@ -625,7 +625,13 @@ staged and slowly implemented specs.
   answer comes or Stop is pressed, Apply is on again for whatever is
   pending. Discard, or Apply refused for a moved file, puts the pending
   change's own instruction back in the empty box. A pending change goes
-  only with instructions in its own project.
+  only with instructions in its own project. With another project open,
+  Apply for it is off in the tab and on the banner, and its tip names the
+  project to open; Send in the other project is refused with a reason
+  that names the pending change's project, since the page holds one
+  pending change and a new one would replace it unseen; Discard still
+  discards it and leaves the open project's box as it is (Nick's review,
+  2026-11-29).
 - **Build waits for a pending change.** With a change pending, Build on a
   kept design is off on both pages, and its tip says to apply or discard
   the pending change first, so a build never drops it; with nothing

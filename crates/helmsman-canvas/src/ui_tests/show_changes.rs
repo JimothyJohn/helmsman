@@ -1065,15 +1065,9 @@ fn a_second_send_while_the_first_is_in_flight_is_refused_as_busy() {
     assert_eq!(held_instruction(&mut h).as_deref(), Some("invert the lamp"));
 }
 
-/// A held change belongs to its project (Nick's review, 2026-11-29): with
-/// a change held in `mine`, an instruction sent in another project does
-/// not carry it, and Apply for it, if offered there, writes nothing while
-/// that instruction's answer comes and leaves the request alone.
-#[test]
-fn a_held_change_is_not_carried_into_another_project() {
-    use crate::instruct_tests::st;
-    use crate::verify_tests::commented;
-    let (mut h, _) = held();
+/// [`held`] in `mine`, then project `other` (its own LAMP) open.
+fn held_then_other() -> (Harness, Store) {
+    let (mut h, store) = held();
     {
         let v = sim(&mut h);
         v.proj.create("other", None);
@@ -1083,7 +1077,42 @@ fn a_held_change_is_not_carried_into_another_project() {
         v.proj.open_file("main.st");
     }
     h.wait(0.3);
+    assert_eq!(sim(&mut h).proj.open, "other");
+    assert_eq!(
+        held_instruction(&mut h).as_deref(),
+        Some("invert the lamp"),
+        "mine's change is still held with other open"
+    );
+    (h, store)
+}
+
+/// A held change belongs to its project (Nick's review, 2026-11-29). With
+/// `mine`'s change held and `other` open, Send in `other` is refused and
+/// the reason names `mine` (the page holds one change: a new one answered
+/// in `other` would replace `mine`'s without a word). Nothing is sent and
+/// `mine`'s change stays held. Once it is discarded, Send in `other` goes,
+/// and its request carries nothing of `mine`'s change.
+#[test]
+fn a_held_change_is_not_carried_into_another_project() {
+    let (mut h, _) = held_then_other();
     let n = sim(&mut h).link.sent.len();
+    sim(&mut h).instruct.draft = "comment it".into();
+    h.frame(vec![]);
+    let why = sim(&mut h).instruct.refusal();
+    let low = why.clone().unwrap_or_default().to_lowercase();
+    assert!(
+        low.contains("mine") && !low.contains("agent"),
+        "Send in other is refused, naming mine: {why:?}"
+    );
+    h.press("agent send");
+    h.frame(vec![]);
+    assert_eq!(sim(&mut h).link.sent.len(), n, "nothing sent from other");
+    assert_eq!(held_instruction(&mut h).as_deref(), Some("invert the lamp"));
+    assert_eq!(sim(&mut h).instruct.draft, "comment it", "the draft is kept");
+
+    h.press("agent discard");
+    h.wait(0.2);
+    assert!(sim(&mut h).instruct.pending.is_none(), "discarded from other");
     sim(&mut h).instruct.draft = "comment it".into();
     h.frame(vec![]);
     h.press("agent send");
@@ -1097,24 +1126,157 @@ fn a_held_change_is_not_carried_into_another_project() {
     let asked = asked_last(&mut h).to_lowercase();
     assert!(
         !asked.contains("invert the lamp") && !asked.contains("not applied"),
-        "the other project's held change is not carried: {asked}"
+        "mine's change is not carried into other: {asked}"
     );
-    if h.has("agent apply") {
-        h.press("agent apply");
+}
+
+/// With `mine`'s change held and `other` open, Apply is off in the tab
+/// and on the banner, its tip naming `mine` (the project to open), never
+/// "agent"; pressing it writes nothing in either project, keeps the change
+/// held and leaves `other`'s box as it was. Opened again, `mine` applies.
+#[test]
+fn apply_from_another_project_is_off_and_names_the_project_to_open() {
+    let (mut h, store) = held();
+    h.press("agent show changes");
+    h.wait(0.3);
+    {
+        let v = sim(&mut h);
+        v.proj.create("other", None);
+        v.proj.files.insert("main.st".into(), LAMP.into());
+        v.proj.save();
+        v.open_project("other");
+        v.proj.open_file("main.st");
+    }
+    h.wait(0.3);
+    let saved = store.0.borrow().clone();
+    sim(&mut h).instruct.draft = "my own words".into();
+    h.frame(vec![]);
+    let mut wrong = Vec::new();
+    for key in ["agent apply", "changes apply"] {
+        if !h.has(key) {
+            if key == "agent apply" {
+                wrong.push(format!("{key}: the held change is not shown with other open"));
+            }
+            continue;
+        }
+        let tip = tip_of(&mut h, key).join(" ");
+        if !tip.contains("mine") || tip.contains("agent") {
+            wrong.push(format!("{key}: the tip names the project to open: {tip:?}"));
+        }
+        h.press(key);
         h.wait(0.2);
+        if main_st(&h) != LAMP || *store.0.borrow() != saved {
+            wrong.push(format!("{key}: something was written"));
+        }
+        if held_instruction(&mut h).as_deref() != Some("invert the lamp") {
+            wrong.push(format!(
+                "{key}: the held change is gone: {:?}",
+                sim(&mut h).instruct.outcome
+            ));
+        }
+        if sim(&mut h).instruct.draft != "my own words" {
+            wrong.push(format!(
+                "{key}: other's box became {:?}",
+                sim(&mut h).instruct.draft
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    sim(&mut h).open_project("mine");
+    sim(&mut h).proj.open_file("main.st");
+    h.wait(0.3);
+    h.press("agent apply");
+    h.wait(0.2);
+    assert_eq!(main_st(&h), inverted(), "applied in its own project");
+}
+
+/// Discard from another project discards, and does not put `mine`'s
+/// instruction into `other`'s box.
+#[test]
+fn discard_from_another_project_keeps_its_box() {
+    let (mut h, _) = held_then_other();
+    sim(&mut h).instruct.draft.clear();
+    h.frame(vec![]);
+    h.press("agent discard");
+    h.wait(0.2);
+    assert!(sim(&mut h).instruct.pending.is_none(), "discarded");
+    assert_ne!(
+        sim(&mut h).instruct.draft,
+        "invert the lamp",
+        "mine's instruction is not put into other's box"
+    );
+    assert_eq!(main_st(&h), LAMP);
+}
+
+/// A new program from an example (not held: it is written once named)
+/// leaves the tab ready for the next instruction (Nick's review,
+/// 2026-11-29): Send is back and Stop gone, the outcome says it was
+/// written (never "stopped"), and the next instruction goes. Cancel on the
+/// name question leaves it ready too.
+#[test]
+fn a_new_program_from_an_example_leaves_the_tab_ready() {
+    let mut all = Vec::new();
+    for cancel in [false, true] {
+        let way = if cancel { "Cancel" } else { "named" };
+        let (mut h, _) = page_with(LAMP);
+        sim(&mut h).open_project("blink");
+        h.wait(0.2);
+        assert_eq!(sim(&mut h).scope(), crate::scope::Scope::NewProject);
+        ask(&mut h, "make a lamp that follows start", LAMP, &follows());
         assert!(
-            sim(&mut h).instruct.busy() && sim(&mut h).link.sent.len() == n + 1,
-            "Apply of the other project's change left the request alone: {:?}",
+            sim(&mut h).program_name.is_some(),
+            "{way}: asked for its name: {:?}",
             sim(&mut h).instruct.outcome
         );
+        if cancel {
+            h.press("program cancel");
+        } else {
+            sim(&mut h).program_name.as_mut().unwrap().input = "follower".into();
+            h.frame(vec![]);
+            h.press("program ok");
+        }
+        h.wait(0.3);
+        let mut wrong = Vec::new();
+        if sim(&mut h).instruct.busy() {
+            wrong.push("the tab is still working".to_string());
+        }
+        if h.has("agent stop") || !h.has("agent send") {
+            wrong.push(format!(
+                "Stop shown {} / Send shown {}",
+                h.has("agent stop"),
+                h.has("agent send")
+            ));
+        }
+        let status = sim(&mut h)
+            .instruct
+            .outcome
+            .as_ref()
+            .map(|o| o.status.clone())
+            .unwrap_or_default();
+        if status.contains("stopped") {
+            wrong.push(format!("the outcome says stopped: {status:?}"));
+        }
+        if !cancel
+            && sim(&mut h).instruct.outcome.as_ref().map(|o| o.kind) != Some(crate::instruct::Kind::Applied)
+        {
+            wrong.push(format!("not written: {:?}", sim(&mut h).instruct.outcome));
+        }
+        let n = sim(&mut h).link.sent.len();
+        sim(&mut h).instruct.draft = "comment it".into();
+        h.frame(vec![]);
+        if let Some(r) = sim(&mut h).instruct.refusal() {
+            wrong.push(format!("the next instruction is refused: {r:?}"));
+        }
+        if h.has("agent send") {
+            h.press("agent send");
+            h.frame(vec![]);
+        }
+        if sim(&mut h).link.sent.len() != n + 1 {
+            wrong.push("the next instruction was not sent".to_string());
+        }
+        all.extend(wrong.into_iter().map(|w| format!("{way}: {w}")));
     }
-    answer_until_settled(&mut h, &st(&commented()));
-    assert_eq!(
-        held_instruction(&mut h).as_deref(),
-        Some("comment it"),
-        "the answer arrives and is held: {:?}",
-        sim(&mut h).instruct.outcome
-    );
+    assert!(all.is_empty(), "{all:#?}");
 }
 
 /// Discard gives back the held change's own instruction (Nick's review,

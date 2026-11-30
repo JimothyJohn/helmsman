@@ -72,7 +72,11 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   leaves the request alone; after the answer or Stop, Apply is on again
   for whatever is held. Discard, and Apply refused for a moved file, put
   the held change's own instruction back in the empty box. A held change
-  goes only with its own project's instructions. With a change held,
+  goes only with its own project's instructions: with another project
+  open, Apply for it is off in the tab and on the banner, its tip naming
+  the project to open; Send there is refused with a reason naming that
+  project (the page holds one change); Discard still discards and leaves
+  the open project's box as it is. With a change held,
   Build on a kept design (`design build`) is off, its tip saying to apply
   or discard the change first. An empty or over-long instruction is
   refused as before and keeps the held change; a second Send while one is

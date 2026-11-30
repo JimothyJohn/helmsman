@@ -2593,6 +2593,69 @@ fn opening_another_project_ends_the_boxs_run_and_sends_no_retry() {
     assert!(o.status.contains("project changed"), "{}", o.status);
 }
 
+/// An answer that arrives after its project was deleted is not written
+/// ("The project is no longer open.") and leaves the tab ready: no longer
+/// working, never "stopped", and the next instruction, in another
+/// project, goes (Nick's review, 2026-11-29).
+#[test]
+fn an_answer_after_its_project_is_gone_leaves_the_tab_ready() {
+    use crate::box_agent::Incoming;
+    use crate::instruct_tests::{LAMP, st};
+    use serde_json::json;
+    let b = Bench::new();
+    let jar = Jar::default();
+    let ctx = egui::Context::default();
+    let mut v = page(&b, &jar, Some(("alice", ALICE)));
+    make(&b, &jar, &mut v.projects, "line", &[("main.st", LAMP)]);
+    v.projects.open_file("main.st");
+    v.instruct.draft = "comment it".into();
+    v.send_instruction(&ctx);
+    assert_eq!(v.chat_sent.len(), 1, "{:?}", v.instruct.outcome);
+    let seq = v.chat_sent[0].seq;
+    v.projects.delete("line");
+    for _ in 0..20 {
+        pump(&b, &jar, &mut v, &ctx, 1.0);
+        if v.psent.is_empty() {
+            break;
+        }
+    }
+    assert!(v.projects.open.is_none(), "line is gone");
+    let ev = |n: &str, d: Json| format!("event: {n}\ndata: {d}\n\n");
+    let body = [
+        ev("session", json!({"id": "s1"})),
+        ev("text", json!({ "delta": st(&crate::verify_tests::commented()) })),
+        ev("done", json!({"stop": "end_turn", "why": null})),
+    ]
+    .concat();
+    v.agent.apply(Incoming::Chunk { seq, text: body });
+    v.agent.apply(Incoming::End { seq });
+    v.tick(&ctx);
+    assert!(
+        !v.instruct.busy(),
+        "the tab is no longer working: {:?}",
+        v.instruct.outcome
+    );
+    let status = v
+        .instruct
+        .outcome
+        .as_ref()
+        .map(|o| o.status.clone())
+        .unwrap_or_default();
+    assert!(!status.contains("stopped"), "{status:?}");
+    make(&b, &jar, &mut v.projects, "second", &[("main.st", LAMP)]);
+    v.projects.open_file("main.st");
+    v.tick(&ctx);
+    v.instruct.draft = "comment it".into();
+    assert_eq!(v.instruct.refusal(), None, "the next instruction may go");
+    v.send_instruction(&ctx);
+    assert_eq!(
+        v.chat_sent.len(),
+        2,
+        "the next instruction went: {:?}",
+        v.instruct.outcome
+    );
+}
+
 /// A turn the box ended early (`budget`) with a whole-looking answer in
 /// it is cut off, not complete: nothing is written (review 2026-11-08).
 #[test]
