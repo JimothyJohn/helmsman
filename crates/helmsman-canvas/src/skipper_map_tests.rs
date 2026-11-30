@@ -198,11 +198,20 @@ fn a_plain_line_keeps_only_the_params_a_skipper_reads() {
     );
 }
 
+/// The project once copied the Skipper's list and then added its own
+/// placeholders, one under the name of a real point. Until 2026-11-30 that
+/// one gave way to the Skipper's point with no word; now it is refused
+/// naming both (Nick, `sim-name-real-output`), and the placeholder under a
+/// name of its own is not.
 #[test]
-fn a_point_the_skipper_names_already_is_the_skippers() {
-    // The project once copied the Skipper's list and then added its own.
+fn a_placeholder_named_like_a_copied_skipper_point_is_refused_and_another_is_kept() {
     let p = format!("{NODE}in  enabled bool sim\nin  start bool sim\n");
     let m = for_skipper(Some(&p), NODE, &profiles, &nothing);
+    refused_for_a_real_point(&m, &["enabled", "drive", "in:0.0"]).unwrap();
+    assert!(!m.refused.iter().any(|r| r.contains("start")), "{:?}", m.refused);
+    let p = format!("{NODE}in  start bool sim\n");
+    let m = for_skipper(Some(&p), NODE, &profiles, &nothing);
+    assert!(m.refused.is_empty(), "{:?}", m.refused);
     both_take(&m.map);
     assert_eq!(m.map.matches(" enabled ").count(), 1, "{}", m.map);
     assert!(m.map.contains("in  start bool sim"), "{}", m.map);
@@ -579,9 +588,8 @@ fn a_project_point_takes_its_own_channel_never_the_skippers_point_of_that_name()
 // point of that name only when the device (under the merge's rules), the
 // direction and the resolved channel are all the same. Otherwise the
 // deploy is refused naming both, so a program never reads or drives a
-// channel the project did not give that name. A project `sim` point named
-// like a Skipper's real output is another card (`sim-name-real-output`),
-// and no row or generated map here has one.
+// channel the project did not give that name. (A project `sim` point
+// under a real point's name is further down.)
 
 /// One row: what it is, the Skipper's list, the project's io.map, whether
 /// the project has its profiles, and words one refusal has together.
@@ -1080,4 +1088,108 @@ fn any_merge_that_succeeds_binds_each_project_point_where_the_project_put_it() {
     }
     // Not vacuous: many of them were merges with points to place.
     assert!(made.get() > 400, "only {} merges succeeded", made.get());
+}
+
+// ---- a placeholder is never a real point (Nick, 2026-11-30) ----
+//
+// Case F2, card `sim-name-real-output`: a project `sim` point under the
+// name of a real Skipper point is refused, naming the point and the
+// Skipper's device and channel, with the two ways out. It never becomes
+// the real point, and the real one is never dropped for it. The Skipper's
+// own `sim` points are as they were. Not pinned: a name that a rename in
+// the same map frees, used by a placeholder (D lets it be used again, F2
+// refuses it as written).
+
+/// One refusal has all of `words` and says both ways out.
+fn refused_for_a_real_point(m: &crate::skipper_map::ForSkipper, words: &[&str]) -> Result<(), String> {
+    let said = m.refused.iter().any(|r| {
+        let low = r.to_lowercase();
+        words
+            .iter()
+            .chain(&["rename", "delete"])
+            .all(|w| low.contains(&w.to_lowercase()))
+    });
+    if said {
+        return Ok(());
+    }
+    Err(format!(
+        "want one refusal with {words:?}, rename and delete; refused {:?}, notes {:?}, sent:\n{}",
+        m.refused, m.notes, m.map
+    ))
+}
+
+#[test]
+fn a_placeholder_under_a_real_skipper_points_name_is_refused_naming_both() {
+    let header = crate::placeholders::HEADER;
+    let rows: [(&str, String, &[&str]); 8] = [
+        (
+            "an input",
+            "in  enabled bool sim\n".into(),
+            &["enabled", "drive", "in:0.0"],
+        ),
+        (
+            "an output",
+            "out vmax int sim\n".into(),
+            &["vmax", "drive", "out:8:u32"],
+        ),
+        (
+            "an output, the names apart in case",
+            "out VMax int sim\n".into(),
+            &["vmax", "drive", "out:8:u32"],
+        ),
+        (
+            "an input, the names apart in case",
+            "in  IOLOGIK_E1213_DI_00 bool sim\n".into(),
+            &["iologik_e1213_di_00", "iologik_e1213", "di:0"],
+        ),
+        (
+            "the other direction",
+            "out enabled bool sim\n".into(),
+            &["enabled", "drive", "in:0.0"],
+        ),
+        (
+            "another type",
+            "out enable bool sim\n".into(),
+            &["enable", "drive", "out:17:u8"],
+        ),
+        (
+            "one an earlier deploy added",
+            format!("{header}\nin  stop bool sim\nout slew int sim\n"),
+            &["slew", "drive", "out:20:i32"],
+        ),
+        (
+            "on a unit the project renamed",
+            format!("{DRIVE_LINE}in  enabled bool sim\n").replace(" drive ", " motor "),
+            &["enabled", "drive", "in:0.0"],
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (what, project, words) in &rows {
+        let m = for_skipper(Some(project), &recorded(), &profiles, &nothing);
+        if let Err(e) = refused_for_a_real_point(&m, words) {
+            wrong.push(format!("{what}: {e}"));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} of {} rows:\n{}",
+        wrong.len(),
+        rows.len(),
+        wrong.join("\n")
+    );
+}
+
+/// The Skipper's own placeholders are no real points: the project's under
+/// their names, in any case, go as they did.
+#[test]
+fn a_placeholder_under_the_name_of_a_skippers_placeholder_goes_as_before() {
+    for (project, line) in [
+        ("in  start bool sim\nout running bool sim\n", "in start bool sim"),
+        ("in  START bool sim\n", "in START bool sim"),
+    ] {
+        let m = for_skipper(Some(project), &recorded(), &profiles, &nothing);
+        assert!(m.refused.is_empty(), "{project}: {:?}", m.refused);
+        both_take(&m.map);
+        has_line(&m.map, line);
+    }
 }
