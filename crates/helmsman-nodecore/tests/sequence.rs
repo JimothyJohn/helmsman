@@ -533,6 +533,8 @@ impl Node {
                 self.collect();
                 return false;
             };
+            // One poll can answer a Stop and begin the Run asked for after it.
+            self.collect();
             self.begin(step);
         }
         self.collect();
@@ -595,7 +597,9 @@ impl Node {
                 assert!(self.updating && !self.fetching);
                 self.fetching = true;
             }
-            Step::Write { .. } => {
+            Step::Write { stopped, .. } => {
+                let stop = self.open.values().any(|(ask, _)| matches!(ask, Ask::Stop));
+                assert!(stopped || !stop, "{step:?} with a Stop not answered");
                 self.must_be_quiet(step);
                 self.under_way = Some(step);
             }
@@ -1161,18 +1165,28 @@ fn a_first_deploy_cut_or_stopped_at_any_step_never_starts_by_half() {
             assert_eq!(n.seq.scans(), whole, "{cut:?} in write {nth}");
         }
     }
-    let mut n = Node::new(None);
-    n.ask(Ask::Deploy).unwrap();
-    n.until(is_write);
-    n.ask(Ask::Stop).unwrap();
-    n.go(Flash::Lands, 3);
-    n.until(is_write);
-    let stopped = matches!(n.under_way, Some(Step::Write { stopped: true, .. }));
-    assert!(stopped, "{:?}", n.under_way);
-    n.drain();
-    assert_eq!((n.seq.scans(), n.state().recorded), (false, Some(true)));
-    n.reboot(POWER, false);
-    assert!(!n.seq.scans());
+    // During the first write, and between the two.
+    for between in [false, true] {
+        let mut n = Node::new(None);
+        n.ask(Ask::Deploy).unwrap();
+        n.until(is_write);
+        if between {
+            n.go(Flash::Lands, 3);
+            assert_eq!((n.writes, n.under_way), (1, None));
+        }
+        n.ask(Ask::Stop).unwrap();
+        if !between {
+            n.go(Flash::Lands, 3);
+        }
+        n.until(is_write);
+        let stopped = matches!(n.under_way, Some(Step::Write { stopped: true, .. }));
+        assert!(stopped, "between: {between}, {:?}", n.under_way);
+        n.drain();
+        assert!(n.answers.contains(&(Ask::Deploy, Answer::Cancelled)));
+        assert_eq!((n.seq.scans(), n.state().recorded), (false, Some(true)));
+        n.reboot(POWER, false);
+        assert!(!n.seq.scans(), "between: {between}");
+    }
 }
 
 /// A write that works and leaves a doubt is made once more, and no more
