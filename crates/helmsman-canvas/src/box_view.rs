@@ -1077,11 +1077,17 @@ impl BoxView {
     fn agent_hold(&mut self, apply: crate::instruct::Apply) {
         let Some((_, _, files)) = self.agent_files() else {
             self.instruct
-                .not_written(&apply.file, "The project is no longer open.");
+                .answer_not_written(&apply.file, "The project is no longer open.");
             return self.log_agent();
         };
         let focus = self.instruct.named_text();
-        let summary = crate::change::of_apply(&files, &apply, &focus, self.agent_sizes());
+        let summary = crate::change::of_apply_with(
+            &files,
+            &apply,
+            &focus,
+            self.agent_sizes(),
+            self.projects.node_map.as_deref(),
+        );
         self.instruct.hold(apply, summary);
         self.shown_change = None;
         self.log_agent();
@@ -1388,9 +1394,14 @@ impl BoxView {
             .map(|b| b.text.clone())?;
         let built = self.design_built.get(&o.name).copied().unwrap_or(0);
         let blocked = self.agent_blocked().or_else(|| {
-            self.instruct
-                .busy()
-                .then(|| "Still working on the last instruction.".to_string())
+            if self.instruct.busy() {
+                Some("Still working on the last instruction.".to_string())
+            } else {
+                self.instruct
+                    .pending
+                    .is_some()
+                    .then(|| crate::instruct::HELD_BLOCKS_BUILD.to_string())
+            }
         });
         let (d, problems) = self.design_cache.get(&text);
         Some(crate::design_step::kept_view(d, problems, built, blocked))
@@ -1400,7 +1411,7 @@ impl BoxView {
     /// steps run on this box's Agent, `Design::step_brief` as each step's
     /// instruction.
     pub fn build_design(&mut self, ctx: &egui::Context) {
-        if self.agent_blocked().is_some() || self.instruct.busy() {
+        if self.agent_blocked().is_some() || self.instruct.busy() || self.instruct.pending.is_some() {
             return;
         }
         let Some((project, text)) = self.projects.open.as_ref().and_then(|o| {
@@ -1801,6 +1812,7 @@ impl BoxView {
             self.chat.status(ui.ctx());
         }
         let ctx = ui.ctx().clone();
+        self.instruct.here = self.projects.open.as_ref().map(|o| o.name.clone());
         let view = crate::instruct::View {
             target: self
                 .agent_files()
@@ -4322,8 +4334,12 @@ impl Body for BoxView {
         // running the program it runs.
         self.sync_shown();
         if self.shown_change.is_some() {
+            self.instruct.here = self.projects.open.as_ref().map(|o| o.name.clone());
+            let off = self.instruct.apply_off();
             let refusal = self.instruct.pending.as_ref().and_then(|p| p.summary.refusal());
-            let act = crate::change_ui::banner(ui, chrome, refusal.as_deref());
+            let warning = self.instruct.pending.as_ref().and_then(|p| p.summary.warning());
+            let act =
+                crate::change_ui::banner(ui, chrome, refusal.as_deref(), warning.as_deref(), off.as_deref());
             if let Some(sh) = &mut self.shown_change {
                 sh.viewer.canvas(ui, None);
             }

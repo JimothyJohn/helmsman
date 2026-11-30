@@ -2593,6 +2593,69 @@ fn opening_another_project_ends_the_boxs_run_and_sends_no_retry() {
     assert!(o.status.contains("project changed"), "{}", o.status);
 }
 
+/// An answer that arrives after its project was deleted is not written
+/// ("The project is no longer open.") and leaves the tab ready: no longer
+/// working, never "stopped", and the next instruction, in another
+/// project, goes (Nick's review, 2026-11-29).
+#[test]
+fn an_answer_after_its_project_is_gone_leaves_the_tab_ready() {
+    use crate::box_agent::Incoming;
+    use crate::instruct_tests::{LAMP, st};
+    use serde_json::json;
+    let b = Bench::new();
+    let jar = Jar::default();
+    let ctx = egui::Context::default();
+    let mut v = page(&b, &jar, Some(("alice", ALICE)));
+    make(&b, &jar, &mut v.projects, "line", &[("main.st", LAMP)]);
+    v.projects.open_file("main.st");
+    v.instruct.draft = "comment it".into();
+    v.send_instruction(&ctx);
+    assert_eq!(v.chat_sent.len(), 1, "{:?}", v.instruct.outcome);
+    let seq = v.chat_sent[0].seq;
+    v.projects.delete("line");
+    for _ in 0..20 {
+        pump(&b, &jar, &mut v, &ctx, 1.0);
+        if v.psent.is_empty() {
+            break;
+        }
+    }
+    assert!(v.projects.open.is_none(), "line is gone");
+    let ev = |n: &str, d: Json| format!("event: {n}\ndata: {d}\n\n");
+    let body = [
+        ev("session", json!({"id": "s1"})),
+        ev("text", json!({ "delta": st(&crate::verify_tests::commented()) })),
+        ev("done", json!({"stop": "end_turn", "why": null})),
+    ]
+    .concat();
+    v.agent.apply(Incoming::Chunk { seq, text: body });
+    v.agent.apply(Incoming::End { seq });
+    v.tick(&ctx);
+    assert!(
+        !v.instruct.busy(),
+        "the tab is no longer working: {:?}",
+        v.instruct.outcome
+    );
+    let status = v
+        .instruct
+        .outcome
+        .as_ref()
+        .map(|o| o.status.clone())
+        .unwrap_or_default();
+    assert!(!status.contains("stopped"), "{status:?}");
+    make(&b, &jar, &mut v.projects, "second", &[("main.st", LAMP)]);
+    v.projects.open_file("main.st");
+    v.tick(&ctx);
+    v.instruct.draft = "comment it".into();
+    assert_eq!(v.instruct.refusal(), None, "the next instruction may go");
+    v.send_instruction(&ctx);
+    assert_eq!(
+        v.chat_sent.len(),
+        2,
+        "the next instruction went: {:?}",
+        v.instruct.outcome
+    );
+}
+
 /// A turn the box ended early (`budget`) with a whole-looking answer in
 /// it is cut off, not complete: nothing is written (review 2026-11-08).
 #[test]
@@ -5705,6 +5768,82 @@ fn on_a_skippers_page_the_agent_gets_its_io_list() {
     assert!(first.contains("names of at most 32 characters"), "{first}");
 }
 
+/// Nick 2026-11-29, from a recording on a Skipper's page: "I want to turn
+/// on the motor" changed the drive's `enable` and Apply was locked. On a
+/// Skipper's page the devices of the Skipper's own I/O list name their
+/// outputs: the change is held with no warning and nothing refused, and
+/// Apply takes it.
+#[test]
+fn on_a_skippers_page_a_device_of_its_io_list_names_its_outputs() {
+    use crate::box_agent::Incoming;
+    use serde_json::json;
+
+    let mdrive = "PROGRAM main\nVAR_INPUT\n  light_switch : BOOL;\nEND_VAR\nVAR_OUTPUT\n  enable : BOOL;\n  vmax : INT;\nEND_VAR\nenable := FALSE;\nvmax := 0;\nEND_PROGRAM\n";
+    let b = Bench::new();
+    let jar = Jar::default();
+    let ctx = egui::Context::default();
+    let mut v = page(&b, &jar, Some(("alice", ALICE)));
+    make(&b, &jar, &mut v.projects, "line", &[("main.st", mdrive)]);
+    v.projects.open_file("main.st");
+    let run = |v: &mut BoxView, seen: &mut Vec<PReq>| {
+        for _ in 0..10 {
+            v.tick(&ctx);
+            seen.extend(v.psent.iter().cloned());
+            pump(&b, &jar, v, &ctx, 1.0);
+        }
+    };
+    let mut seen = Vec::new();
+    run(&mut v, &mut seen);
+    // The Skipper calls the drive `motor`; the project has no io.map.
+    v.watches_node = true;
+    v.state.io_map = Some(
+        "device motor enip-io 192.168.33.1 config=1\nin  light_switch bool motor in:0.0\nout enable bool motor out:0.0\nout vmax int motor out:8:u32\n"
+            .into(),
+    );
+    v.state.io_map_node = true;
+    v.tick(&ctx);
+
+    v.instruct.draft = "I want to turn on the motor".into();
+    v.send_instruction(&ctx);
+    assert_eq!(v.chat_sent.len(), 1, "{:?}", v.instruct.outcome);
+    let enabled = mdrive.replace("enable := FALSE;", "enable := light_switch;");
+    let scenario = "(* The drive is enabled while the light switch is on. *)\nPROGRAM test_enable\nVAR_INPUT enable : BOOL; END_VAR\nVAR_OUTPUT light_switch : BOOL; done : BOOL; END_VAR\nVAR n : INT; enabled_on : ASSERT; END_VAR\nlight_switch := TRUE;\nn := n + 1;\nIF n > 5 THEN enabled_on(COND := enable); done := TRUE; END_IF;\nEND_PROGRAM\n";
+    let answer = format!(
+        "Why: the light switch enables the drive.\n\n```st\n{enabled}```\n\n```st scenario\n{scenario}```\n"
+    );
+    let ev = |n: &str, d: Json| format!("event: {n}\ndata: {d}\n\n");
+    for _ in 0..3 {
+        let n = v.chat_sent.len();
+        let seq = v.chat_sent.last().expect("a message").seq;
+        let body = [
+            ev("session", json!({"id": "s1"})),
+            ev("text", json!({ "delta": answer })),
+            ev("done", json!({"stop": "end_turn", "why": null})),
+        ]
+        .concat();
+        v.agent.apply(Incoming::Chunk { seq, text: body });
+        v.agent.apply(Incoming::End { seq });
+        run(&mut v, &mut seen);
+        if !v.instruct.busy() || v.chat_sent.len() == n {
+            break;
+        }
+    }
+    let p = v
+        .instruct
+        .pending
+        .as_ref()
+        .unwrap_or_else(|| panic!("held: {:?}", v.instruct.outcome));
+    let outputs: Vec<String> = p.summary.outputs.iter().map(|o| o.to_lowercase()).collect();
+    assert_eq!(outputs, ["enable"], "{:?}", p.summary);
+    assert!(
+        p.summary.unnamed.is_empty(),
+        "the Skipper's `motor` names its `enable`: {:?}",
+        p.summary
+    );
+    assert_eq!(p.summary.refusal(), None);
+    apply_on_box(&mut v);
+}
+
 /// The Skipper's list as its `GET /api/io_map` gives it.
 const SKIPPER_LIST: &str =
     "device drive enip-io 192.168.33.1 config=1\nin  start bool drive in:0.0\nout lamp bool drive out:0.0\n";
@@ -6263,6 +6402,11 @@ fn box_answer(h: &mut Harness, text: &str) {
 /// invert the lamp and answered: the change is held. What the page sent
 /// so far, and the inverted file.
 fn box_held(b: &Bench, jar: &Jar) -> (Harness, Vec<PReq>, String) {
+    box_held_with(b, jar, "invert the lamp")
+}
+
+/// [`box_held`], asked with `instruction`.
+fn box_held_with(b: &Bench, jar: &Jar, instruction: &str) -> (Harness, Vec<PReq>, String) {
     use crate::instruct_tests::{LAMP, st};
     let mut h = sheet_page(b, jar, LAMP);
     h.app.chrome.dock(crate::editor::Pane::Claude, true);
@@ -6270,7 +6414,7 @@ fn box_held(b: &Bench, jar: &Jar) -> (Harness, Vec<PReq>, String) {
     if h.app.chrome.rect("agent instruction").is_none() {
         h.press("tab claude");
     }
-    h.bv().instruct.draft = "invert the lamp".into();
+    h.bv().instruct.draft = instruction.into();
     h.press("agent send");
     let mut sent = settle_box(b, jar, &mut h);
     let inverted = LAMP.replace("lamp := start;", "lamp := NOT start;");
@@ -6331,6 +6475,162 @@ fn on_a_box_the_answer_is_held_and_apply_saves_the_file_and_deploys_nothing() {
     );
     assert_eq!(deploys(&sent), 0, "nothing deployed: {sent:?}");
     assert_eq!(b.json("/api/running"), ran, "the box still runs what it ran");
+}
+
+/// On a box too, Send over a held change is on, and the message carries
+/// it as context: its instruction, and that it was proposed and not
+/// applied, without the page's words in the model's mouth (Nick,
+/// 2026-11-29). The held change stays held until a new change takes its
+/// place.
+#[test]
+fn on_a_box_send_over_a_held_change_carries_it_and_keeps_it_held() {
+    use crate::instruct_tests::LAMP;
+    let b = Bench::new();
+    let jar = Jar::default();
+    let (mut h, _, _) = box_held(&b, &jar);
+    let n = h.bv().chat_sent.len();
+    h.bv().instruct.draft = "comment it".into();
+    h.wait(0.1);
+    h.press("agent send");
+    settle_box(&b, &jar, &mut h);
+    assert_eq!(
+        h.bv().chat_sent.len(),
+        n + 1,
+        "sent with a change held: {:?}",
+        h.bv().instruct.outcome
+    );
+    assert_eq!(
+        h.bv()
+            .instruct
+            .pending
+            .as_ref()
+            .map(|p| p.apply.instruction.as_str()),
+        Some("invert the lamp"),
+        "the held change stays held while the answer comes"
+    );
+    let j: Json = serde_json::from_str(&h.bv().chat_sent[n].body).unwrap();
+    let m = j["message"].as_str().unwrap_or_default().to_lowercase();
+    assert!(m.contains("comment it"), "{m}");
+    let lines: Vec<&str> = m.lines().collect();
+    let at = lines
+        .iter()
+        .position(|l| l.contains("invert the lamp"))
+        .unwrap_or_else(|| panic!("the held change's instruction: {m}"));
+    let entry = lines[at..]
+        .iter()
+        .enumerate()
+        .take_while(|(k, l)| {
+            let t = l.trim_start();
+            *k == 0 || !(t.is_empty() || t.starts_with("- ") || t.starts_with('<'))
+        })
+        .map(|(_, l)| *l)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        entry.contains("not applied") && entry.contains("propos"),
+        "proposed and not applied: {entry:?}"
+    );
+    assert!(
+        !entry.contains("you answered") && !entry.contains("nothing was changed"),
+        "the page's words are not the model's: {entry:?}"
+    );
+    assert_eq!(
+        b.json("/api/projects/line/files/main.st")["text"],
+        LAMP,
+        "nothing written"
+    );
+}
+
+/// On a box Apply waits for the answer too (Nick's review, 2026-11-29):
+/// with "comment it" in flight over the held change, Apply in the tab and
+/// on the banner writes nothing and leaves the request alone; the answer
+/// then arrives and is held.
+#[test]
+fn on_a_box_apply_waits_for_the_answer_while_an_instruction_is_in_flight() {
+    use crate::instruct_tests::{LAMP, st};
+    let b = Bench::new();
+    let jar = Jar::default();
+    let (mut h, _, _) = box_held(&b, &jar);
+    // Show Changes open before the Send: the banner's Apply is on screen.
+    h.press("agent show changes");
+    settle_box(&b, &jar, &mut h);
+    h.wait(0.3);
+    assert!(h.app.chrome.rect("changes apply").is_some(), "the banner is up");
+    h.bv().instruct.draft = "comment it".into();
+    h.wait(0.1);
+    h.press("agent send");
+    settle_box(&b, &jar, &mut h);
+    assert!(h.bv().instruct.busy(), "{:?}", h.bv().instruct.outcome);
+    let n = h.bv().chat_sent.len();
+    for key in ["changes apply", "agent apply"] {
+        if h.app.chrome.rect(key).is_some() {
+            h.press(key);
+            settle_box(&b, &jar, &mut h);
+        }
+        assert_eq!(
+            b.json("/api/projects/line/files/main.st")["text"],
+            LAMP,
+            "{key}: nothing written while the answer comes"
+        );
+        assert!(
+            h.bv().instruct.busy() && h.bv().chat_sent.len() == n,
+            "{key}: the request goes on: {:?}",
+            h.bv().instruct.outcome
+        );
+    }
+    let commented = crate::verify_tests::commented();
+    box_answer(&mut h, &st(&commented));
+    settle_box(&b, &jar, &mut h);
+    h.wait(0.2);
+    let held = h
+        .bv()
+        .instruct
+        .pending
+        .as_ref()
+        .map(|p| p.apply.instruction.clone());
+    let outcome = h.bv().instruct.outcome.clone();
+    assert_eq!(
+        held.as_deref(),
+        Some("comment it"),
+        "its answer is held: {outcome:?}"
+    );
+}
+
+/// On a box the warning is where Apply is too (Nick, 2026-11-29): a held
+/// change of an output the instruction does not name shows its warning in
+/// the Describe tab and, with Show Changes open, in the banner beside its
+/// Apply (`changes warning`); the banner's Apply takes it.
+#[test]
+fn on_a_box_the_banner_shows_the_warning_beside_its_apply() {
+    let b = Bench::new();
+    let jar = Jar::default();
+    let (mut h, _, inverted) = box_held_with(&b, &jar, "flip it");
+    h.wait(0.2);
+    assert!(
+        h.app.chrome.rect("agent pending warning").is_some(),
+        "the tab warns: LAMP is not named"
+    );
+    h.press("agent show changes");
+    settle_box(&b, &jar, &mut h);
+    h.wait(0.3);
+    let banner = h.app.chrome.rect("changes banner").expect("the banner");
+    let keys: Vec<&String> = h.app.chrome.hits.iter().map(|(k, _)| k).collect();
+    let w = h
+        .app
+        .chrome
+        .rect("changes warning")
+        .unwrap_or_else(|| panic!("the banner warns beside its Apply: {keys:?}"));
+    assert!(banner.expand(1.0).contains_rect(w), "{w:?} inside {banner:?}");
+    let apply = h.app.chrome.rect("changes apply").expect("Apply on the banner");
+    assert!(!apply.shrink(1.0).intersects(w), "clear of Apply");
+    h.press("changes apply");
+    settle_box(&b, &jar, &mut h);
+    assert!(h.bv().instruct.pending.is_none(), "{:?}", h.bv().instruct.outcome);
+    assert_eq!(
+        b.json("/api/projects/line/files/main.st")["text"],
+        inverted.as_str(),
+        "the banner's Apply saved it"
+    );
 }
 
 /// On a box the banner's Show current, Apply and Discard are clear of the
