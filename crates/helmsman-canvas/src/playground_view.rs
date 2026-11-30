@@ -657,7 +657,7 @@ impl PlaygroundView {
                     .save_as(&what, apply.as_ref().map(|a| a.record.as_str()));
                 self.reload();
                 if let Some(a) = &apply {
-                    self.instruct.applied(a, None);
+                    self.instruct.answer_applied(a, None);
                     self.log_outcome();
                 }
                 let size = if dropped > 0 {
@@ -1833,6 +1833,8 @@ impl PlaygroundView {
         let built = self.design_built.get(&self.proj.open).copied().unwrap_or(0);
         let blocked = if self.instruct.busy() {
             Some("Still working on the last instruction.".to_string())
+        } else if self.instruct.pending.is_some() {
+            Some(crate::instruct::HELD_BLOCKS_BUILD.to_string())
         } else {
             self.chat.route().err().map(str::to_string)
         };
@@ -1855,7 +1857,7 @@ impl PlaygroundView {
     /// Build: the next batch of the kept design's build order goes to the
     /// steps run, `Design::step_brief` as each step's instruction.
     pub fn build_design(&mut self, ctx: &egui::Context) {
-        if self.instruct.busy() {
+        if self.instruct.busy() || self.instruct.pending.is_some() {
             return;
         }
         if let Err(why) = self.chat.route() {
@@ -3014,7 +3016,7 @@ impl PlaygroundView {
             self.program_name = None;
             if let Some(a) = self.to_name.take() {
                 self.instruct
-                    .not_written(&a.file, "No name was given, so no project was made.");
+                    .answer_not_written(&a.file, "No name was given, so no project was made.");
             }
         } else {
             self.program_name = Some(p);
@@ -4037,8 +4039,12 @@ impl Body for PlaygroundView {
         // running is untouched: its scans go on, nothing of them is drawn.
         self.sync_shown();
         if self.shown_change.is_some() {
+            self.instruct.here = Some(self.proj.open.clone());
+            let off = self.instruct.apply_off();
             let refusal = self.instruct.pending.as_ref().and_then(|p| p.summary.refusal());
-            let act = crate::change_ui::banner(ui, chrome, refusal.as_deref());
+            let warning = self.instruct.pending.as_ref().and_then(|p| p.summary.warning());
+            let act =
+                crate::change_ui::banner(ui, chrome, refusal.as_deref(), warning.as_deref(), off.as_deref());
             if let Some(sh) = &mut self.shown_change {
                 sh.viewer.canvas(ui, None);
             }
@@ -4591,6 +4597,7 @@ impl PlaygroundView {
         // Where the diagram's selection is being used: a click here keeps it.
         chrome.hit("agent tab", ui.clip_rect());
         let ctx = ui.ctx().clone();
+        self.instruct.here = Some(self.proj.open.clone());
         egui::ScrollArea::vertical().id_salt("pg-claude").show(ui, |ui| {
             // Room for the scroll bar: a full-width field plus the bar is
             // wider than the panel, and a resizable panel grows to fit.

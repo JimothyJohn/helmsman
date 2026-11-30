@@ -113,7 +113,7 @@ if [ "$REPORT_ONLY" = 0 ] && [ "${SHIP_LOCAL_SCRIPTS:-0}" != 1 ]; then
   if [ -n "$stale" ]; then
     echo "ship.sh: this checkout's ship differs from origin/dev ($(git -C "$ROOT" rev-parse --abbrev-ref HEAD) at $(git -C "$ROOT" rev-parse --short=12 HEAD)):" >&2
     printf '  %s\n' $stale >&2
-    echo "ship.sh: nothing done. Update it and run again:  git -C $ROOT checkout dev && git -C $ROOT pull --ff-only && make -C $ROOT ship" >&2
+    echo "ship.sh: nothing done. Update it and run again:  git -C $ROOT checkout dev && git -C $ROOT pull --ff-only && make -C $ROOT $([ "$STAGING" = 1 ] && echo staging || echo ship)" >&2
     exit 2
   fi
 fi

@@ -135,6 +135,9 @@ pub enum PCall {
     /// `POST /api/modules/{name}/stop|run|restart` (card
     /// monitor-box-run-stop): the module and the control.
     Control(String, &'static str),
+    /// `GET /api/modules/{name}` on the watched node: the source it runs
+    /// now, read before a Run.
+    NodeSource(String, u64),
     /// The signed-in person's trend pins (`box_trend.rs`), read.
     TrendPins,
     /// ... and saved.
@@ -239,6 +242,7 @@ impl PCall {
             Self::DeployModule(_)
                 | Self::NodeMap(_)
                 | Self::Control(..)
+                | Self::NodeSource(..)
                 | Self::NodeMapSend(_)
                 | Self::SetSim(_)
                 | Self::NodeInfo
@@ -474,6 +478,12 @@ pub struct BoxProjects {
     /// The Deploy sheet, "What changes on the machine": Deploy opens it
     /// and sends nothing ([`Self::open_sheet`]).
     pub sheet: Option<crate::deploy_sheet::Sheet>,
+    /// The project the last deploy was started for (its refusal is that
+    /// project's).
+    pub deploy_project: Option<String>,
+    /// The last deploy saved the project's I/O list on the Skipper (which
+    /// restarts on it) before it sent the program.
+    pub map_saved: bool,
     /// The save, check and replay under way are the sheet's own: they end
     /// with the sheet filled in and deploy nothing, whatever becomes of the
     /// sheet while they run.
@@ -974,7 +984,10 @@ impl BoxProjects {
                     ));
                 }
             }
-            MapStep::Save if ok => m.program_at = Some(now + MAP_RESTART_S),
+            MapStep::Save if ok => {
+                m.program_at = Some(now + MAP_RESTART_S);
+                self.map_saved = true;
+            }
             MapStep::Save => {
                 self.map_failed(format!("The Skipper did not save the I/O list: {}", error_of(a)));
             }
@@ -1798,6 +1811,8 @@ impl BoxProjects {
         if self.deploy.busy() || self.open.is_none() {
             return;
         }
+        self.deploy_project = self.open.as_ref().map(|o| o.name.clone());
+        self.map_saved = false;
         self.after_list = false;
         if self.to_node && self.node_map.is_none() {
             self.deploy = Deploy::Failed(NOT_READ.into());
@@ -2097,6 +2112,15 @@ impl BoxProjects {
             "POST",
             format!("/api/modules/{}/{op}", crate::remote::segment(module)),
             &json!({}),
+        ));
+    }
+
+    /// Reads the source the watched node runs as `module`, for the Run
+    /// check ([`PCall::NodeSource`]); `seq` names the press that asks.
+    pub fn read_node_source(&mut self, module: &str, seq: u64) {
+        self.queue.push(PReq::get(
+            PCall::NodeSource(module.to_string(), seq),
+            crate::remote::module_url(module),
         ));
     }
 
@@ -2922,6 +2946,7 @@ impl BoxProjects {
             | PCall::DropPaneLayout(_)
             | PCall::NodeMap(_)
             | PCall::NodeInfo
+            | PCall::NodeSource(..)
             | PCall::SetTime
             | PCall::Desk
             | PCall::SaveDesk => {}

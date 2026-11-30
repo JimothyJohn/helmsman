@@ -413,6 +413,99 @@ fn a_held_design_batch_is_counted_only_once_applied_and_apply_checks_the_file() 
     assert_eq!(built(&mut v), before, "nothing counted");
 }
 
+/// `mine` with the design entry served (it is shelved on the page
+/// otherwise: `design_step_tests::the_design_entry_is_shelved_on_both_pages`),
+/// [`lamp_and_horn_design`] kept and "comment it" held.
+fn kept_and_held() -> PlaygroundView {
+    let mut v = served();
+    v.proj.files.insert(DESIGN_FILE.into(), lamp_and_horn_design());
+    v.proj.save_as("kept the design", None);
+    assert_eq!(
+        v.kept_design_for_test().and_then(|k| k.build_blocked),
+        None,
+        "with nothing held Build is on"
+    );
+    crate::instruct_tests::instruct(&mut v, "comment it", &[&st(&crate::verify_tests::commented())]);
+    assert!(v.instruct.pending.is_some(), "held: {:?}", v.instruct.outcome);
+    v
+}
+
+/// A design build after a follow-up that ended with no change (Stop, or a
+/// reply in words) and the held change discarded or applied: the batch is
+/// held, and Apply writes it (Nick's review, 2026-11-29: Apply refused it
+/// as "main.st changed since this was asked for", from the follow-up's
+/// own record of the file).
+#[test]
+fn a_design_build_after_a_stopped_follow_up_applies() {
+    for (words, apply_first) in [(false, false), (true, false), (false, true), (true, true)] {
+        let way = format!(
+            "{} then {}",
+            if words { "a reply in words" } else { "Stop" },
+            if apply_first { "Apply" } else { "Discard" }
+        );
+        let mut v = kept_and_held();
+        v.instruct.draft = "make it latch".into();
+        v.send_instruction(&ctx());
+        assert!(v.instruct.busy(), "{way}: sent");
+        if words {
+            reply(&mut v, "It latches once start is held for a scan.");
+        } else {
+            v.stop_answer();
+            v.tick(&ctx());
+        }
+        assert!(!v.instruct.busy(), "{way}: over");
+        crate::instruct_tests::press_on_page(
+            &mut v,
+            if apply_first {
+                "agent apply"
+            } else {
+                "agent discard"
+            },
+        );
+        assert!(v.instruct.pending.is_none(), "{way}: taken or dropped");
+        v.build_design(&ctx());
+        reply(&mut v, &answer(&horn(), &horn_follows()));
+        reply(&mut v, &answer(&horn_latched(), &latches()));
+        assert!(
+            v.instruct.pending.is_some(),
+            "{way}: the batch is held: {:?}",
+            v.instruct.outcome
+        );
+        crate::instruct_tests::press_on_page(&mut v, "agent apply");
+        assert_eq!(
+            v.proj.files["main.st"],
+            horn_latched(),
+            "{way}: Apply writes the batch: {:?}",
+            v.instruct.outcome
+        );
+    }
+}
+
+/// Build does not throw a held change away (Nick's review, 2026-11-29):
+/// with a change held, Build is off and says why (apply or discard it
+/// first); pressing it sends nothing and the change stays held. Once it is
+/// discarded Build is on again.
+#[test]
+fn build_is_off_while_a_change_is_held() {
+    let mut v = kept_and_held();
+    let why = v.kept_design_for_test().and_then(|k| k.build_blocked);
+    let low = why.clone().unwrap_or_default().to_lowercase();
+    assert!(
+        low.contains("apply") && low.contains("discard") && !low.contains("agent"),
+        "Build is off and says to apply or discard the held change first: {why:?}"
+    );
+    let n = v.link.sent.len();
+    crate::instruct_tests::press_on_page(&mut v, "design build");
+    assert_eq!(v.link.sent.len(), n, "Build sent nothing");
+    assert_eq!(
+        v.instruct.pending.as_ref().map(|p| p.apply.instruction.as_str()),
+        Some("comment it"),
+        "the held change stays"
+    );
+    crate::instruct_tests::press_on_page(&mut v, "agent discard");
+    assert_eq!(v.kept_design_for_test().and_then(|k| k.build_blocked), None);
+}
+
 #[test]
 fn a_design_step_that_runs_out_of_room_pauses_and_is_never_split() {
     let mut v = mine();

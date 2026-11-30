@@ -32,15 +32,24 @@ impl crate::sim_projects::Storage for Store {
 /// The page on project `mine` (`main.st` is `main`, its requirement test
 /// beside it), the Describe tab up, start pressed and the lamp lit.
 fn page_with(main: &str) -> (Harness, Store) {
+    page_of(&[("main.st", main), ("test_lamp.st", FOLLOWS)])
+}
+
+/// The page on project `mine` made of `files` (the first is the one
+/// open), the Describe tab up.
+fn page_of(files: &[(&str, &str)]) -> (Harness, Store) {
     let store = Store::default();
     let mut v = PlaygroundView::with_storage(Box::new(store.clone()));
     v.chat.receive(crate::claude::Incoming::Proxy(true));
     v.proj.create("mine", None);
-    v.proj.files.insert("main.st".into(), main.into());
-    v.proj.add_file("test_lamp.st", FOLLOWS.into());
+    let (open, text) = files[0];
+    v.proj.files.insert(open.into(), text.into());
+    for (name, text) in &files[1..] {
+        v.proj.add_file(name, (*text).into());
+    }
     v.proj.save();
     v.open_project("mine");
-    v.proj.open_file("main.st");
+    v.proj.open_file(open);
     let mut app = App::sim();
     app.sim = Some(v);
     let mut h = Harness::new(app);
@@ -54,6 +63,15 @@ fn page_with(main: &str) -> (Harness, Store) {
 
 fn sim(h: &mut Harness) -> &mut PlaygroundView {
     h.app.sim.as_mut().expect("the simulation")
+}
+
+/// The instruction of the change held, if one is.
+fn held_instruction(h: &mut Harness) -> Option<String> {
+    sim(h)
+        .instruct
+        .pending
+        .as_ref()
+        .map(|p| p.apply.instruction.clone())
 }
 
 fn main_st(h: &Harness) -> String {
@@ -213,32 +231,359 @@ fn a_green_answer_is_held_and_nothing_is_written_saved_or_run_until_apply() {
     );
 }
 
-/// Send is off while a change is held, and says why; nothing is sent.
+/// Every piece of text the last frame drew, one a line.
+fn screen_text(h: &Harness) -> String {
+    fn walk(s: &eframe::egui::Shape, out: &mut String) {
+        match s {
+            eframe::egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+            eframe::egui::Shape::Text(t) => {
+                out.push_str(t.galley.text());
+                out.push('\n');
+            }
+            _ => {}
+        }
+    }
+    let mut out = String::new();
+    for c in &h.shapes {
+        walk(&c.shape, &mut out);
+    }
+    out
+}
+
+/// The lines drawn with the pointer over Send (its tip) that hold
+/// "replac", in lower case.
+fn send_tip_replaces(h: &mut Harness) -> Vec<String> {
+    let at = h.rect("agent send").center();
+    h.frame(vec![Event::PointerMoved(at)]);
+    h.wait(1.5);
+    screen_text(h)
+        .to_lowercase()
+        .lines()
+        .filter(|l| l.contains("replac"))
+        .map(str::to_string)
+        .collect()
+}
+
+/// What a request body asks in its messages (the system prompt left
+/// out): every string in them, JSON read and the tags' escapes undone.
+fn said(body: &str) -> String {
+    fn strings(v: &serde_json::Value, out: &mut String) {
+        match v {
+            serde_json::Value::String(s) => {
+                out.push_str(s);
+                out.push('\n');
+            }
+            serde_json::Value::Array(a) => a.iter().for_each(|v| strings(v, out)),
+            serde_json::Value::Object(o) => o.values().for_each(|v| strings(v, out)),
+            _ => {}
+        }
+    }
+    let body: serde_json::Value = serde_json::from_str(body).expect("a JSON body");
+    let mut out = String::new();
+    strings(&body["messages"], &mut out);
+    out.replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&apos;", "'")
+        .replace("&amp;", "&")
+}
+
+/// What the last request the page sent asks ([`said`]).
+fn asked_last(h: &mut Harness) -> String {
+    let (_, req) = sim(h).link.sent.last().cloned().expect("a request");
+    said(&req.body)
+}
+
+/// `text` with every run of white space one space.
+fn squash(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The lines of the text drawn in `key` worth looking for elsewhere: with
+/// a letter in them and more than a glyph.
+fn words_in(h: &Harness, key: &str) -> Vec<String> {
+    text_of(h, key)
+        .lines()
+        .map(squash)
+        .filter(|l| l.chars().filter(char::is_ascii_alphabetic).count() >= 4)
+        .collect()
+}
+
+/// Sends `instruction` with Send, as a person presses it, and answers
+/// every request it makes with `answer` until it settles.
+fn send_and_answer(h: &mut Harness, instruction: &str, answer: &str) {
+    sim(h).instruct.draft = instruction.into();
+    h.press("agent send");
+    h.frame(vec![]);
+    answer_until_settled(h, answer);
+}
+
+/// Answers every request in flight with `answer` until the run settles.
+fn answer_until_settled(h: &mut Harness, answer: &str) {
+    for _ in 0..5 {
+        if !sim(h).instruct.busy() {
+            return;
+        }
+        let n = sim(h).link.sent.len();
+        reply(sim(h), answer);
+        h.wait(0.2);
+        if !sim(h).instruct.busy() || sim(h).link.sent.len() == n {
+            return;
+        }
+    }
+    panic!("the instruction never settled: {:?}", sim(h).instruct.outcome);
+}
+
+/// The entry a request carries for the held change that `instruction`
+/// made, in lower case: the line that names it and the lines after it, up
+/// to the next entry (`- `), a closing tag or a blank line.
+fn held_entry(asked: &str, instruction: &str) -> String {
+    let low = asked.to_lowercase();
+    let lines: Vec<&str> = low.lines().collect();
+    let Some(at) = lines.iter().position(|l| l.contains(instruction)) else {
+        return String::new();
+    };
+    let mut out = vec![lines[at]];
+    for l in &lines[at + 1..] {
+        let t = l.trim_start();
+        if t.is_empty() || t.starts_with("- ") || t.starts_with("</") || t.starts_with('<') {
+            break;
+        }
+        out.push(l);
+    }
+    out.join("\n")
+}
+
+/// The entry for the held change says it was proposed and not applied,
+/// and puts nothing the page wrote in the model's mouth: no "You
+/// answered:", no "nothing was changed" as though the model declined.
+fn assert_held_entry(asked: &str, instruction: &str, way: &str) {
+    let entry = held_entry(asked, instruction);
+    assert!(
+        !entry.is_empty(),
+        "{way}: the request carries the instruction {instruction:?} of the held change: {asked}"
+    );
+    assert!(
+        entry.contains("propos") && entry.contains("not applied"),
+        "{way}: the entry says it was proposed and not applied: {entry:?}"
+    );
+    assert!(
+        !entry.contains("you answered"),
+        "{way}: the entry does not say the model answered what the page wrote: {entry:?}"
+    );
+    assert!(
+        !entry.contains("nothing was changed"),
+        "{way}: the entry does not say nothing was changed as if the model declined: {entry:?}"
+    );
+}
+
+/// Docs/UI.md "Show Changes" (Nick, 2026-11-29: the held proposal was
+/// lost when the engineer had to Discard it to say more; he wants to "add
+/// on top"): with a change held, Send is on and its tip says a new change
+/// will replace the held one. Send (or Enter) sends the new instruction
+/// and the request carries the held change: the instruction that made
+/// it, and that it was proposed and not applied. The held change stays
+/// held while the answer comes; the new change, once answered, takes its
+/// place, and Apply writes that one.
 #[test]
-fn send_is_off_while_a_change_is_held() {
+fn send_with_a_change_held_replaces_it_and_the_request_carries_it() {
+    use crate::instruct_tests::st;
+    use crate::verify_tests::commented;
+
+    // The same instruction with nothing held before it, for comparison.
+    let (mut fresh, _) = page_with(LAMP);
+    let tip_fresh = send_tip_replaces(&mut fresh);
+    sim(&mut fresh).instruct.draft = "comment it".into();
+    fresh.press("agent send");
+    fresh.frame(vec![]);
+    let plain = asked_last(&mut fresh).to_lowercase();
+    assert!(
+        !plain.contains("invert the lamp") && !plain.contains("not applied"),
+        "nothing held, nothing carried: {plain}"
+    );
+
+    for enter in [false, true] {
+        let way = if enter { "Enter" } else { "Send" };
+        let (mut h, _) = held();
+        let n = sim(&mut h).link.sent.len();
+        sim(&mut h).instruct.draft = "comment it".into();
+        h.frame(vec![]);
+        assert!(h.has("agent send"), "{way}: Send is on screen with a change held");
+        assert_eq!(
+            sim(&mut h).instruct.refusal(),
+            None,
+            "{way}: a held change does not stop the instruction"
+        );
+        let tip: Vec<String> = send_tip_replaces(&mut h)
+            .into_iter()
+            .filter(|l| !tip_fresh.contains(l))
+            .collect();
+        assert!(
+            !h.drew("Apply or Discard the change first"),
+            "{way}: the old reason is gone"
+        );
+        assert!(
+            !tip.is_empty(),
+            "{way}: Send's tip says that sending replaces the held change: {:?}",
+            screen_text(&h)
+        );
+        if enter {
+            let field = h.rect("agent instruction");
+            h.click(field.center());
+            h.key(eframe::egui::Modifiers::NONE, eframe::egui::Key::Enter);
+        } else {
+            h.press("agent send");
+        }
+        h.frame(vec![]);
+        assert_eq!(
+            sim(&mut h).link.sent.len(),
+            n + 1,
+            "{way}: the instruction is sent with a change held: {:?}",
+            sim(&mut h).instruct.outcome
+        );
+        assert_eq!(
+            held_instruction(&mut h).as_deref(),
+            Some("invert the lamp"),
+            "{way}: the held change stays held until a new change takes its place"
+        );
+        assert_eq!(main_st(&h), LAMP, "{way}: nothing of it written");
+        let asked = asked_last(&mut h).to_lowercase();
+        assert!(asked.contains("comment it"), "{way}: {asked}");
+        assert_held_entry(&asked, "invert the lamp", way);
+
+        // Answered: the new change is held in the old one's place.
+        answer_until_settled(&mut h, &st(&commented()));
+        let p = sim(&mut h)
+            .instruct
+            .pending
+            .as_ref()
+            .map(|p| p.apply.instruction.clone());
+        assert_eq!(
+            p.as_deref(),
+            Some("comment it"),
+            "{way}: the new change is held: {:?}",
+            sim(&mut h).instruct.outcome
+        );
+        assert_eq!(main_st(&h), LAMP);
+        h.press("agent apply");
+        h.wait(0.2);
+        assert_eq!(main_st(&h), commented(), "{way}: Apply writes the new change");
+    }
+}
+
+/// A held change Apply is off for (past the cap) goes with the next
+/// instruction too, and the request carries why it could not be applied
+/// in the tab's own words, with its instruction; it stays held until a
+/// new change takes its place.
+#[test]
+fn a_held_change_past_the_cap_goes_with_the_next_instruction_with_its_refusal() {
+    let (mut h, _) = page_with(LAMP);
+    ask(&mut h, "add the notes", &grown("", "", 31), &follows());
+    assert!(
+        h.has("agent pending refusal"),
+        "past the cap: {:?}",
+        sim(&mut h).instruct.outcome
+    );
+    let refusal = words_in(&h, "agent pending refusal");
+    assert!(
+        refusal.iter().any(|l| l.contains("Too big for one step")),
+        "{refusal:?}"
+    );
+    let n = sim(&mut h).link.sent.len();
+    sim(&mut h).instruct.draft = "add only ten notes".into();
+    h.frame(vec![]);
+    h.press("agent send");
+    h.frame(vec![]);
+    assert_eq!(
+        sim(&mut h).link.sent.len(),
+        n + 1,
+        "sent with a refused change held: {:?}",
+        sim(&mut h).instruct.outcome
+    );
+    assert_eq!(
+        held_instruction(&mut h).as_deref(),
+        Some("add the notes"),
+        "still held while the answer comes"
+    );
+    let full = asked_last(&mut h);
+    assert_held_entry(&full, "add the notes", "past the cap");
+    let asked = squash(&full);
+    for line in &refusal {
+        assert!(
+            asked.contains(line.as_str()),
+            "the refusal {line:?} goes with it: {asked}"
+        );
+    }
+    assert_eq!(main_st(&h), LAMP);
+}
+
+/// A held change with an output the instruction does not name: the next
+/// instruction carries the warning the tab showed for it.
+#[test]
+fn a_held_change_with_a_warning_goes_with_the_next_instruction_with_it() {
+    let (mut h, _) = page_with(TWO);
+    ask(&mut h, "run it faster with start", &faster(), &follows());
+    assert!(
+        h.has("agent pending warning"),
+        "the unnamed output is a warning: {:?}",
+        sim(&mut h).instruct.outcome
+    );
+    let warning = words_in(&h, "agent pending warning");
+    assert!(!warning.is_empty(), "the warning has words");
+    let n = sim(&mut h).link.sent.len();
+    send_and_answer(&mut h, "and only while start is held", &faster_answer());
+    assert!(
+        sim(&mut h).link.sent.len() > n,
+        "sent: {:?}",
+        sim(&mut h).instruct.outcome
+    );
+    let first = sim(&mut h).link.sent[n].1.body.clone();
+    assert_held_entry(&said(&first), "run it faster with start", "with a warning");
+    let asked = squash(&said(&first));
+    assert!(asked.contains("run it faster with start"), "{asked}");
+    for line in &warning {
+        assert!(
+            asked.contains(line.as_str()),
+            "the warning {line:?} goes with it: {asked}"
+        );
+    }
+}
+
+/// With a change held, an instruction that is empty, only white space or
+/// too long is still refused as before, and the refused Send leaves the
+/// held change where it was.
+#[test]
+fn a_refused_send_leaves_the_held_change_held() {
     let (mut h, _) = held();
     let n = sim(&mut h).link.sent.len();
-    sim(&mut h).instruct.draft = "and latch it".into();
-    h.frame(vec![]);
-    if h.has("agent send") {
-        h.press("agent send");
+    for (draft, why) in [
+        (String::new(), "Type an instruction first."),
+        (" \n\t  ".to_string(), "Type an instruction first."),
+        ("x".repeat(crate::instruct::MAX_INSTRUCTION + 1), "at most"),
+    ] {
+        sim(&mut h).instruct.draft.clone_from(&draft);
+        h.frame(vec![]);
+        let refusal = sim(&mut h).instruct.refusal();
+        assert!(
+            refusal.as_deref().is_some_and(|r| r.contains(why)),
+            "{} chars: {refusal:?}",
+            draft.len()
+        );
+        sim(&mut h).send_instruction(&eframe::egui::Context::default());
+        h.frame(vec![]);
+        assert_eq!(
+            sim(&mut h).link.sent.len(),
+            n,
+            "{} chars: nothing sent",
+            draft.len()
+        );
+        assert!(
+            sim(&mut h).instruct.pending.is_some(),
+            "{} chars: the held change stays held",
+            draft.len()
+        );
     }
-    h.wait(0.2);
-    // Enter in the box sends as Send does.
-    let field = h.rect("agent instruction");
-    h.click(field.center());
-    h.key(eframe::egui::Modifiers::NONE, eframe::egui::Key::Enter);
-    h.wait(0.2);
-    assert_eq!(sim(&mut h).link.sent.len(), n, "nothing is sent");
-    // Why, on the tab or on the Send glyph's tip.
-    let said = h.drew("Apply or Discard the change first") || {
-        let at = h.rect("agent send").center();
-        h.frame(vec![Event::PointerMoved(at)]);
-        h.wait(1.5);
-        h.drew("Apply or Discard the change first")
-    };
-    assert!(said, "the tab says why Send is off");
-    assert!(sim(&mut h).instruct.pending.is_some(), "the change is still held");
     assert_eq!(main_st(&h), LAMP);
 }
 
@@ -529,16 +874,694 @@ fn exactly_eight_blocks_and_thirty_lines_apply_nine_or_thirty_one_do_not() {
 /// Two outputs: the lamp and the motor's speed.
 const TWO: &str = "PROGRAM lamp\nVAR_INPUT\n  start : BOOL;\nEND_VAR\nVAR_OUTPUT\n  lamp : BOOL;\n  motor_speed : INT;\nEND_VAR\nlamp := start;\nmotor_speed := 0;\nEND_PROGRAM\n";
 
-/// A change of the logic of an output the instruction does not name is
-/// refused (docs/UI.md "Show Changes"); named in any case, or with `_` as
-/// a space, it applies. A word that is only part of the name, or a longer
-/// name with it inside, does not name it.
+/// The lines that appear, in lower case, with the pointer resting on
+/// `key`: its tip.
+fn tip_of(h: &mut Harness, key: &str) -> Vec<String> {
+    let away = eframe::egui::pos2(2.0, 2.0);
+    h.frame(vec![Event::PointerMoved(away)]);
+    h.wait(0.3);
+    let before = screen_text(h).to_lowercase();
+    let at = h.rect(key).center();
+    h.frame(vec![Event::PointerMoved(at)]);
+    h.wait(1.5);
+    let after = screen_text(h).to_lowercase();
+    let before: Vec<&str> = before.lines().collect();
+    after
+        .lines()
+        .filter(|l| !l.trim().is_empty() && !before.contains(l))
+        .map(str::to_string)
+        .collect()
+}
+
+/// [`held`], then "comment it" sent over it and not answered yet.
+fn held_and_asked() -> (Harness, Store) {
+    held_and_asked_shown(false)
+}
+
+/// [`held_and_asked`], with Show Changes opened before the Send when
+/// `shown`.
+fn held_and_asked_shown(shown: bool) -> (Harness, Store) {
+    let (mut h, store) = held();
+    if shown {
+        h.press("agent show changes");
+        h.wait(0.3);
+        assert!(h.has("changes apply"), "the banner is up");
+    }
+    sim(&mut h).instruct.draft = "comment it".into();
+    h.frame(vec![]);
+    h.press("agent send");
+    h.frame(vec![]);
+    assert!(
+        sim(&mut h).instruct.busy(),
+        "sent over the held change: {:?}",
+        sim(&mut h).instruct.outcome
+    );
+    (h, store)
+}
+
+/// Apply waits for the answer (Nick's review, 2026-11-29: Apply while a
+/// second instruction ran wrote the held change and threw the answer
+/// away). While a request is in flight, Apply for the held change is off
+/// in the tab and on the banner, its tip says it waits for the answer;
+/// pressing it writes nothing and the request goes on. The answer then
+/// arrives and is held, and Apply is on again for it.
 #[test]
-fn an_output_the_instruction_does_not_name_is_refused() {
-    let faster = TWO.replace(
+fn apply_waits_for_the_answer_while_an_instruction_is_in_flight() {
+    use crate::instruct_tests::st;
+    use crate::verify_tests::commented;
+    let (mut h, store) = held_and_asked_shown(true);
+    let saved = store.0.borrow().clone();
+    let n = sim(&mut h).link.sent.len();
+    let mut wrong = Vec::new();
+    // The banner first (open since before the Send), then the tab.
+    for key in ["changes apply", "agent apply"] {
+        if !h.has(key) {
+            wrong.push(format!("{key}: not on screen while the answer comes"));
+            continue;
+        }
+        let tip = tip_of(&mut h, key).join(" ");
+        if !tip.contains("answer") || tip.contains("agent") {
+            wrong.push(format!(
+                "{key}: the tip says it waits for the answer, in plain words: {tip:?}"
+            ));
+        }
+        h.press(key);
+        h.wait(0.2);
+        if main_st(&h) != LAMP || *store.0.borrow() != saved {
+            wrong.push(format!(
+                "{key}: pressed while the answer comes, it wrote the held change"
+            ));
+        }
+        if !sim(&mut h).instruct.busy() || sim(&mut h).link.sent.len() != n {
+            wrong.push(format!(
+                "{key}: the request in flight was disturbed: busy {} sent {} (was {n})",
+                sim(&mut h).instruct.busy(),
+                sim(&mut h).link.sent.len()
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    assert_eq!(held_instruction(&mut h).as_deref(), Some("invert the lamp"));
+    // The answer arrives: held in the old one's place, and Apply is on.
+    answer_until_settled(&mut h, &st(&commented()));
+    assert_eq!(held_instruction(&mut h).as_deref(), Some("comment it"));
+    h.press("agent apply");
+    h.wait(0.2);
+    assert_eq!(main_st(&h), commented(), "Apply is on again once it answered");
+}
+
+/// Discard stays on while the answer comes, and discarding leaves the
+/// request in flight alone: its answer still arrives and is held.
+#[test]
+fn discard_while_the_answer_comes_leaves_the_request_alone() {
+    use crate::instruct_tests::st;
+    use crate::verify_tests::commented;
+    let (mut h, _) = held_and_asked();
+    let n = sim(&mut h).link.sent.len();
+    h.press("agent discard");
+    h.wait(0.2);
+    assert!(sim(&mut h).instruct.pending.is_none(), "discarded");
+    assert!(
+        sim(&mut h).instruct.busy() && sim(&mut h).link.sent.len() == n,
+        "the request goes on: {:?}",
+        sim(&mut h).instruct.outcome
+    );
+    assert_eq!(main_st(&h), LAMP);
+    answer_until_settled(&mut h, &st(&commented()));
+    assert_eq!(
+        held_instruction(&mut h).as_deref(),
+        Some("comment it"),
+        "its answer is held: {:?}",
+        sim(&mut h).instruct.outcome
+    );
+}
+
+/// Stop, then Apply at once: the run is over, Apply is on, and it writes
+/// the held change.
+#[test]
+fn stop_then_apply_at_once_writes_the_held_change() {
+    let (mut h, _) = held_and_asked();
+    h.press("agent stop");
+    h.frame(vec![]);
+    h.press("agent apply");
+    h.wait(0.2);
+    assert_eq!(main_st(&h), inverted(), "{:?}", sim(&mut h).instruct.outcome);
+    assert!(sim(&mut h).instruct.pending.is_none());
+}
+
+/// Apply on the banner pressed in the very frame the answer arrives: the
+/// answer is never thrown away. Either the new change is held or it is
+/// the one written; the old change is never written over the answer.
+#[test]
+fn apply_in_the_frame_the_answer_arrives_loses_nothing() {
+    use crate::claude::Incoming;
+    use crate::instruct_tests::{st, stream};
+    use crate::verify_tests::commented;
+    let (mut h, _) = held_and_asked_shown(true);
+    let at = h.rect("changes apply").center();
+    h.frame(vec![Event::PointerMoved(at)]);
+    let (seq, _) = sim(&mut h).link.sent.last().cloned().expect("a request");
+    sim(&mut h).link.inbox.push(Incoming::Chunk {
+        seq,
+        text: stream(&st(&commented())),
+    });
+    sim(&mut h).link.inbox.push(Incoming::End { seq });
+    let button = |pressed| Event::PointerButton {
+        pos: at,
+        button: eframe::egui::PointerButton::Primary,
+        pressed,
+        modifiers: eframe::egui::Modifiers::NONE,
+    };
+    h.frame(vec![button(true), button(false)]);
+    h.wait(0.3);
+    answer_until_settled(&mut h, &st(&commented()));
+    let kept = held_instruction(&mut h).as_deref() == Some("comment it");
+    assert!(
+        kept || main_st(&h) == commented(),
+        "the answer is held or written, never lost: file {:?}, held {:?}, {:?}",
+        main_st(&h),
+        held_instruction(&mut h),
+        sim(&mut h).instruct.outcome
+    );
+    assert_ne!(
+        main_st(&h),
+        inverted(),
+        "the old change is not written over the answer"
+    );
+}
+
+/// Two Sends in a row over a held change: the second, while the first is
+/// in flight, is refused as busy, as before; the held change stays.
+#[test]
+fn a_second_send_while_the_first_is_in_flight_is_refused_as_busy() {
+    let (mut h, _) = held_and_asked();
+    let n = sim(&mut h).link.sent.len();
+    sim(&mut h).instruct.draft = "and latch it".into();
+    h.frame(vec![]);
+    assert!(sim(&mut h).instruct.refusal().is_some(), "busy");
+    sim(&mut h).send_instruction(&eframe::egui::Context::default());
+    h.frame(vec![]);
+    assert_eq!(sim(&mut h).link.sent.len(), n, "nothing more sent");
+    assert_eq!(held_instruction(&mut h).as_deref(), Some("invert the lamp"));
+}
+
+/// [`held`] in `mine`, then project `other` (its own LAMP) open.
+fn held_then_other() -> (Harness, Store) {
+    let (mut h, store) = held();
+    {
+        let v = sim(&mut h);
+        v.proj.create("other", None);
+        v.proj.files.insert("main.st".into(), LAMP.into());
+        v.proj.save();
+        v.open_project("other");
+        v.proj.open_file("main.st");
+    }
+    h.wait(0.3);
+    assert_eq!(sim(&mut h).proj.open, "other");
+    assert_eq!(
+        held_instruction(&mut h).as_deref(),
+        Some("invert the lamp"),
+        "mine's change is still held with other open"
+    );
+    (h, store)
+}
+
+/// A held change belongs to its project (Nick's review, 2026-11-29). With
+/// `mine`'s change held and `other` open, Send in `other` is refused and
+/// the reason names `mine` (the page holds one change: a new one answered
+/// in `other` would replace `mine`'s without a word). Nothing is sent and
+/// `mine`'s change stays held. Once it is discarded, Send in `other` goes,
+/// and its request carries nothing of `mine`'s change.
+#[test]
+fn a_held_change_is_not_carried_into_another_project() {
+    let (mut h, _) = held_then_other();
+    let n = sim(&mut h).link.sent.len();
+    sim(&mut h).instruct.draft = "comment it".into();
+    h.frame(vec![]);
+    let why = sim(&mut h).instruct.refusal();
+    let low = why.clone().unwrap_or_default().to_lowercase();
+    assert!(
+        low.contains("mine") && !low.contains("agent"),
+        "Send in other is refused, naming mine: {why:?}"
+    );
+    h.press("agent send");
+    h.frame(vec![]);
+    assert_eq!(sim(&mut h).link.sent.len(), n, "nothing sent from other");
+    assert_eq!(held_instruction(&mut h).as_deref(), Some("invert the lamp"));
+    assert_eq!(sim(&mut h).instruct.draft, "comment it", "the draft is kept");
+
+    h.press("agent discard");
+    h.wait(0.2);
+    assert!(sim(&mut h).instruct.pending.is_none(), "discarded from other");
+    sim(&mut h).instruct.draft = "comment it".into();
+    h.frame(vec![]);
+    h.press("agent send");
+    h.frame(vec![]);
+    assert_eq!(
+        sim(&mut h).link.sent.len(),
+        n + 1,
+        "{:?}",
+        sim(&mut h).instruct.outcome
+    );
+    let asked = asked_last(&mut h).to_lowercase();
+    assert!(
+        !asked.contains("invert the lamp") && !asked.contains("not applied"),
+        "mine's change is not carried into other: {asked}"
+    );
+}
+
+/// With `mine`'s change held and `other` open, Apply is off in the tab
+/// and on the banner, its tip naming `mine` (the project to open), never
+/// "agent"; pressing it writes nothing in either project, keeps the change
+/// held and leaves `other`'s box as it was. Opened again, `mine` applies.
+#[test]
+fn apply_from_another_project_is_off_and_names_the_project_to_open() {
+    let (mut h, store) = held();
+    h.press("agent show changes");
+    h.wait(0.3);
+    {
+        let v = sim(&mut h);
+        v.proj.create("other", None);
+        v.proj.files.insert("main.st".into(), LAMP.into());
+        v.proj.save();
+        v.open_project("other");
+        v.proj.open_file("main.st");
+    }
+    h.wait(0.3);
+    let saved = store.0.borrow().clone();
+    sim(&mut h).instruct.draft = "my own words".into();
+    h.frame(vec![]);
+    let mut wrong = Vec::new();
+    for key in ["agent apply", "changes apply"] {
+        if !h.has(key) {
+            if key == "agent apply" {
+                wrong.push(format!("{key}: the held change is not shown with other open"));
+            }
+            continue;
+        }
+        let tip = tip_of(&mut h, key).join(" ");
+        if !tip.contains("mine") || tip.contains("agent") {
+            wrong.push(format!("{key}: the tip names the project to open: {tip:?}"));
+        }
+        h.press(key);
+        h.wait(0.2);
+        if main_st(&h) != LAMP || *store.0.borrow() != saved {
+            wrong.push(format!("{key}: something was written"));
+        }
+        if held_instruction(&mut h).as_deref() != Some("invert the lamp") {
+            wrong.push(format!(
+                "{key}: the held change is gone: {:?}",
+                sim(&mut h).instruct.outcome
+            ));
+        }
+        if sim(&mut h).instruct.draft != "my own words" {
+            wrong.push(format!(
+                "{key}: other's box became {:?}",
+                sim(&mut h).instruct.draft
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    sim(&mut h).open_project("mine");
+    sim(&mut h).proj.open_file("main.st");
+    h.wait(0.3);
+    h.press("agent apply");
+    h.wait(0.2);
+    assert_eq!(main_st(&h), inverted(), "applied in its own project");
+}
+
+/// Discard from another project discards, and does not put `mine`'s
+/// instruction into `other`'s box.
+#[test]
+fn discard_from_another_project_keeps_its_box() {
+    let (mut h, _) = held_then_other();
+    sim(&mut h).instruct.draft.clear();
+    h.frame(vec![]);
+    h.press("agent discard");
+    h.wait(0.2);
+    assert!(sim(&mut h).instruct.pending.is_none(), "discarded");
+    assert_ne!(
+        sim(&mut h).instruct.draft,
+        "invert the lamp",
+        "mine's instruction is not put into other's box"
+    );
+    assert_eq!(main_st(&h), LAMP);
+}
+
+/// A new program from an example (not held: it is written once named)
+/// leaves the tab ready for the next instruction (Nick's review,
+/// 2026-11-29): Send is back and Stop gone, the outcome says it was
+/// written (never "stopped"), and the next instruction goes. Cancel on the
+/// name question leaves it ready too.
+#[test]
+fn a_new_program_from_an_example_leaves_the_tab_ready() {
+    let mut all = Vec::new();
+    for cancel in [false, true] {
+        let way = if cancel { "Cancel" } else { "named" };
+        let (mut h, _) = page_with(LAMP);
+        sim(&mut h).open_project("blink");
+        h.wait(0.2);
+        assert_eq!(sim(&mut h).scope(), crate::scope::Scope::NewProject);
+        ask(&mut h, "make a lamp that follows start", LAMP, &follows());
+        assert!(
+            sim(&mut h).program_name.is_some(),
+            "{way}: asked for its name: {:?}",
+            sim(&mut h).instruct.outcome
+        );
+        if cancel {
+            h.press("program cancel");
+        } else {
+            sim(&mut h).program_name.as_mut().unwrap().input = "follower".into();
+            h.frame(vec![]);
+            h.press("program ok");
+        }
+        h.wait(0.3);
+        let mut wrong = Vec::new();
+        if sim(&mut h).instruct.busy() {
+            wrong.push("the tab is still working".to_string());
+        }
+        if h.has("agent stop") || !h.has("agent send") {
+            wrong.push(format!(
+                "Stop shown {} / Send shown {}",
+                h.has("agent stop"),
+                h.has("agent send")
+            ));
+        }
+        let status = sim(&mut h)
+            .instruct
+            .outcome
+            .as_ref()
+            .map(|o| o.status.clone())
+            .unwrap_or_default();
+        if status.contains("stopped") {
+            wrong.push(format!("the outcome says stopped: {status:?}"));
+        }
+        if !cancel
+            && sim(&mut h).instruct.outcome.as_ref().map(|o| o.kind) != Some(crate::instruct::Kind::Applied)
+        {
+            wrong.push(format!("not written: {:?}", sim(&mut h).instruct.outcome));
+        }
+        let n = sim(&mut h).link.sent.len();
+        sim(&mut h).instruct.draft = "comment it".into();
+        h.frame(vec![]);
+        if let Some(r) = sim(&mut h).instruct.refusal() {
+            wrong.push(format!("the next instruction is refused: {r:?}"));
+        }
+        if h.has("agent send") {
+            h.press("agent send");
+            h.frame(vec![]);
+        }
+        if sim(&mut h).link.sent.len() != n + 1 {
+            wrong.push("the next instruction was not sent".to_string());
+        }
+        all.extend(wrong.into_iter().map(|w| format!("{way}: {w}")));
+    }
+    assert!(all.is_empty(), "{all:#?}");
+}
+
+/// Discard gives back the held change's own instruction (Nick's review,
+/// 2026-11-29): a reply in words to a second instruction, then Discard,
+/// puts "invert the lamp" in the empty box, not the second instruction.
+/// The same when Apply refuses a held change whose file moved.
+#[test]
+fn discard_gives_back_the_held_changes_instruction() {
+    for moved in [false, true] {
+        let way = if moved { "a moved file" } else { "Discard" };
+        let (mut h, _) = held();
+        sim(&mut h).instruct.draft = "why does it use start?".into();
+        h.frame(vec![]);
+        h.press("agent send");
+        h.frame(vec![]);
+        answer_until_settled(&mut h, "It uses start because the lamp follows the start button.");
+        assert_eq!(
+            held_instruction(&mut h).as_deref(),
+            Some("invert the lamp"),
+            "{way}: still held after a reply in words"
+        );
+        sim(&mut h).instruct.draft.clear();
+        h.frame(vec![]);
+        if moved {
+            let edited = format!("{LAMP}(* mine *)\n");
+            sim(&mut h).proj.current_text_mut().unwrap().clone_from(&edited);
+            h.wait(0.2);
+            h.press("agent apply");
+        } else {
+            h.press("agent discard");
+        }
+        h.wait(0.2);
+        assert!(sim(&mut h).instruct.pending.is_none(), "{way}: dropped");
+        assert_eq!(
+            sim(&mut h).instruct.draft,
+            "invert the lamp",
+            "{way}: the box gets the held change's instruction back"
+        );
+    }
+}
+
+/// What may end an instruction sent over a held change without a new
+/// change to hold.
+#[derive(Clone, Copy, Debug)]
+enum Ends {
+    Stop,
+    Unreachable,
+    Status,
+    Refused,
+    Question,
+    Explanation,
+    Offer,
+}
+
+/// A held change stays until a new change takes its place (Nick,
+/// 2026-11-29: "add on top", not "throwing it all away"). An instruction
+/// sent over it that ends with no change to hold (Stop, a request that
+/// fails, an answer refused, an answer that is only words) leaves the
+/// held change held, Apply still writes it, and the tab shows the reply.
+#[test]
+fn a_held_change_stays_when_the_next_instruction_holds_no_change() {
+    use crate::claude::Incoming;
+    let broken = format!(
+        "Why: x.\n\n```st\n{}```\n\n{}",
+        LAMP.replace("lamp := start;", "lamp := start +;"),
+        follows()
+    );
+    let mut wrong = Vec::new();
+    for end in [
+        Ends::Stop,
+        Ends::Unreachable,
+        Ends::Status,
+        Ends::Refused,
+        Ends::Question,
+        Ends::Explanation,
+        Ends::Offer,
+    ] {
+        let (mut h, _) = held();
+        sim(&mut h).instruct.draft = "make it latch".into();
+        h.frame(vec![]);
+        h.press("agent send");
+        h.frame(vec![]);
+        assert!(sim(&mut h).instruct.busy(), "{end:?}: sent");
+        let seq = sim(&mut h)
+            .link
+            .sent
+            .last()
+            .map(|(seq, _)| *seq)
+            .expect("a request");
+        let shown = match end {
+            Ends::Stop => {
+                h.press("agent stop");
+                None
+            }
+            Ends::Unreachable => {
+                sim(&mut h).link.inbox.push(Incoming::Unreachable {
+                    seq,
+                    why: "connection reset".into(),
+                });
+                None
+            }
+            Ends::Status => {
+                sim(&mut h).link.inbox.push(Incoming::Status {
+                    seq,
+                    status: 502,
+                    body: "bad gateway".into(),
+                });
+                None
+            }
+            Ends::Refused => {
+                answer_until_settled(&mut h, &broken);
+                None
+            }
+            Ends::Question => {
+                answer_until_settled(
+                    &mut h,
+                    "Which do you mean: latch on start, or keep it on until a stop button?",
+                );
+                Some("Which do you mean")
+            }
+            Ends::Explanation => {
+                answer_until_settled(
+                    &mut h,
+                    "It turns the lamp on while start is pressed and off when it is released.",
+                );
+                Some("It turns the lamp on while start is pressed")
+            }
+            Ends::Offer => {
+                answer_until_settled(
+                    &mut h,
+                    "The program has no input to latch the lamp off with.\nOffer: instead latch the lamp on with start",
+                );
+                Some("The program has no input to latch the lamp off with")
+            }
+        };
+        sim(&mut h).tick(&eframe::egui::Context::default());
+        h.wait(0.3);
+        if sim(&mut h).instruct.busy() {
+            wrong.push(format!("{end:?}: still busy"));
+            continue;
+        }
+        if held_instruction(&mut h).as_deref() != Some("invert the lamp") {
+            wrong.push(format!(
+                "{end:?}: the held change is gone: {:?}",
+                sim(&mut h).instruct.outcome
+            ));
+            continue;
+        }
+        if let Some(reply) = shown
+            && !h.drew(reply)
+        {
+            wrong.push(format!("{end:?}: the reply {reply:?} is not shown"));
+        }
+        if !h.has("agent apply") {
+            wrong.push(format!("{end:?}: no Apply for the held change"));
+            continue;
+        }
+        h.press("agent apply");
+        h.wait(0.2);
+        if main_st(&h) != inverted() {
+            wrong.push(format!(
+                "{end:?}: Apply did not write the held change: {:?}",
+                sim(&mut h).instruct.outcome
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A held change that showed both a refusal (past the cap) and a warning
+/// (an output the instruction does not name): the next request carries
+/// every line of both.
+#[test]
+fn a_held_change_with_a_refusal_and_a_warning_goes_with_both() {
+    let (mut h, _) = page_with(LAMP);
+    let code = grown("", "", 31).replace("lamp := start;", "lamp := NOT start;");
+    ask(&mut h, "add the notes", &code, &lamp_inverted());
+    assert!(
+        h.has("agent pending refusal") && h.has("agent pending warning"),
+        "past the cap and LAMP unnamed: refusal {} warning {}: {:?}",
+        h.has("agent pending refusal"),
+        h.has("agent pending warning"),
+        sim(&mut h).instruct.outcome
+    );
+    let refusal = words_in(&h, "agent pending refusal");
+    let warning = words_in(&h, "agent pending warning");
+    let n = sim(&mut h).link.sent.len();
+    sim(&mut h).instruct.draft = "add only ten notes".into();
+    h.frame(vec![]);
+    h.press("agent send");
+    h.frame(vec![]);
+    assert_eq!(
+        sim(&mut h).link.sent.len(),
+        n + 1,
+        "{:?}",
+        sim(&mut h).instruct.outcome
+    );
+    let full = asked_last(&mut h);
+    assert_held_entry(&full, "add the notes", "refusal and warning");
+    let asked = squash(&full);
+    for line in refusal.iter().chain(&warning) {
+        assert!(asked.contains(line.as_str()), "{line:?} goes with it: {asked}");
+    }
+}
+
+/// The warning is where Apply is (Nick, 2026-11-29): with Show Changes
+/// open, the banner over the canvas, whose Apply is on, says the warning
+/// beside it (`changes warning`), inside the banner, as the Describe tab
+/// does; a long output name keeps both panels where they were.
+#[test]
+fn the_banner_shows_the_warning_beside_its_apply() {
+    let main = format!(
+        "PROGRAM main\nVAR_INPUT\n  start : BOOL;\nEND_VAR\nVAR_OUTPUT\n  {ALARM} : BOOL;\nEND_VAR\n{ALARM} := FALSE;\nEND_PROGRAM\n"
+    );
+    let raised = main.replace(&format!("{ALARM} := FALSE;"), &format!("{ALARM} := start;"));
+    let scenario = format!(
+        "```st scenario\n(* The alarm is raised with start. *)\nPROGRAM test_alarm\nVAR_INPUT\n  {ALARM} : BOOL;\nEND_VAR\nVAR_OUTPUT\n  start : BOOL;\n  done : BOOL;\nEND_VAR\nVAR\n  n : INT;\n  raised : ASSERT;\nEND_VAR\nstart := TRUE;\nn := n + 1;\nIF n > 5 THEN\n  raised(COND := {ALARM});\n  done := TRUE;\nEND_IF;\nEND_PROGRAM\n```\n"
+    );
+    let (mut h, _) = page_of(&[("main.st", &main)]);
+    let (left, right) = (h.rect("left"), h.rect("right"));
+    ask(&mut h, "raise it with start", &raised, &scenario);
+    assert!(
+        sim(&mut h).instruct.pending.is_some(),
+        "{:?}",
+        sim(&mut h).instruct.outcome
+    );
+    h.press("agent show changes");
+    h.wait(0.3);
+    assert!(
+        h.has("changes banner") && h.has("changes apply"),
+        "the banner is up"
+    );
+    assert!(h.has("agent pending warning"), "the tab still warns");
+    assert!(h.has("changes warning"), "the banner warns beside its Apply");
+    let banner = h.rect("changes banner");
+    let w = h.rect("changes warning");
+    assert!(
+        banner.expand(1.0).contains_rect(w),
+        "the warning {w:?} is inside the banner {banner:?}"
+    );
+    for k in ["changes show current", "changes apply", "changes discard"] {
+        assert!(
+            !h.rect(k).shrink(1.0).intersects(w),
+            "the warning is clear of {k}"
+        );
+    }
+    let low = text_of(&h, "changes warning").to_lowercase();
+    assert!(low.contains(ALARM), "it names the output: {low:?}");
+    assert!(!low.contains("agent"), "{low:?}");
+    let (l, r) = (
+        h.rect("left").right() - left.right(),
+        right.left() - h.rect("right").left(),
+    );
+    assert!(
+        l.abs() <= 8.0 && r.abs() <= 8.0,
+        "the panels kept their width: left grew {l}, right grew {r}"
+    );
+    h.press("changes apply");
+    h.wait(0.2);
+    assert_eq!(main_st(&h), raised, "the banner's Apply is on");
+}
+
+/// [`TWO`] with the motor's speed set to 10 while start is pressed.
+fn faster() -> String {
+    TWO.replace(
         "motor_speed := 0;",
         "IF start THEN\n  motor_speed := 10;\nELSE\n  motor_speed := 0;\nEND_IF;",
-    );
+    )
+}
+
+/// The scripted answer for [`faster`], as [`ask`] gives it.
+fn faster_answer() -> String {
+    format!("Why: as asked.\n\n```st\n{}```\n\n{}", faster(), follows())
+}
+
+/// An output the instruction does not name never stops Apply (Nick,
+/// 2026-11-29: "I want to turn on the motor" changed the drive's ENABLE
+/// and Apply was locked): the tab shows it as a warning, not as the
+/// refusal, and Apply writes the change. Named in any case, with `_` as a
+/// space, or in a simple inflection (plural, -ed, -ing), there is no
+/// warning. A word that is only part of the name, or a longer name with
+/// it inside, does not name it, and only warns.
+#[test]
+fn an_output_the_instruction_does_not_name_is_a_warning_and_applies() {
+    let faster = faster();
     let cases = [
         ("run it faster with start", false),
         ("set the motor to 10 with start", false),
@@ -550,9 +1573,11 @@ fn an_output_the_instruction_does_not_name_is_refused() {
         ("set the motor speed to 10 with start", true),
         ("set the Motor Speed to 10 with start", true),
         ("set motor_speed, to 10", true),
+        ("set the motor speeds to 10 with start", true),
+        ("set MOTOR_SPEEDS to 10 with start", true),
     ];
     let mut wrong = Vec::new();
-    for (instruction, ok) in cases {
+    for (instruction, named) in cases {
         let (mut h, store) = page_with(TWO);
         let saved = store.0.borrow().clone();
         ask(&mut h, instruction, &faster, &follows());
@@ -563,28 +1588,200 @@ fn an_output_the_instruction_does_not_name_is_refused() {
             !outputs.contains("LAMP"),
             "{instruction}: the lamp is unchanged: {outputs}"
         );
+        if h.has("agent pending refusal") {
+            wrong.push(format!(
+                "{instruction:?}: Apply is refused: {:?}",
+                text_of(&h, "agent pending refusal").replace('\n', " ")
+            ));
+        }
+        let warned = h.has("agent pending warning");
+        if named && warned {
+            wrong.push(format!(
+                "{instruction:?} names motor_speed but warns: {:?}",
+                text_of(&h, "agent pending warning").replace('\n', " ")
+            ));
+        }
+        if !named {
+            if warned {
+                let said = text_of(&h, "agent pending warning").replace('\n', " ");
+                let low = said.to_lowercase();
+                if !(low.contains("motor_speed") || low.contains("motor speed")) {
+                    wrong.push(format!("{instruction:?}: the warning names no output: {said:?}"));
+                }
+                if low.contains("agent") {
+                    wrong.push(format!("{instruction:?}: the warning says agent: {said:?}"));
+                }
+            } else {
+                wrong.push(format!(
+                    "{instruction:?} does not name motor_speed and shows no warning"
+                ));
+            }
+        }
         h.press("agent apply");
         h.wait(0.2);
-        if ok {
-            if main_st(&h) != faster {
-                wrong.push(format!("{instruction:?} names motor_speed but was not applied"));
-            }
-        } else if main_st(&h) == TWO {
-            assert_eq!(*store.0.borrow(), saved);
-            let said = text_of(&h, "agent pending refusal").replace('\n', " ");
-            assert!(
-                said.contains(
-                    "It changes MOTOR_SPEED, which the instruction does not name. Name it, or ask for less."
-                ),
-                "{instruction:?}: {said:?}"
-            );
+        if main_st(&h) == faster {
+            assert_ne!(*store.0.borrow(), saved, "{instruction:?}: saved");
+            assert!(sim(&mut h).instruct.pending.is_none(), "{instruction:?}");
         } else {
             wrong.push(format!(
-                "{instruction:?} does not name motor_speed but was applied"
+                "{instruction:?} (named: {named}) was not applied: {:?}",
+                sim(&mut h).instruct.outcome
             ));
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The Skipper's drive as the bench has it (Nick's recording, 2026-11-29):
+/// the outputs `enable`, `vmax`, `current` and `slew`, and a light switch.
+pub(crate) const MDRIVE: &str = "PROGRAM main\nVAR_INPUT\n  light_switch : BOOL;\nEND_VAR\nVAR_OUTPUT\n  enable : BOOL;\n  vmax : INT;\n  current : INT;\n  slew : INT;\nEND_VAR\nenable := FALSE;\nvmax := 0;\ncurrent := 0;\nslew := 0;\nEND_PROGRAM\n";
+
+/// [`MDRIVE`] with the drive enabled while the light switch is on.
+pub(crate) fn enabled() -> String {
+    MDRIVE.replace("enable := FALSE;", "enable := light_switch;")
+}
+
+/// The io.map: the drive's outputs on a device called `device`, the light
+/// switch on another device, `panel`.
+pub(crate) fn mdrive_map(device: &str) -> String {
+    format!(
+        "device {device} enip-io 192.168.33.1 config=1\nout enable bool {device} out:0.0\nout vmax int {device} out:8:u32\nout current int {device} out:12:u32\nout slew int {device} out:16:u32\ndevice panel modbus-tcp 10.0.0.9:502 unit=1\nin light_switch bool panel di:0\n"
+    )
+}
+
+/// A scenario that fails on [`MDRIVE`] and holds on [`enabled`].
+pub(crate) fn enables() -> String {
+    "```st scenario\n(* The drive is enabled while the light switch is on. *)\nPROGRAM test_enable\nVAR_INPUT\n  enable : BOOL;\nEND_VAR\nVAR_OUTPUT\n  light_switch : BOOL;\n  done : BOOL;\nEND_VAR\nVAR\n  n : INT;\n  enabled_on : ASSERT;\nEND_VAR\nlight_switch := TRUE;\nn := n + 1;\nIF n > 5 THEN\n  enabled_on(COND := enable);\n  done := TRUE;\nEND_IF;\nEND_PROGRAM\n```\n".into()
+}
+
+/// An instruction names an output when it names the device the output
+/// belongs to in the project's io.map (Nick, 2026-11-29: "I want to turn
+/// on the motor" set the motor's `enable`). Another device's name, a name
+/// that is not a device, or the device's name inside a longer identifier,
+/// does not: those only warn. Apply writes the change every time.
+#[test]
+fn a_device_the_instruction_names_names_its_outputs() {
+    // (instruction, the drive's name in io.map, whether ENABLE is named)
+    let cases = [
+        ("I want to turn on the motor", "motor", true),
+        (
+            "When the light switch is active the motor should enable",
+            "motor",
+            true,
+        ),
+        ("turn on the Drive with the light switch", "drive", true),
+        ("turn on the drive with the light switch", "motor", false),
+        ("turn on the panel", "motor", false),
+        ("turn on motor_2 with the light switch", "motor", false),
+    ];
+    let mut wrong = Vec::new();
+    for (instruction, device, named) in cases {
+        let map = mdrive_map(device);
+        let (mut h, _) = page_of(&[("main.st", MDRIVE), ("io.map", &map)]);
+        ask(&mut h, instruction, &enabled(), &enables());
+        assert!(
+            sim(&mut h).instruct.pending.is_some(),
+            "{instruction:?}: held {:?}",
+            sim(&mut h).instruct.outcome
+        );
+        let outputs = text_of(&h, "agent pending outputs").to_lowercase();
+        assert!(outputs.contains("enable"), "{instruction:?}: {outputs}");
+        if h.has("agent pending refusal") {
+            wrong.push(format!(
+                "{instruction:?} ({device}): refused: {:?}",
+                text_of(&h, "agent pending refusal").replace('\n', " ")
+            ));
+        }
+        let warned = h.has("agent pending warning");
+        if warned == named {
+            wrong.push(format!(
+                "{instruction:?} ({device}): named {named} but warning shown {warned}"
+            ));
+        }
+        h.press("agent apply");
+        h.wait(0.2);
+        if main_st(&h) != enabled() {
+            wrong.push(format!(
+                "{instruction:?} ({device}): not applied: {:?}",
+                sim(&mut h).instruct.outcome
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// An output with a long name, for the panel's width.
+const ALARM: &str = "conveyor_infeed_photo_eye_blocked_for_too_long_alarm";
+
+/// The warning is new panel content (CLAUDE.md, "A panel is only ever laid
+/// out at the width something forces"): at the right panel's default
+/// width, with an output name longer than the panel, it stays inside the
+/// panel, says the whole name, and both panels keep their width.
+#[test]
+fn the_warning_stays_inside_the_panels_default_width() {
+    let main = format!(
+        "PROGRAM main\nVAR_INPUT\n  start : BOOL;\nEND_VAR\nVAR_OUTPUT\n  {ALARM} : BOOL;\nEND_VAR\n{ALARM} := FALSE;\nEND_PROGRAM\n"
+    );
+    let raised = main.replace(&format!("{ALARM} := FALSE;"), &format!("{ALARM} := start;"));
+    let scenario = format!(
+        "```st scenario\n(* The alarm is raised with start. *)\nPROGRAM test_alarm\nVAR_INPUT\n  {ALARM} : BOOL;\nEND_VAR\nVAR_OUTPUT\n  start : BOOL;\n  done : BOOL;\nEND_VAR\nVAR\n  n : INT;\n  raised : ASSERT;\nEND_VAR\nstart := TRUE;\nn := n + 1;\nIF n > 5 THEN\n  raised(COND := {ALARM});\n  done := TRUE;\nEND_IF;\nEND_PROGRAM\n```\n"
+    );
+    let (mut h, _) = page_of(&[("main.st", &main)]);
+    let (left, right) = (h.rect("left"), h.rect("right"));
+    ask(&mut h, "raise it with start", &raised, &scenario);
+    assert!(
+        sim(&mut h).instruct.pending.is_some(),
+        "held: {:?}",
+        sim(&mut h).instruct.outcome
+    );
+    assert!(h.has("agent pending warning"), "the unnamed output warns");
+    assert!(!h.has("agent pending refusal"), "and refuses nothing");
+    h.wait(0.3);
+    let (l, r) = (
+        h.rect("left").right() - left.right(),
+        right.left() - h.rect("right").left(),
+    );
+    assert!(
+        l.abs() <= 8.0 && r.abs() <= 8.0,
+        "the panels kept their width: left grew {l}, right grew {r}"
+    );
+    let edge = h.size.x - crate::editor::RIGHT_W;
+    let w = h.rect("agent pending warning");
+    assert!(
+        w.left() >= edge - 1.0 && w.right() <= h.size.x + 1.0,
+        "the warning {w:?} stays in the pane's {} pt default width",
+        crate::editor::RIGHT_W
+    );
+    let upper = ALARM.to_uppercase();
+    let shown = if h.drew(&upper) { upper } else { ALARM.to_string() };
+    assert!(h.drew(&shown), "the warning says the whole name");
+    assert!(!h.elided(&shown), "the name is not cut short");
+    h.press("agent apply");
+    h.wait(0.2);
+    assert_eq!(main_st(&h), raised, "Apply is on");
+}
+
+/// Past the cap Apply stays off whether or not the instruction names what
+/// it changes, and writes nothing: the warning never stands in for the cap.
+#[test]
+fn past_the_cap_apply_stays_off_whatever_the_instruction_names() {
+    let code = grown("", "", 31).replace("lamp := start;", "lamp := NOT start;");
+    for instruction in ["add the notes", "invert the lamp and add the notes"] {
+        let (mut h, store) = page_with(LAMP);
+        let saved = store.0.borrow().clone();
+        ask(&mut h, instruction, &code, &lamp_inverted());
+        assert!(
+            sim(&mut h).instruct.pending.is_some(),
+            "{instruction:?}: held {:?}",
+            sim(&mut h).instruct.outcome
+        );
+        let said = text_of(&h, "agent pending refusal").replace('\n', " ");
+        assert!(said.contains("Too big for one step"), "{instruction:?}: {said:?}");
+        h.press("agent apply");
+        h.wait(0.2);
+        assert_eq!(main_st(&h), LAMP, "{instruction:?}: nothing written");
+        assert_eq!(*store.0.borrow(), saved, "{instruction:?}: nothing saved");
+    }
 }
 
 /// A current file that does not compile has no diagram to count blocks
@@ -673,6 +1870,71 @@ mod naming {
 
     use crate::change::named;
 
+    /// Whether `more` after `name` may be read as an inflection of it.
+    fn inflection_like(name: &str, more: &str) -> bool {
+        let _ = name;
+        ["s", "es", "d", "ed", "ing"].contains(&more)
+    }
+
+    /// The owner's own words (Nick, 2026-11-29): the forms of `enable`,
+    /// and a plural, name it; another word or a longer identifier does
+    /// not.
+    #[test]
+    fn the_forms_of_a_word_name_it_and_other_words_do_not() {
+        for (text, name) in [
+            ("the motor should enable", "enable"),
+            ("the drive is enabled with the switch", "enable"),
+            ("the switch enables the drive", "enable"),
+            ("Enabling the drive", "enable"),
+            ("ENABLED", "enable"),
+            ("turn on the motors", "motor"),
+            ("set the motor speeds to 10", "motor_speed"),
+            ("set motor_speeds to 10", "MOTOR_SPEED"),
+            ("open the valves", "valve"),
+            ("latch the lamps", "lamp"),
+            ("both boxes", "box"),
+        ] {
+            assert!(named(text, name), "{text:?} names {name:?}");
+        }
+        for (text, name) in [
+            ("set motor_speed_limit to 10", "motor_speed"),
+            ("re_enable it", "enable"),
+            ("enable2 it", "enable"),
+            ("enable_x it", "enable"),
+            ("the lampshade", "lamp"),
+            ("the motorway", "motor"),
+            ("the servomotor", "motor"),
+            ("set the motorspeed", "motor_speed"),
+            ("set the speed", "motor_speed"),
+            ("the motör", "motor"),
+            ("the drives stopped", "stop"),
+            ("it is running", "run"),
+            ("the runner", "run"),
+            ("the enabler", "enable"),
+            ("both enablers", "enable"),
+            ("the enablings", "enable"),
+            ("the faster one", "fast"),
+            ("the fastest one", "fast"),
+            ("the larger tank", "large"),
+            ("the largest tank", "large"),
+            ("", "enable"),
+            ("   \n\t ", "enable"),
+            ("anything", ""),
+        ] {
+            assert!(!named(text, name), "{text:?} does not name {name:?}");
+        }
+    }
+
+    /// A very long instruction is read whole, at once, either way.
+    #[test]
+    fn a_very_long_instruction_is_read_whole() {
+        let long = "keep it as it is ".repeat(2000);
+        assert!(named(&format!("{long} and enable it"), "enable"));
+        assert!(named(&format!("enabled, {long}"), "enable"));
+        assert!(!named(&long, "enable"));
+        assert!(!named(&"x".repeat(100_000), "x"));
+    }
+
     /// An output's name: one to three lower-case words joined by `_`.
     fn name() -> impl Strategy<Value = String> {
         proptest::collection::vec("[a-z]{1,6}", 1..=3).prop_map(|w| w.join("_"))
@@ -710,15 +1972,58 @@ mod naming {
             prop_assert!(named(&text, &n), "{text:?} names {n:?}");
         }
 
-        /// A word that only starts or ends like the name is not the name.
+        /// A word that only starts or ends like the name is not the name,
+        /// unless what it adds is an accepted inflection (-s, -es, -ed,
+        /// -d, -ing: Nick, 2026-11-29, "enabled" names `enable`), which
+        /// [`an_inflection_of_the_name_names_it`] covers. Every other
+        /// ending, -r, -er, -st, -est, -ers, -ings and a doubled last
+        /// letter before an inflection among them, is another word.
         #[test]
         fn a_word_with_the_name_inside_it_is_not_the_name(
             n in name(),
             more in "[a-z0-9]{1,3}",
             before in "(set|make|the|)",
         ) {
+            prop_assume!(!inflection_like(&n, &more));
             prop_assert!(!named(&format!("{before} {n}{more} now"), &n), "{n}{more}");
             prop_assert!(!named(&format!("{before} {more}{n} now"), &n), "{more}{n}");
+        }
+
+        /// A longer identifier with the name and `_` or a digit after it
+        /// is another name.
+        #[test]
+        fn a_longer_identifier_is_not_the_name(
+            n in name(),
+            more in "(_[a-z]{1,6}|[0-9]{1,3}|_[0-9]{1,2})",
+            before in "(set|make|the|)",
+        ) {
+            prop_assert!(!named(&format!("{before} {n}{more} now"), &n), "{n}{more}");
+        }
+
+        /// A simple inflection of the name (of its last word) names it:
+        /// plural, -ed and -ing, in any case, among other words.
+        #[test]
+        fn an_inflection_of_the_name_names_it(
+            n in name(),
+            which in 0..3usize,
+            upper in any::<bool>(),
+            before in "(set|make|the|please|)",
+            after in "(to 10|now|,|\\.|)",
+        ) {
+            let last = n.rsplit('_').next().unwrap_or_default();
+            prop_assume!(last.len() >= 3);
+            let e = n.ends_with('e');
+            let word = match which {
+                0 if ["s", "x", "z", "ch", "sh"].iter().any(|t| n.ends_with(t)) => format!("{n}es"),
+                0 => format!("{n}s"),
+                1 if e => format!("{n}d"),
+                1 => format!("{n}ed"),
+                _ if e => format!("{}ing", &n[..n.len() - 1]),
+                _ => format!("{n}ing"),
+            };
+            let word = if upper { word.to_uppercase() } else { word };
+            let text = format!("{before} {word} {after}");
+            prop_assert!(named(&text, &n), "{text:?} names {n:?}");
         }
 
         /// Part of the name alone does not name it.
@@ -731,5 +2036,233 @@ mod naming {
             prop_assert!(!named(&format!("set the {head} now"), &n), "{head} of {n}");
             prop_assert!(!named(&format!("set the {tail} now"), &n), "{tail} of {n}");
         }
+    }
+}
+
+/// The devices of the project's io.map name their outputs (Nick,
+/// 2026-11-29), through [`crate::change::summarize`]: an output still
+/// unnamed is in [`crate::change::Summary::unnamed`] and never in its
+/// refusal (the tab shows it as a warning: the page tests above); the cap
+/// and an unreadable change still refuse.
+mod device_names {
+    use std::fmt::Write as _;
+
+    use super::{MDRIVE, enabled, mdrive_map};
+    use crate::change::{Summary, summarize};
+    use crate::scope::Files;
+
+    /// The change from [`MDRIVE`] to `new` with `map` as the io.map (none
+    /// when `None`), named by `instruction`.
+    fn summary_of(map: Option<&str>, new: &str, instruction: &str) -> Summary {
+        let mut old = Files::new();
+        old.insert("main.st".into(), MDRIVE.into());
+        if let Some(m) = map {
+            old.insert("io.map".into(), m.into());
+        }
+        let mut next = old.clone();
+        next.insert("main.st".into(), new.into());
+        summarize(&old, &next, "main.st", crate::playground::SIZES, &[instruction]).0
+    }
+
+    /// [`enabled`]: the drive's `enable` follows the light switch.
+    fn summary(map: Option<&str>, instruction: &str) -> Summary {
+        summary_of(map, &enabled(), instruction)
+    }
+
+    fn lower(v: &[String]) -> Vec<String> {
+        v.iter().map(|n| n.to_lowercase()).collect()
+    }
+
+    #[test]
+    fn the_name_of_the_device_an_output_belongs_to_names_it() {
+        for (instruction, device) in [
+            ("I want to turn on the motor", "motor"),
+            ("When the light switch is active the motor should enable", "motor"),
+            ("turn on the drive", "drive"),
+            ("turn on the DRIVE", "drive"),
+            ("Drive on with the light switch.", "drive"),
+            ("turn on my drive", "my_drive"),
+            ("turn on my_drive", "my_drive"),
+        ] {
+            let s = summary(Some(&mdrive_map(device)), instruction);
+            assert_eq!(lower(&s.outputs), ["enable"], "{instruction:?}: {s:?}");
+            assert!(
+                s.unnamed.is_empty(),
+                "{instruction:?} names {device}'s enable: {s:?}"
+            );
+            assert_eq!(s.refusal(), None, "{instruction:?}");
+        }
+    }
+
+    /// Only the outputs of the device named: another device's stay
+    /// unnamed.
+    #[test]
+    fn a_device_names_only_its_own_outputs() {
+        let map = "device motor enip-io 192.168.33.1 config=1\nout enable bool motor out:0.0\ndevice pump enip-io 192.168.33.2 config=1\nout vmax int pump out:8:u32\nin light_switch bool pump in:0.0\n";
+        let both = enabled().replace("vmax := 0;", "vmax := 10;");
+        let s = summary_of(Some(map), &both, "turn on the motor");
+        assert_eq!(lower(&s.unnamed), ["vmax"], "{s:?}");
+        let s = summary_of(Some(map), &both, "run the pump");
+        assert_eq!(lower(&s.unnamed), ["enable"], "{s:?}");
+        let s = summary_of(Some(map), &both, "run the pump and the motor");
+        assert!(s.unnamed.is_empty(), "{s:?}");
+    }
+
+    /// What does not name the drive: another device's name, a word that is
+    /// no device, the device's name inside a longer identifier, an empty
+    /// or unreadable io.map, no io.map, an instruction of white space. The
+    /// output is a warning, never a refusal.
+    #[test]
+    fn what_does_not_name_the_device_only_warns() {
+        let motor = mdrive_map("motor");
+        let cases: Vec<(Option<&str>, &str)> = vec![
+            (Some(&motor), "turn on the panel"),
+            (Some(&motor), "turn on the pump"),
+            (Some(&motor), "turn on motor_2"),
+            (Some(&motor), "set motor_mode to 1"),
+            (Some(&motor), "turn on the motorway lights"),
+            (Some(&motor), "turn on the servomotor"),
+            (Some(&motor), "   \n\t  "),
+            (Some(&motor), ""),
+            (Some(""), "I want to turn on the motor"),
+            (Some("# nothing yet\n\n"), "I want to turn on the motor"),
+            (
+                Some("device\nout\nout enable\ndevice motor\n\u{0}\u{feff}"),
+                "turn on the pump",
+            ),
+            (None, "I want to turn on the motor"),
+        ];
+        for (map, instruction) in cases {
+            let s = summary(map, instruction);
+            assert_eq!(lower(&s.outputs), ["enable"], "{instruction:?} {map:?}: {s:?}");
+            assert_eq!(lower(&s.unnamed), ["enable"], "{instruction:?} {map:?}: {s:?}");
+            assert_eq!(
+                s.refusal(),
+                None,
+                "{instruction:?} {map:?}: an unnamed output refuses nothing"
+            );
+        }
+    }
+
+    /// An example's outputs, each on one of io.map's reserved words (box,
+    /// screen, sim, module), and the drive's `enable` on a real device.
+    const PSEUDO: &str = "PROGRAM main\nVAR_INPUT\n  start : BOOL;\nEND_VAR\nVAR_OUTPUT\n  lamp : BOOL;\n  valve : BOOL;\n  count : INT;\n  level : INT;\n  speed : INT;\n  enable : BOOL;\nEND_VAR\nlamp := start;\nvalve := FALSE;\ncount := 0;\nlevel := 0;\nspeed := 0;\nenable := FALSE;\nEND_PROGRAM\n";
+
+    const PSEUDO_MAP: &str = "in  start bool box di:0\nout lamp bool box do:0\nout valve bool box do:1\nout count int screen\nout level int sim\nout speed int module\ndevice motor enip-io 192.168.33.1 config=1\nout enable bool motor out:0.0\n";
+
+    /// The change from [`PSEUDO`] that moves valve, count, level, speed
+    /// and enable, with `map`, named by `named_by`.
+    fn pseudo(map: &str, named_by: &[&str]) -> Vec<String> {
+        let new = PSEUDO
+            .replace("valve := FALSE;", "valve := start;")
+            .replace("count := 0;", "count := 1;")
+            .replace("level := 0;", "level := 2;")
+            .replace("speed := 0;", "speed := 3;")
+            .replace("enable := FALSE;", "enable := start;");
+        let mut old = Files::new();
+        old.insert("main.st".into(), PSEUDO.into());
+        old.insert("io.map".into(), map.into());
+        let mut next = old.clone();
+        next.insert("main.st".into(), new);
+        let s = summarize(&old, &next, "main.st", crate::playground::SIZES, named_by).0;
+        let mut u = lower(&s.unnamed);
+        u.sort();
+        u
+    }
+
+    /// io.map's reserved device words are not devices a person names
+    /// (Nick's review, 2026-11-29): an example puts every BOOL output on
+    /// `box` and every other on `screen`, so "the box" or "the screen"
+    /// would silence every warning. A real device still names its own.
+    #[test]
+    fn a_reserved_device_word_names_no_output() {
+        let all = ["count", "enable", "level", "speed", "valve"];
+        for instruction in [
+            "when the box starts, turn on the lamp",
+            "show the count on the screen",
+            "show it on the screen",
+            "the boxes",
+            "the box's lamp",
+            "run it on the sim",
+            "the module",
+            "BOX SCREEN SIM MODULE",
+        ] {
+            let mut want: Vec<&str> = all.to_vec();
+            if instruction.contains("count") {
+                want.retain(|o| *o != "count");
+            }
+            assert_eq!(pseudo(PSEUDO_MAP, &[instruction]), want, "{instruction:?}");
+        }
+        assert_eq!(
+            pseudo(PSEUDO_MAP, &["turn on the motor on the box"]),
+            ["count", "level", "speed", "valve"],
+            "the real device still names its enable"
+        );
+    }
+
+    /// A device token that is not a device name (`*`, a leading digit, a
+    /// dash) is no device, so no text names an output through it: not
+    /// the `(* ... *)` of a block in focus, not the token typed as is.
+    #[test]
+    fn a_device_token_that_is_no_device_name_names_nothing() {
+        for (token, said) in [
+            ("*", "(* keep it as it is *)"),
+            ("(", "set it (now)"),
+            ("9lives", "turn on 9lives"),
+            ("motor-1", "turn on motor-1"),
+        ] {
+            let map = format!("out enable bool {token} x\n");
+            let mut old = Files::new();
+            old.insert("main.st".into(), MDRIVE.into());
+            old.insert("io.map".into(), map);
+            let mut next = old.clone();
+            next.insert("main.st".into(), enabled());
+            let s = summarize(
+                &old,
+                &next,
+                "main.st",
+                crate::playground::SIZES,
+                &["turn it on", said],
+            )
+            .0;
+            assert_eq!(lower(&s.unnamed), ["enable"], "{token:?} with {said:?}: {s:?}");
+            assert_eq!(s.refusal(), None, "{token:?}");
+        }
+    }
+
+    /// A very long instruction is read whole.
+    #[test]
+    fn a_very_long_instruction_names_the_device_anywhere_in_it() {
+        let map = mdrive_map("motor");
+        let long = "keep everything else as it is ".repeat(500);
+        let none: [&str; 0] = [];
+        let end = summary(Some(&map), &format!("{long} and turn on the motor"));
+        assert_eq!(lower(&end.unnamed), none, "named at the end");
+        let start = summary(Some(&map), &format!("turn on the motor, {long}"));
+        assert_eq!(lower(&start.unnamed), none, "named at the start");
+        assert_eq!(lower(&summary(Some(&map), &long).unnamed), ["enable"]);
+    }
+
+    /// The cap and a change that cannot be read still refuse, whatever the
+    /// instruction names.
+    #[test]
+    fn the_cap_and_an_unreadable_change_still_refuse() {
+        let map = mdrive_map("motor");
+        let notes = (0..31).fold(String::new(), |mut s, k| {
+            let _ = writeln!(s, "(* note {k} *)");
+            s
+        });
+        let big = enabled().replace("END_PROGRAM\n", &format!("{notes}END_PROGRAM\n"));
+        for instruction in ["turn on the motor", "turn it on"] {
+            let s = summary_of(Some(&map), &big, instruction);
+            let r = s.refusal().unwrap_or_default();
+            assert!(r.contains("Too big for one step"), "{instruction:?}: {r:?}");
+        }
+        let broken = MDRIVE.replace("enable := FALSE;", "enable := ;\nfoo(");
+        let s = summary_of(Some(&map), &broken, "turn on the motor");
+        assert!(
+            s.refusal().is_some(),
+            "a change that does not build is refused: {s:?}"
+        );
     }
 }
