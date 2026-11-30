@@ -2694,6 +2694,26 @@ fn the_sheet_says_which_inputs_had_no_value_for_part_of_the_recording() {
     );
 }
 
+/// A box that does not say which inputs those are is an older one.
+#[test]
+fn a_replay_that_does_not_say_which_inputs_were_partial_sends_nothing() {
+    let cases: [Altered; 2] = [
+        ("no partial_inputs", |j| {
+            j.as_object_mut().unwrap().remove("partial_inputs");
+        }),
+        ("partial_inputs that are no list", |j| {
+            j["partial_inputs"] = "none".into();
+        }),
+    ];
+    for (case, alter) in cases {
+        let why = refused_with(case, alter);
+        assert!(
+            why.contains("box") && why.contains("updat"),
+            "{case}: the box needs updating: {why}"
+        );
+    }
+}
+
 // ---- J11: what ends a deploy, and what it may say ----
 
 fn is_save(q: &PReq) -> bool {
@@ -2801,12 +2821,14 @@ fn a_second_save_of_the_deploys_own_ends_nothing() {
     assert_eq!(r.sk.view.module.as_ref().unwrap().source, second());
 }
 
+type Act = fn(&mut Rig);
+
 /// "Nothing was sent" only while nothing was. Once the Skipper was asked
 /// to check the list, its list and program are known to be as they were,
 /// and that is what may be said.
 #[test]
 fn nothing_was_sent_is_said_only_when_nothing_was() {
-    let ends: [(&str, fn(&mut Rig)); 3] = [
+    let ends: [(&str, Act); 3] = [
         ("typing", |r| typed(r, "main.st", &second())),
         ("another project", |r| r.p().open_project("other")),
         ("start over", |r| r.p().start_over()),
@@ -2820,8 +2842,7 @@ fn nothing_was_sent_is_said_only_when_nothing_was() {
             r.steps(4);
             let why = r.reason(&case).to_lowercase();
             if k < 2 {
-                assert_eq!(r.sk.writes, [], "setup: {case}");
-                assert!(!why.contains("i/o list changed"), "{case}: {why}");
+                assert_eq!(r.sk.writes, [], "setup: {case}: nothing was sent");
             } else {
                 assert_eq!(r.sk.writes.len(), 1, "setup: {case}: the check was asked");
                 assert!(
@@ -2991,9 +3012,10 @@ fn located(main: &str, settings: &str) -> Rig {
     r
 }
 
-/// The box builds it with 128 bytes of memory; a Skipper has 64. It is
-/// refused before anything is sent, so never after the list is saved. The
-/// last word that fits goes, whatever the settings' size.
+/// The box builds it with the 128 bytes of memory its settings give it;
+/// this Skipper has 64. It is refused before anything is sent, so never
+/// after the list is saved. The last word that fits goes, whatever the
+/// settings' size.
 #[test]
 fn a_program_the_skippers_compiler_refuses_is_refused_before_anything_is_sent() {
     for (address, fits) in [("%MW31", true), ("%MW32", false), ("%MW50", false)] {
@@ -3035,6 +3057,7 @@ fn windows_and_located_io_together_are_refused_before_anything_is_sent() {
         (&direct_in, "program FIRST_TIME i=4+8\n", "%IX0.3"),
         (&direct_out, "program first_time scan_ms=10 q=2+4\n", "%QX0.1"),
         (&at_out, "program first_time i=4+8 q=0+32\n", "%QX1.2"),
+        (&at_out, "program first_time i=4+8\n", "%QX1.2"),
     ];
     for (main, settings, address) in rows {
         let case = format!("{address} with {settings}");
@@ -3112,57 +3135,198 @@ fn all_said(r: &mut Rig, case: &str) -> String {
         .join(" ")
 }
 
+/// What no page says once the Skipper was sent something and the result
+/// is not a plain refusal before anything changed.
+const FALSE_CLAIMS: [&str; 5] = [
+    "keeps running",
+    "still runs what it ran",
+    "running its earlier program",
+    "nothing on the skipper was changed",
+    "nothing was sent",
+];
+
+/// The Skipper's list when it is the one `first_time` on [`SIMS`] makes,
+/// so its deploy saves no list.
+fn same_list() -> Rig {
+    Rig::new(
+        &recorded().replace(
+            &format!(
+                "{}\nin  start bool sim\nout running bool sim\n",
+                crate::placeholders::HEADER
+            ),
+            SIMS,
+        ),
+        &[("main.st", MAIN_ST), (helmsman_project::IO_MAP, SIMS)],
+    )
+}
+
+fn programs(r: &Rig) -> usize {
+    r.sk.writes
+        .iter()
+        .filter(|(w, _)| matches!(w, Write::Program { .. }))
+        .count()
+}
+
 /// The Skipper refuses the program (422) once it has dropped the one it
-/// ran. That one starts again from its first values, or it cannot and the
-/// Skipper is faulted. The page never says it keeps running: it says what
-/// may have become of it, and what it then read.
+/// ran. It compiles that one again, stopped if it was, or cannot and is
+/// faulted. The page never says it keeps running: it says what may have
+/// become of it, and what it then read. (A saved list restarts it first,
+/// so it runs then.)
 #[test]
 fn a_program_the_skipper_refuses_never_says_the_old_one_keeps_running() {
-    for list_saved in [false, true] {
-        let mut said = Vec::new();
-        for unrestorable in [false, true] {
-            let case = format!("list saved {list_saved}, old one lost {unrestorable}");
-            let mut r = if list_saved {
-                Rig::recording()
-            } else {
-                Rig::new(
-                    &recorded().replace("in  start bool sim\nout running bool sim\n", SIMS),
-                    &[("main.st", MAIN_ST), (helmsman_project::IO_MAP, SIMS)],
-                )
-            };
-            (r.sk.refuse_program, r.sk.unrestorable) = (true, unrestorable);
-            r.p().deploy();
-            r.steps(100);
-            assert!(
-                r.sk.writes
-                    .iter()
-                    .any(|(w, _)| matches!(w, Write::Program { .. })),
-                "setup: {case}: the program was sent: {:?}",
-                r.deploy()
-            );
-            r.not_busy(&case);
-            let all = all_said(&mut r, &case);
-            let low = all.to_lowercase();
-            for claim in [
-                "keeps running",
-                "still runs what it ran",
-                "running its earlier program",
-                "nothing on the skipper was changed",
-            ] {
-                assert!(!low.contains(claim), "{case}: `{claim}`: {all:?}");
-            }
-            assert!(
-                low.contains("refused") && low.contains("may have restarted") && low.contains("faulted"),
-                "{case}: what may have become of the old one: {all:?}"
-            );
-            assert_eq!(
-                has_word(&all, "running"),
-                !unrestorable,
-                "{case}: what it then read: {all:?}"
-            );
-            said.push(all);
+    for (list_saved, stopped, unrestorable) in [
+        (false, false, false),
+        (false, true, false),
+        (false, false, true),
+        (true, false, false),
+        (true, false, true),
+    ] {
+        let case = format!("list saved {list_saved}, stopped {stopped}, old one lost {unrestorable}");
+        let mut r = if list_saved { Rig::recording() } else { same_list() };
+        if stopped {
+            r.sk.view.module.as_mut().unwrap().state = State::Stopped;
+            r.steps(4);
         }
-        assert_ne!(said[0], said[1], "what it read is in what it says");
+        (r.sk.refuse_program, r.sk.unrestorable) = (true, unrestorable);
+        r.p().deploy();
+        r.steps(100);
+        assert_eq!(programs(&r), 1, "setup: {case}: {:?}", r.deploy());
+        assert_eq!(r.sk.restarts, usize::from(list_saved), "setup: {case}");
+        r.not_busy(&case);
+        let all = all_said(&mut r, &case);
+        let low = all.to_lowercase();
+        for claim in FALSE_CLAIMS {
+            assert!(!low.contains(claim), "{case}: `{claim}`: {all:?}");
+        }
+        assert!(
+            low.contains("refused") && low.contains("may have restarted") && low.contains("faulted"),
+            "{case}: what may have become of the old one: {all:?}"
+        );
+        let read = [("running", !stopped && !unrestorable), ("stopped", stopped)];
+        for (word, found) in read {
+            assert_eq!(has_word(&all, word), found, "{case}: what it then read: {all:?}");
+        }
+    }
+}
+
+fn is_list_save(q: &PReq) -> bool {
+    q.call.on_node() && q.method == "PUT" && q.url == "/api/io_map"
+}
+
+fn is_program(q: &PReq) -> bool {
+    q.call.on_node() && q.method == "PUT" && q.url.starts_with("/api/modules/")
+}
+
+/// What the page says now of the deploy, as its state, its notice and the
+/// block on the canvas.
+fn said_now(r: &mut Rig) -> String {
+    r.h.frame(vec![]);
+    let mut all = match r.deploy() {
+        Deploy::Failed(w) => w.clone(),
+        _ => String::new(),
+    };
+    if let Some((n, _)) = &r.p().notice {
+        all = format!("{all} {n}");
+    }
+    if r.h.app.chrome.rect("deploy refused").is_some() {
+        all = format!("{all} {}", text_in(&r.h, "deploy refused"));
+    }
+    all.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// A program or list write answered 503, 500 "the scan loop reported
+/// nothing" or not at all may have been done, or be done later: the page
+/// never says the Skipper runs what it ran. (Only that: how such a write
+/// is settled waits for J0.)
+#[test]
+fn a_write_whose_result_is_not_known_never_says_the_old_program_still_runs() {
+    let ways: [(&str, bool, Act, Act); 6] = [
+        (
+            "the program, 503",
+            false,
+            |r| r.sk.stuck_until = Some(f64::MAX),
+            |_| (),
+        ),
+        (
+            "the program, 500 as another screen's Stop took its place",
+            false,
+            |r| r.sk.stuck_until = Some(f64::MAX),
+            |r| {
+                use helmsman_nodecore::router::Control;
+                r.sk.slot = Some(super::skipper_running_tests::Slot::Control(Control::Stop));
+                r.sk.stuck_until = Some(0.0);
+            },
+        ),
+        (
+            "the program, no reply, done",
+            false,
+            |r| r.sk.no_reply = Some((is_program, true)),
+            |_| (),
+        ),
+        (
+            "the program, no reply, never got there",
+            false,
+            |r| r.sk.no_reply = Some((is_program, false)),
+            |_| (),
+        ),
+        (
+            "the list, no reply, saved",
+            true,
+            |r| r.sk.no_reply = Some((is_list_save, true)),
+            |_| (),
+        ),
+        (
+            "the list, no reply, never got there",
+            true,
+            |r| r.sk.no_reply = Some((is_list_save, false)),
+            |_| (),
+        ),
+    ];
+    for (case, list, before, sent) in ways {
+        let mut r = if list { Rig::recording() } else { same_list() };
+        let write: fn(&PReq) -> bool = if list { is_list_save } else { is_program };
+        r.p().deploy();
+        before(&mut r);
+        for _ in 0..60 {
+            if r.sk.calls.iter().any(write) {
+                break;
+            }
+            r.steps(1);
+        }
+        assert!(
+            r.sk.calls.iter().any(write),
+            "setup: {case}: it was sent: {:?}",
+            r.deploy()
+        );
+        let saves = |r: &Rig| {
+            r.sk.writes
+                .iter()
+                .filter(|(w, _)| matches!(w, Write::Save(_)))
+                .count()
+        };
+        if !list {
+            assert_eq!(saves(&r), 0, "setup: {case}: only the program goes");
+            assert_eq!(
+                r.sk.slot.is_some(),
+                r.sk.stuck_until.is_some(),
+                "setup: {case}: a held write is in the slot"
+            );
+        }
+        sent(&mut r);
+        let mut seen: Vec<String> = Vec::new();
+        for _ in 0..80 {
+            r.steps(1);
+            let now = said_now(&mut r);
+            if seen.last() != Some(&now) {
+                seen.push(now);
+            }
+        }
+        for s in &seen {
+            let low = s.to_lowercase();
+            for claim in FALSE_CLAIMS {
+                assert!(!low.contains(claim), "{case}: `{claim}`: {s:?}");
+            }
+        }
     }
 }
 

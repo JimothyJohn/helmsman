@@ -402,8 +402,9 @@ fn an_edited_module_reaches_the_skippers_router_and_becomes_what_runs() {
     assert_eq!(p.module.as_ref().unwrap().text, NEW);
 }
 
-/// A program the Skipper will not compile is refused with its lines, the
-/// old one keeps running, and the edits stay in the editor to fix.
+/// A program the Skipper will not compile is refused with its lines, and
+/// the edits stay in the editor to fix. The old one is never said to keep
+/// running (K2).
 #[test]
 fn a_refused_module_keeps_the_edits_and_says_why() {
     use crate::box_projects::{Answer, BoxProjects, Deploy, PCall};
@@ -617,7 +618,7 @@ fn replayed_as(q: &crate::box_projects::PReq, program: &str) -> crate::box_proje
         201,
         &serde_json::json!({"replay": 7, "io_map_sha256": hash,
             "program_sha256": program, "settings_sha256": null, "stand_ins": [],
-            "recorded_inputs": [],
+            "recorded_inputs": [], "partial_inputs": [],
             "every_module_ran": true, "faults": []}),
     )
 }
