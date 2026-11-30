@@ -35,6 +35,7 @@ fn view(keeps_stop: bool) -> NodeView {
         firmware: None,
         keeps_stop,
         stopped: None,
+        map_error: None,
     }
 }
 

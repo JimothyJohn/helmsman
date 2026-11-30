@@ -104,6 +104,7 @@ fn each_refusal_has_its_status_and_a_reason() {
         (Refused::Restarting, 503),
         (Refused::Updating, 503),
         (Refused::Scanning, 409),
+        (Refused::MapUnusable, 409),
         (Refused::TooSoon, 429),
         (Refused::NoProgram, 404),
     ] {

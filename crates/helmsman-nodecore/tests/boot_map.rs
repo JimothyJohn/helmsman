@@ -13,6 +13,8 @@ use helmsman_nodecore::runstate::{Boot, at_boot};
 use helmsman_nodecore::settings::Slot;
 use proptest::prelude::*;
 
+mod planned;
+
 const ONE: &str = "device rio modbus-tcp 192.168.3.60\nin estop bool rio di:0\n";
 const TWO: &str = "\
 device rio modbus-tcp 192.168.3.60
@@ -61,8 +63,13 @@ fn running() -> Found {
 #[test]
 fn a_map_in_doubt_loads_the_program_and_starts_nothing() {
     let at = |loads, map_ok| {
-        let cause = Cause::PowerOn;
-        at_boot(&running(), Boot { loads, map_ok, cause })
+        let boot = Boot {
+            loads,
+            map_ok,
+            cause: Cause::PowerOn,
+            was_running: Some(true),
+        };
+        at_boot(&running(), boot)
     };
     assert!(!at(true, true).stopped);
     let doubt = at(true, false);
@@ -93,15 +100,22 @@ fn only_a_blank_node_is_seeded_and_the_seed_does_not_start() {
     assert!(!select(&half, &blank).may_seed(), "one byte is not blank");
     assert!(!select(&[], &[]).may_seed(), "nor is what cannot be read");
 
-    let mut slot = blank.clone();
-    encode("chase", "PROGRAM chase\nEND_PROGRAM\n", "", true, 1, &mut slot).unwrap();
-    let found = select(&slot, &blank);
+    // Seeded by two writes, as any first save is: one alone is a doubt.
+    let seed = |seq| {
+        let mut slot = blank.clone();
+        encode("chase", "PROGRAM chase\nEND_PROGRAM\n", "", true, seq, &mut slot).unwrap();
+        slot
+    };
+    let once = select(&seed(1), &blank);
+    assert!(matches!(once, Found::Doubt(_)) && !once.may_seed());
+    let found = select(&seed(1), &seed(2));
     assert!(!found.may_seed());
-    for cause in [Cause::PowerOn, Cause::Planned, Cause::Other] {
+    for cause in planned::CAUSES {
         let boot = Boot {
             loads: true,
             map_ok: true,
-            cause,
+            cause: *cause,
+            was_running: Some(false),
         };
         let got = at_boot(&found, boot);
         assert_eq!((got.stopped, got.recorded, got.kept), (true, Some(true), true));

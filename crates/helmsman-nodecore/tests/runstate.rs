@@ -10,8 +10,12 @@
 
 use helmsman_nodecore::program::{Found, Stored};
 use helmsman_nodecore::restart::Cause;
-use helmsman_nodecore::runstate::{Boot, Event, OnFlash, RunState, at_boot, may_restart, next, settle};
+use helmsman_nodecore::runstate::{
+    Boot, Early, Event, OnFlash, RunState, at_boot, before_compile, may_restart, next, settle,
+};
 use helmsman_nodecore::settings::Slot;
+
+mod planned;
 
 const EVENTS: [Event; 8] = [
     Event::Stop,
@@ -56,17 +60,20 @@ fn stored(stopped: bool, source: &str) -> Stored {
     }
 }
 
-const CAUSES: [Cause; 3] = [Cause::PowerOn, Cause::Planned, Cause::Other];
-
 /// Every cause with every record: one starts, and only after a power-on or
 /// a planned restart. The cause changes nothing but that.
 #[test]
 fn only_a_good_record_that_says_running_starts_and_not_after_a_crash() {
     let p = "PROGRAM p\nEND_PROGRAM\n";
-    for cause in CAUSES {
+    for cause in planned::CAUSES.iter().copied() {
         for loads in [true, false] {
             for map_ok in [true, false] {
-                let boot = Boot { loads, map_ok, cause };
+                let boot = Boot {
+                    loads,
+                    map_ok,
+                    cause,
+                    was_running: Some(true),
+                };
                 for (found, recorded, program) in [
                     (Found::Good(stored(false, p)), Some(false), true),
                     (Found::Good(stored(true, p)), Some(true), true),
@@ -84,6 +91,38 @@ fn only_a_good_record_that_says_running_starts_and_not_after_a_crash() {
                         "{found:?}, {boot:?}"
                     );
                 }
+            }
+        }
+    }
+}
+
+/// What a boot writes before it compiles, so that a crash in the compile
+/// cannot leave "running" on flash (rule T2): "stopped", whenever it
+/// already knows that it will not start what is stored. What the record
+/// said before that write goes on into `Boot`, so that the reason is not
+/// lost with it; `None` is a doubt.
+#[test]
+fn a_boot_that_will_not_start_says_so_on_flash_before_it_compiles() {
+    let p = "PROGRAM p\nEND_PROGRAM\n";
+    for cause in planned::CAUSES.iter().copied() {
+        for map_ok in [true, false] {
+            for (found, says) in [
+                (Found::Good(stored(false, p)), Some(false)),
+                (Found::Good(stored(true, p)), Some(true)),
+                (Found::Doubt(stored(false, p)), None),
+                (Found::Doubt(stored(true, p)), None),
+                (Found::Good(stored(false, "")), Some(true)),
+                (Found::Blank, Some(true)),
+                (Found::Bad, None),
+            ] {
+                let may_start = says == Some(false) && map_ok && cause != Cause::Other;
+                let write = !may_start && says != Some(true) && found.stored().is_some();
+                let want = Early {
+                    write,
+                    was_running: says.map(|stopped| !stopped),
+                };
+                let got = before_compile(&found, cause, map_ok);
+                assert_eq!(got, want, "{found:?}, {cause:?}, map {map_ok}");
             }
         }
     }
@@ -124,15 +163,16 @@ fn a_start_records_running_only_for_the_stored_program() {
     }
 }
 
-/// A restart may go ahead when it starts nothing, or only the stored
-/// program while that is running. It never records "running".
+/// A restart may go ahead when it starts nothing, or, if a planned one may
+/// start it again (T0), only the stored program while that is running. It
+/// never records "running".
 #[test]
 fn a_planned_restart_never_starts_what_was_not_running() {
     for s in states() {
         let may = match s.recorded {
             None => false,
             Some(true) => true,
-            Some(false) => !s.stopped && s.kept,
+            Some(false) => planned::RESUMES && !s.stopped && s.kept,
         };
         assert_eq!(may_restart(s), may, "{s:?}");
         let want = if may {

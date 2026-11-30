@@ -50,6 +50,7 @@ fn view(state: Option<State>) -> NodeView {
         }),
         keeps_stop: true,
         stopped: None,
+        map_error: None,
     }
 }
 
@@ -232,4 +233,102 @@ fn an_update_without_the_token_is_refused_as_before() {
         let got = handle(&post("/api/firmware", TOKEN, &update()), &one_slot, &node());
         assert_eq!(status(&got), 404);
     }
+}
+
+/// The stored I/O list does not read, or is not for this board (rule T8).
+fn bad_map(state: Option<State>) -> NodeView {
+    let mut v = view(state);
+    v.io_map = "device\n".into();
+    v.map_error = Some("line 1: a device needs a name".into());
+    v
+}
+
+fn put(path: &str, auth: &str, body: &str) -> Request {
+    let text = format!(
+        "PUT {path} HTTP/1.1\r\n{auth}Content-Type: text/plain\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    match http::parse(text.as_bytes()) {
+        Ok(Read::Done(r, _)) => r,
+        other => panic!("{path}: {other:?}"),
+    }
+}
+
+#[test]
+fn nothing_starts_on_an_unusable_list_and_the_refusal_says_so() {
+    let program = "PROGRAM press\nEND_PROGRAM\n";
+    let asks = |auth: &str| {
+        [
+            post("/api/modules/press/run", auth, ""),
+            post("/api/modules/press/restart", auth, ""),
+            put("/api/modules/press", auth, program),
+            put("/api/modules/another", auth, program),
+        ]
+    };
+    for v in [bad_map(Some(State::Stopped)), bad_map(None)] {
+        for (k, ask) in asks(TOKEN).iter().enumerate() {
+            let Outcome::Reply(r) = handle(ask, &v, &node()) else {
+                panic!("{} {} was let through", ask.method, ask.path)
+            };
+            // With nothing loaded there is nothing of that name to run.
+            if k < 2 && v.module.is_none() {
+                assert!([404, 409].contains(&r.status));
+                continue;
+            }
+            assert_eq!(r.status, 409, "{} {}", ask.method, ask.path);
+            let error = body(&r)["error"].as_str().unwrap_or("").to_lowercase();
+            assert!(error.contains("i/o list"), "it names what to fix: {error:?}");
+        }
+        for ask in asks("") {
+            let got = handle(&ask, &v, &node());
+            assert_eq!(status(&got), 401, "{} {}", ask.method, ask.path);
+        }
+    }
+}
+
+/// What gets the node out of it, and what is always taken, still works.
+#[test]
+fn a_stop_a_new_list_and_an_update_still_work_on_an_unusable_list() {
+    let v = bad_map(Some(State::Stopped));
+    let got = handle(&post("/api/modules/any/stop", TOKEN, ""), &v, &node());
+    let name = "press".into();
+    let action = Control::Stop;
+    assert_eq!(got, Outcome::Effect(Effect::Control { name, action }));
+
+    let good = "device rio modbus-tcp 192.168.3.60\nin estop bool rio di:0\n";
+    let got = handle(&put("/api/io_map", TOKEN, good), &v, &node());
+    let want = Effect::SaveIoMap {
+        text: good.into(),
+        page: false,
+    };
+    assert_eq!(got, Outcome::Effect(want));
+    let got = handle(&put("/api/io_map", TOKEN, "device\n"), &v, &node());
+    assert_eq!(status(&got), 422, "a list that does not read is not saved");
+
+    let got = handle(&post("/api/firmware", TOKEN, &update()), &v, &node());
+    assert!(
+        matches!(got, Outcome::Effect(Effect::FirmwareFetch { .. })),
+        "{got:?}"
+    );
+}
+
+/// The page shows the saved list and why it is not used, so that it can be
+/// put right. `error` is there either way.
+#[test]
+fn the_list_is_shown_with_why_it_is_not_used() {
+    let get = |v: &NodeView| {
+        let Ok(Read::Done(req, _)) = http::parse(b"GET /api/io_map HTTP/1.1\r\n\r\n") else {
+            panic!("the request parses")
+        };
+        let Outcome::Reply(r) = handle(&req, v, &node()) else {
+            panic!("a read is a reply")
+        };
+        assert_eq!(r.status, 200);
+        body(&r)
+    };
+    let j = get(&bad_map(Some(State::Stopped)));
+    assert_eq!(j["text"], "device\n");
+    assert_eq!(j["error"], "line 1: a device needs a name");
+    let j = get(&view(Some(State::Running)));
+    assert_eq!(j.get("error"), Some(&Json::Null), "{j}");
 }

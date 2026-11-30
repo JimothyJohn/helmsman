@@ -136,10 +136,16 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   Restart and a deploy that is kept are recorded as running before the
   program starts, and are refused, with the program left stopped, when
   that fails. A record in doubt starts nothing: after a power cut in the
-  middle of a save the Skipper can come back stopped.
+  middle of a save the Skipper can come back stopped. The newest record
+  counts only with the one before it whole beside it, so a first save is
+  written twice, and a Skipper that only ever had one record (saved once,
+  by earlier firmware) comes up stopped, once.
   - After any other restart (a crash, a watchdog, a dip in the supply, an
     update that fell back) the program is loaded, shown as stopped, and
-    recorded as stopped, so that a later power cut does not start it.
+    recorded as stopped, so that a later power cut does not start it. That
+    is written before the program is compiled and before the Skipper
+    waits for its network: a program that crashes it at every start
+    does not run again after a power cut.
     `GET /api/node` says why a program is stopped and whether that is
     `saved` (`stopped`: `why` is `asked`, `fault`, `unexpected_restart`,
     `recorded`, `doubt`, `map`, `not_loaded`, `save_failed` or
@@ -165,12 +171,24 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
     the program is stopped or faulted, or there is none. The Skipper
     comes back stopped. If the stop cannot be saved the new image is not
     selected, and however an update fails the program is still stopped.
+    The new firmware can be confirmed without a program having run on it.
   - After a stop, a fault, a deploy or a restart of the program, no output
-    or shared value left over in the outputs is sent. Run goes on where
-    the program left off: what it kept in its variables can turn an
-    output on at once, and only Restart begins again.
-  - A stored I/O list that does not read, or is not for this board, does
-    not start the program on the factory list: it is loaded and stopped.
+    or shared value left over in the outputs is sent. A deploy and Restart
+    also clear the program's `%M` memory. Run goes on where the program
+    left off, with its variables and `%M`, and can turn an output on at
+    once; only Restart begins again. A refused deploy of a running program
+    puts the one before it back from its initial values.
+  - The outputs are sent as soon as they are turned off, also to an
+    EtherNet/IP device with a long RPI, and to a Modbus device before
+    anything more is read from it.
+  - A stored I/O list that does not read, or is not for this board, is
+    not used, and nor is the factory list in its place. The program is
+    loaded and stopped, and Run, Restart and Deploy are refused (409,
+    naming the I/O list) until one that can be used is saved. Stop, a
+    save and an update still work. `GET /api/io_map` gives the saved
+    text, and why it is not used in `error` (`null` if it is). While it
+    is not used the Skipper knows no device, so it cannot send zeros
+    either.
     An empty list is still the factory list. A bench build puts its own
     program only on a Skipper that never had one, and leaves it stopped.
   - `GET /api/node` says whether a Skipper does all this (`keeps_stop`).
@@ -180,12 +198,6 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
     - A crash or a power cut after Stop and before the answer says
       `saved`, and a power cut after a crash before `stopped.saved` is
       true, can still start the program.
-    - A Skipper on its first or second saved record. If the second record
-      is damaged, and the power is cut just as the Skipper erases it to
-      write it again, the first record looks like the only one there ever
-      was. If it says running, its program starts, also when the second
-      record said stopped or held a newer program. From the third record
-      on this cannot happen.
     - A Skipper that hangs. No watchdog runs, so it stays as it is, with
       its devices' outputs, until someone resets it or cuts its power.
       That is a power-on, and starts a program recorded as running. So
