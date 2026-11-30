@@ -213,6 +213,24 @@ pub fn is_engineer(s: Option<&Session>) -> Result<(), String> {
     }
 }
 
+/// The Skipper's map as a project's first io.map takes it: its real devices
+/// and their points, not the simulated placeholders (`device sim`, its
+/// points and their comment).
+fn without_sim(map: &str) -> String {
+    let mut out = String::new();
+    for l in map.lines() {
+        let one = helmsman_project::iomap::skim(l.split('#').next().unwrap_or(""));
+        let sim = one.devices.first().is_some_and(|d| d.name == "sim")
+            || one.signals.first().is_some_and(|p| p.device == "sim")
+            || l.trim() == crate::placeholders::HEADER;
+        if !sim {
+            out.push_str(l);
+            out.push('\n');
+        }
+    }
+    out
+}
+
 impl BoxView {
     /// The map the Devices and I/O tabs show, and where it is from: the
     /// open project's own when it has one (what Add edits), else the map
@@ -2592,6 +2610,7 @@ impl BoxView {
             .io_map
             .clone()
             .filter(|_| self.state.io_map_node)
+            .map(|t| without_sim(&t))
             .unwrap_or_default();
         let Some(o) = &mut self.projects.open else { return };
         match o.bufs.get_mut(helmsman_project::IO_MAP) {
@@ -2615,7 +2634,7 @@ impl BoxView {
                 .as_ref()
                 .is_some_and(|o| !o.bufs.contains_key(helmsman_project::IO_MAP))
         {
-            files.push((helmsman_project::IO_MAP.to_string(), shown.clone()));
+            files.push((helmsman_project::IO_MAP.to_string(), without_sim(shown)));
         }
         files
     }

@@ -1873,7 +1873,13 @@ and `api/approve.rs` (the apply path); contracts in `tests/policy.rs` and
   another map or calendar runs against its own (`replay::propose_change`):
   a signal the recording lacks is missing there, its readers held, and
   the evidence's `reload` says which (`unrecorded`, `complete`, `note`).
-  The ids hash the map and calendar, so evidence binds to them too. An apply that
+  The ids hash the map and calendar, so evidence binds to them too.
+  `POST /api/projects/{p}/replay` takes an optional `{io_map}`: a map text
+  replayed in place of the project's stored `io.map` for that one replay,
+  held to what a stored file may be and never stored. The page uses it for
+  a Skipper: the replay runs on the map the Skipper will be sent (its own
+  points, the project's names, a `sim` stand-in for a port nothing backs),
+  and nothing goes to the Skipper until that replay answered 201. An apply that
   needs one names it (`"replay": N`) and is refused (428) unless its base
   is exactly what runs and its content exactly the target, over at least
   `min-replay`: an old replay, or one of other content, never counts.

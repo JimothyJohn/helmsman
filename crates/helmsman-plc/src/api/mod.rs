@@ -2125,7 +2125,7 @@ fn index(agent: bool) -> Json {
             e("POST", "/api/projects/{p}/check", true, "build the project as a deploy would: its modules and tier, or every problem with file and line; nothing changes"),
             e("POST", "/api/projects/{p}/tests", true, "run the project's requirement tests (test_*.st) in the simulation: each passed, failed or untested (no test yet, never red), with why; nothing changes"),
             e("POST", "/api/projects/{p}/requirements", true, "engineer session: one requirement {text, name?} (one line, 1 to 500 characters): the agent writes its test, compiled and run here, saved as a revision; offline it is written down untested. An event stream: requirement, text, tool_call, tool_result, retrying, test, done or error"),
-            e("POST", "/api/projects/{p}/replay", true, "engineer session: sim replay of deploying the project (evidence for deploy)"),
+            e("POST", "/api/projects/{p}/replay", true, "engineer session: {io_map?}: sim replay of deploying the project (evidence for deploy); io_map is a map text replayed in place of the project's io.map for this one replay, never stored"),
             e("POST", "/api/projects/{p}/deploy", true, "engineer session: {replay?}: build, apply through the approval policy, commit a snapshot, hot-swap between scans"),
             e("GET", "/api/projects/{p}/zip", true, "the project as a .zip (its .st files, io.map, project.settings)"),
             e("POST", "/api/projects/{p}/zip?replace=true", true, "engineer session: a .zip (application/zip) as project p, new or (replace=true) in its place"),

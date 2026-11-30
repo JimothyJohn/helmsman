@@ -13,7 +13,7 @@
 //! POST   /api/projects/{p}/check              token or session: build it as a deploy would; nothing changes
 //! POST   /api/projects/{p}/tests              token or session: run its requirement tests (test_*.st) in the simulation; nothing changes
 //! POST   /api/projects/{p}/requirements       engineer: {text, name?}: one requirement; the agent writes its test (an event stream, see [`super::requirements`])
-//! POST   /api/projects/{p}/replay             engineer: sim replay of deploying it (evidence a deploy can cite)
+//! POST   /api/projects/{p}/replay             engineer: {io_map?}: sim replay of deploying it (evidence a deploy can cite); io_map is a map text used for this replay in place of the project's own io.map, never stored (a text no io.map may hold: 422; not a string: 400)
 //! POST   /api/projects/{p}/deploy             engineer: {replay?}: tests, build, apply through the approval policy, commit, hot-swap; a red test is named in the answer (`red`) and the audit trail, and refuses nothing; a blocking lint (`helmsman_iec::lint`) that no pragma overrides refuses it (422, `held`), and an override's reason goes to the audit trail
 //! GET    /api/projects/{p}/zip                the project as a .zip
 //! POST   /api/projects/{p}/zip[?replace=true] engineer: a .zip as project p (new, or in place of it)
@@ -776,6 +776,12 @@ pub(super) fn red_tests(ctx: &Ctx, name: &str) -> Result<Vec<String>, (u16, Json
 /// body and audit detail of why not (422 with every diagnostic when it
 /// does not compile).
 pub(super) fn built(ctx: &Ctx, name: &str) -> Result<Built, (u16, Json, String)> {
+    built_with(ctx, name, None)
+}
+
+/// [`built`], with `io_map` in place of the project's stored `io.map` when
+/// it is given (a replay's own map: it is never stored).
+pub(super) fn built_with(ctx: &Ctx, name: &str, io_map: Option<&str>) -> Result<Built, (u16, Json, String)> {
     let Some(p) = &ctx.projects else {
         return Err((
             404,
@@ -790,13 +796,18 @@ pub(super) fn built(ctx: &Ctx, name: &str) -> Result<Built, (u16, Json, String)>
             "no approval path".into(),
         ));
     };
-    let files: Files = p.read(name).map_err(|r| {
+    let mut files: Files = p.read(name).map_err(|r| {
         (
             r.status,
             json!({ "error": r.why, "changed": false }),
             r.why.clone(),
         )
     })?;
+    if let Some(text) = io_map {
+        files
+            .0
+            .insert(helmsman_project::IO_MAP.to_string(), text.to_string());
+    }
     let running = ctx.running();
     let (built, problems) = build::build_noted(name, &files, running.as_ref(), &shape(appr));
     built.map_err(|diags| {

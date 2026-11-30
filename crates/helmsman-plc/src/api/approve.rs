@@ -301,6 +301,7 @@ fn prelude<'c>(
     ctx: &'c Ctx,
     target_ref: Target<'_>,
     label: &str,
+    io_map: Option<&str>,
 ) -> Result<Start<'c>, Response> {
     let mut red = Vec::new();
     let mut overrides = String::new();
@@ -346,7 +347,7 @@ fn prelude<'c>(
         // the audit trail, and refuses nothing.
         Target::Project(name) => {
             match super::projects::red_tests(ctx, name)
-                .and_then(|r| super::projects::built(ctx, name).map(|b| (b, r)))
+                .and_then(|r| super::projects::built_with(ctx, name, io_map).map(|b| (b, r)))
             {
                 Ok((b, r)) => {
                     // A blocking lint finding refuses, unlike a red test.
@@ -411,13 +412,44 @@ fn what(target_ref: Target<'_>) -> String {
     }
 }
 
+/// The `io_map` a replay request carries, if it does: a string, held to
+/// what a stored `io.map` may be.
+fn replay_io_map(req: &Request) -> Result<Option<String>, (u16, String)> {
+    let Ok(Json::Object(o)) = serde_json::from_slice::<Json>(&req.body) else {
+        return Ok(None);
+    };
+    match o.get("io_map") {
+        None | Some(Json::Null) => Ok(None),
+        Some(Json::String(t)) => helmsman_project::check_text(t.as_bytes())
+            .map(|t| Some(t.to_string()))
+            .map_err(|e| (422, format!("io_map: {e}"))),
+        Some(_) => Err((400, "io_map is text".to_string())),
+    }
+}
+
 /// `POST /api/proposals/{id}/replay`, `POST /api/snapshots/{id}/replay`:
 /// replays what runs and the target over the recorded window and keeps
 /// the comparison as evidence an apply can cite.
 #[allow(clippy::too_many_lines)]
 pub(super) fn replay(req: &Request, ctx: &Ctx, target_ref: Target<'_>) -> Response {
     let label = format!("replay of {}", what(target_ref));
-    let (appr, target) = match prelude(req, ctx, target_ref, &label) {
+    // A project's replay may carry the map to replay with, instead of the
+    // one the project stores: used for this replay only, never stored.
+    let io_map = match replay_io_map(req) {
+        Ok(m) => m,
+        Err((status, why)) => {
+            return refuse(
+                ctx,
+                req,
+                status,
+                &err(&why),
+                &format!("{label}: {why}"),
+                Note::default(),
+            );
+        }
+    };
+    let io_map = io_map.filter(|_| matches!(target_ref, Target::Project(_)));
+    let (appr, target) = match prelude(req, ctx, target_ref, &label, io_map.as_deref()) {
         Ok(s) => (s.appr, s.target),
         Err(r) => return r,
     };
@@ -669,7 +701,7 @@ pub(super) fn apply(req: &Request, ctx: &Ctx, target_ref: Target<'_>) -> Respons
         proposal,
         red,
         overrides,
-    } = match prelude(req, ctx, target_ref, &label) {
+    } = match prelude(req, ctx, target_ref, &label, None) {
         Ok(s) => s,
         Err(r) => return r,
     };
