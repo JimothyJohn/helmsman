@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use crate::fixtures::{MAP, MAP_2, OTHER, PRESS};
-use crate::harness::{Reply, Sim, Start, TOKEN, find, request, try_raw, wait, when};
+use crate::harness::{Reply, Sim, Start, TOKEN, find, request, request_to, try_raw, wait, when};
 
 /// Every step a fault can be armed for.
 const STEPS: [&str; 5] = ["deploy", "check", "save", "control", "module"];
@@ -97,16 +97,18 @@ fn carried_out(sim: &Sim, step: &str, r: &Reply) {
     }
 }
 
-/// What the node itself says when it cannot do the step and has not done
-/// it: server.rs:270 and 298, server.rs:203 (a check), flash.rs:38 through
-/// server.rs:232-235 (a save), router.rs:176-179 (a module's source).
+/// What the node itself says when it has not done the step: server.rs:203
+/// (a check), flash.rs:38 through server.rs:232-235 (a save of which
+/// nothing was written), router.rs:176-179 (a module's source).
+///
+/// A deploy or a control has no such refusal. Its 503 says only that it
+/// was not seen in time, and the slot is never cleared (server.rs:305-314),
+/// so it may still be done: `POST /scan` makes a real one (`holds.rs`).
 #[test]
 fn a_refusal_is_the_nodes_own_and_nothing_is_carried_out() {
     for (step, status, error) in [
-        ("deploy", 503, "the scan loop did not take the program in time"),
         ("check", 409, "a check is already running"),
         ("save", 500, "the flash driver failed"),
-        ("control", 503, "the scan loop did not take the control in time"),
         ("module", 404, "no such module on this node"),
     ] {
         let sim = ready();
@@ -123,6 +125,142 @@ fn a_refusal_is_the_nodes_own_and_nothing_is_carried_out() {
         let r = try_raw(sim.api, &sent(step)).unwrap();
         carried_out(&sim, step, &r);
     }
+}
+
+/// flash.rs:238-261 answers the same error for a write that failed and for
+/// one that landed and did not read back, so "not saved" may be wrong. In
+/// both the node goes on with the map it has and does not restart
+/// (server.rs:230-236). The next boot tells them apart: it reads whatever
+/// record is on flash.
+#[test]
+fn a_failed_save_may_have_been_written_and_only_the_next_boot_shows_it() {
+    for (mode, next) in [("refuse", MAP), ("refuse_written", MAP_2)] {
+        let sim = ready();
+        sim.fault(&json!({ "step": "save", "mode": mode }));
+        let j = sim.put_map(MAP_2).expect(500);
+        assert_eq!(j, json!({ "error": "the flash driver failed" }), "{mode}");
+        // Longer than a restart takes to begin.
+        sim.events().take(15);
+        untouched(&sim, mode);
+        sim.power_cycle();
+        assert_eq!(sim.map_text(), next, "{mode}");
+        assert_eq!(sim.source("press"), PRESS, "{mode}");
+    }
+}
+
+/// flash.rs:251-260: a write that did not read back leaves the store's own
+/// copy at the record before, so the next write takes the same slot and
+/// the same number, with the old map (flash.rs:217-221).
+///
+/// UNSAFE, as the firmware: a deploy between the failed save and the next
+/// boot puts the old map back, and nobody is told.
+#[test]
+fn a_deploy_after_a_save_that_was_written_puts_the_old_map_back() {
+    let sim = ready();
+    sim.fault(&json!({ "step": "save", "mode": "refuse_written" }));
+    assert_eq!(sim.put_map(MAP_2).status, 500);
+    sim.deploy("other", OTHER).expect(201);
+    sim.power_cycle();
+    assert_eq!(sim.map_text(), MAP);
+    assert_eq!(sim.source("other"), OTHER);
+}
+
+/// A page on any site can send a simple POST to a loopback address, and
+/// one whose name has been pointed at 127.0.0.1 can read the replies too.
+/// A browser says where such a request comes from (`Origin`) or what name
+/// it used (`Host`): either is refused, and does nothing. The API port is
+/// the node's, and takes both as the node does.
+#[test]
+fn the_control_port_takes_nothing_from_a_web_page() {
+    let sim = ready();
+    let own = sim.control.to_string();
+    let port = sim.control.port();
+    let mut heads: Vec<String> = [
+        "Origin: http://evil.example".to_string(),
+        "Origin: null".into(),
+        "Origin:".into(),
+        "ORIGIN: https://evil.example".into(),
+        format!("Origin: http://{own}"),
+        format!("Origin: http://{}", sim.api),
+    ]
+    .iter()
+    .map(|origin| format!("Host: {own}\r\n{origin}\r\n"))
+    .collect();
+    heads.extend(
+        [
+            String::new(),
+            "skipper".into(),
+            "evil.example".into(),
+            format!("evil.example:{port}"),
+            format!("{own}.evil.example"),
+            format!("evil.example@{own}"),
+            "127.0.0.1".into(),
+            format!("0.0.0.0:{port}"),
+            sim.api.to_string(),
+        ]
+        .iter()
+        .map(|host| format!("Host: {host}\r\n")),
+    );
+    // Two names are one too many, whichever comes first.
+    heads.push(format!("Host: {own}\r\nHost: evil.example\r\n"));
+    heads.push(format!("Host: evil.example\r\nHost: {own}\r\n"));
+
+    let requests = [
+        ("POST", "/power-cycle", ""),
+        (
+            "POST",
+            "/faults",
+            r#"{"step":"module","mode":"drop","times":1000}"#,
+        ),
+        ("POST", "/devices", r#"{"name":"rio","answer":"down"}"#),
+        ("POST", "/scan", r#"{"hold":"take"}"#),
+        ("DELETE", "/faults", ""),
+        ("DELETE", "/devices", ""),
+        ("OPTIONS", "/faults", ""),
+        ("GET", "/state", ""),
+        ("GET", "/log", ""),
+        ("GET", "/outputs", ""),
+        ("GET", "/scan", ""),
+        ("GET", "/nothing", ""),
+    ];
+    sim.fault(&json!({ "step": "control", "mode": "drop" }));
+    for head in &heads {
+        for (method, path, body) in requests {
+            for ctype in ["text/plain", "application/x-www-form-urlencoded"] {
+                let raw = format!(
+                    "{method} {path} HTTP/1.1\r\n{head}Content-Type: {ctype}\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                );
+                let r = try_raw(sim.control, raw.as_bytes())
+                    .unwrap_or_else(|| panic!("no reply to {method} {path} with {head:?}"));
+                assert_eq!(r.status, 403, "{method} {path} with {head:?}: {}", r.text());
+                assert!(
+                    r.json()["error"].as_str().is_some_and(|e| !e.is_empty()),
+                    "{}",
+                    r.text()
+                );
+                assert_eq!(r.json().as_object().unwrap().len(), 1, "{}", r.text());
+                assert!(
+                    !r.head.to_ascii_lowercase().contains("access-control-"),
+                    "{}",
+                    r.head
+                );
+            }
+        }
+    }
+    // None of it did anything, and the fault that was armed still is.
+    assert_eq!(sim.slot(), json!({ "hold": null, "pending": null }));
+    assert_eq!(find(&sim.get("/api/devices"), "rio")["state"], "up");
+    assert_eq!(sim.source("press"), PRESS);
+    untouched(&sim, "a web page");
+    assert!(try_raw(sim.api, &sent("control")).is_none());
+
+    let page = "GET /api/node HTTP/1.1\r\nHost: evil.example\r\nOrigin: http://evil.example\r\n\r\n";
+    let r = try_raw(sim.api, page.as_bytes()).expect("a reply to a page on the API");
+    assert_eq!(
+        (r.status, r.header("access-control-allow-origin")),
+        (200, Some("*"))
+    );
 }
 
 /// A dropped request gets no reply at all, is logged with no status, and
@@ -250,13 +388,14 @@ fn a_request_the_node_turns_away_itself_meets_no_fault() {
 #[test]
 fn a_fault_outlives_a_restart_is_replaced_by_the_next_and_is_cleared() {
     let sim = Start::with(MAP, ("press", PRESS)).start();
-    sim.fault(&json!({ "step": "deploy", "mode": "refuse", "times": 5 }));
+    sim.fault(&json!({ "step": "check", "mode": "refuse", "times": 5 }));
     sim.fault(&json!({ "step": "control", "mode": "drop", "times": 5 }));
     sim.power_cycle();
-    assert_eq!(sim.deploy("other", OTHER).status, 503);
-    sim.fault(&json!({ "step": "deploy", "mode": "drop", "times": 1 }));
-    assert!(try_raw(sim.api, &sent("deploy")).is_none());
-    assert_eq!(sim.deploy("press", PRESS).status, 201);
+    assert_eq!(sim.start_check(MAP).status, 409);
+    assert_eq!(sim.get("/api/io_map/check")["state"], "none");
+    sim.fault(&json!({ "step": "check", "mode": "drop", "times": 1 }));
+    assert!(try_raw(sim.api, &sent("check")).is_none());
+    sim.pass_check(MAP);
     assert!(try_raw(sim.api, &sent("control")).is_none());
     let r = sim.ctl("DELETE", "/faults", "");
     assert_eq!(r.status, 200, "{}", r.text());
@@ -294,6 +433,14 @@ fn a_garbage_body_is_refused_and_arms_nothing() {
         r#"{"step":"deploy","mode":"drop","times":-1}"#,
         r#"{"step":"deploy","mode":"drop","times":"2"}"#,
         r#"{"step":"deploy","mode":"drop","tims":2}"#,
+        // A 503 of theirs is not a refusal (see above).
+        r#"{"step":"deploy","mode":"refuse"}"#,
+        r#"{"step":"control","mode":"refuse"}"#,
+        // Only a save writes anything before it is refused.
+        r#"{"step":"deploy","mode":"refuse_written"}"#,
+        r#"{"step":"control","mode":"refuse_written"}"#,
+        r#"{"step":"check","mode":"refuse_written"}"#,
+        r#"{"step":"module","mode":"refuse_written"}"#,
     ] {
         let shown = &body[..body.len().min(60)];
         let r = sim.ctl("POST", "/faults", body);
@@ -318,7 +465,8 @@ fn a_garbage_body_is_refused_and_arms_nothing() {
         let r = sim.ctl("POST", "/devices", body);
         assert_eq!(r.status, 400, "{body}: {}", r.text());
     }
-    let bytes = request(
+    let bytes = request_to(
+        &sim.control.to_string(),
         "POST",
         "/faults",
         None,

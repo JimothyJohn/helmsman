@@ -9,7 +9,9 @@ use helmsman_nodecore::http::{MAX_BODY, MAX_HEAD};
 use serde_json::{Value, json};
 
 use crate::fixtures::{MAP, MAP_2, OTHER, PRESS, padded};
-use crate::harness::{LIMIT, Sim, Start, TOKEN, escaped, find, read_reply, request, try_raw, wait, when};
+use crate::harness::{
+    LIMIT, Sim, Start, TOKEN, escaped, find, read_reply, request, request_to, try_raw, wait, when,
+};
 
 /// Connects, sends `raw` and leaves the connection open.
 fn hold(addr: SocketAddr, raw: &[u8]) -> TcpStream {
@@ -57,7 +59,7 @@ fn malformed_and_oversized_requests_are_refused_on_both_ports() {
         }
     }
     assert_eq!(sim.state()["run"], "running");
-    assert_eq!(sim.get("/api/node")["link"], "up");
+    assert_eq!(sim.get("/api/node")["program_bytes"], PRESS.len());
 }
 
 /// The biggest body nodecore reads (16 KiB) is read whole, in however many
@@ -329,6 +331,8 @@ fn neither_port_serves_the_others_routes() {
         ("POST", "/faults", fault),
         ("DELETE", "/faults", ""),
         ("POST", "/power-cycle", ""),
+        ("GET", "/scan", ""),
+        ("POST", "/scan", r#"{"hold":"take"}"#),
         ("POST", "/devices", r#"{"name":"rio","answer":"down"}"#),
         ("DELETE", "/devices", ""),
         ("GET", "/api/state", ""),
@@ -359,8 +363,12 @@ fn neither_port_serves_the_others_routes() {
         ("DELETE", "/log"),
         ("GET", "/../state"),
     ] {
-        let r = try_raw(sim.control, &request(method, path, Some(TOKEN), None, b""))
-            .unwrap_or_else(|| panic!("no reply to {method} {path} on the control port"));
+        let host = sim.control.to_string();
+        let r = try_raw(
+            sim.control,
+            &request_to(&host, method, path, Some(TOKEN), None, b""),
+        )
+        .unwrap_or_else(|| panic!("no reply to {method} {path} on the control port"));
         assert!(
             matches!(r.status, 404 | 405),
             "{method} {path} on the control port: {} {}",

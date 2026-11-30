@@ -146,7 +146,8 @@ pub fn try_raw(addr: SocketAddr, raw: &[u8]) -> Option<Reply> {
     read_reply(&mut s)
 }
 
-/// One request's bytes.
+/// One request's bytes, for the API: it takes any `Host`, as the node
+/// does.
 pub fn request(
     method: &str,
     path: &str,
@@ -154,7 +155,19 @@ pub fn request(
     content_type: Option<&str>,
     body: &[u8],
 ) -> Vec<u8> {
-    let mut head = format!("{method} {path} HTTP/1.1\r\nHost: skipper\r\n");
+    request_to("skipper", method, path, token, content_type, body)
+}
+
+/// One request's bytes, to `host`.
+pub fn request_to(
+    host: &str,
+    method: &str,
+    path: &str,
+    token: Option<&str>,
+    content_type: Option<&str>,
+    body: &[u8],
+) -> Vec<u8> {
+    let mut head = format!("{method} {path} HTTP/1.1\r\nHost: {host}\r\n");
     if let Some(t) = token {
         let _ = write!(head, "Authorization: Bearer {t}\r\n");
     }
@@ -513,12 +526,38 @@ impl Sim {
     #[track_caller]
     pub fn ctl(&self, method: &str, path: &str, body: &str) -> Reply {
         let ctype = (!body.is_empty()).then_some("application/json");
-        try_raw(self.control, &request(method, path, None, ctype, body.as_bytes())).unwrap_or_else(|| {
+        let host = self.control.to_string();
+        let raw = request_to(&host, method, path, None, ctype, body.as_bytes());
+        try_raw(self.control, &raw).unwrap_or_else(|| {
             panic!(
                 "no reply to {method} {path} on the control port; the stand-in said:\n{}",
                 self.said()
             )
         })
+    }
+
+    /// Holds the scan loop (`"take"` or `"apply"`), or lets it go. The
+    /// reply comes once the hold is in force.
+    #[track_caller]
+    pub fn hold(&self, hold: Option<&str>) {
+        let r = self.ctl("POST", "/scan", &json!({ "hold": hold }).to_string());
+        assert_eq!(r.status, 200, "POST /scan {hold:?}: {}", r.text());
+    }
+
+    /// The hold, and what the one slot for requests has in it: `run`,
+    /// `stop`, `restart`, `deploy NAME` or null.
+    #[track_caller]
+    pub fn slot(&self) -> Value {
+        self.ctl("GET", "/scan", "").expect(200)
+    }
+
+    #[track_caller]
+    pub fn wait_pending(&self, pending: impl Into<Value>) {
+        let pending = pending.into();
+        wait(&format!("the slot to hold {pending}"), || {
+            let s = self.slot();
+            when(s["pending"] == pending, s)
+        });
     }
 
     #[track_caller]

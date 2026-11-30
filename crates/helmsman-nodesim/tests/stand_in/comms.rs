@@ -241,6 +241,87 @@ fn a_device_that_is_down_makes_its_points_stale_and_the_program_runs_on() {
     });
 }
 
+/// What answers is the plant, so it may change while the node is down. The
+/// next boot must come up to the plant as it is then, not as it was, and
+/// `DELETE /devices` is a change too.
+#[test]
+fn a_device_changed_while_the_node_restarts_is_as_changed_after_it() {
+    let sim = Start::with(MAP, ("press", PRESS)).reboot_ms(1500).start();
+    let down = |error: &str| json!({ "name": "rio", "answer": "down", "error": error });
+    let is_down = |error: &str| {
+        wait("rio to be down, as it was last set", || {
+            let (d, g) = (find(&sim.get("/api/devices"), "rio"), sim.signal("guard"));
+            when(
+                d["state"] == "down" && d["error"] == error && g["point_error"] == error,
+                (d, g),
+            )
+        });
+    };
+    let is_up = || {
+        wait("rio to be up", || {
+            let (d, g) = (find(&sim.get("/api/devices"), "rio"), sim.signal("guard"));
+            when(d["state"] == "up" && g["quality"] == "good", (d, g))
+        });
+    };
+    is_up();
+    sim.cut_power();
+    sim.device(&down("link: first"));
+    sim.device(&down("link: second"));
+    sim.wait_boot(2);
+    is_down("link: second");
+
+    sim.cut_power();
+    sim.device(&json!({ "name": "rio", "answer": "up" }));
+    sim.wait_boot(3);
+    is_up();
+
+    sim.device(&down("link: third"));
+    is_down("link: third");
+    sim.cut_power();
+    let r = sim.ctl("DELETE", "/devices", "");
+    assert_eq!(r.status, 200, "{}", r.text());
+    sim.wait_boot(4);
+    is_up();
+}
+
+/// The same with the change made at any moment of a short restart, the one
+/// at which the new boot takes over among them: the last one set stands.
+#[test]
+fn a_device_changed_as_a_boot_takes_over_is_not_lost() {
+    let sim = Start::with(MAP, ("press", PRESS)).reboot_ms(20).start();
+    for round in 0..12_u64 {
+        let n = sim.boots();
+        sim.cut_power();
+        let mut last = String::new();
+        // Until the new boot answers, and once more.
+        loop {
+            let up = sim.boots() > n;
+            last = format!("link: {round} after {}", last.len());
+            sim.device(&json!({ "name": "rio", "answer": "down", "error": last }));
+            if up {
+                break;
+            }
+            sim.device(&json!({ "name": "rio", "answer": "up" }));
+        }
+        wait("the last change to stand", || {
+            let d = sim
+                .attempt("GET", "/api/devices", None, None, "")
+                .ok_or("no reply from the API")?;
+            let d = find(&d.json(), "rio");
+            when(d["state"] == "down" && d["error"] == last.as_str(), d)
+        });
+        // Changed once only, at the moment the next boot may be taking over.
+        sim.cut_power();
+        std::thread::sleep(std::time::Duration::from_millis(16 + round % 8));
+        sim.device(&json!({ "name": "rio", "answer": "up" }));
+        sim.wait_boot(n + 2);
+        wait("the one change to stand", || {
+            let d = find(&sim.get("/api/devices"), "rio");
+            when(d["state"] == "up", d)
+        });
+    }
+}
+
 /// Every internet socket the process has, as `lsof` or `/proc` shows it:
 /// the two listeners and their connections, all on loopback.
 fn foreign_sockets(pid: u32) -> Vec<String> {

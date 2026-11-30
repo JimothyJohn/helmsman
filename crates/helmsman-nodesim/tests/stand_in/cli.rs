@@ -43,7 +43,6 @@ fn a_flag_it_does_not_know_or_cannot_read_is_refused_by_name() {
     for (named, extra) in [
         ("--wat", vec!["--wat", "1"]),
         ("--wat", vec!["--wat"]),
-        ("stray", vec!["stray"]),
         ("--token", vec!["--token"]),
         ("--reboot-ms", vec!["--reboot-ms", "soon"]),
         ("--reboot-ms", vec!["--reboot-ms", "-1"]),
@@ -57,6 +56,33 @@ fn a_flag_it_does_not_know_or_cannot_read_is_refused_by_name() {
     for flag in ["--listen", "--control"] {
         let err = refused(&[flag, "not-an-address"]);
         assert!(err.contains(flag), "{flag}: {err}");
+    }
+}
+
+/// A value on the command line may be the token, with its flag mistyped:
+/// nothing after an unknown flag, or after its `=`, and no stray argument
+/// is ever repeated. The flag's own name is, so the mistake can be found.
+#[test]
+fn a_mistyped_token_flag_or_a_stray_argument_never_prints_its_value() {
+    let ports = ["--listen", "127.0.0.1:0", "--control", "127.0.0.1:0"];
+    for (named, extra) in [
+        ("--tokn", vec!["--tokn=qz7secret"]),
+        ("--tokn", vec!["--tokn", "qz7secret"]),
+        ("--TOKEN", vec!["--TOKEN=qz7secret"]),
+        ("--token", vec!["--token=qz7secret"]),
+        ("-token", vec!["-token", "qz7secret"]),
+        ("--tokn", vec!["--tokn==qz7secret=qz7secret"]),
+        ("argument", vec!["qz7secret"]),
+        ("argument", vec!["token=qz7secret"]),
+        ("argument", vec!["--token", "tok", "qz7secret"]),
+    ] {
+        let after: Vec<&str> = ports.iter().copied().chain(extra.clone()).collect();
+        let before: Vec<&str> = extra.into_iter().chain(ports).collect();
+        for args in [after, before] {
+            let err = refused(&args);
+            assert!(!err.contains("qz7secret"), "{args:?} repeats the value: {err}");
+            assert!(err.contains(named), "{args:?} does not say {named}: {err}");
+        }
     }
 }
 
@@ -105,7 +131,7 @@ fn the_ready_line_names_two_loopback_ports_that_answer() {
         assert!(a.ip().is_loopback() && a.port() != 0, "{a}");
     }
     assert_ne!(sim.api, sim.control);
-    assert_eq!(sim.get("/api/node")["link"], "up");
+    assert_eq!(sim.get("/api/node")["program_bytes"], PRESS.len());
     assert_eq!(sim.boots(), 1, "the first boot is boot 1");
 }
 

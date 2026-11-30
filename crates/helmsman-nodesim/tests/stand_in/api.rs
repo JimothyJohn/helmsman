@@ -4,7 +4,7 @@
 use serde_json::{Value, json};
 
 use crate::fixtures::{MAP, PRESS};
-use crate::harness::{Start, TOKEN, find};
+use crate::harness::{Start, TOKEN, find, wait};
 
 /// http.rs:216-252 and 280-289: a page on another origin reads it.
 #[test]
@@ -43,7 +43,6 @@ fn the_nodes_reads_are_all_there() {
     let node = sim.get("/api/node");
     assert_eq!(node["version"], helmsman_nodecore::VERSION, "{node}");
     assert_eq!(node["program_bytes"], PRESS.len(), "{node}");
-    assert_eq!(node["link"], "up", "{node}");
     assert!(node["board"].as_str().is_some_and(|b| !b.is_empty()), "{node}");
     let site = sim.get("/api/site");
     assert_eq!(site["self"]["kind"], "node", "{site}");
@@ -58,6 +57,33 @@ fn the_nodes_reads_are_all_there() {
     }
     for path in ["/api/modules/press/trace", "/api/traces/events", "/api/proposals"] {
         assert_eq!(sim.ask("GET", path, None, None, "").status, 404, "{path}");
+    }
+}
+
+/// state.rs:194-196: a boot starts with no link and no address, and only
+/// the report, ten seconds after the scan loop starts (node.rs:74 and
+/// 711-719), sets them. So `GET /api/node` says the link is down for that
+/// long to a client it has just answered. The address is then the settings'.
+#[test]
+fn the_link_and_the_address_come_up_with_the_first_report_of_each_boot() {
+    let sim = Start::with(MAP, ("press", PRESS)).start();
+    let up = wait("the link to be up", || {
+        let n = sim.get("/api/node");
+        let early = n["uptime_ms"].as_u64().unwrap() < 10_000;
+        if early {
+            assert_eq!((&n["link"], &n["ip"]), (&json!("down"), &Value::Null), "{n}");
+        }
+        if n["link"] == "up" {
+            Ok(n)
+        } else {
+            Err(n.to_string())
+        }
+    });
+    assert_eq!(up["ip"], sim.get("/api/settings")["net"]["ip"], "{up}");
+    sim.power_cycle();
+    let n = sim.get("/api/node");
+    if n["uptime_ms"].as_u64().unwrap() < 10_000 {
+        assert_eq!((&n["link"], &n["ip"]), (&json!("down"), &Value::Null), "{n}");
     }
 }
 

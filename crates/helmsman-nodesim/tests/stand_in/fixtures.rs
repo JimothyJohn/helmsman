@@ -102,6 +102,24 @@ pub const OTHER: &str = "PROGRAM other\r\nVAR_INPUT\tgo : BOOL; END_VAR   \r\nVA
 /// Does not compile: two faults, so the reply has a list to show.
 pub const BROKEN: &str = "PROGRAM press\nVAR a : BOOL; END_VAR\na := nothing_here;\na := 12;\nEND_PROGRAM\n";
 
+/// Drives `lamp` on, always.
+pub const LIT: &str = "\
+PROGRAM lit
+VAR_OUTPUT lamp : BOOL; END_VAR
+  lamp := TRUE;
+END_PROGRAM
+";
+
+/// Compiles, and faults on its first scan.
+pub const FAULTY: &str = "\
+PROGRAM faulty
+VAR_OUTPUT lamp : BOOL; END_VAR
+VAR zero : DINT; bad : DINT; END_VAR
+  bad := 1 / zero;
+  lamp := TRUE;
+END_PROGRAM
+";
+
 /// How long a timer says it has run, ms.
 pub const TIMED: &str = "\
 PROGRAM timed
@@ -142,7 +160,13 @@ pub fn padded_map(map: &str, bytes: usize) -> String {
 
 #[test]
 fn the_fixtures_are_what_a_node_takes() {
-    for (name, src) in [("PRESS", PRESS), ("OTHER", OTHER), ("TIMED", TIMED)] {
+    for (name, src) in [
+        ("PRESS", PRESS),
+        ("OTHER", OTHER),
+        ("TIMED", TIMED),
+        ("LIT", LIT),
+        ("FAULTY", FAULTY),
+    ] {
         if let Err(e) = compile(src, SIZES) {
             panic!("{name}: {e:?}");
         }

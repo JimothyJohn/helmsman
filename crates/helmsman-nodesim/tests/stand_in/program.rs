@@ -4,7 +4,7 @@ use std::time::Instant;
 
 use serde_json::{Value, json};
 
-use crate::fixtures::{BROKEN, MAP, MAP_BAD, PRESS, TIMED};
+use crate::fixtures::{BROKEN, FAULTY, LIT, MAP, MAP_BAD, PRESS, TIMED};
 use crate::harness::{Start, TOKEN, find, wait, when};
 
 /// node.rs:255-273 compiles the stored program, node.rs:349-354 and 507-519
@@ -279,6 +279,55 @@ fn a_run_after_a_stop_resumes_with_the_variables_and_a_cleared_image() {
         own - located >= 100,
         "the located one began again: {own} against {located}"
     );
+}
+
+/// node.rs:539-689 is one run with no wait in it, so a request cannot see
+/// its slot empty (server.rs:305-314) before the scan that follows is
+/// sent: the outputs a client reads after its reply are the new program's.
+#[test]
+fn a_reply_comes_after_the_next_scan_is_sent() {
+    let sim = Start::with(MAP, ("press", PRESS)).start();
+    for round in 0..10 {
+        sim.deploy("lit", LIT).expect(201);
+        assert_eq!(sim.output("lamp"), true, "deploy, round {round}");
+        assert!(sim.scans() >= 1, "deploy, round {round}");
+        // `go` is off, so the first scan of this one turns it off.
+        sim.deploy("press", PRESS).expect(201);
+        assert_eq!(sim.output("lamp"), false, "deploy back, round {round}");
+    }
+    sim.set("go", true);
+    sim.wait_output("lamp", true);
+    for round in 0..10 {
+        sim.control("press", "stop").expect(200);
+        assert_eq!(sim.output("lamp"), false, "stop, round {round}");
+        let action = if round % 2 == 0 { "run" } else { "restart" };
+        sim.control("press", action).expect(200);
+        assert_eq!(sim.output("lamp"), true, "{action}, round {round}");
+    }
+}
+
+/// The same run of code faults a program that faults at once, before the
+/// reply. router.rs:668-673 says "running" whatever happened, and
+/// server.rs:272-285 keeps the program.
+///
+/// UNSAFE, as the firmware: a deploy is answered 201 and "running" for a
+/// program that has already faulted, and every later boot faults too. A
+/// run of a program whose fault is still there is answered the same way.
+#[test]
+fn a_program_that_faults_at_once_is_still_answered_running_and_kept() {
+    let sim = Start::with(MAP, ("press", PRESS)).start();
+    sim.set("go", true);
+    sim.wait_output("lamp", true);
+    let j = sim.deploy("faulty", FAULTY).expect(201);
+    assert_eq!(j["status"]["state"], "running");
+    assert_eq!(sim.state()["run"], "faulted");
+    assert_eq!(sim.output("lamp"), false);
+    let j = sim.control("faulty", "run").expect(200);
+    assert_eq!(j["status"]["state"], "running");
+    assert_eq!(sim.state()["run"], "faulted");
+    sim.power_cycle();
+    assert_eq!(sim.source("faulty"), FAULTY);
+    sim.wait_run("faulted");
 }
 
 /// node.rs:610-615: a restart puts every variable back to its initial

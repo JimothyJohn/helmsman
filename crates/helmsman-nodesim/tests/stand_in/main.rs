@@ -19,6 +19,7 @@ mod control_port;
 mod deploy;
 mod fixtures;
 mod harness;
+mod holds;
 mod hostile;
 mod program;
 mod save;
