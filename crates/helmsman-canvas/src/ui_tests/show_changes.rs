@@ -874,6 +874,288 @@ fn exactly_eight_blocks_and_thirty_lines_apply_nine_or_thirty_one_do_not() {
 /// Two outputs: the lamp and the motor's speed.
 const TWO: &str = "PROGRAM lamp\nVAR_INPUT\n  start : BOOL;\nEND_VAR\nVAR_OUTPUT\n  lamp : BOOL;\n  motor_speed : INT;\nEND_VAR\nlamp := start;\nmotor_speed := 0;\nEND_PROGRAM\n";
 
+/// The lines that appear, in lower case, with the pointer resting on
+/// `key`: its tip.
+fn tip_of(h: &mut Harness, key: &str) -> Vec<String> {
+    let away = eframe::egui::pos2(2.0, 2.0);
+    h.frame(vec![Event::PointerMoved(away)]);
+    h.wait(0.3);
+    let before = screen_text(h).to_lowercase();
+    let at = h.rect(key).center();
+    h.frame(vec![Event::PointerMoved(at)]);
+    h.wait(1.5);
+    let after = screen_text(h).to_lowercase();
+    let before: Vec<&str> = before.lines().collect();
+    after
+        .lines()
+        .filter(|l| !l.trim().is_empty() && !before.contains(l))
+        .map(str::to_string)
+        .collect()
+}
+
+/// [`held`], then "comment it" sent over it and not answered yet.
+fn held_and_asked() -> (Harness, Store) {
+    held_and_asked_shown(false)
+}
+
+/// [`held_and_asked`], with Show Changes opened before the Send when
+/// `shown`.
+fn held_and_asked_shown(shown: bool) -> (Harness, Store) {
+    let (mut h, store) = held();
+    if shown {
+        h.press("agent show changes");
+        h.wait(0.3);
+        assert!(h.has("changes apply"), "the banner is up");
+    }
+    sim(&mut h).instruct.draft = "comment it".into();
+    h.frame(vec![]);
+    h.press("agent send");
+    h.frame(vec![]);
+    assert!(
+        sim(&mut h).instruct.busy(),
+        "sent over the held change: {:?}",
+        sim(&mut h).instruct.outcome
+    );
+    (h, store)
+}
+
+/// Apply waits for the answer (Nick's review, 2026-11-29: Apply while a
+/// second instruction ran wrote the held change and threw the answer
+/// away). While a request is in flight, Apply for the held change is off
+/// in the tab and on the banner, its tip says it waits for the answer;
+/// pressing it writes nothing and the request goes on. The answer then
+/// arrives and is held, and Apply is on again for it.
+#[test]
+fn apply_waits_for_the_answer_while_an_instruction_is_in_flight() {
+    use crate::instruct_tests::st;
+    use crate::verify_tests::commented;
+    let (mut h, store) = held_and_asked_shown(true);
+    let saved = store.0.borrow().clone();
+    let n = sim(&mut h).link.sent.len();
+    let mut wrong = Vec::new();
+    // The banner first (open since before the Send), then the tab.
+    for key in ["changes apply", "agent apply"] {
+        if !h.has(key) {
+            wrong.push(format!("{key}: not on screen while the answer comes"));
+            continue;
+        }
+        let tip = tip_of(&mut h, key).join(" ");
+        if !tip.contains("answer") || tip.contains("agent") {
+            wrong.push(format!(
+                "{key}: the tip says it waits for the answer, in plain words: {tip:?}"
+            ));
+        }
+        h.press(key);
+        h.wait(0.2);
+        if main_st(&h) != LAMP || *store.0.borrow() != saved {
+            wrong.push(format!(
+                "{key}: pressed while the answer comes, it wrote the held change"
+            ));
+        }
+        if !sim(&mut h).instruct.busy() || sim(&mut h).link.sent.len() != n {
+            wrong.push(format!(
+                "{key}: the request in flight was disturbed: busy {} sent {} (was {n})",
+                sim(&mut h).instruct.busy(),
+                sim(&mut h).link.sent.len()
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    assert_eq!(held_instruction(&mut h).as_deref(), Some("invert the lamp"));
+    // The answer arrives: held in the old one's place, and Apply is on.
+    answer_until_settled(&mut h, &st(&commented()));
+    assert_eq!(held_instruction(&mut h).as_deref(), Some("comment it"));
+    h.press("agent apply");
+    h.wait(0.2);
+    assert_eq!(main_st(&h), commented(), "Apply is on again once it answered");
+}
+
+/// Discard stays on while the answer comes, and discarding leaves the
+/// request in flight alone: its answer still arrives and is held.
+#[test]
+fn discard_while_the_answer_comes_leaves_the_request_alone() {
+    use crate::instruct_tests::st;
+    use crate::verify_tests::commented;
+    let (mut h, _) = held_and_asked();
+    let n = sim(&mut h).link.sent.len();
+    h.press("agent discard");
+    h.wait(0.2);
+    assert!(sim(&mut h).instruct.pending.is_none(), "discarded");
+    assert!(
+        sim(&mut h).instruct.busy() && sim(&mut h).link.sent.len() == n,
+        "the request goes on: {:?}",
+        sim(&mut h).instruct.outcome
+    );
+    assert_eq!(main_st(&h), LAMP);
+    answer_until_settled(&mut h, &st(&commented()));
+    assert_eq!(
+        held_instruction(&mut h).as_deref(),
+        Some("comment it"),
+        "its answer is held: {:?}",
+        sim(&mut h).instruct.outcome
+    );
+}
+
+/// Stop, then Apply at once: the run is over, Apply is on, and it writes
+/// the held change.
+#[test]
+fn stop_then_apply_at_once_writes_the_held_change() {
+    let (mut h, _) = held_and_asked();
+    h.press("agent stop");
+    h.frame(vec![]);
+    h.press("agent apply");
+    h.wait(0.2);
+    assert_eq!(main_st(&h), inverted(), "{:?}", sim(&mut h).instruct.outcome);
+    assert!(sim(&mut h).instruct.pending.is_none());
+}
+
+/// Apply on the banner pressed in the very frame the answer arrives: the
+/// answer is never thrown away. Either the new change is held or it is
+/// the one written; the old change is never written over the answer.
+#[test]
+fn apply_in_the_frame_the_answer_arrives_loses_nothing() {
+    use crate::claude::Incoming;
+    use crate::instruct_tests::{st, stream};
+    use crate::verify_tests::commented;
+    let (mut h, _) = held_and_asked_shown(true);
+    let at = h.rect("changes apply").center();
+    h.frame(vec![Event::PointerMoved(at)]);
+    let (seq, _) = sim(&mut h).link.sent.last().cloned().expect("a request");
+    sim(&mut h).link.inbox.push(Incoming::Chunk {
+        seq,
+        text: stream(&st(&commented())),
+    });
+    sim(&mut h).link.inbox.push(Incoming::End { seq });
+    let button = |pressed| Event::PointerButton {
+        pos: at,
+        button: eframe::egui::PointerButton::Primary,
+        pressed,
+        modifiers: eframe::egui::Modifiers::NONE,
+    };
+    h.frame(vec![button(true), button(false)]);
+    h.wait(0.3);
+    answer_until_settled(&mut h, &st(&commented()));
+    let kept = held_instruction(&mut h).as_deref() == Some("comment it");
+    assert!(
+        kept || main_st(&h) == commented(),
+        "the answer is held or written, never lost: file {:?}, held {:?}, {:?}",
+        main_st(&h),
+        held_instruction(&mut h),
+        sim(&mut h).instruct.outcome
+    );
+    assert_ne!(
+        main_st(&h),
+        inverted(),
+        "the old change is not written over the answer"
+    );
+}
+
+/// Two Sends in a row over a held change: the second, while the first is
+/// in flight, is refused as busy, as before; the held change stays.
+#[test]
+fn a_second_send_while_the_first_is_in_flight_is_refused_as_busy() {
+    let (mut h, _) = held_and_asked();
+    let n = sim(&mut h).link.sent.len();
+    sim(&mut h).instruct.draft = "and latch it".into();
+    h.frame(vec![]);
+    assert!(sim(&mut h).instruct.refusal().is_some(), "busy");
+    sim(&mut h).send_instruction(&eframe::egui::Context::default());
+    h.frame(vec![]);
+    assert_eq!(sim(&mut h).link.sent.len(), n, "nothing more sent");
+    assert_eq!(held_instruction(&mut h).as_deref(), Some("invert the lamp"));
+}
+
+/// A held change belongs to its project (Nick's review, 2026-11-29): with
+/// a change held in `mine`, an instruction sent in another project does
+/// not carry it, and Apply for it, if offered there, writes nothing while
+/// that instruction's answer comes and leaves the request alone.
+#[test]
+fn a_held_change_is_not_carried_into_another_project() {
+    use crate::instruct_tests::st;
+    use crate::verify_tests::commented;
+    let (mut h, _) = held();
+    {
+        let v = sim(&mut h);
+        v.proj.create("other", None);
+        v.proj.files.insert("main.st".into(), LAMP.into());
+        v.proj.save();
+        v.open_project("other");
+        v.proj.open_file("main.st");
+    }
+    h.wait(0.3);
+    let n = sim(&mut h).link.sent.len();
+    sim(&mut h).instruct.draft = "comment it".into();
+    h.frame(vec![]);
+    h.press("agent send");
+    h.frame(vec![]);
+    assert_eq!(
+        sim(&mut h).link.sent.len(),
+        n + 1,
+        "{:?}",
+        sim(&mut h).instruct.outcome
+    );
+    let asked = asked_last(&mut h).to_lowercase();
+    assert!(
+        !asked.contains("invert the lamp") && !asked.contains("not applied"),
+        "the other project's held change is not carried: {asked}"
+    );
+    if h.has("agent apply") {
+        h.press("agent apply");
+        h.wait(0.2);
+        assert!(
+            sim(&mut h).instruct.busy() && sim(&mut h).link.sent.len() == n + 1,
+            "Apply of the other project's change left the request alone: {:?}",
+            sim(&mut h).instruct.outcome
+        );
+    }
+    answer_until_settled(&mut h, &st(&commented()));
+    assert_eq!(
+        held_instruction(&mut h).as_deref(),
+        Some("comment it"),
+        "the answer arrives and is held: {:?}",
+        sim(&mut h).instruct.outcome
+    );
+}
+
+/// Discard gives back the held change's own instruction (Nick's review,
+/// 2026-11-29): a reply in words to a second instruction, then Discard,
+/// puts "invert the lamp" in the empty box, not the second instruction.
+/// The same when Apply refuses a held change whose file moved.
+#[test]
+fn discard_gives_back_the_held_changes_instruction() {
+    for moved in [false, true] {
+        let way = if moved { "a moved file" } else { "Discard" };
+        let (mut h, _) = held();
+        sim(&mut h).instruct.draft = "why does it use start?".into();
+        h.frame(vec![]);
+        h.press("agent send");
+        h.frame(vec![]);
+        answer_until_settled(&mut h, "It uses start because the lamp follows the start button.");
+        assert_eq!(
+            held_instruction(&mut h).as_deref(),
+            Some("invert the lamp"),
+            "{way}: still held after a reply in words"
+        );
+        sim(&mut h).instruct.draft.clear();
+        h.frame(vec![]);
+        if moved {
+            let edited = format!("{LAMP}(* mine *)\n");
+            sim(&mut h).proj.current_text_mut().unwrap().clone_from(&edited);
+            h.wait(0.2);
+            h.press("agent apply");
+        } else {
+            h.press("agent discard");
+        }
+        h.wait(0.2);
+        assert!(sim(&mut h).instruct.pending.is_none(), "{way}: dropped");
+        assert_eq!(
+            sim(&mut h).instruct.draft,
+            "invert the lamp",
+            "{way}: the box gets the held change's instruction back"
+        );
+    }
+}
+
 /// What may end an instruction sent over a held change without a new
 /// change to hold.
 #[derive(Clone, Copy, Debug)]

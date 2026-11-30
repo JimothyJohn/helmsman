@@ -317,6 +317,46 @@ fn build_hands_the_designs_brief_to_the_boxs_agent_and_a_small_design_lands_once
     assert_eq!((k.built, k.next), (2, None));
 }
 
+/// On a box too, Build is off while a change is held, says why, and
+/// sends nothing; the held change stays (Nick's review, 2026-11-29).
+#[test]
+fn on_a_box_build_is_off_while_a_change_is_held() {
+    let b = Bench::new();
+    let jar = Jar::default();
+    let (mut v, ctx) = with_project(&b, &jar);
+    v.design.read = Some(crate::design_step::Read::new(
+        lamp_and_horn_design(),
+        1,
+        "A lamp.".into(),
+    ));
+    v.keep_design();
+    run(&b, &jar, &mut v, &ctx);
+    assert_eq!(v.kept_design_for_test().and_then(|k| k.build_blocked), None);
+    v.instruct.draft = "comment it".into();
+    v.send_instruction(&ctx);
+    assert_eq!(v.chat_sent.len(), 1, "{:?}", v.instruct.outcome);
+    agent_reply(
+        &mut v,
+        &crate::instruct_tests::st(&crate::verify_tests::commented()),
+    );
+    run(&b, &jar, &mut v, &ctx);
+    assert!(v.instruct.pending.is_some(), "held: {:?}", v.instruct.outcome);
+    let why = v.kept_design_for_test().and_then(|k| k.build_blocked);
+    let low = why.clone().unwrap_or_default().to_lowercase();
+    assert!(
+        low.contains("apply") && low.contains("discard") && !low.contains("agent"),
+        "Build is off and says to apply or discard the held change first: {why:?}"
+    );
+    crate::box_projects_tests::press_on_box(&mut v, "design build");
+    run(&b, &jar, &mut v, &ctx);
+    assert_eq!(v.chat_sent.len(), 1, "Build sent nothing");
+    assert_eq!(
+        v.instruct.pending.as_ref().map(|p| p.apply.instruction.as_str()),
+        Some("comment it"),
+        "the held change stays"
+    );
+}
+
 #[test]
 fn a_big_design_is_built_six_steps_at_a_time_and_stop_builds_nothing() {
     let b = Bench::new();

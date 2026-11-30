@@ -66,8 +66,17 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   line of its warning and refusal. The held change stays held, and
   Apply still writes it, until an answer brings a new change to hold;
   after Stop, a failed request, a refused answer or a reply that is only
-  words, it is still held and the reply is shown. An empty or over-long
-  instruction is refused as before and keeps the held change.
+  words, it is still held and the reply is shown. While that request is
+  in flight, Apply for the held change is off in the tab and on the
+  banner, its tip saying it waits for the answer; Discard stays on and
+  leaves the request alone; after the answer or Stop, Apply is on again
+  for whatever is held. Discard, and Apply refused for a moved file, put
+  the held change's own instruction back in the empty box. A held change
+  goes only with its own project's instructions. With a change held,
+  Build on a kept design (`design build`) is off, its tip saying to apply
+  or discard the change first. An empty or over-long instruction is
+  refused as before and keeps the held change; a second Send while one is
+  in flight is refused as busy.
   Apply writes it as before (the simulation runs it at once; on a box it
   is the file's PUT, deployed only from the sheet below); Discard changes
   nothing; Apply refuses when the file changed since Send. One step is at

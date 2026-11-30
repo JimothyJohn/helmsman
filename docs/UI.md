@@ -617,7 +617,19 @@ staged and slowly implemented specs.
 - **Apply** writes it as before: in the simulation one revision that runs
   at once; on a box the project's file (a PUT), which runs only once
   deployed. Apply refuses if the file changed since Send. Discard drops it
-  and changes nothing. Undo after Apply stays as it is.
+  and changes nothing. Undo after Apply stays as it is. While an
+  instruction sent over a pending change is waiting for its answer, Apply
+  is off in the Agent tab and on the banner, and its tip says it waits
+  for the answer (Nick's review, 2026-11-29: an Apply then threw the
+  answer away); Discard stays on and leaves the request alone. Once the
+  answer comes or Stop is pressed, Apply is on again for whatever is
+  pending. Discard, or Apply refused for a moved file, puts the pending
+  change's own instruction back in the empty box. A pending change goes
+  only with instructions in its own project.
+- **Build waits for a pending change.** With a change pending, Build on a
+  kept design is off on both pages, and its tip says to apply or discard
+  the pending change first, so a build never drops it; with nothing
+  pending Build is as before.
 - **Deploy on a box opens "What changes on the machine"** and never deploys
   straight from the button or Ctrl Shift Enter. The sheet compares the
   project with the program the box runs now: each file's diff, the

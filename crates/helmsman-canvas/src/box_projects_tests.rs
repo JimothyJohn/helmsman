@@ -6478,6 +6478,61 @@ fn on_a_box_send_over_a_held_change_carries_it_and_keeps_it_held() {
     );
 }
 
+/// On a box Apply waits for the answer too (Nick's review, 2026-11-29):
+/// with "comment it" in flight over the held change, Apply in the tab and
+/// on the banner writes nothing and leaves the request alone; the answer
+/// then arrives and is held.
+#[test]
+fn on_a_box_apply_waits_for_the_answer_while_an_instruction_is_in_flight() {
+    use crate::instruct_tests::{LAMP, st};
+    let b = Bench::new();
+    let jar = Jar::default();
+    let (mut h, _, _) = box_held(&b, &jar);
+    // Show Changes open before the Send: the banner's Apply is on screen.
+    h.press("agent show changes");
+    settle_box(&b, &jar, &mut h);
+    h.wait(0.3);
+    assert!(h.app.chrome.rect("changes apply").is_some(), "the banner is up");
+    h.bv().instruct.draft = "comment it".into();
+    h.wait(0.1);
+    h.press("agent send");
+    settle_box(&b, &jar, &mut h);
+    assert!(h.bv().instruct.busy(), "{:?}", h.bv().instruct.outcome);
+    let n = h.bv().chat_sent.len();
+    for key in ["changes apply", "agent apply"] {
+        if h.app.chrome.rect(key).is_some() {
+            h.press(key);
+            settle_box(&b, &jar, &mut h);
+        }
+        assert_eq!(
+            b.json("/api/projects/line/files/main.st")["text"],
+            LAMP,
+            "{key}: nothing written while the answer comes"
+        );
+        assert!(
+            h.bv().instruct.busy() && h.bv().chat_sent.len() == n,
+            "{key}: the request goes on: {:?}",
+            h.bv().instruct.outcome
+        );
+    }
+    let commented = crate::verify_tests::commented();
+    box_answer(&mut h, &st(&commented));
+    settle_box(&b, &jar, &mut h);
+    h.wait(0.2);
+    let held = h
+        .bv()
+        .instruct
+        .pending
+        .as_ref()
+        .map(|p| p.apply.instruction.clone());
+    let outcome = h.bv().instruct.outcome.clone();
+    assert_eq!(
+        held.as_deref(),
+        Some("comment it"),
+        "its answer is held: {outcome:?}"
+    );
+}
+
 /// On a box the warning is where Apply is too (Nick, 2026-11-29): a held
 /// change of an output the instruction does not name shows its warning in
 /// the Describe tab and, with Show Changes open, in the banner beside its
