@@ -128,50 +128,60 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   Skipper's devices and their points, without its `sim` placeholders or
   their header (a new project does not inherit another program's
   placeholders; the ports nothing backs get theirs at deploy). An io.map
-  that is there but
-  empty is the user's and stays so. Deploy and an applied Describe
-  change never write the Skipper's names over the project's io.map: the
-  map sent to the Skipper uses the project's device and point names where
-  a project device has a Skipper device's address or a project point a
-  Skipper point's channel (the Skipper's other points on that device go
-  under the project's device name), and the deploy is not refused for it.
-  A project point on a Skipper device's channel the Skipper lists no
-  point for is sent on that device under the project's names, with no
-  `sim` placeholder for it; one on a channel the unit does not have is
-  refused by name. A project point is the Skipper's point of that name
-  only on the same device, direction and channel (a `ch:` one by its
-  profile); anywhere else the deploy is refused naming both, unless a
-  rename in the same map frees the name. A `sim` point of the project
-  under the name of a real point on the Skipper's list now (input or
-  output, in any case, one an earlier deploy added too, and a name this
-  deploy's renames would free) is refused, naming the point and the
-  Skipper's device and channel: rename it, or delete its line to use the
-  real one. A placeholder the program no longer uses is taken out first
-  and refuses nothing. The Skipper's own `sim` points stop nothing. Names apart only
-  in case go under one spelling. A device of the project with a Skipper
-  device's name at another address is not sent; a program that uses one
-  of its points is refused by name, with no placeholder for it, and
-  otherwise the deploy says which point it left out.
-- **A deploy to a Skipper sends what was replayed, or nothing.** A page
-  a box served, watching a Skipper. Deploy fixes the project, its
-  program, the map to send and the Skipper list that map was made from
-  when it starts, and nothing goes to the Skipper (no map check, no map,
-  no program) before its list has been read and the box has replayed
-  exactly that, whether or not the box's policy wants a replay. The
-  replay (`POST /api/projects/{p}/replay`) always has the map to be sent
-  as `io_map`, with no io.map in the project too, used for that replay
-  alone and never stored. The real inputs a module reads that the
-  recording lacks, or has as another type or role, are simulated at
-  FALSE, 0 or 0.0. A recorded value counts only where the box's running
-  map has that point on a real device which gave it a value and nobody
-  forced it in the recording. The 201 gives `io_map_sha256`, the hash of
-  the map replayed (`null` with none), `stand_ins`, the inputs
-  simulated, `recorded_inputs`, those that used the recording (each
-  sorted, `[]` for none), and `every_module_ran` (each one scanned at
-  least once). Nothing is sent unless it is a 201 of that map in which
-  every module ran and none faulted; a fault is named with its module
-  and every simulated input, and a box whose answer lacks one of these
-  needs updating. The sheet (`deploy sheet replay`) names the inputs
+  that is there but empty is the user's and stays so. Deploy and an
+  applied Describe change never write the Skipper's names over the
+  project's io.map: the map sent to the Skipper uses the project's
+  device and point names where a project device is a Skipper device or a
+  project point a Skipper point's channel (the Skipper's other points on
+  that device go under the project's device name), and the deploy is not
+  refused for it. A project point on a Skipper device's channel the
+  Skipper lists no point for is sent on that device under the project's
+  names, with no `sim` placeholder for it; one on a channel the unit
+  does not have is refused by name. A project point is the Skipper's
+  point of that name only on the same device, direction and channel (a
+  `ch:` one by its profile); anywhere else the deploy is refused naming
+  both, unless a rename in the same map frees the name. A `sim` point of
+  the project under the name of a real point on the Skipper's list now
+  (input or output, in any case, one an earlier deploy added too, and a
+  name this deploy's renames would free) is refused, naming the point
+  and the Skipper's device and channel: rename it, or delete its line to
+  use the real one. A placeholder the program no longer uses is taken
+  out first and refuses nothing. The Skipper's own `sim` points stop
+  nothing. Names apart only in case go under one spelling. A device is
+  its transport, host, port and unit (or EtherNet/IP connection), with
+  the defaults filled in, never its host alone: two units at one host
+  are two devices, each with its own line, name and points, and a
+  channel moves to another transport only through a profile that has it
+  on both. A second EtherNet/IP connection to one host, which a Skipper
+  cannot hold, is refused naming both. A device of the project with a
+  Skipper device's name that is another device (its address, unit, port
+  or transport edited) is not sent; a program that uses one of its
+  points is refused by name, with no placeholder for it, and otherwise
+  the deploy says which point it left out.
+- **A project's deploy to a Skipper sends what was replayed, or
+  nothing.** A page a box served, with projects, watching a Skipper: the
+  project's Deploy, not the module editor of a page with no projects.
+  Deploy fixes the project, its program, the map to send and the Skipper
+  list that map was made from when it starts, and nothing goes to the
+  Skipper (no map check, no map, no program) before its list has been
+  read and the box has replayed exactly that, whether or not the box's
+  policy wants a replay. The replay (`POST /api/projects/{p}/replay`)
+  always has the map to be sent as `io_map`, with no io.map in the
+  project too, used for that replay alone and never stored. The real
+  inputs a module reads that the recording lacks, or has as another type
+  or role, are simulated at FALSE, 0 or 0.0. A recorded value counts
+  only where the box's running map and the map given have that point on
+  the same device (transport, address, and unit or connection, under any
+  name), direction, resolved channel and type, the device gave it a
+  value, and nobody forced it in the recording; the box's own channels
+  never count. The 201 gives `io_map_sha256`, the hash of the map
+  replayed (`null` with none), `stand_ins`, the inputs simulated,
+  `recorded_inputs`, those that used the recording (each sorted, `[]`
+  for none), and `every_module_ran` (each one scanned at least once).
+  Nothing is sent unless it is a 201 of that map in which every module
+  ran and none faulted; a fault is named with its module and every
+  simulated input, and a box whose answer lacks one of these needs
+  updating. The sheet (`deploy sheet replay`) names the inputs
   "simulated at 0 or FALSE", says that conditions needing them at
   another value may not have run, and names the inputs that used the
   box's recording. A Skipper never gets project.settings: a project that
