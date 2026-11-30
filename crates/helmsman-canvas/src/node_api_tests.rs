@@ -590,14 +590,26 @@ fn to_skipper(files: &[(&str, &str)], list: &str) -> crate::box_projects::BoxPro
     p
 }
 
-/// A box's 201 to the replay `q`: of the list it was given, on recorded
-/// values, every module run and no fault.
+/// A box's 201 to the replay `q` of a project of [`NEW`] alone.
 fn replayed(q: &crate::box_projects::PReq) -> crate::box_projects::Answer {
+    replayed_of(NEW)(q)
+}
+
+/// A box's 201 to a replay: of the list it was given and of `program`
+/// (as a Skipper is sent it, with no project.settings), on recorded
+/// values, every module run and no fault.
+fn replayed_of(program: &str) -> impl Fn(&crate::box_projects::PReq) -> crate::box_projects::Answer {
+    let program = sha256(program);
+    move |q| replayed_as(q, &program)
+}
+
+fn replayed_as(q: &crate::box_projects::PReq, program: &str) -> crate::box_projects::Answer {
     let body: serde_json::Value = serde_json::from_slice(q.body.as_deref().unwrap()).unwrap();
     let hash = body["io_map"].as_str().map(sha256);
     answer(
         201,
-        &serde_json::json!({"replay": 7, "io_map_sha256": hash, "stand_ins": [],
+        &serde_json::json!({"replay": 7, "io_map_sha256": hash,
+            "program_sha256": program, "settings_sha256": null, "stand_ins": [],
             "recorded_inputs": [],
             "every_module_ran": true, "faults": []}),
     )
@@ -668,7 +680,7 @@ fn a_checked_project_goes_to_the_watched_skipper_as_one_program() {
                 "modules": [{"name": "drive", "file": "main.st"}],
                 "approval": {"needs": {"replay": wants}}
             }),
-            replayed,
+            replayed_of(&format!("{NEW}{FB}")),
         );
         assert_eq!(replays, 1, "replayed first; the policy asks: {wants}");
         assert_eq!(reqs.len(), 1, "the program, and no box deploy: {reqs:?}");

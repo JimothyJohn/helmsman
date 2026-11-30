@@ -1239,7 +1239,12 @@ type Altered = (&'static str, fn(&mut Json));
 /// Nothing is sent after a 201 changed by `alter`; what the page says.
 #[track_caller]
 fn refused_with(case: &str, alter: fn(&mut Json)) -> String {
-    let mut r = Rig::recording();
+    refused_on(Rig::recording(), case, alter)
+}
+
+/// [`refused_with`] on `r`.
+#[track_caller]
+fn refused_on(mut r: Rig, case: &str, alter: fn(&mut Json)) -> String {
     r.press_deploy();
     r.sk.alter_replay = Some(alter);
     r.steps(80);
@@ -2126,5 +2131,500 @@ fn a_save_whose_text_is_back_before_the_page_looks_ends_the_deploy() {
         r.nothing_sent(&case);
         r.not_busy(&case);
         assert!(r.reason(&case).to_lowercase().contains("chang"), "{case}");
+    }
+}
+
+// ---- J2: the replay was of this program and these settings ----
+
+/// The recording's project with a `project.settings`.
+fn with_settings() -> Rig {
+    Rig::new(
+        &recorded(),
+        &[
+            ("main.st", MAIN_ST),
+            (helmsman_project::IO_MAP, MAP_IO),
+            ("moxa-iologik-e1213.device", PROFILE),
+            ("project.settings", "author Nick\n"),
+        ],
+    )
+}
+
+/// A box that does not say which program and settings it replayed is
+/// older: refused. One that says others has another copy of the project.
+#[test]
+fn a_replay_of_another_program_or_other_settings_sends_nothing() {
+    fn without(j: &mut Json, key: &str) {
+        j.as_object_mut().unwrap().remove(key);
+    }
+    let older: [Altered; 3] = [
+        ("no program_sha256", |j| without(j, "program_sha256")),
+        ("a null program_sha256", |j| j["program_sha256"] = Json::Null),
+        ("no settings_sha256", |j| without(j, "settings_sha256")),
+    ];
+    for (case, alter) in older {
+        let why = refused_with(case, alter);
+        assert!(
+            why.contains("box") && why.contains("updat"),
+            "{case}: the box needs updating: {why}"
+        );
+    }
+    let other: [Altered; 3] = [
+        ("another program", |j| {
+            j["program_sha256"] = "0".repeat(64).into();
+        }),
+        ("a number", |j| j["program_sha256"] = 7.into()),
+        ("settings the project does not have", |j| {
+            j["settings_sha256"] = "0".repeat(64).into();
+        }),
+    ];
+    let lost: [Altered; 2] = [
+        ("settings the box does not have", |j| {
+            j["settings_sha256"] = Json::Null;
+        }),
+        ("other settings", |j| {
+            j["settings_sha256"] = "0".repeat(64).into();
+        }),
+    ];
+    let said = other
+        .into_iter()
+        .map(|(case, alter)| (case, refused_with(case, alter)))
+        .chain(
+            lost.into_iter()
+                .map(|(case, alter)| (case, refused_on(with_settings(), case, alter))),
+        );
+    for (case, why) in said {
+        assert!(
+            why.contains("box") && why.contains("differ"),
+            "{case}: the box's copy differs: {why}"
+        );
+    }
+}
+
+/// The real thing, nothing altered: a file changed on the box (not by this
+/// page) after the deploy began and before the box replays it. The page
+/// holds the text it fixed, and the box replayed another.
+#[test]
+fn a_file_changed_on_the_box_before_the_replay_sends_nothing() {
+    for (file, text) in [
+        ("main.st", second()),
+        ("project.settings", "program first_time scan_ms=50\n".to_string()),
+        (
+            "block.st",
+            "FUNCTION_BLOCK Extra\nEND_FUNCTION_BLOCK\n".to_string(),
+        ),
+    ] {
+        let case = format!("{file} changed on the box");
+        let mut r = Rig::recording();
+        r.deploy_until(is_check);
+        let put = PReq::json(
+            crate::box_projects::PCall::List,
+            "PUT",
+            format!("/api/projects/first_time/files/{file}"),
+            &serde_json::json!({ "text": text }),
+        );
+        let a = r.b.send(&r.jar, &put);
+        assert_eq!(a.status, 200, "setup: {case}: {}", a.body);
+        r.late(is_check);
+        assert_eq!(
+            r.sk.replays.iter().map(|x| x.status).collect::<Vec<_>>(),
+            [201],
+            "setup: {case}: {:?}",
+            r.deploy()
+        );
+        r.nothing_sent(&case);
+        r.not_busy(&case);
+        let why = r.reason(&case).to_lowercase();
+        assert!(
+            why.contains("box") && why.contains("differ"),
+            "{case}: the box's copy differs: {why}"
+        );
+    }
+}
+
+/// Several files: the Skipper is sent them joined byte for byte as written
+/// here, and the box says that is what it replayed.
+#[test]
+fn the_files_the_skipper_gets_are_the_ones_the_box_says_it_replayed() {
+    let block = "FUNCTION_BLOCK Follow\nVAR_INPUT\n  i : BOOL;\nEND_VAR\nVAR_OUTPUT\n  q : BOOL;\nEND_VAR\nq := i;\nEND_FUNCTION_BLOCK";
+    let main = MAIN_ST.replace(
+        "END_VAR\nlamp_on := light_switch;",
+        "END_VAR\nVAR\n  f : Follow;\nEND_VAR\nf(i := light_switch);\nlamp_on := f.q;",
+    );
+    let mut r = Rig::new(
+        &recorded(),
+        &[
+            ("block.st", block),
+            ("main.st", &main),
+            ("Test_lamp.st", "PROGRAM test_lamp\nEND_PROGRAM\n"),
+            (helmsman_project::IO_MAP, MAP_IO),
+            ("moxa-iologik-e1213.device", PROFILE),
+        ],
+    );
+    let on_box = |f: &str| {
+        r.b.json(&format!("/api/projects/first_time/files/{f}"))["text"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let (block, main) = (on_box("block.st"), on_box("main.st"));
+    let between = if block.ends_with('\n') { "" } else { "\n" };
+    let joined = format!("{block}{between}{main}");
+    r.press_deploy();
+    r.steps(80);
+    assert!(matches!(r.deploy(), Deploy::Done(_)), "{:?}", r.deploy());
+    assert_eq!(r.sk.view.module.as_ref().unwrap().source, joined, "what it got");
+    let said = &r.sk.replays.last().unwrap().said;
+    assert_eq!(
+        said["program_sha256"],
+        crate::node_api_tests::sha256(&joined).as_str(),
+        "what the box replayed: {said}"
+    );
+    assert_eq!(said.get("settings_sha256"), Some(&Json::Null), "{said}");
+}
+
+// ---- J6: what the sheet showed is what goes ----
+
+/// Something else is so once the sheet is up: what, how, and the words of
+/// the line that then says it changed.
+type Since = (&'static str, fn(&mut Rig), &'static [&'static str]);
+
+/// The sheet is up, `since` happens, and Deploy is pressed on what it
+/// showed: nothing is sent, and the sheet is up again, saying so.
+#[track_caller]
+fn shown_again((what, since, words): Since) -> Rig {
+    let mut r = with_settings();
+    r.h.press("code deploy");
+    r.steps(12);
+    r.h.frame(vec![]);
+    assert!(
+        r.h.app.chrome.rect("deploy sheet deploy").is_some(),
+        "setup: {what}"
+    );
+    r.sk.replays.clear();
+    let at = r.h.rect("deploy sheet deploy").center();
+    since(&mut r);
+    r.h.click(at);
+    r.steps(40);
+    r.h.frame(vec![]);
+    r.nothing_sent(what);
+    r.not_busy(what);
+    assert!(
+        r.h.app.chrome.rect("deploy sheet").is_some(),
+        "{what}: the sheet is up again: {:?}",
+        r.deploy()
+    );
+    let lines = sheet_lines(&r.h);
+    assert!(
+        lines.iter().any(|l| {
+            let low = l.to_lowercase();
+            low.contains("chang") && words.iter().all(|w| low.contains(w))
+        }),
+        "{what}: one line says it changed, with {words:?}: {lines:?}"
+    );
+    r
+}
+
+fn typed(r: &mut Rig, file: &str, text: &str) {
+    r.p().open_file(file);
+    r.p().current_mut().unwrap().text = text.into();
+}
+
+/// The program, the map, the Skipper's list and the settings, changed
+/// between the sheet and Deploy.
+#[test]
+fn what_changed_since_the_sheet_is_shown_before_anything_goes() {
+    let cases: [Since; 4] = [
+        ("the program", |r| typed(r, "main.st", &second()), &["program"]),
+        (
+            "the map",
+            |r| {
+                let map = format!("{MAP_IO}in  spare bool IO ch:DI-01\n");
+                typed(r, helmsman_project::IO_MAP, &map);
+            },
+            &["i/o list"],
+        ),
+        (
+            "the settings",
+            |r| typed(r, "project.settings", "author Jen\n"),
+            &["settings"],
+        ),
+        (
+            "the Skipper's list",
+            |r| {
+                let list = recorded().replace("in  moving   bool drive in:0.1\n", "");
+                r.sk.view.io_map.clone_from(&list);
+                r.h.bv().state.io_map = Some(list);
+            },
+            &["skipper", "i/o list"],
+        ),
+    ];
+    for case in cases {
+        let _ = shown_again(case);
+    }
+}
+
+/// The deploy's own replay comes out otherwise than the sheet's.
+#[test]
+fn a_replay_that_differs_from_the_sheets_is_shown_before_anything_goes() {
+    let cases: [Since; 3] = [
+        (
+            "an input simulated now",
+            |r| {
+                r.sk.alter_replay = Some(|j| {
+                    j["stand_ins"] = serde_json::json!(["guard_closed", "light_switch"]);
+                });
+            },
+            &["guard_closed"],
+        ),
+        (
+            "an input simulated no more",
+            |r| {
+                r.sk.alter_replay = Some(|j| {
+                    j["stand_ins"] = serde_json::json!([]);
+                    j["recorded_inputs"] = serde_json::json!(["light_switch"]);
+                });
+            },
+            &["light_switch"],
+        ),
+        (
+            "an input recorded now",
+            |r| {
+                r.sk.alter_replay = Some(|j| {
+                    j["recorded_inputs"] = serde_json::json!(["start_button"]);
+                });
+            },
+            &["start_button"],
+        ),
+    ];
+    for case in cases {
+        let _ = shown_again(case);
+    }
+}
+
+/// Shown again, the new facts are what Deploy then sends.
+#[test]
+fn deploy_on_the_sheet_shown_again_sends_the_new_program() {
+    let case: Since = ("the program", |r| typed(r, "main.st", &second()), &["program"]);
+    let mut r = shown_again(case);
+    r.sk.replays.clear();
+    r.h.press("deploy sheet deploy");
+    r.steps(80);
+    r.only_what_was_replayed("shown again");
+    assert!(matches!(r.deploy(), Deploy::Done(_)), "{:?}", r.deploy());
+    assert_eq!(r.sk.view.module.as_ref().unwrap().source, second());
+}
+
+// ---- J9 and H10: a Skipper's sheet compares with the Skipper ----
+
+/// `word` as a word of `line`, case aside.
+fn has_word(line: &str, word: &str) -> bool {
+    line.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .any(|w| w.eq_ignore_ascii_case(word))
+}
+
+/// Nothing the sheet says is about the box's program (`conveyor`, whose
+/// output is `lamp`) or compares with it.
+#[track_caller]
+fn nothing_of_the_boxs(r: &Rig, case: &str) -> Vec<String> {
+    let lines = sheet_lines(&r.h);
+    for l in &lines {
+        let low = l.to_lowercase();
+        for said in [
+            "box already runs",
+            "program the box runs",
+            "ran the same",
+            "outputs differ",
+            "output differs",
+        ] {
+            assert!(!low.contains(said), "{case}: `{said}`: {l:?}");
+        }
+        for name in ["conveyor", "lamp"] {
+            assert!(!has_word(l, name), "{case}: the box's {name}: {l:?}");
+        }
+    }
+    assert!(
+        r.h.app.chrome.rect("deploy sheet same").is_none(),
+        "{case}: the box's `same`"
+    );
+    lines
+}
+
+fn opened_sheet(r: &mut Rig) {
+    r.h.press("code deploy");
+    r.steps(12);
+    r.h.frame(vec![]);
+    assert!(
+        r.h.app.chrome.rect("deploy sheet").is_some(),
+        "setup: the sheet is up: {:?}",
+        r.deploy()
+    );
+}
+
+/// The box runs `conveyor`, the Skipper [`OLD`] (which drives `enable`),
+/// and the project drives `lamp_on`: the outputs that change are the
+/// Skipper's. Deployed, the same sheet says none do.
+#[test]
+fn a_skippers_sheet_compares_with_what_the_skipper_runs() {
+    let mut r = Rig::recording();
+    opened_sheet(&mut r);
+    let lines = nothing_of_the_boxs(&r, "another program on the Skipper");
+    let outputs = text_in(&r.h, "deploy sheet outputs");
+    for name in ["lamp_on", "enable"] {
+        assert!(has_word(&outputs, name), "{name} changes: {outputs:?}: {lines:?}");
+    }
+    r.h.press("deploy sheet cancel");
+    r.steps(4);
+    r.press_deploy();
+    r.steps(80);
+    assert!(matches!(r.deploy(), Deploy::Done(_)), "setup: {:?}", r.deploy());
+    r.steps(6);
+    opened_sheet(&mut r);
+    let lines = nothing_of_the_boxs(&r, "the same program on the Skipper");
+    if r.h.app.chrome.rect("deploy sheet outputs").is_some() {
+        let outputs = text_in(&r.h, "deploy sheet outputs");
+        for name in ["lamp_on", "enable"] {
+            assert!(
+                !has_word(&outputs, name),
+                "{name} does not change: {outputs:?}: {lines:?}"
+            );
+        }
+    }
+}
+
+/// The box runs the very project: that says nothing of the Skipper.
+#[test]
+fn a_skippers_sheet_never_says_the_box_already_runs_the_program() {
+    let mut r = Rig::on(
+        Bench::build(true),
+        &recorded(),
+        &[("main.st", WITH_PARAM), (helmsman_project::IO_MAP, PARAM_MAP)],
+    );
+    run_on_the_box(&r.b);
+    r.steps(4);
+    opened_sheet(&mut r);
+    let _ = nothing_of_the_boxs(&r, "the box runs it");
+    let outputs = text_in(&r.h, "deploy sheet outputs");
+    assert!(
+        has_word(&outputs, "lamp_on"),
+        "the Skipper runs another program, so it changes: {outputs:?}"
+    );
+}
+
+/// The Skipper's program cannot be read: no comparison at all, and the
+/// sheet says why. It still shows what the replay did.
+#[test]
+fn a_skipper_whose_program_cannot_be_read_gets_no_comparison() {
+    let b = Bench::new();
+    let jar = Jar::default();
+    let mut sk = Skipper::new(Some(("first_time", OLD, State::Running)), &recorded());
+    sk.view.check = Some(Check::default());
+    sk.fail_source = true;
+    let files = [
+        ("main.st", MAIN_ST),
+        (helmsman_project::IO_MAP, MAP_IO),
+        ("moxa-iologik-e1213.device", PROFILE),
+    ];
+    let mut h = skipper_page(&b, &jar, &mut sk, &Made::With(&files));
+    h.app.chrome.show_code();
+    let mut r = Rig { b, jar, sk, h };
+    r.steps(10);
+    opened_sheet(&mut r);
+    let lines = nothing_of_the_boxs(&r, "unread");
+    let shown: Vec<&String> =
+        r.h.app
+            .chrome
+            .hits
+            .iter()
+            .map(|(k, _)| k)
+            .filter(|k| {
+                ["counts", "outputs", "diagram", "diff"]
+                    .iter()
+                    .any(|p| k.starts_with(&format!("deploy sheet {p}")))
+            })
+            .collect();
+    assert_eq!(shown, Vec::<&String>::new(), "no comparison: {lines:?}");
+    assert!(
+        lines.iter().any(|l| {
+            let low = l.to_lowercase();
+            low.contains("skipper") && low.contains("could not be read")
+        }),
+        "it says so: {lines:?}"
+    );
+    assert!(r.h.app.chrome.rect("deploy sheet replay").is_some());
+}
+
+/// A real output the program drives that only the Skipper's list names:
+/// the project's io.map says nothing of it, so the sheet does.
+#[test]
+fn the_sheet_lists_the_real_outputs_only_the_skippers_list_names() {
+    let drives = MAIN_ST
+        .replace("  lamp_on : BOOL;\n", "  lamp_on : BOOL;\n  vmax : INT;\n")
+        .replace("END_PROGRAM", "vmax := 5;\nEND_PROGRAM");
+    for (main, listed) in [(drives.as_str(), true), (MAIN_ST, false)] {
+        let mut r = Rig::new(
+            &recorded(),
+            &[
+                ("main.st", main),
+                (helmsman_project::IO_MAP, MAP_IO),
+                ("moxa-iologik-e1213.device", PROFILE),
+            ],
+        );
+        opened_sheet(&mut r);
+        let lines = sheet_lines(&r.h);
+        assert_eq!(
+            lines
+                .iter()
+                .any(|l| has_word(l, "vmax") && has_word(l, "drive") && l.contains("Skipper")),
+            listed,
+            "one line with vmax, its device and the Skipper: {lines:?}"
+        );
+    }
+}
+
+// ---- J7: the sheet says no more than the modules ran ----
+
+/// A window of 30 s in which the program ran for 2 s, or not at all: the
+/// sheet never says 30 s were replayed. With nothing recorded it speaks of
+/// no recorded values.
+#[test]
+fn the_sheet_never_says_more_was_replayed_than_the_modules_ran() {
+    fn window(j: &mut Json, ms: u64) {
+        j["start_ms"] = 0.into();
+        j["end_ms"] = ms.into();
+        j["window_ms"] = ms.into();
+    }
+    // The same window, run whole: there the sheet does say 30 s.
+    let whole = sheet_with(|j| window(j, 30_000), SIZES[0]);
+    let said = replay_words(&whole.h);
+    assert!(said.contains("30 s"), "setup: a window it ran for: {said:?}");
+    let cases: [Altered; 3] = [
+        ("a fault after 2 s", |j| {
+            window(j, 30_000);
+            j["faults"] = serde_json::json!([{"at_ms": 2000, "module": "first_time",
+                "fault": {"kind": "division_by_zero", "line": 9,
+                    "text": "line 9: integer division by zero"}}]);
+        }),
+        ("the program never ran", |j| {
+            window(j, 30_000);
+            j["every_module_ran"] = false.into();
+        }),
+        ("nothing recorded", |j| {
+            window(j, 0);
+            j["recorded_inputs"] = serde_json::json!([]);
+        }),
+    ];
+    for (case, alter) in cases {
+        let r = sheet_with(alter, SIZES[0]);
+        let lines = sheet_lines(&r.h).join(" ");
+        assert!(
+            !lines.contains("30 s") && !lines.contains("30.0 s"),
+            "{case}: it did not run for 30 s: {lines:?}"
+        );
+        if case == "nothing recorded" {
+            assert!(
+                !lines.to_lowercase().contains("recorded values"),
+                "{case}: {lines:?}"
+            );
+        }
     }
 }

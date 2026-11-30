@@ -137,7 +137,7 @@ pub(super) struct Skipper {
     hold_source: bool,
     held_reads: Vec<HeldRead>,
     /// Its program's source reads are answered with an error.
-    fail_source: bool,
+    pub(super) fail_source: bool,
     /// Every read of a module's source the page sent, by module name.
     source_reads: Vec<String>,
     /// The box's answers to the open project's file reads are held here,
