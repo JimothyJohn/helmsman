@@ -1220,7 +1220,7 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   asked: 2026-11-29
   by: session 538cea33
 
-- [ ] **A deploy to the Skipper can leave an output on that no program controls** — Read in the P4 firmware on 2026-11-29 (src/bin/node.rs, scan loop), not tried on hardware. A deploy swaps the program and its bindings but never clears the output image, and every running scan sends the whole image. An output the old program turned on and the new one does not write stays on until a stop, a restart or a fault. A fault zeroes what is sent but not that image, so a deploy after a fault can turn an output back on. Shared values (Modbus) that a deploy unbinds may keep their old value too. Check the ESP32 firmware.
+- [ ] **A deploy to the Skipper can leave an output on that no program controls** — Read in the P4 firmware on 2026-11-29 (src/bin/node.rs, scan loop), not tried on hardware. A deploy swaps the program and its bindings but never clears the output image, and every running scan sends the whole image. An output the old program turned on and the new one does not write stays on until a stop, a restart or a fault. A fault zeroes what is sent but not that image, so a deploy after a fault can turn an output back on. Shared values (Modbus) that a deploy unbinds may keep their old value too. The ESP32 firmware does the same with its output image (crates/helmsman-node/src/bin/node.rs, read 2026-11-30).
   result: nothing an earlier program set is sent after a deploy, a fault or a run. Outputs the new program does not drive are at their safe value, held by tests of logic both firmwares use
   depends: node-sim
   est: 6h
@@ -1229,7 +1229,7 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   asked: 2026-11-29
   by: session 538cea33
 
-- [ ] **After a Stop or a fault the Skipper's page can show old values as live** — Read in the P4 firmware on 2026-11-29: signals are rebuilt only by a running scan, but `seq` and the time still move on, with quality good. After a Stop a lamp can read TRUE while its output is 0, and an input does not follow the machine. Someone could trust that screen to see whether it is safe. Confirm it in the stand-in smoke, then fix it on the node: keep reading inputs, and show the outputs really sent.
+- [ ] **After a Stop or a fault the Skipper's page can show old values as live** — Read in the P4 firmware on 2026-11-29: signals are rebuilt only by a running scan, but `seq` and the time still move on, with quality good. After a Stop a lamp can read TRUE while its output is 0, and an input does not follow the machine. Someone could trust that screen to see whether it is safe. The ESP32 firmware does the same (read 2026-11-30). Confirm it in the stand-in smoke, then fix it on both nodes: keep reading inputs, and show the outputs really sent.
   result: while stopped or faulted the page shows live inputs and the outputs really sent, or marks the values old
   depends: node-sim
   est: 6h
@@ -1238,7 +1238,7 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   asked: 2026-11-29
   by: session 538cea33
 
-- [ ] **A Stop must always get through to the Skipper** — Read in the P4 firmware on 2026-11-29. Four connections serve everything and each open values stream holds one, so four open pages can lock out everyone, including a Stop. The read timeout starts again on every read, so a slow client can hold a connection for a long time. Deploys and controls share one pending slot: a deploy can overwrite a waiting Stop, which is still answered 200 (state "unknown"). The slot is in the stop fix (map-save-restart); the rest is here.
+- [ ] **A Stop must always get through to the Skipper** — Read in the P4 firmware on 2026-11-29. Four connections serve everything and each open values stream holds one, so four open pages can lock out everyone, including a Stop. The read timeout starts again on every read, so a slow client can hold a connection for a long time. Deploys and controls share one pending slot: a deploy can overwrite a waiting Stop, which is still answered 200 (state "unknown"). The ESP32 firmware has the same single slot and only two connections (server.rs `pool_size = 2`), so two open pages are enough there (read 2026-11-30). The slot is in the stop fix (map-save-restart); the rest is here.
   result: with every stream slot taken and slow clients connected, a Stop is accepted and carried out, and its answer says what happened
   depends: node-sim
   est: 8h
