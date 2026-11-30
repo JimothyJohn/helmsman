@@ -142,43 +142,59 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   only on the same device, direction and channel (a `ch:` one by its
   profile); anywhere else the deploy is refused naming both, unless a
   rename in the same map frees the name. A `sim` point of the project
-  under a real Skipper point's name (input or output, in any case, one an
-  earlier deploy added too) is refused, naming the point and the
+  under the name of a real point on the Skipper's list now (input or
+  output, in any case, one an earlier deploy added too, and a name this
+  deploy's renames would free) is refused, naming the point and the
   Skipper's device and channel: rename it, or delete its line to use the
-  real one. The Skipper's own `sim` points stop nothing. Names apart only
+  real one. A placeholder the program no longer uses is taken out first
+  and refuses nothing. The Skipper's own `sim` points stop nothing. Names apart only
   in case go under one spelling. A device of the project with a Skipper
   device's name at another address is not sent; a program that uses one
   of its points is refused by name, with no placeholder for it, and
   otherwise the deploy says which point it left out.
-- **A deploy to a Skipper sends what was replayed, or nothing.** A page a
-  box served, watching a Skipper. Deploy fixes the project, its program,
-  the map to send and the Skipper list that map was made from when it
-  starts, and nothing goes to the Skipper (no map check, no map, no
-  program) before its list has been read and the box has replayed exactly
-  that, whether or not the box's policy wants a replay. The replay
-  (`POST /api/projects/{p}/replay`) always has the map to be sent as
-  `io_map`, with no io.map in the project too, used for that replay alone
-  and never stored. The real inputs a module reads that the recording
-  lacks, or has as another type or role, are simulated at FALSE, 0 or 0.0.
-  The 201 gives `io_map_sha256`, the hash of the map replayed (`null`
-  with none), `stand_ins`, the inputs simulated (sorted, `[]` for none),
-  and `every_module_ran` (each one scanned at least once). Nothing is sent
-  unless it is a 201 of that map in which every module ran and none
-  faulted; a fault is named with its module, and a box whose answer lacks
-  one of these needs updating. The sheet (`deploy sheet replay`) names
-  the inputs "simulated at 0 or FALSE" and says the recorded values came
-  from the box. Until the new I/O list is saved on the Skipper, a change
-  to the project (typed, or applied from Describe) stops the deploy, which
-  says the project changed; another project opened, the page started over
-  or the Skipper's list read as changed ends it with the reason, at once
-  for the first two. Once the list is saved the program replayed with it
-  still goes. The list is saved only when it differs from the Skipper's,
-  and a late answer from another deploy drives nothing. With no `io_map`
-  a replay is as it was (an input the recording lacks holds its module).
-  A project replay's body is empty, `{}`, `{"replay": null}` or a string
-  `io_map`; anything else is 400, as any `io_map` is to a proposal's or a
-  snapshot's replay. A replay with any stand-in is never evidence for a
-  deploy or rollback on the box (428), though its content id is the
+- **A deploy to a Skipper sends what was replayed, or nothing.** A page
+  a box served, watching a Skipper. Deploy fixes the project, its
+  program, the map to send and the Skipper list that map was made from
+  when it starts, and nothing goes to the Skipper (no map check, no map,
+  no program) before its list has been read and the box has replayed
+  exactly that, whether or not the box's policy wants a replay. The
+  replay (`POST /api/projects/{p}/replay`) always has the map to be sent
+  as `io_map`, with no io.map in the project too, used for that replay
+  alone and never stored. The real inputs a module reads that the
+  recording lacks, or has as another type or role, are simulated at
+  FALSE, 0 or 0.0. A recorded value counts only where the box's running
+  map has that point on a real device which gave it a value and nobody
+  forced it in the recording. The 201 gives `io_map_sha256`, the hash of
+  the map replayed (`null` with none), `stand_ins`, the inputs
+  simulated, `recorded_inputs`, those that used the recording (each
+  sorted, `[]` for none), and `every_module_ran` (each one scanned at
+  least once). Nothing is sent unless it is a 201 of that map in which
+  every module ran and none faulted; a fault is named with its module
+  and every simulated input, and a box whose answer lacks one of these
+  needs updating. The sheet (`deploy sheet replay`) names the inputs
+  "simulated at 0 or FALSE", says that conditions needing them at
+  another value may not have run, and names the inputs that used the
+  box's recording. A Skipper never gets project.settings: a project that
+  sets a parameter of its program is refused before anything is sent,
+  naming the parameters (put the value in the program, under `VAR`; a
+  `VAR_INPUT` would get a placeholder at 0). Other settings stop
+  nothing, and the sheet gives the Skipper's scan time and the replay's
+  when they differ. The sheet says when the Skipper's I/O list changes,
+  its own placeholders dropped among the changes, and "The box already
+  runs this program" never turns Deploy off for a Skipper. Until the new
+  I/O list is saved on the Skipper, any edit or save of the open project
+  (typed, or applied from Describe; typed back too) stops the deploy,
+  which says the project changed; another project opened, the page
+  started over or the Skipper's list read as changed ends it with the
+  reason, at once for the first two. Once the list is saved the program
+  replayed with it still goes. The list is saved only when it differs
+  from the Skipper's, and a late answer from another deploy drives
+  nothing. With no `io_map` a replay is as it was (an input the
+  recording lacks holds its module). A project replay's body is empty,
+  `{}`, `{"replay": null}` (or a number, which does nothing) or a string
+  `io_map`; anything else is 400, as any `io_map` is to a proposal's or
+  a snapshot's replay. A replay with any stand-in is never evidence for
+  a deploy or rollback on the box (428), though its content id is the
   same. The audit line of a replay on a given map has its hash and none
   of its text. A box deploy (no Skipper) is unchanged. Tests:
   `skipper_map_tests`, `box_projects_tests::skipper_names`,
