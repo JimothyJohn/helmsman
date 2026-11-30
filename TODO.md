@@ -287,6 +287,15 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   by: session 538cea33
   decided: 2026-11-30 Nick, in chat ("yes to all three"): only if it was last saved as running
 
+- [ ] **If the Skipper's program crashes the Skipper itself, should it start again after each crash?** — With the new start rule a crash does not start a stopped program. A program that was running when the P4 crashed still starts again after the restart, and if the program causes the crash this repeats without a limit, switching outputs on and off each time. The ESP32 should stay silent after a crash until someone resets it (from its settings and our docs, not tried), so nothing controls its devices. Restarting it and coming back stopped could let it send zeros and be reached again. Neither makes the MDrive safe: it keeps turning while its controller is silent. Not checked: whether either board can reliably tell a crash from a power cut or a restart it planned.
+  options: come back stopped after a crash (recommended) — someone looks and presses Run, and the ESP32 restarts instead of going silent. One crash stops production until then | allow a few restarts, then stay stopped — fewer stops, but the machine starts by itself after the first crashes | leave it as it is — the P4 starts again every time and the ESP32 stays silent
+  recommend: come back stopped after a crash — a crash means nobody knows what the machine was doing. First check that both boards can tell a crash apart
+  stakes: high
+  result: what both Skipper firmwares do after a crash. It does not hold up the stop fix, which leaves crashes of a running program as they are
+  id: skipper-crash-loop
+  asked: 2026-11-30
+  by: session 538cea33
+
 ## Needs your hands
 
 - [ ] **Film the Skipper and the motor it controls for the benefits reel** — Why: reel v5 (~/Movies/helmsman-benefits-reel-v5.mp4, 34.5 s, PR #646, you said "Way better") shows one device at a time, so a viewer can't tell what controls what. Shots, landscape 1080p or higher, into ~/Movies/helmsman-benefits/footage/: (1) Skipper and motor in one frame, the cable going in, the LED turning green (replaces the H3 plug-in shot); (2) the motor playing the song with the Skipper in view, with sound (step 3, Control devices); (3) optional: an idle shot of both for step 2, Scan (otherwise the current scan take stays, per your answer). Files only, never committed.
@@ -1226,6 +1235,7 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   est: 6h
   difficulty: high
   id: skipper-stale-outputs
+  notes: 2026-11-30 being fixed on fix/stop-survives-restart with map-save-restart, because the stop fix is not safe without it. With the real compiler and the scan loop's image handling on the host (no firmware), Run after a fault sent the faulted program's output again.
   asked: 2026-11-29
   by: session 538cea33
 
