@@ -291,10 +291,11 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   options: come back stopped after a crash (recommended) — someone looks and presses Run, and the ESP32 restarts instead of going silent. One crash stops production until then | allow a few restarts, then stay stopped — fewer stops, but the machine starts by itself after the first crashes | leave it as it is — the P4 starts again every time and the ESP32 stays silent
   recommend: come back stopped after a crash — a crash means nobody knows what the machine was doing. First check that both boards can tell a crash apart
   stakes: high
-  result: what both Skipper firmwares do after a crash. It does not hold up the stop fix, which leaves crashes of a running program as they are
+  result: what both Skipper firmwares do after a crash. Now part of the stop fix (fix/stop-survives-restart)
   id: skipper-crash-loop
   asked: 2026-11-30
   by: session 538cea33
+  decided: 2026-11-30 Nick, in chat ("Stay stopped after a crash"): come back stopped after a crash
 
 ## Needs your hands
 
