@@ -257,6 +257,24 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   asked: 2026-11-27
   by: session e16d1c3b
 
+- [ ] **What must the replay before a Skipper deploy prove?** — Your rule (2026-11-24) is that a replay runs before every deploy to a Skipper. Review of #684 found that it often proves nothing, on dev today as well. The replay feeds the program from the box's own recording, and inputs wired to the Skipper are usually not in it. A program that reads one of those is held for the whole replay: none of its logic runs, and the replay still passes. In a direct run of the replay code, a program that divides by zero on its first scan passed this way; with that input simulated it faulted at once. A replay that does fault also passes, and the deploy sheet never says a program did not run. Simulated inputs sit at 0 or FALSE, so even then the replay shows that the program runs and does not fault, not that it does the right thing.
+  options: run it on stand-ins (recommended) — inputs with no recording are simulated at 0 or FALSE, so the program runs. A fault blocks the deploy, and the sheet lists the inputs that had no recording. A program that faults only while its inputs are still 0 is blocked too | say so and allow it — the program is still held, the sheet says it was not exercised, and you decide each time | refuse a held program — nothing goes to a Skipper that was not really replayed, which today stops most Skipper deploys
+  recommend: run it on stand-ins — it is the only choice where the program actually runs, and a real Skipper also starts with its inputs at 0 until the first device read
+  stakes: high
+  result: what "replayed" means on the deploy sheet, and whether a fault blocks a Skipper deploy; #684 waits for it
+  id: skipper-replay-proof
+  asked: 2026-11-29
+  by: session 538cea33
+
+- [ ] **A point you marked simulated has the name of a real Skipper output: what should a deploy do?** — If your project says `out run bool sim` and the Skipper already has a real output called `run`, a deploy today uses the real one and says nothing. Something you simulated on purpose would drive the machine. This is older than #684 and was shown by running the code that builds the map sent to the Skipper. Both cannot be in that map: names are unique there. A placeholder that an earlier deploy added for you looks the same as one you wrote.
+  options: refuse and name both (recommended) — the deploy stops until you rename the simulated point, or delete its line to use the real one. You will also meet it when a placeholder's real point arrives later | ask on the deploy sheet — use the real one or cancel | keep using the real one — as today, with a line on the sheet
+  recommend: refuse and name both — a simulated point never drives real hardware unless you change the project
+  stakes: high
+  result: a simulated point cannot become a real output silently; #684 waits for it
+  id: sim-name-real-output
+  asked: 2026-11-29
+  by: session 538cea33
+
 ## Needs your hands
 
 - [ ] **Film the Skipper and the motor it controls for the benefits reel** — Why: reel v5 (~/Movies/helmsman-benefits-reel-v5.mp4, 34.5 s, PR #646, you said "Way better") shows one device at a time, so a viewer can't tell what controls what. Shots, landscape 1080p or higher, into ~/Movies/helmsman-benefits/footage/: (1) Skipper and motor in one frame, the cable going in, the LED turning green (replaces the H3 plug-in shot); (2) the motor playing the song with the Skipper in view, with sound (step 3, Control devices); (3) optional: an idle shot of both for step 2, Scan (otherwise the current scan take stays, per your answer). Files only, never committed.
@@ -1109,7 +1127,7 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   by: session e16d1c3b
   status: done
 
-- [ ] **macOS CI flakes: box_tests.rs:285 and devconf moxa_sim.rs:356** — The `box (macos-latest)` job (not required) failed on 2026-11-27 with two different tests, each green on re-run. (1) `crates/helmsman-plc/tests/box_tests.rs:285`: all four failures are the in-process box refusing an events stream with `503 {"error":"too many event streams"}`: the box's event-stream limit, probably streams from earlier tests in the same process not yet released. (2) `crates/helmsman-devconf/tests/moxa_sim.rs:356` `a_dropped_connection_is_never_retried_on_a_write`: `left: Err(Io(InvalidInput)) right: Err(NoResponse)` (run 46078676783): a write to a dropped connection surfaced as EINVAL on macOS instead of no response. The Windows "PLC exited"/10013 flakes were a different cause, fixed in #673.
+- [ ] **macOS CI flakes: box_tests.rs:285 and devconf moxa_sim.rs:356** — The `box (macos-latest)` job (not required) failed on 2026-11-27 with two different tests, each green on re-run. (1) `crates/helmsman-plc/tests/box_tests.rs:285`: all four failures are the in-process box refusing an events stream with `503 {"error":"too many event streams"}`: the box's event-stream limit, probably streams from earlier tests in the same process not yet released. (2) `crates/helmsman-devconf/tests/moxa_sim.rs:356` `a_dropped_connection_is_never_retried_on_a_write`: `left: Err(Io(InvalidInput)) right: Err(NoResponse)` (run 46078676783): a write to a dropped connection surfaced as EINVAL on macOS instead of no response. Seen again on 2026-11-29 in a local full run on the Studio, same line and values; it then passed 6 of 6 alone, so it is not only CI. The Windows "PLC exited"/10013 flakes were a different cause, fixed in #673.
   result: each has a root cause and a fix, or is deleted by the tester with the reason written down
   est: 3h
   difficulty: high
@@ -1117,6 +1135,77 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   id: macos-ci-flakes
   asked: 2026-11-27
   by: session e16d1c3b
+
+- [ ] **A stand-in Skipper that runs on the Studio, for the browser runs** — `helmsman-nodecore`'s `router::handle` is a pure function over a `NodeView`, and the canvas tests wrap it in process, but nothing serves it on a socket, so no box can be pointed at a Skipper that is safe to click. #683's Run question, Cancel, the refused-deploy block and Ask Help, and #684's stop-first deploy, have never been clicked in a browser: the only Skipper is the live one on the bench. Wanted: a loopback-only server on nodecore's own http, router and renderers that keeps a program, an I/O map and a run state, applies what the router asks for (deploy, check, save with its restart, run, stop), and can be told to refuse a step or answer late. Nick, 2026-11-29: "1 makes sense".
+  needs: nothing (no hardware; never the bench Skipper)
+  result: `make canvas-smoke` has a Skipper page it clicks through (Run on another program, each answer, a refused deploy, Ask Help, a stop-first deploy), with screenshots
+  est: 8h
+  difficulty: high
+  id: node-sim
+  asked: 2026-11-29
+  by: session 538cea33
+
+- [ ] **A stopped Skipper starts its program again after an I/O list save** — Found on 2026-11-29 reading #683, then confirmed in the firmware source (not yet on hardware). "Stopped" is a RAM variable (crates/helmsman-node-p4/src/bin/node.rs: `let mut stopped = false` before the scan loop), boot marks the stored program Running, nothing on flash records a stop, and a list save restarts the node (src/server.rs, `Effect::SaveIoMap`). So Stop, then a list save, starts the stored program on the NEW list with no question; a deploy that changes the list does the same until its program arrives about 8 s later, and for good if that program is refused. It also breaks the stop-first deploy Nick approved for #684: stop, check, save, program would run the old program on renamed points while the page said "stopped". A second stop after the restart leaves a window. Proposed: the list save also records that the program was stopped (the program record in nodecore program.rs has a reserved byte, zero in every frame written so far, so old frames still read as running); boot honours it; Run or an accepted deploy clears it, so a power cut does not leave a machine stopped for a reason nobody remembers. The node says over its API that it does this, and the page refuses a deploy that renames or removes a point the running program uses on a Skipper that does not say so. Check the ESP32 node too (crates/helmsman-node keeps the same variable). A firmware update of the bench Skipper asks Nick first: it restarts the unit and a motor is on it.
+  needs: the stand-in Skipper; then Nick's go to update the bench Skipper
+  result: a stopped Skipper stays stopped across a list save, shown on the stand-in and on the bench, and #684's stop-first deploy is true
+  depends: node-sim
+  est: 8h
+  difficulty: high
+  id: map-save-restart
+  asked: 2026-11-29
+  by: session 538cea33
+
+- [ ] **Approve a described change part by part** — Nick's recording, 2026-11-29: Describe should "just go for it" and break the change into lines "where they can be approved bit by bit". Today Apply takes the whole file or nothing; `edits::Edit` is already a list of separate edits that is merged before the change is held (instruct.rs `hold`). The unit (a line, a statement, a block), what happens when one part needs another, and where the size cap goes are design choices: start with a short interview.
+  needs: an interview with Nick
+  result: a held change is applied in parts the engineer picks, and what is left still compiles or says why not
+  est: 2d
+  difficulty: high
+  model: fable
+  id: approve-in-parts
+  asked: 2026-11-29
+  by: session 538cea33
+
+- [ ] **Show Changes marks the wrong row, and draws another project's change as the open one's** — Both seen in the browser look at #681 (2026-11-29, loopback box, scripted relay). (1) For a change to LAMP the diagram outlined the ENABLE row as new; it looks older than #681. (2) With a change held for project A and project B open, Show Changes draws A's file as if it were B's; Apply is off, so nothing wrong can be written. The screenshots were lost with the worktree, so reproduce both first.
+  result: the outlined rows are the changed ones, and with another project open the held change is not drawn as that project's
+  est: 4h
+  difficulty: med
+  id: show-changes-wrong-rows
+  asked: 2026-11-29
+  by: session 538cea33
+
+- [ ] **An answer that arrives after a project switch is measured against the wrong file** — Found by reading #681 (older than it, easier to reach since), not reproduced: the held change's size, cap and warning are worked out from the files of the project open when the answer arrives (box_view.rs `agent_hold`, the playground's `write_answered`), not the one it was asked in. Nothing wrong is written; the numbers, or a refusal, can be wrong.
+  result: the summary is made from the change's own project, or made again when that project is opened
+  est: 2h
+  difficulty: med
+  id: held-summary-wrong-project
+  asked: 2026-11-29
+  by: session 538cea33
+
+- [ ] **Small things seen in the browser on 2026-11-29** — (1) On a Skipper's page the breadcrumb says "This box › main" over the Skipper's program. (2) "Details in the Log" shows under a stopped Describe turn with nothing in the Log. (3) "Lost the box: reconnecting." came back every 20 to 70 s in the headless run: find out whether it is the headless machine or the page before changing anything.
+  result: (1) and (2) read true; (3) has a cause, or a note that it is the test machine
+  est: 2h
+  difficulty: med
+  id: browser-look-1129
+  asked: 2026-11-29
+  by: session 538cea33
+
+- [ ] **The bench page on an address that does not move** — The browser keeps the Skipper's token and the sign-in per page address, and the Studio's Wi-Fi address is a lease: 10.0.0.41 became 10.0.0.10 on 2026-11-29, the page's URL died and the token was asked for again. Serve it as nicholass-mac-studio.local (scratch/skipper-box/run.sh's `--node`). Check first that the relay path still works from that origin: the demo's origin list has 10.0.0.41 and not the .local name (handoff, 2026-11-23); a box's own relay token may not depend on it. Nick's answer on sign-in (2026-11-29) was that the browser remembers both, so this is what makes that hold.
+  needs: a restart of the bench box, which signs Nick out
+  result: the bench page's address, token and sign-in survive a new lease
+  est: 1h
+  difficulty: low
+  model: sonnet
+  id: bench-page-stable-name
+  asked: 2026-11-29
+  by: session 538cea33
+
+- [ ] **Three tests that fail when several suites run at once** — The suite must pass with six copies running (CLAUDE.md). On 2026-11-29 these each failed once in a full run and passed when run again; none is in code that day's branches changed. (1) helmsman-proto `tests/discover_loopback.rs:68` `discovers_a_loopback_adapter`: a `NotOurs` answer on 127.0.0.1 where none was expected. (2) helmsman-canvas `tests/node_capacity_bench.rs:1007` `a_simulator_told_its_port_puts_its_devices_there_and_on_the_ports_after`: broken pipe; a fixed port is a guess from its name. (3) helmsman-io `tests/harness.rs` (three tests, lines 56, 186 and 193): an extra "fault late reply"; that run had no other gate of the session beside it, so load is not established. The fourth, devconf moxa_sim.rs:356, is in `macos-ci-flakes`.
+  result: each has a cause and a fix, or is deleted by the tester with the reason written down
+  est: 4h
+  difficulty: high
+  id: load-flakes-1129
+  asked: 2026-11-29
+  by: session 538cea33
 
 ## Canvas overhaul (interview 2026-11-21)
 
