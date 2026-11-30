@@ -2,7 +2,7 @@
 what the native tests cannot see: console errors and panics, and a
 screenshot of each step to look at.
 
-usage: python3 -I scripts/canvas-smoke.py [--dist DIR] [--out DIR] [--box]
+usage: python3 -I scripts/canvas-smoke.py [--dist DIR] [--out DIR] [--box] [--skipper]
                                           [--browser chromium|firefox|webkit|all] [--no-gpu]
        make canvas-smoke            (after make canvas-web; --box also
                                      needs cargo build -p helmsman-plc)
@@ -23,6 +23,18 @@ the box-served page signed out, then signed in through the sign-in form
 save: its fields, Esc, Cancel, letters typed in it, the Proposals screen's
 Sign in…, a wrong password, and the password nowhere in storage, a URL or
 the console). Everything is stopped at the end.
+
+With --skipper (SKIPPER=1 for make) it also starts target/debug/helmsman-nodesim,
+the stand-in Skipper, and a box with --node pointing at it, all on free
+loopback ports, and drives the Skipper page against it: Stop sent at once,
+Run on another program (the checking note, the question, Cancel, Run
+anyway, Deploy), a refused deploy, a program changed behind the page, a
+module read held or dropped, and a map save after a Stop (today's firmware
+restarts the program: card map-save-restart). Each step is checked through
+the stand-in's control port (/log, /state, /outputs), leaves a screenshot
+(skipper-NN-*.png) and prints what really happened; a step whose result is
+not the expected one is reported as a problem with what was seen. Needs
+cargo build -p helmsman-plc -p helmsman-nodesim. Off by default.
 
 --browser picks the engine (default chromium; all runs the three, WebKit
 standing in for Safari). With all, each engine runs twice: as the engine
@@ -974,6 +986,344 @@ def install_steps(r, index, label):
     return []
 
 
+NODE_TOKEN = "stand-in-token"
+# The project's program: no I/O, so the page's own check lets it through to
+# the Skipper.
+SKIPPER_PROJECT = "PROGRAM mine\nVAR\n  n : INT;\nEND_VAR\nn := n + 1;\nEND_PROGRAM\n"
+# What the stand-in runs to begin with: another program, with an output on
+# the map's device.
+SKIPPER_OTHER = "PROGRAM other\nVAR_OUTPUT lamp : BOOL; END_VAR\nlamp := TRUE;\nEND_PROGRAM\n"
+SKIPPER_MAP = "device rio modbus-tcp 192.168.3.60\nout lamp bool rio coil:0\n"
+# The Run / Stop button of the page's controls, the Run anyway question's
+# three buttons, in points (measured from the screenshots, 1400 x 860).
+RUN_STOP = (1183, 114)
+ASK_DEPLOY = (540, 461)
+ASK_RUN_ANYWAY = (649, 461)
+ASK_CANCEL = (758, 461)
+SHEET_DEPLOY = (329, H - 73)
+ASK_HELP = (362, 219)
+
+
+class Stand:
+    """The stand-in Skipper's two ports, as the smoke reads them."""
+
+    def __init__(self, api, control):
+        self.api, self.control = api, control
+
+    def ctl(self, path, method="GET", body=None):
+        data = None if body is None else json.dumps(body).encode()
+        q = urllib.request.Request(f"http://{self.control}{path}", method=method, data=data)
+        return json.loads(urllib.request.urlopen(q, timeout=5).read().decode())
+
+    def sent(self):
+        """What the page sent that changed something: no reads, no
+        preflights, no clock."""
+        return [
+            f"{e['method']} {e['path']} -> {e['status']}"
+            for e in self.ctl("/log")
+            if e["method"] in ("POST", "PUT", "DELETE") and e["path"] != "/api/time"
+        ]
+
+    def put_program(self, name, source):
+        q = urllib.request.Request(
+            f"http://{self.api}/api/modules/{name}", method="PUT", data=source.encode(),
+            headers={"Authorization": f"Bearer {NODE_TOKEN}", "Content-Type": "text/plain"},
+        )
+        return urllib.request.urlopen(q, timeout=10).status
+
+
+def start_skipper(dist, work):
+    """The stand-in and a box serving `dist` that programs it: (stand, port,
+    the processes to stop)."""
+    nodesim = os.path.join(ROOT, "target", "debug", "helmsman-nodesim")
+    if not os.path.exists(nodesim) or not os.path.exists(PLC):
+        sys.exit("--skipper needs cargo build -p helmsman-plc -p helmsman-nodesim")
+    for name, text in (("other.st", SKIPPER_OTHER), ("map.txt", SKIPPER_MAP)):
+        with open(os.path.join(work, name), "w") as f:
+            f.write(text)
+    # Held-open stdin ends the stand-in with this script, whatever happens.
+    node = subprocess.Popen(
+        [nodesim, "--token", NODE_TOKEN, "--program", f"other={work}/other.st", "--io-map", f"{work}/map.txt"],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+        env=dict(os.environ, HELMSMAN_EXIT_WITH_STDIN="1"),
+    )
+    info = json.loads(node.stdout.readline())
+    state = os.path.join(work, "state")
+    os.makedirs(state)
+    env = dict(os.environ, STATE_DIRECTORY=state)
+    subprocess.run([PLC, "account", "add", USER, "engineer"], input=PASSWORD + "\n", text=True, env=env, check=True, capture_output=True)
+    port = free_port()
+    box = subprocess.Popen(
+        [PLC, "--projects", "--api", f"127.0.0.1:{port}", "--https", "off", "--opcua", "off", "--ui", dist,
+         "--bind", "127.0.0.1", "--encap-port", "0", "--io-port", "0", "--node", f"http://{info['api']}"],
+        env=env, cwd=state, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+    if not wait_for(f"http://127.0.0.1:{port}/api"):
+        box.kill()
+        node.kill()
+        sys.exit("the Skipper smoke's box did not answer")
+    return Stand(info["api"], info["control"]), port, (box, node)
+
+
+def stop_all(procs):
+    for p in procs:
+        if p.stdin:
+            p.stdin.close()
+        p.terminate()
+        try:
+            p.wait(5)
+        except subprocess.TimeoutExpired:
+            p.kill()
+
+
+def skipper(browser, dist, out):
+    """The Skipper page against the stand-in Skipper. Every step says what
+    the stand-in saw; a step that is not what the contract expects is a
+    problem, and the page is not made to fit."""
+    problems = []
+    work = tempfile.mkdtemp(prefix="helmsman-skipper-")
+    procs = ()
+    r = None
+    try:
+        stand, port, procs = start_skipper(dist, work)
+        base = f"http://127.0.0.1:{port}"
+        ctx = browser.new_context(viewport={"width": W * K, "height": H * K}, device_scale_factor=S, color_scheme="dark")
+        expect_console = ("status of 503", "ERR_SOCKET_NOT_CONNECTED", "ERR_EMPTY_RESPONSE", "ERR_CONNECTION_RESET")
+        # A page whose first look for the box fails simulates in the browser
+        # instead (seen once, under load, 2026-11-29): the stand-in's log
+        # says whether it reached the Skipper; if not, open it again.
+        for attempt in (1, 2, 3):
+            r = Run(open_app(ctx, base, "", layout()), out, "skipper", expect=expect_console)
+            r.wait(5000)
+            if stand.ctl("/log"):
+                break
+            r.shot(f"no-skipper-{attempt}")
+            print(f"[skipper] finding: the page did not reach the Skipper on attempt {attempt}; see skipper-{r.n:02d}-no-skipper-{attempt}.png", flush=True)
+            problems += r.problems()
+            r.page.close()
+        problems += dom_sign_in(r, USER, PASSWORD)
+        hdr = {"Content-Type": "application/json", "X-Helmsman-Request": "1", "Origin": base}
+        for method, url, body in (
+            ("post", "/api/projects", {"name": "mine"}),
+            ("put", "/api/projects/mine/files/main.st", {"text": SKIPPER_PROJECT}),
+        ):
+            q = getattr(r.page.request, method)(base + url, data=json.dumps(body), headers=hdr)
+            if q.status not in (200, 201):
+                problems.append(f"[smoke] skipper: {method.upper()} {url} was refused: {q.status}")
+        # The page keeps the Skipper's token per origin (card canvas-node-token).
+        r.page.evaluate(f"localStorage.setItem({json.dumps('helmsman-canvas/box-token/http://' + stand.api)}, {json.dumps(NODE_TOKEN)})")
+        r.page.reload(wait_until="load")
+        r.wait(5000)
+        r.shot("connected")
+
+        def expect(step, ok, saw):
+            print(f"[skipper] {step}: {'ok' if ok else 'NOT AS EXPECTED'}: {saw}", flush=True)
+            if not ok:
+                problems.append(f"[smoke] skipper: {step}: {saw}")
+
+        def state():
+            return stand.ctl("/state")
+
+        def press(want):
+            """Click Run/Stop and wait until the Skipper is in `want`."""
+            r.click(*RUN_STOP)
+            end = time.time() + 8
+            while time.time() < end and state()["run"] != want:
+                time.sleep(0.1)
+            r.wait(2500)
+
+        def reset():
+            stand.ctl("/faults", "DELETE")
+            stand.ctl("/devices", "DELETE")
+
+        # 2. Stop is sent at once.
+        t0 = time.time()
+        r.click(*RUN_STOP)
+        while time.time() - t0 < 6 and not any("/stop -> 200" in x for x in stand.sent()):
+            time.sleep(0.05)
+        took = time.time() - t0
+        r.wait(1500)
+        r.shot("stop")
+        s = state()
+        expect("stop", any("/stop -> 200" in x for x in stand.sent()) and s["run"] == "stopped" and took < 3,
+               f"sent after {took:.2f} s, the Skipper is {s['run']}, log {stand.sent()}")
+        # 7. After the Stop: the page against /outputs.
+        r.wait(1500)
+        r.shot("after-stop-page")
+        print(f"[skipper] after-stop: /outputs says {stand.ctl('/outputs')}; compare with skipper-{r.n:02d}-after-stop-page.png", flush=True)
+
+        # 1. Run on another program.
+        before = len(stand.sent())
+        stand.ctl("/faults", "POST", {"step": "module", "mode": "delay", "ms": 3500})
+        r.click(*RUN_STOP)
+        r.wait(900)
+        r.shot("run-checking")
+        r.wait(4500)
+        r.shot("run-question")
+        expect("run-question", len(stand.sent()) == before, f"nothing sent while it asks, log {stand.sent()[before:]}")
+        r.click(*ASK_CANCEL)
+        r.wait(1000)
+        r.shot("run-cancelled")
+        expect("run-cancel", len(stand.sent()) == before and state()["run"] == "stopped", f"sent {stand.sent()[before:]}, the Skipper is {state()['run']}")
+        reset()
+        r.click(*RUN_STOP)
+        r.wait(2500)
+        r.shot("run-question-again")
+        r.click(*ASK_RUN_ANYWAY)
+        r.wait(2000)
+        r.shot("run-anyway")
+        runs = [x for x in stand.sent()[before:] if "/run" in x]
+        expect("run-anyway", len(runs) == 1 and state()["run"] == "running", f"{runs}, the Skipper is {state()['run']}")
+        press("stopped")  # Stop again, to ask once more
+        before = len(stand.sent())
+        r.click(*RUN_STOP)
+        r.wait(2500)
+        r.click(*ASK_DEPLOY)
+        r.wait(3000)
+        r.shot("run-deploy-sheet")
+        expect("run-deploy", len(stand.sent()) == before, f"the sheet opens and sends nothing, log {stand.sent()[before:]}")
+        r.key("Escape")
+        r.wait(800)
+        reset()
+
+        # 3. A refused deploy.
+        stand.ctl("/faults", "POST", {"step": "deploy", "mode": "refuse"})
+        before = len(stand.sent())
+        r.key(f"Shift+{MOD}+Enter")
+        r.wait(3500)
+        r.shot("deploy-sheet")
+        r.click(*SHEET_DEPLOY)
+        r.wait(3000)
+        r.shot("deploy-refused")
+        s = state()
+        expect("deploy-refused", s["module"] == "other" and not any("/modules/mine" in x and "-> 20" in x for x in stand.sent()[before:]),
+               f"the Skipper still runs {s['module']!r}, log {stand.sent()[before:]}; screenshot skipper-{r.n:02d}-deploy-refused.png must show the block and Ask Help")
+        r.click(*ASK_HELP)
+        r.wait(2500)
+        r.shot("deploy-refused-ask-help")
+        reset()
+
+        # 4. The Skipper runs the project's own program (put there straight
+        # to the stand-in, as a deploy would): Run goes through unasked.
+        stand.put_program("mine", SKIPPER_PROJECT)
+        r.wait(4000)
+        r.shot("skipper-runs-mine")
+        press("stopped")
+        before = len(stand.sent())
+        r.click(*RUN_STOP)
+        r.wait(2500)
+        r.shot("run-mine")
+        runs = [x for x in stand.sent()[before:] if "/run" in x]
+        expect("run-own-program", len(runs) == 1 and state()["run"] == "running", f"{runs}, the Skipper is {state()['run']}")
+
+        # 5. The module read held, then dropped: Run cannot confirm.
+        press("stopped")
+        before = len(stand.sent())
+        stand.ctl("/faults", "POST", {"step": "module", "mode": "drop", "times": 20})
+        r.click(*RUN_STOP)
+        r.wait(7000)
+        r.shot("run-read-dropped")
+        expect("run-read-dropped", len(stand.sent()) == before, f"nothing sent while it asks, log {stand.sent()[before:]}; screenshot skipper-{r.n:02d}-run-read-dropped.png must say could not confirm")
+        r.click(*ASK_CANCEL)
+        r.wait(800)
+        reset()
+        r.wait(5000)  # the page's own reads, dropped a moment ago, catch up
+        before = len(stand.sent())
+        stand.ctl("/faults", "POST", {"step": "module", "mode": "delay", "ms": 20000})
+        r.click(*RUN_STOP)
+        r.wait(7000)
+        r.shot("run-read-held")
+        expect("run-read-held", len(stand.sent()) == before, f"nothing sent while it asks, log {stand.sent()[before:]}; screenshot skipper-{r.n:02d}-run-read-held.png must say could not confirm")
+        r.click(*ASK_CANCEL)
+        r.wait(800)
+        reset()
+
+        # 4 again. The program changed behind the page.
+        stand.put_program("mine", SKIPPER_PROJECT.replace("n + 1", "n + 2"))
+        r.wait(4000)
+        press("stopped")
+        before = len(stand.sent())
+        r.click(*RUN_STOP)
+        r.wait(3000)
+        r.shot("run-changed-behind")
+        expect("run-changed-behind", len(stand.sent()) == before, f"nothing sent while it asks, log {stand.sent()[before:]}; screenshot skipper-{r.n:02d}-run-changed-behind.png must say the program is not mine's")
+        r.click(*ASK_CANCEL)
+        r.wait(800)
+
+        # 6. Stop, then save the I/O list (UNSAFE today).
+        r.click(*MENU); r.wait(500)
+        r.click(*MENU_EDIT); r.wait(1200)
+        r.click(315, 204); r.wait(2500)
+        r.shot("edit-map")
+        def sent_within(part, secs):
+            end = time.time() + secs
+            while time.time() < end:
+                if any(part in x for x in stand.sent()):
+                    return True
+                time.sleep(0.2)
+            return False
+
+        for attempt in (1, 2):
+            r.click(101, 337)
+            if sent_within("POST /api/io_map/check", 6):
+                break
+            # The page's request met no free connection (the Skipper serves
+            # four at once) or failed some other way: say so, then try again.
+            r.shot(f"check-not-sent-{attempt}")
+            print(f"[skipper] finding: Check devices sent nothing to the Skipper (attempt {attempt}); see skipper-{r.n:02d}-check-not-sent-{attempt}.png", flush=True)
+            r.wait(6000)
+        r.wait(4000)
+        r.shot("edit-map-checked")
+        # The Skipper is stopped, as it was left. Download saves the map:
+        # today's firmware answers, restarts, and the program it comes up
+        # with RUNS (card map-save-restart). This step records that as it is.
+        if state()["run"] != "stopped":
+            problems.append(f"[smoke] skipper: the map save step starts from a stopped Skipper, found {state()['run']!r}")
+        # A screenshot takes longer than the Skipper's restart, so a thread
+        # watches the API while the page does it.
+        gone = threading.Event()
+        stop_watch = threading.Event()
+
+        def watch():
+            while not stop_watch.is_set():
+                try:
+                    urllib.request.urlopen(f"http://{stand.api}/api/node", timeout=1).read(1)
+                except Exception:
+                    gone.set()
+                time.sleep(0.05)
+
+        watcher = threading.Thread(target=watch, daemon=True)
+        watcher.start()
+        r.click(235, 337); r.wait(600)
+        r.shot("map-saved-api-down")
+        t0 = time.time()
+        while time.time() - t0 < 30 and not (gone.is_set() and state()["boots"] == 2):
+            time.sleep(0.2)
+        stop_watch.set()
+        down = gone.is_set()
+        r.wait(8000)
+        r.shot("map-saved-reconnected")
+        s = state()
+        print(f"[skipper] UNSAFE TODAY (card map-save-restart): a Stop, then a map save", flush=True)
+        expect("map-save-restart", down and s["boots"] == 2 and s["run"] == "running",
+               f"the API went down: {down}; boots {s['boots']}; the program is {s['run']!r} (a Stop does not survive a map save); outputs {stand.ctl('/outputs')}; "
+               f"screenshot skipper-{r.n:02d}-map-saved-reconnected.png shows what the page says")
+    finally:
+        stop_all(procs)
+        shutil.rmtree(work, ignore_errors=True)
+    if r:
+        problems += r.problems()
+        refused = sum("ERR_SOCKET_NOT_CONNECTED" in x for t, x in r.console)
+        dropped = sum(("ERR_EMPTY_RESPONSE" in x or "ERR_CONNECTION_RESET" in x) for t, x in r.console)
+        # Finding (2026-11-29): the page opens more than the four connections
+        # the Skipper serves at once (server.rs CONNECTIONS) when it loads;
+        # the stand-in, like the firmware, refuses the rest and the page
+        # carries on. With 40 slots in the stand-in none are refused.
+        print(f"[skipper] finding: {refused} request(s) refused for want of a free connection (ERR_SOCKET_NOT_CONNECTED), "
+              f"{dropped} cut off (the dropped reads, the reset after the map save)", flush=True)
+    return problems
+
+
 def phone(browser, base, query, out, prefix):
     ctx = browser.new_context(viewport={"width": 390 * K, "height": 844 * K}, device_scale_factor=S, color_scheme="dark")
     r = Run(open_app(ctx, base, query, layout()), out, prefix)
@@ -1118,6 +1468,8 @@ def run_engine(browser, base, out, a, proc, box_port):
     """Every scenario in one launched browser: its problems."""
     if a.market_only:
         return market(browser, a.dist, out)
+    if a.skipper_only:
+        return skipper(browser, a.dist, out)
     problems = []
     ctx = browser.new_context(viewport={"width": W * K, "height": H * K}, device_scale_factor=S, color_scheme="dark")
     problems += playground(ctx, base, out)
@@ -1133,6 +1485,8 @@ def run_engine(browser, base, out, a, proc, box_port):
         problems += box_sign_in_form(browser, bbase, out)
         problems += phone(browser, bbase, "", out, "box")
         problems += market(browser, a.dist, out)
+    if a.skipper:
+        problems += skipper(browser, a.dist, out)
     return problems
 
 
@@ -1141,6 +1495,8 @@ def main():
     ap.add_argument("--dist", default=os.path.join(ROOT, "target", "canvas-dist"))
     ap.add_argument("--out", default=os.path.join(ROOT, "target", "canvas-smoke"))
     ap.add_argument("--box", action="store_true", help="also start a loopback box and drive its page")
+    ap.add_argument("--skipper", action="store_true", help="also start the stand-in Skipper and a box that programs it, and drive the Skipper page")
+    ap.add_argument("--skipper-only", action="store_true", help="only the Skipper scenario (starts its own processes)")
     ap.add_argument("--market-only", action="store_true", help="only the marketplace install scenario (starts its own boxes)")
     ap.add_argument("--browser", default="chromium", choices=("chromium", "firefox", "webkit", "all"))
     ap.add_argument("--no-gpu", action="store_true", help="force software drawing (with --browser all both modes run regardless)")
@@ -1158,7 +1514,7 @@ def main():
     proc = None
     state = tempfile.mkdtemp(prefix="helmsman-smoke-")
     try:
-        if a.box and not a.market_only:
+        if a.box and not a.market_only and not a.skipper_only:
             box_port = free_port()
             proc = start_box(a.dist, state, box_port)
         with sync_playwright() as p:
