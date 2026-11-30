@@ -598,8 +598,8 @@ impl Node {
                 self.fetching = true;
             }
             Step::Write { stopped, .. } => {
-                let stop = self.open.values().any(|(ask, _)| matches!(ask, Ask::Stop));
-                assert!(stopped || !stop, "{step:?} with a Stop not answered");
+                let unanswered = self.open.values().any(|(ask, _)| matches!(ask, Ask::Stop));
+                assert!(stopped || !unanswered, "{step:?} with a Stop not answered");
                 self.must_be_quiet(step);
                 self.under_way = Some(step);
             }
