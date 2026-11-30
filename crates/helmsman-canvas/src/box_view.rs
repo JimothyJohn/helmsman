@@ -4329,7 +4329,8 @@ impl Body for BoxView {
         self.sync_shown();
         if self.shown_change.is_some() {
             let refusal = self.instruct.pending.as_ref().and_then(|p| p.summary.refusal());
-            let act = crate::change_ui::banner(ui, chrome, refusal.as_deref());
+            let warning = self.instruct.pending.as_ref().and_then(|p| p.summary.warning());
+            let act = crate::change_ui::banner(ui, chrome, refusal.as_deref(), warning.as_deref());
             if let Some(sh) = &mut self.shown_change {
                 sh.viewer.canvas(ui, None);
             }

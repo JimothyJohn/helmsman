@@ -151,13 +151,22 @@ fn join_names(names: &[String]) -> String {
 /// `motor_speed` itself). A longer identifier does not name it: `motor_speed_limit`
 /// is not `motor_speed`. The last word of the name also matches its simple
 /// inflections: -s, -es, -ed, -d, -ing ("enable" is named by "enabled").
+#[cfg(test)]
 #[must_use]
 pub fn named(text: &str, name: &str) -> bool {
     let name = name.trim().to_lowercase();
     if name.is_empty() {
         return false;
     }
-    let text: Vec<char> = text.to_lowercase().chars().collect();
+    named_in(&text.to_lowercase().chars().collect::<Vec<_>>(), &name)
+}
+
+/// `named` for `text` already lower case and in characters.
+fn named_in(text: &[char], name: &str) -> bool {
+    let name = name.trim().to_lowercase();
+    if name.is_empty() {
+        return false;
+    }
     let mut forms = vec![name.clone()];
     let stem = name.strip_suffix('e');
     let s_ending = ["s", "x", "z", "ch", "sh"].iter().any(|e| name.ends_with(e));
@@ -167,7 +176,7 @@ pub fn named(text: &str, name: &str) -> bool {
     if stem.is_some() {
         forms.push(format!("{name}d"));
     }
-    forms.iter().any(|f| named_exact(&text, f))
+    forms.iter().any(|f| named_exact(text, f))
 }
 
 /// `named` for one spelling, `text` already lower case.
@@ -445,10 +454,14 @@ pub fn summarize(
     summarize_with(old, new, file, sizes, named_by, None)
 }
 
-/// The device each signal of the maps belongs to, as `(signal, device)`.
-fn device_of(maps: &[&str]) -> Vec<(String, String)> {
+/// The device each signal of the maps belongs to, as `(signal, device)`,
+/// once each: a pseudo-device (`box`, `sim`, ...) or a token that is no
+/// device name owns nothing.
+fn device_of(maps: &[&str]) -> std::collections::BTreeSet<(String, String)> {
+    use helmsman_project::iomap::{RESERVED, device_name_ok};
     maps.iter()
         .flat_map(|m| helmsman_project::iomap::skim(m).signals)
+        .filter(|s| device_name_ok(&s.device) && !RESERVED.iter().any(|r| s.device.eq_ignore_ascii_case(r)))
         .map(|s| (s.name.to_lowercase(), s.device))
         .collect()
 }
@@ -503,16 +516,21 @@ pub fn summarize_with(
         .chain(node_map)
         .collect();
     let owners = device_of(&maps);
-    let by = |t: &&str, o: &str| {
-        named(t, o)
+    let texts: Vec<Vec<char>> = named_by
+        .iter()
+        .map(|t| t.to_lowercase().chars().collect())
+        .collect();
+    let by = |t: &[char], o: &str| {
+        named_in(t, o)
             || owners
                 .iter()
-                .any(|(sig, dev)| sig.eq_ignore_ascii_case(o) && named(t, dev))
+                .filter(|(sig, _)| sig.eq_ignore_ascii_case(o))
+                .any(|(_, dev)| named_in(t, dev))
     };
     s.unnamed = s
         .outputs
         .iter()
-        .filter(|o| !named_by.iter().any(|t| by(t, o)))
+        .filter(|o| !texts.iter().any(|t| by(t, o)))
         .cloned()
         .collect();
     (s, Some(drawn))

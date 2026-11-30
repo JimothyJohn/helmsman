@@ -504,6 +504,24 @@ pub struct Pending {
     pub showing: bool,
 }
 
+impl Pending {
+    /// As a line of `<earlier_instructions>` while the change is still held:
+    /// proposed by the page, not applied, with each line it showed on it.
+    fn entry(&self) -> String {
+        let mut out = format!(
+            "(held, not applied) {}\n  A change was proposed for this instruction and is held, not applied. The page showed:",
+            clean(&self.apply.instruction, MAX_INSTRUCTION)
+        );
+        for t in [self.summary.refusal(), self.summary.warning()].iter().flatten() {
+            for line in t.lines().filter(|l| !l.trim().is_empty()) {
+                out.push_str("\n  ");
+                out.push_str(line.trim());
+            }
+        }
+        out
+    }
+}
+
 /// The tab's state.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Instruct {
@@ -512,6 +530,9 @@ pub struct Instruct {
     /// A hash of the file the instruction under way changes, as it was at
     /// Send ([`crate::change::hash`]): Apply refuses when it moved.
     pub sent: u64,
+    /// The hash of a run sent over a held change, which becomes
+    /// [`Self::sent`] when the run holds a change of its own.
+    pub run_sent: Option<u64>,
     /// The instruction box.
     pub draft: String,
     /// The prompt the arrows last put in the box ([`Self::show_step`]):
@@ -667,40 +688,34 @@ impl Instruct {
         text: &str,
         plan: bool,
     ) -> Ask {
-        // A change still held goes over: the new request says it was
-        // proposed and not applied, with what the page showed on it.
-        if let Some(p) = self.pending.take() {
-            let shown = p.summary.refusal().or_else(|| p.summary.warning());
-            let mut reply = String::from(
-                "a change was proposed and not applied: the engineer sent a new instruction over it.",
-            );
-            for line in shown.iter().flat_map(|t| t.lines()) {
-                reply.push_str("\n  ");
-                reply.push_str(line);
-            }
-            self.talk.push(Said {
-                project: p.apply.project.clone(),
-                asked: p.apply.instruction.clone(),
-                reply,
-            });
-            let extra = self.talk.len().saturating_sub(MAX_TALK);
-            self.talk.drain(..extra);
-        }
         // What was said since the last change goes after what was done.
         self.talk.retain(|t| t.project == env.project);
         let mut all = earlier.to_vec();
         all.extend(self.talk.iter().map(Said::entry));
+        // A change still held stays held until a new one takes its place;
+        // the request says it was proposed, with what the page showed on it.
+        if let Some(p) = &self.pending {
+            all.push(p.entry());
+        }
         let earlier: Vec<String> = fit(&all, HISTORY_TOKENS);
         // The collected chips go with an instruction.
         self.about = self.take_about();
         self.last.clone_from(&instruction);
         self.design_named.clear();
-        self.sent = crate::change::hash(
+        let hash = crate::change::hash(
             env.scope
                 .file()
                 .and_then(|f| env.files.get(f))
                 .map_or("", String::as_str),
         );
+        // A held change keeps the hash it was held with; the new run's
+        // takes over only if the run holds a change of its own.
+        if self.pending.is_some() {
+            self.run_sent = Some(hash);
+        } else {
+            self.sent = hash;
+            self.run_sent = None;
+        }
         let message = env.message(text, &earlier, self.edits, &self.about);
         self.outcome = None;
         self.run = Some(Run {
@@ -1379,6 +1394,9 @@ impl Instruct {
     pub fn hold(&mut self, apply: Apply, summary: crate::change::Summary) {
         self.run = None;
         self.outcome = None;
+        if let Some(h) = self.run_sent.take() {
+            self.sent = h;
+        }
         self.pending = Some(Pending {
             apply,
             summary,
@@ -3156,13 +3174,15 @@ fn buttons_ui(
                 } else {
                     crate::glyphs::action_wide(ui, crate::glyphs::Icon::Send, why_not.is_none(), true, wide).tip(
                         why_not.clone().unwrap_or_else(|| {
-                            let mut tip = format!(
-                                "Send (Enter): sends the instruction with the whole of {target}. A checked answer is written into it."
-                            );
                             if s.pending.is_some() {
-                                tip.push_str("\nSending replaces the held change: nothing of it is written.");
+                                format!(
+                                    "Send (Enter): sends the instruction with {target}. A change it makes replaces the held one."
+                                )
+                            } else {
+                                format!(
+                                    "Send (Enter): sends the instruction with {target}. A checked change is held for you to Apply."
+                                )
                             }
-                            tip
                         }),
                     )
                 };
@@ -3322,7 +3342,20 @@ fn answer_area(
         return act;
     }
     if let Some(p) = &s.pending {
-        return pending_ui(ui, chrome, p).or(act);
+        act = pending_ui(ui, chrome, p).or(act);
+        // The answer to a later instruction, while the change stays held.
+        if let Some(o) = &s.outcome {
+            ui.add_space(8.0);
+            act = outcome_ui(ui, chrome, o, v).or(act);
+            if !o.offers.is_empty() {
+                match crate::offers::ui(ui, chrome, &o.offers) {
+                    Some(crate::offers::Pick::Take(k)) => act = Some(Act::Offer(k)),
+                    Some(crate::offers::Pick::Leave) => s.leave_offers(),
+                    None => {}
+                }
+            }
+        }
+        return act;
     }
     let top = ui.cursor().top();
     // Why Send is off, when it is for a reason the engineer cannot see
