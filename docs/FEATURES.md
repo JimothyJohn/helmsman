@@ -128,6 +128,17 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   not run yet. Deploy it to see it here." is said only when the Skipper
   runs nothing (Nick's recording, 2026-11-29). Tests:
   `box_projects_tests::skipper_running_tests`.
+- **A stopped Skipper stays stopped when it restarts on purpose.** Stop the
+  program, then save the I/O list or the settings, or update the
+  firmware: the Skipper comes back with the program stopped, and stays
+  so through power cuts, until Run, Restart or an accepted deploy. If it
+  cannot write that down it does not restart. A power cut after a Stop
+  with no such restart in between starts the program, as before. `GET
+  /api/node` says whether a Skipper does this (`keeps_stop`; a Skipper
+  without the field does not). A crash and an update that falls back to
+  older firmware are not covered. Tests: helmsman-nodecore
+  `tests/runstate.rs`, `tests/stop_record.rs`,
+  `tests/program_flag_frames.rs`, `tests/keeps_stop.rs`.
 - **Run on a mismatch asks first.** With that line up, Run on the toolbar
   and its key (Space) send nothing: a question (`skipper run ask`) names
   the project and the Skipper's program and offers Deploy (`skipper run
