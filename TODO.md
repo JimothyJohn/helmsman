@@ -306,6 +306,15 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   asked: 2026-11-30
   by: session 538cea33
 
+- [ ] **May a page with no box projects deploy straight to a Skipper, with no replay?** — Your rule is that a replay runs before every Skipper deploy. #684 makes that true for project deploys. A page connected straight to a Skipper (with its token and no box projects) also has an editor for the running program, and its Deploy sends the text to the Skipper, where it starts at once. There is no box, so nothing can replay it, and the "What changes on the machine" sheet does not open. This is older than #684. The bench page has projects, so it cannot use it. Saving a list in the Skipper map window has no replay either.
+  options: turn it off for Skippers (recommended) — that page still shows the program and has Run and Stop, but a deploy needs a project on a box. With no box you cannot change the program from the page | keep it, with a question first — it says nothing was replayed and the program starts at once | keep it as it is
+  recommend: turn it off for Skippers — it is the only way to deploy a program from the page with no replay, and the Skipper's own API still takes one for recovery
+  stakes: high
+  result: whether the replay rule covers every program deploy from the page. #684 does not wait for it
+  id: direct-skipper-deploy
+  asked: 2026-11-30
+  by: session 538cea33
+
 ## Needs your hands
 
 - [ ] **Film the Skipper and the motor it controls for the benefits reel** — Why: reel v5 (~/Movies/helmsman-benefits-reel-v5.mp4, 34.5 s, PR #646, you said "Way better") shows one device at a time, so a viewer can't tell what controls what. Shots, landscape 1080p or higher, into ~/Movies/helmsman-benefits/footage/: (1) Skipper and motor in one frame, the cable going in, the LED turning green (replaces the H3 plug-in shot); (2) the motor playing the song with the Skipper in view, with sound (step 3, Control devices); (3) optional: an idle shot of both for step 2, Scan (otherwise the current scan take stays, per your answer). Files only, never committed.
