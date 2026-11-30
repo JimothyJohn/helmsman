@@ -3319,3 +3319,325 @@ fn a_replay_on_an_io_map_that_differs_in_a_comment_or_a_newline_is_no_evidence()
         refused_as_other_content(&b, &s, n, what);
     }
 }
+
+// ---- what a replay's body may be, and which map it ran (Nick, 2026-11-29) ----
+//
+// PR #684 round five, case E. A body the box does not read whole replayed
+// the stored map and answered 201: a misspelt `io_map` was evidence for a
+// map that never ran. A project replay now refuses (400) what it does not
+// know, says in `io_map_sha256` which map text it ran, and its audit line
+// carries that hash and none of the text. A proposal's or a snapshot's
+// replay takes no `io_map`.
+
+/// The SHA-256 of `text`, as lower-case hex.
+fn sha256(text: &str) -> String {
+    use sha2::Digest as _;
+    use std::fmt::Write as _;
+    sha2::Sha256::digest(text.as_bytes())
+        .iter()
+        .fold(String::new(), |mut out, b| {
+            let _ = write!(out, "{b:02x}");
+            out
+        })
+}
+
+/// [`MAP`]'s SHA-256, as `shasum -a 256` gives it: not this file's own
+/// arithmetic.
+const MAP_SHA256: &str = "7cc3f7c04d7eba01843cd77bfaf6880d8074af930082c300900b74f3481bfce7";
+
+/// A replay of project `p` with `body` byte for byte.
+fn replay_raw(b: &Bench, s: Option<&str>, body: &[u8]) -> Resp {
+    send(
+        b.addr,
+        "POST",
+        "/api/projects/p/replay",
+        s,
+        "application/json",
+        body,
+    )
+}
+
+/// The audit entries of project `p`'s replays, oldest first.
+fn replay_audit(b: &Bench) -> Vec<Json> {
+    get(b.addr, "/api/audit?limit=1000")
+        .json()
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["path"] == "/api/projects/p/replay")
+        .cloned()
+        .collect()
+}
+
+/// Bodies no replay may take as "replay what is stored".
+fn bad_bodies() -> Vec<(&'static str, Vec<u8>)> {
+    let json = |j: Json| j.to_string().into_bytes();
+    vec![
+        ("cut-off JSON", b"{".to_vec()),
+        ("a cut-off io_map", b"{\"io_map\": \"in  start".to_vec()),
+        ("no JSON at all", b"not json".to_vec()),
+        ("two objects", b"{}{}".to_vec()),
+        ("not UTF-8", vec![0xff, 0xfe, 0x00]),
+        ("an array", b"[]".to_vec()),
+        ("a null", b"null".to_vec()),
+        ("a string", b"\"io_map\"".to_vec()),
+        ("a number", b"7".to_vec()),
+        ("a boolean", b"true".to_vec()),
+        ("a misspelt io_map", json(json!({ "iomap": MAP }))),
+        ("io_map in capitals", json(json!({ "IO_MAP": MAP }))),
+        (
+            "an unknown key beside io_map",
+            json(json!({ "io_map": MAP, "note": "x" })),
+        ),
+        ("an unknown key alone", json(json!({ "note": "x" }))),
+        ("a null io_map", json(json!({ "io_map": null }))),
+        ("a number for io_map", json(json!({ "io_map": 7 }))),
+    ]
+}
+
+#[test]
+fn a_project_replay_refuses_a_body_it_does_not_know_and_replays_nothing() {
+    let b = Bench::new();
+    let s = b.login("alice", ALICE);
+    // The stored map binds this program whole: a body passed over would
+    // replay it and answer 201.
+    b.project(&s, "p", &[("main.st", SOURCE), ("io.map", MAP)]);
+    let first = replayed(&b, &s, &json!({}));
+    let before = stored(&b);
+    let mut wrong = Vec::new();
+    for (what, body) in bad_bodies() {
+        let r = replay_raw(&b, Some(&s), &body);
+        if r.status != 400 {
+            wrong.push(format!("{what}: {}", r.status));
+            continue;
+        }
+        assert!(!r.error().is_empty(), "{what}: said in words: {r}");
+        assert_eq!(r.json()["replay"], Json::Null, "{what}: no evidence: {r}");
+    }
+    assert!(wrong.is_empty(), "answered other than 400: {wrong:#?}");
+    assert_eq!(stored(&b), before, "nothing is stored");
+    // No refused body made evidence: the next id is the next one.
+    assert_eq!(replayed(&b, &s, &json!({})), first + 1);
+}
+
+#[test]
+fn a_project_replay_takes_every_body_sent_to_it_today() {
+    let b = Bench::new();
+    let s = b.login("alice", ALICE);
+    b.project(&s, "p", &[("main.st", SOURCE), ("io.map", MAP)]);
+    for (what, body) in [
+        ("an empty body", Vec::new()),
+        ("an empty object", b"{}".to_vec()),
+        ("an object with spaces", b" {\r\n} ".to_vec()),
+        ("a null replay", br#"{"replay": null}"#.to_vec()),
+        ("a map", json!({ "io_map": MAP }).to_string().into_bytes()),
+    ] {
+        let r = replay_raw(&b, Some(&s), &body);
+        assert_eq!(r.status, 201, "{what}: {r}");
+        assert!(r.json()["replay"].as_u64().is_some(), "{what}: {r}");
+    }
+}
+
+/// Who may replay is asked first: a body that would be refused tells a
+/// caller who may not replay nothing more than a good one does.
+#[test]
+fn a_bad_replay_body_from_a_caller_who_may_not_replay_is_refused_for_that() {
+    let b = Bench::new();
+    let s = b.login("alice", ALICE);
+    b.project(&s, "p", &[("main.st", SOURCE), ("io.map", MAP)]);
+    let bob = b.login("bob", BOB);
+    for (what, body) in bad_bodies() {
+        for (who, cred, want) in [
+            ("signed out", None, 401),
+            ("the box token", Some(TOKEN), 403),
+            ("an operator", Some(bob.as_str()), 403),
+        ] {
+            let r = replay_raw(&b, cred, &body);
+            assert_eq!(r.status, want, "{what}, {who}: {r}");
+        }
+    }
+}
+
+/// A text a stored file may not hold, or that does not read as a map, is
+/// still 422: the body was read, the map was not.
+#[test]
+fn a_replay_io_map_that_fails_the_stored_files_check_is_still_422() {
+    let b = Bench::new();
+    let s = b.login("alice", ALICE);
+    b.project(&s, "p", &[("main.st", SOURCE), ("io.map", MAP)]);
+    for (what, text) in [
+        ("a NUL", format!("{MAP}in  extra bool sim\0\n")),
+        ("a line that does not parse", format!("{MAP}in  extra bool\n")),
+    ] {
+        let r = replay_with(&b, Some(&s), &json!({ "io_map": text }));
+        assert_eq!(r.status, 422, "{what}: {r}");
+    }
+}
+
+#[test]
+fn a_project_replay_says_which_map_text_it_ran_by_its_sha256() {
+    assert_eq!(sha256(MAP), MAP_SHA256, "this file's own hash");
+    let b = Bench::new();
+    let s = b.login("alice", ALICE);
+    b.project(&s, "p", &[("main.st", SOURCE), ("io.map", MAP)]);
+    let hash_of = |body: &Json| {
+        let r = replay_with(&b, Some(&s), body);
+        assert_eq!(r.status, 201, "{body}: {r}");
+        r.json()["io_map_sha256"].clone()
+    };
+    // The stored map, when none is given.
+    assert_eq!(hash_of(&json!({})), MAP_SHA256, "the stored map's");
+    // The text given, byte for byte: no tidying first.
+    for (what, text) in [
+        ("as stored", MAP.to_string()),
+        ("a newline more", format!("{MAP}\n")),
+        ("a newline less", MAP.trim_end().to_string()),
+        ("CRLF line ends", MAP.replace('\n', "\r\n")),
+        (
+            "a comment in UTF-8",
+            format!("# d\u{e9}marrage \u{2192} 1\n{MAP}"),
+        ),
+    ] {
+        assert_eq!(
+            hash_of(&json!({ "io_map": text })),
+            sha256(&text).as_str(),
+            "{what}"
+        );
+    }
+    // And the stored one's again after another map's.
+    assert_eq!(hash_of(&json!({})), MAP_SHA256, "the stored map's, after others");
+}
+
+/// No map at all is a `null` that is there; an empty map is a text.
+#[test]
+fn a_project_replay_with_no_map_says_null_and_an_empty_map_is_hashed() {
+    let b = Bench::new();
+    let s = b.login("alice", ALICE);
+    // No ports: it replays with no map.
+    b.project(&s, "p", &[("main.st", COUNTER)]);
+    let r = replay_with(&b, Some(&s), &json!({}));
+    assert_eq!(r.status, 201, "{r}");
+    assert_eq!(
+        r.json().get("io_map_sha256"),
+        Some(&Json::Null),
+        "there, and null: {r}"
+    );
+    let r = replay_with(&b, Some(&s), &json!({ "io_map": "" }));
+    assert_eq!(r.status, 201, "{r}");
+    assert_eq!(r.json()["io_map_sha256"], sha256("").as_str(), "{r}");
+}
+
+/// The audit line of a replay on a map it was given says so, with the
+/// map's hash, whether it ran or was refused, and carries none of the
+/// text; a replay of the stored map claims none was given.
+#[test]
+fn the_audit_of_a_replay_on_a_given_map_has_its_hash_and_none_of_its_text() {
+    const MARK: &str = "zqx_marker";
+    let b = Bench::new();
+    let s = b.login("alice", ALICE);
+    b.project(&s, "p", &[("main.st", SOURCE), ("io.map", MAP)]);
+    let runs = format!("{MAP}# {MARK} replay 99: applied\nin  {MARK}_in bool sim\n");
+    let refused = format!("{MAP}in  {MARK}_bad {MARK}_type {MARK}_dev\n");
+    let unbound = format!("in  {MARK}_only bool sim\n");
+    for (what, text, status) in [
+        ("one that ran", &runs, 201),
+        ("one that does not read", &refused, 422),
+        ("one that binds no port", &unbound, 422),
+    ] {
+        let seen = replay_audit(&b).len();
+        let r = replay_with(&b, Some(&s), &json!({ "io_map": text }));
+        assert_eq!(r.status, status, "{what}: {r}");
+        let log = replay_audit(&b);
+        assert_eq!(log.len(), seen + 1, "{what}: one line: {log:?}");
+        let e = log.iter().max_by_key(|e| e["seq"].as_u64()).unwrap();
+        assert_eq!(e["status"], status, "{what}: {e}");
+        assert_eq!(e["user"], "alice", "{what}: {e}");
+        let d = e["detail"].as_str().unwrap();
+        assert!(d.contains("map"), "{what}: says a map was given: {d}");
+        assert!(d.contains(&sha256(text)), "{what}: with its SHA-256: {d}");
+        assert!(!d.contains('\n') && !d.contains('\r'), "{what}: one line: {d:?}");
+        let whole = get(b.addr, "/api/audit?limit=1000").json().to_string();
+        assert!(!whole.contains(MARK), "{what}: none of its text: {e}");
+    }
+    let r = replay_with(&b, Some(&s), &json!({}));
+    assert_eq!(r.status, 201, "{r}");
+    let log = replay_audit(&b);
+    let e = log.iter().max_by_key(|e| e["seq"].as_u64()).unwrap();
+    assert!(
+        !e["detail"].as_str().unwrap().contains("map"),
+        "the stored map's claims none was given: {e}"
+    );
+}
+
+/// A proposal's replay and a rollback's run on their own maps: any
+/// `io_map` is refused (400), and every other body is taken as it is today
+/// (seen on d173941d, 2026-11-29: each of these answers 201).
+#[test]
+fn proposal_and_snapshot_replays_refuse_any_io_map_and_take_the_rest_as_today() {
+    let b = Bench::new();
+    let s = b.login("alice", ALICE);
+    let made = post_json(
+        b.addr,
+        "/api/proposals",
+        Some(TOKEN),
+        &json!({ "kind": "module", "manifest": MANIFEST,
+            "source": SOURCE.replace("lamp := start", "lamp := NOT start") }),
+    );
+    assert_eq!(made.status, 201, "{made}");
+    let id = made.json()["id"].clone();
+    let head = b.head();
+    let mut wrong = Vec::new();
+    for path in [
+        format!("/api/proposals/{id}/replay"),
+        format!("/api/snapshots/{head}/replay"),
+    ] {
+        let ask = |body: &[u8]| send(b.addr, "POST", &path, Some(&s), "application/json", body);
+        for body in [
+            json!({ "io_map": MAP }),
+            json!({ "io_map": "" }),
+            json!({ "io_map": null }),
+            json!({ "io_map": 7 }),
+            json!({ "io_map": format!("{MAP}\0") }),
+            json!({ "replay": null, "io_map": MAP }),
+        ] {
+            let r = ask(body.to_string().as_bytes());
+            if r.status != 400 {
+                wrong.push(format!("{path:.16}.. {body}: {}", r.status));
+            }
+        }
+        for body in [
+            &b""[..],
+            b"{}",
+            br#"{"replay": null}"#,
+            br#"{"replay": 7}"#,
+            br#"{"note": "x"}"#,
+            b"{",
+            b"[]",
+            b"null",
+        ] {
+            let r = ask(body);
+            assert_eq!(
+                r.status,
+                201,
+                "{path} {}: as today: {r}",
+                String::from_utf8_lossy(body)
+            );
+        }
+    }
+    assert!(wrong.is_empty(), "an io_map answered other than 400: {wrong:#?}");
+}
+
+/// The route list says what the answer carries.
+#[test]
+fn the_route_list_documents_the_replayed_maps_hash() {
+    let b = Bench::new();
+    let index = get(b.addr, "/api").json();
+    let e = index["endpoints"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["method"] == "POST" && e["path"] == "/api/projects/{p}/replay")
+        .cloned()
+        .expect("the replay route is listed");
+    assert!(e.to_string().contains("io_map_sha256"), "{e}");
+}
