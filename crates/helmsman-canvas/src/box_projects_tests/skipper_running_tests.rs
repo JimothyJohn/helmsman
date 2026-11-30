@@ -87,6 +87,8 @@ struct Skipper {
     values_open: bool,
     /// Every mismatch line a [`step`] saw on screen.
     lines_seen: Vec<String>,
+    /// The forced inputs its values events carry.
+    forces: Json,
 }
 
 /// A source read the Skipper has not answered yet.
@@ -125,6 +127,7 @@ impl Skipper {
             held_controls: Vec::new(),
             values_open: false,
             lines_seen: Vec::new(),
+            forces: Json::Array(Vec::new()),
         }
     }
 
@@ -144,6 +147,7 @@ impl Skipper {
     fn values(&self) -> String {
         let mut v = node::values_event(&self.view);
         v["modules"] = self.modules_json();
+        v["forces"] = self.forces.clone();
         v.to_string()
     }
 
@@ -454,10 +458,24 @@ enum Made<'a> {
 /// Alice's box-served page watching the Skipper `sk` (its token held),
 /// `first_time` open; project `other` is on the box too.
 fn skipper_page(b: &Bench, jar: &Jar, sk: &mut Skipper, made: &Made) -> Harness {
+    skipper_page_as(b, jar, sk, made, "first_time", false)
+}
+
+/// [`skipper_page`] with the project named `name`; `on_monitor`: the page
+/// starts on the Monitor before its first frame, as `/?monitor` does (a
+/// bookmark, or a reload while on the Monitor), the Editor never shown.
+fn skipper_page_as(
+    b: &Bench,
+    jar: &Jar,
+    sk: &mut Skipper,
+    made: &Made,
+    name: &str,
+    on_monitor: bool,
+) -> Harness {
     let mut v = page(b, jar, Some(("alice", ALICE)));
     make(b, jar, &mut v.projects, "other", &[("main.st", OLD)]);
     if let Made::With(files) = made {
-        make(b, jar, &mut v.projects, "first_time", files);
+        make(b, jar, &mut v.projects, name, files);
         v.projects.open_file("main.st");
     }
     v.watches_node = true;
@@ -466,7 +484,27 @@ fn skipper_page(b: &Bench, jar: &Jar, sk: &mut Skipper, made: &Made) -> Harness 
     v.state.io_map = Some(sk.view.io_map.clone());
     v.state.io_map_node = true;
     let session = v.session.clone();
-    let mut h = Harness::new(v, session);
+    let mut h = if on_monitor {
+        // Harness::new, with the Monitor chosen before the first frame.
+        let mut app = App::boxed();
+        let mut r = ReviewView::new();
+        r.state.session = session;
+        app.review = Some(r);
+        app.boxv = Some(v);
+        app.chrome.msgs = false;
+        app.open_monitor();
+        let mut h = Harness {
+            ctx: egui::Context::default(),
+            app,
+            time: 0.0,
+            shapes: Vec::new(),
+        };
+        h.frame(vec![]);
+        h.frame(vec![]);
+        h
+    } else {
+        Harness::new(v, session)
+    };
     let r = h.app.review.as_mut().unwrap();
     r.token_held = true;
     r.remote = Some("http://10.0.0.41:8088".into());
@@ -479,11 +517,11 @@ fn skipper_page(b: &Bench, jar: &Jar, sk: &mut Skipper, made: &Made) -> Harness 
             h.app.chrome.rect("name").is_some(),
             "setup: the name is asked for"
         );
-        h.bv().files_ui.input = "first_time".into();
+        h.bv().files_ui.input = name.into();
         h.press("name ok");
         steps(b, jar, sk, &mut h, 20);
         let o = h.bv().projects.open.as_ref().map(|o| o.name.clone());
-        assert_eq!(o.as_deref(), Some("first_time"), "setup: the new project is open");
+        assert_eq!(o.as_deref(), Some(name), "setup: the new project is open");
     }
     steps(b, jar, sk, &mut h, 20);
     h.wait(0.3);
@@ -2225,4 +2263,272 @@ fn the_verdict_comes_on_time_with_no_input_at_all() {
         h.time += delay.as_secs_f64().clamp(1.0 / 60.0, QUESTION_BY);
     }
     assert_eq!(sk.runs(), 0);
+}
+
+// ---- round five: layout (headless browser look at PR #683) ----
+
+/// A name the box accepts, 37 characters.
+const LONG_NAME: &str = "packaging_line_three_north_conveyor_b";
+
+/// Each text the last frame drew inside the control `key`, with where.
+fn text_rects_in(h: &Harness, key: &str) -> Vec<(String, Rect)> {
+    fn walk(s: &egui::Shape, area: Rect, out: &mut Vec<(String, Rect)>) {
+        match s {
+            egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, area, out)),
+            egui::Shape::Text(t) => {
+                let r = t.visual_bounding_rect();
+                if area.expand(2.0).contains(r.center()) && !t.galley.text().trim().is_empty() {
+                    out.push((t.galley.text().to_string(), r));
+                }
+            }
+            _ => {}
+        }
+    }
+    let area = h.rect(key);
+    let mut out = Vec::new();
+    for c in &h.shapes {
+        walk(&c.shape, area, &mut out);
+    }
+    out
+}
+
+/// Where the last frame drew the first text containing `needle`.
+fn text_rect(h: &Harness, needle: &str) -> Option<Rect> {
+    fn walk(s: &egui::Shape, needle: &str) -> Option<Rect> {
+        match s {
+            egui::Shape::Vec(v) => v.iter().find_map(|s| walk(s, needle)),
+            egui::Shape::Text(t) if t.galley.text().contains(needle) => Some(t.visual_bounding_rect()),
+            _ => None,
+        }
+    }
+    h.shapes.iter().find_map(|c| walk(&c.shape, needle))
+}
+
+/// At 1400x860 and 1280x800, both side panels open, a 37-character
+/// project name: the line and the refusal's text wrap short of the run
+/// controls, as the forces banner does, and the panels keep their width.
+#[test]
+fn a_long_project_name_wraps_the_line_and_the_refusal_short_of_the_run_controls() {
+    for size in [Vec2::new(1400.0, 860.0), Vec2::new(1280.0, 800.0)] {
+        let settle = |h: &mut Harness| {
+            for _ in 0..30 {
+                frame_at(h, size);
+            }
+        };
+        let (left, right) = {
+            let b = Bench::new();
+            let jar = Jar::default();
+            let mut sk = Skipper::new(Some(("main", PROJ, State::Running)), "");
+            let mut h = skipper_page_as(
+                &b,
+                &jar,
+                &mut sk,
+                &Made::With(&[("main.st", PROJ)]),
+                LONG_NAME,
+                false,
+            );
+            h.app.chrome.dock(crate::editor::Pane::Io, true);
+            settle(&mut h);
+            (h.rect("left"), h.rect("right"))
+        };
+        let b = Bench::new();
+        let jar = Jar::default();
+        let mut sk = Skipper::new(Some(("main", OLD, State::Running)), "");
+        let mut h = skipper_page_as(
+            &b,
+            &jar,
+            &mut sk,
+            &Made::With(&[("main.st", PROJ)]),
+            LONG_NAME,
+            false,
+        );
+        h.app.chrome.dock(crate::editor::Pane::Io, true);
+        h.bv().projects.deploy = Deploy::Failed(format!(
+            "Not deployed: di_00 is the Skipper's iologik_e1213_di_00 (the same channel): use iologik_e1213_di_00, not di_00, in {LONG_NAME}'s program"
+        ));
+        settle(&mut h);
+        let at = format!("{}x{}", size.x, size.y);
+        let line = mismatch(&h).unwrap_or_else(|| panic!("{at}: setup: the line"));
+        assert!(
+            line.replace('\n', " ").contains(LONG_NAME),
+            "{at}: the line names the whole project: {line:?}"
+        );
+        let glyphs = strip(&h);
+        assert!(glyphs.is_positive(), "{at}: setup: the run controls are drawn");
+        for key in [MISMATCH, REFUSED] {
+            let texts = text_rects_in(&h, key);
+            assert!(!texts.is_empty(), "{at}: {key} has text");
+            for (t, r) in &texts {
+                assert!(
+                    !r.intersects(glyphs),
+                    "{at}: {key}'s text {t:?} at {r:?} runs under the run controls {glyphs:?}"
+                );
+            }
+        }
+        let l = h.rect("left").right() - left.right();
+        let r = right.left() - h.rect("right").left();
+        assert!((-0.5..=8.0).contains(&l), "{at}: the left pane grew {l} pt");
+        assert!((-0.5..=8.0).contains(&r), "{at}: the right panel grew {r} pt");
+    }
+}
+
+/// `/?monitor`: the page starts on the Monitor, the Editor never shown.
+/// The line appears once the project and the Skipper's source are in.
+#[test]
+fn the_monitor_opened_directly_shows_the_mismatch_line_once_both_have_loaded() {
+    let b = Bench::new();
+    let jar = Jar::default();
+    let mut sk = Skipper::new(Some(("main", OLD, State::Running)), "");
+    let mut h = skipper_page_as(
+        &b,
+        &jar,
+        &mut sk,
+        &Made::With(&[("main.st", PROJ)]),
+        "first_time",
+        true,
+    );
+    steps(&b, &jar, &mut sk, &mut h, 20);
+    h.wait(0.3);
+    assert_eq!(h.app.screen, crate::app::Screen::Monitor, "setup: on the Monitor");
+    assert!(
+        sk.source_reads.iter().any(|m| m == "main"),
+        "setup: the page read the Skipper's source: {:?}",
+        sk.source_reads
+    );
+    assert!(
+        mismatch(&h).is_some_and(|l| l.contains("first_time")),
+        "the Monitor opened directly shows the line; on screen: {:?}",
+        h.app.chrome.hits.iter().map(|(k, _)| k).collect::<Vec<_>>()
+    );
+}
+
+/// The Monitor's line starts where the Monitor's other text does ("All
+/// programs"), not flush against the window, however it was opened.
+#[test]
+fn the_monitors_line_is_indented_like_its_other_text() {
+    for direct in [false, true] {
+        let how = if direct {
+            "opened directly"
+        } else {
+            "from the Editor"
+        };
+        let b = Bench::new();
+        let jar = Jar::default();
+        let mut sk = Skipper::new(Some(("main", OLD, State::Running)), "");
+        let mut h = skipper_page_as(
+            &b,
+            &jar,
+            &mut sk,
+            &Made::With(&[("main.st", PROJ)]),
+            "first_time",
+            direct,
+        );
+        if !direct {
+            h.app.open_monitor();
+        }
+        steps(&b, &jar, &mut sk, &mut h, 20);
+        h.wait(0.3);
+        let other = text_rect(&h, "All programs")
+            .unwrap_or_else(|| panic!("{how}: setup: \"All programs\" on the Monitor"));
+        assert!(mismatch(&h).is_some(), "{how}: the line on the Monitor");
+        let left = text_rects_in(&h, MISMATCH)
+            .iter()
+            .map(|(_, r)| r.left())
+            .fold(f32::INFINITY, f32::min);
+        assert!(
+            (left - other.left()).abs() <= 4.0,
+            "{how}: the line starts at x = {left}, the Monitor's text at x = {}",
+            other.left()
+        );
+    }
+}
+
+/// While the page checks, its note ("Checking what the Skipper runs…")
+/// covers none of the canvas's notes or the run controls, on the Editor
+/// and on the Monitor, and sits in the same place on the Monitor however
+/// the Monitor was reached.
+#[test]
+fn the_checking_note_covers_no_note_or_control_and_sits_alike_on_the_monitor() {
+    // The Editor: the line, the refusal and the forces banner all up.
+    let b = Bench::new();
+    let jar = Jar::default();
+    let mut sk = Skipper::new(Some(("main", OLD, State::Stopped)), "");
+    sk.forces = serde_json::json!([{"id": 7, "signal": "di_00", "value": true, "by": "alice (engineer)"}]);
+    let mut h = skipper_page(&b, &jar, &mut sk, &Made::With(&[("main.st", PROJ)]));
+    h.bv().projects.deploy =
+        Deploy::Failed("Not deployed: di_00 is the Skipper's iologik_e1213_di_00.".into());
+    h.wait(0.3);
+    for k in [MISMATCH, REFUSED, REFUSED_HELP, "forces", "release 7"] {
+        assert!(h.app.chrome.rect(k).is_some(), "setup: {k} on the Editor");
+    }
+    sk.hold_source = true;
+    press_run(&b, &jar, &mut sk, &mut h);
+    let window = Rect::from_min_size(Pos2::ZERO, Vec2::new(1400.0, 1180.0));
+    let clear = |h: &Harness, place: &str| -> Rect {
+        let note = h
+            .app
+            .chrome
+            .rect(CHECKING)
+            .unwrap_or_else(|| panic!("{place}: setup: the checking note is up"));
+        assert!(
+            window.contains_rect(note),
+            "{place}: the note {note:?} inside the window"
+        );
+        for k in [
+            MISMATCH,
+            REFUSED,
+            REFUSED_HELP,
+            "forces",
+            "release 7",
+            "release all",
+            "run",
+            "restart",
+            "save",
+            "upload",
+            "download",
+        ] {
+            if let Some(r) = h.app.chrome.rect(k) {
+                assert!(
+                    !note.shrink(0.5).intersects(r.shrink(0.5)),
+                    "{place}: the checking note {note:?} covers {k} {r:?}"
+                );
+            }
+        }
+        note
+    };
+    clear(&h, "Editor");
+
+    // The Monitor, reached from the Editor and opened directly.
+    let mut on_monitor = Vec::new();
+    for direct in [false, true] {
+        let place = if direct {
+            "Monitor opened directly"
+        } else {
+            "Monitor from the Editor"
+        };
+        let b = Bench::new();
+        let jar = Jar::default();
+        let mut sk = Skipper::new(Some(("main", OLD, State::Stopped)), "");
+        let mut h = skipper_page_as(
+            &b,
+            &jar,
+            &mut sk,
+            &Made::With(&[("main.st", PROJ)]),
+            "first_time",
+            direct,
+        );
+        if !direct {
+            h.app.open_monitor();
+        }
+        steps(&b, &jar, &mut sk, &mut h, 20);
+        h.wait(0.3);
+        sk.hold_source = true;
+        press_run(&b, &jar, &mut sk, &mut h);
+        on_monitor.push((place, clear(&h, place)));
+    }
+    let (a, b) = (on_monitor[0].1, on_monitor[1].1);
+    assert!(
+        (a.min - b.min).length() <= 1.0,
+        "the note sits at {a:?} on the Monitor from the Editor and at {b:?} opened directly"
+    );
 }
