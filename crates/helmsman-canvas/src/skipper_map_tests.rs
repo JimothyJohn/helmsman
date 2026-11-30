@@ -858,7 +858,17 @@ fn device_names_apart_only_in_case_go_to_the_skipper_under_one_spelling() {
 // What a point must reach is worked out from the PROJECT's line alone, by
 // the Skipper's own parser, never from the map that was sent.
 
-use helmsman_nodecore::iomap::{Addr, Device, Dir, Link, parse as node_parse};
+use helmsman_nodecore::iomap::{Addr, Device, Dir, IoMap, Link};
+
+/// The Skipper's parser. On some addresses near 65535 it overflows (seen
+/// 2026-11-30): a panic here, and a wrapped, accepted address in firmware,
+/// which is built without overflow checks. Those addresses are out of
+/// range, so a panic counts as refused.
+fn node_parse(text: &str) -> Result<IoMap, String> {
+    std::panic::catch_unwind(|| helmsman_nodecore::iomap::parse(text))
+        .map_err(|_| "the parser overflowed".to_string())?
+        .map_err(|e| format!("{e:?}"))
+}
 
 /// A device as its wire is reached: host, port, and unit or connection.
 type Unit = ([u8; 4], u16, String);
@@ -1549,5 +1559,257 @@ fn a_placeholder_may_not_take_a_real_points_name_that_a_rename_frees() {
                 panic!("{project}{e}");
             }
         }
+    }
+}
+
+// ---- the Skipper's own address rules (2026-11-30, J10) ----
+//
+// An address is what the Skipper's parser says it is: bits 0 to 7, numbers
+// in range, nothing wrapped, no panic. One it refuses is refused here, by
+// point and address, whether the device is the Skipper's or new. One
+// channel has one format and type, and a new device's names are each
+// there once.
+
+/// What the Skipper's parser makes of `line` (a point's, on device `d`) on
+/// the device line `device` by itself.
+fn alone(device: &str, line: &str) -> bool {
+    node_parse(&format!("{device}\n{line}\n")).is_ok()
+}
+
+/// A point at `address` on the Skipper's own device and on a new one:
+/// (what, its list, the project's map, whether the Skipper takes it).
+fn placed(dir: &str, ty: &str, address: &str) -> Vec<(&'static str, String, String, bool)> {
+    let enip = "enip-io 192.168.33.1 config=1 o2t=112:36 t2o=100:16 rpi_ms=20";
+    let modbus = "modbus-tcp 192.168.33.70 unit=1";
+    let point = format!("{dir} zz_point {ty} d {address}");
+    let mut out = Vec::new();
+    for (shape, first) in [(enip, "in  far bool d in:3.7"), (modbus, "in  far bool d di:31")] {
+        let device = format!("device d {shape}");
+        assert!(alone(&device, first), "setup: a Skipper holds {device} {first}");
+        let ok = alone(&device, &point);
+        let project = format!("{device}\n{point}\n");
+        out.push((
+            "on the Skipper's device",
+            format!("{device}\n{first}\n"),
+            project.clone(),
+            ok,
+        ));
+        out.push(("on a new device", E1213_ALONE.into(), project, ok));
+    }
+    out
+}
+
+const E1213_ALONE: &str =
+    "device other enip-io 192.168.33.60 profile=moxa-e1213 rpi_ms=100\nin  seen bool other di:0\n";
+
+/// Nothing the Skipper refuses gets past the merge: refused naming the
+/// point and its address. `None`: as it must be.
+fn address_wrong(dir: &str, ty: &str, address: &str) -> Option<String> {
+    placed(dir, ty, address)
+        .into_iter()
+        .find_map(|(what, node, project, ok)| {
+            let made = std::panic::catch_unwind(|| for_skipper(Some(&project), &node, &profiles, &nothing));
+            let Ok(m) = made else {
+                return Some(format!("{dir} {ty} {address} {what}: PANIC"));
+            };
+            if !ok {
+                let named = m
+                    .refused
+                    .iter()
+                    .any(|r| r.contains("zz_point") && r.contains(address));
+                return (!named).then(|| {
+                    format!(
+                        "{dir} {ty} {address} {what}: the Skipper refuses it; refused {:?}, notes {:?}, sent:\n{}",
+                        m.refused, m.notes, m.map
+                    )
+                });
+            }
+            match judge(&project, &node) {
+                Merged::Wrong(why) => Some(format!("{dir} {ty} {address} {what}: {why}")),
+                _ => None,
+            }
+        })
+}
+
+#[test]
+fn an_address_the_skipper_refuses_is_refused_by_point_and_address() {
+    let rows = [
+        ("in ", "bool", "in:0.8"),
+        ("in ", "bool", "in:0.255"),
+        ("out", "bool", "out:0.9"),
+        ("in ", "bool", "in:65535.7"),
+        ("in ", "bool", "in:65536.0"),
+        ("in ", "bool", "in:536870912.0"),
+        ("in ", "bool", "in:4294967295.7"),
+        ("in ", "bool", "in:2305843009213693952.0"),
+        ("in ", "bool", "in:18446744073709551615.7"),
+        ("out", "bool", "out:99999999999999999999999.1"),
+        ("in ", "int", "in:65535:u32"),
+        ("in ", "int", "in:4294967296:u8"),
+        ("in ", "bool", "di:4294967296"),
+        ("in ", "bool", "di:18446744073709551616"),
+        ("out", "bool", "do:65536"),
+        ("out", "bool", "coil:65536"),
+        ("out", "bool", "coil:4294967296"),
+        ("in ", "int", "hr:65536"),
+        ("in ", "int", "hr:65535:u32"),
+        ("in ", "int", "ir:4294967296:i32"),
+        ("in ", "bool", "in:0."),
+        ("in ", "bool", "in:.0"),
+        ("in ", "bool", "in:-1.0"),
+        ("in ", "bool", "in:0.0.0"),
+        ("in ", "int", "in:0:u24"),
+        ("in ", "bool", "di:"),
+        ("in ", "real", "in:0:u32"),
+        // And these it takes.
+        ("in ", "bool", "in:0.7"),
+        ("out", "int", "out:0:u32"),
+        ("out", "bool", "coil:0"),
+        ("in ", "int", "hr:3:i32"),
+    ];
+    let wrong: Vec<String> = rows
+        .iter()
+        .filter_map(|(dir, ty, at)| address_wrong(dir, ty, at))
+        .collect();
+    assert!(
+        wrong.is_empty(),
+        "{} of {} rows:\n{}",
+        wrong.len(),
+        rows.len(),
+        wrong.join("\n")
+    );
+}
+
+/// The same for addresses nobody wrote down: whatever is written, the
+/// merge does not panic, refuses what the Skipper does, and puts what it
+/// takes on its own wire.
+#[test]
+fn any_address_is_refused_or_is_the_skippers_own_reading_of_it() {
+    use proptest::test_runner::{Config, RngAlgorithm, TestCaseError, TestRng, TestRunner};
+    let config = Config {
+        cases: 3000,
+        failure_persistence: None,
+        ..Config::default()
+    };
+    let mut runner = TestRunner::new_with_rng(config, TestRng::deterministic_rng(RngAlgorithm::ChaCha));
+    let address = "(in|out|di|do|coil|hr|ir):([0-9]{1,3}|[0-9]{4,11}|[0-9]{18,24})([.][0-9]{1,3}|:(u8|i8|u16|i16|u32|i32|f32|u32sw|x9))?";
+    let made = (
+        proptest::sample::select(vec!["in ", "out"]),
+        proptest::sample::select(vec!["bool", "int", "real"]),
+        address,
+    );
+    let taken = std::cell::Cell::new(0_u32);
+    let ran = runner.run(&made, |(dir, ty, at)| {
+        taken.set(taken.get() + u32::from(placed(dir, ty, &at).iter().any(|p| p.3)));
+        address_wrong(dir, ty, &at).map_or(Ok(()), |why| Err(TestCaseError::fail(why)))
+    });
+    if let Err(e) = ran {
+        panic!("{e}");
+    }
+    assert!(taken.get() > 50, "not vacuous: the Skipper took {}", taken.get());
+}
+
+/// The Skipper's `position` is in:4:i32 and its `vmax` out:8:u32: the same
+/// bytes read another way are no second point.
+#[test]
+fn one_channel_has_one_format_and_type_or_both_points_are_named() {
+    let rows: [(&str, &str, &[&str]); 7] = [
+        ("another sign", "in  pos int drive in:4:u32", &["pos", "position"]),
+        (
+            "another type",
+            "in  pos real drive in:4:f32",
+            &["pos", "position"],
+        ),
+        (
+            "another width",
+            "in  pos int drive in:4:i16",
+            &["pos", "position"],
+        ),
+        (
+            "part of its bytes",
+            "in  pos int drive in:6:i16",
+            &["pos", "position"],
+        ),
+        (
+            "one of its bits",
+            "in  pos bool drive in:4.0",
+            &["pos", "position"],
+        ),
+        (
+            "its own name, another format",
+            "in  position int drive in:4:u32",
+            &["position", "in:4:u32", "in:4:i32"],
+        ),
+        ("an output's", "out top int drive out:8:i32", &["top", "vmax"]),
+    ];
+    let wrong: Vec<String> = rows
+        .iter()
+        .filter_map(|(what, point, words)| {
+            let m = for_skipper(
+                Some(&format!("{DRIVE_LINE}{point}\n")),
+                &recorded(),
+                &profiles,
+                &nothing,
+            );
+            let named = m.refused.iter().any(|r| words.iter().all(|w| r.contains(w)));
+            (!named).then(|| {
+                format!(
+                    "{what}: want one refusal with {words:?}; refused {:?}, notes {:?}",
+                    m.refused, m.notes
+                )
+            })
+        })
+        .collect();
+    assert!(
+        wrong.is_empty(),
+        "{} of {} rows:\n{}",
+        wrong.len(),
+        rows.len(),
+        wrong.join("\n")
+    );
+}
+
+#[test]
+fn a_name_twice_on_new_devices_is_refused_by_name() {
+    let press = "device press modbus-tcp 192.168.33.70 unit=1\n";
+    for (what, project) in [
+        (
+            "on one device",
+            format!("{press}in  guard bool press di:0\nin  guard bool press di:1\n"),
+        ),
+        (
+            "apart in case",
+            format!("{press}in  guard bool press di:0\nin  GUARD bool press di:1\n"),
+        ),
+        (
+            "an input and an output",
+            format!("{press}in  guard bool press di:0\nout guard bool press coil:1\n"),
+        ),
+        (
+            "on two devices",
+            format!(
+                "{press}in  guard bool press di:0\ndevice line modbus-tcp 192.168.33.71 unit=1\nin  guard bool line di:0\n"
+            ),
+        ),
+        (
+            "two devices of one name",
+            format!(
+                "{press}in  guard bool press di:0\ndevice PRESS modbus-tcp 192.168.33.71 unit=1\nin  other bool PRESS di:0\n"
+            ),
+        ),
+    ] {
+        let m = for_skipper(Some(&project), &recorded(), &profiles, &nothing);
+        let name = if what == "two devices of one name" {
+            "press"
+        } else {
+            "guard"
+        };
+        assert!(
+            m.refused.iter().any(|r| r.to_lowercase().contains(name)),
+            "{what}: refused by name: {:?} (notes {:?}):\n{}",
+            m.refused,
+            m.notes,
+            m.map
+        );
     }
 }
