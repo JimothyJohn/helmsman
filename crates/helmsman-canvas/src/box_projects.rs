@@ -1921,6 +1921,19 @@ impl BoxProjects {
         Ok((!words.is_empty()).then(|| words.join(" ")))
     }
 
+    /// Whether `ports` (not empty) are all points of the map the Skipper
+    /// is sent.
+    fn skipper_backs(&self, ports: &[String]) -> bool {
+        let Some(map) = &self.to_send else {
+            return false;
+        };
+        let have = helmsman_project::iomap::skim(map);
+        !ports.is_empty()
+            && ports
+                .iter()
+                .all(|p| have.signals.iter().any(|s| s.name.eq_ignore_ascii_case(p)))
+    }
+
     /// The map a deploy would send the watched Skipper for the open
     /// project ([`crate::skipper_map::for_skipper`]); `None` before the
     /// Skipper's list is read or with no project open.
@@ -2677,6 +2690,11 @@ impl BoxProjects {
                 // For a Skipper, in plain words (Nick, 2026-11-24, at "the
                 // replay cannot run: modules do not fit together: drive:
                 // port SEEN: no signal of that name").
+                // Ports only the Skipper's own list backs: the replay here
+                // cannot see them, and the Skipper runs the program.
+                None if self.to_node && self.skipper_backs(&unbound_ports(&error_of(a))) => {
+                    self.send_to_node();
+                }
                 None if self.to_node && !unbound_ports(&error_of(a)).is_empty() => {
                     let ports = unbound_ports(&error_of(a));
                     let (names, verb, them) = (
