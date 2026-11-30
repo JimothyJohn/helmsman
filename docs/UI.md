@@ -578,20 +578,24 @@ staged and slowly implemented specs.
   reason, its size ("3 blocks, 12 lines") and every output whose logic it
   changes by name ("switches MOTOR, LAMP"), then Show Changes, Apply and
   Discard. Send stays on while a change is pending, and its tip says that
-  sending replaces it (Nick, 2026-11-29): the new instruction drops the
-  pending change, and goes with what that change was (its instruction,
-  that it was proposed and not applied, and its warning or refusal) so the
-  next answer can build on it. A pending change lives in the page; a
-  reload drops it.
+  a new change will replace it (Nick, 2026-11-29: "add on top", not
+  "throwing it all away"): the new instruction goes with what the pending
+  change was (its instruction, that it was proposed and not applied, and
+  every line of its warning and refusal) so the next answer can build on
+  it. The pending change stays, and Apply still writes it, until an answer
+  brings a new change to hold; after Stop, a failed request, a refused
+  answer or a reply that is only words, it is still pending and the reply
+  is shown. A pending change lives in the page; a reload drops it.
 - **Show Changes** puts the proposed version on screen without running it:
   the Code tab shows the proposed file read-only with its lines marked as a
   diff draws (`+` green tint, `−` red tint), and the canvas shows the
   proposed diagram with blocks marked as Proposals marks them (added,
   changed, removed), with no live values, since it is not running. A
   banner over the canvas says "Proposed change, not applied: the machine
-  runs the current program", with Show current, Apply and Discard. The
-  machine (the simulation or the box) keeps running the current program
-  the whole time.
+  runs the current program", with Show current, Apply and Discard, and
+  beside its Apply the warning for an output the instruction does not
+  name, as the Agent tab shows it. The machine (the simulation or the
+  box) keeps running the current program the whole time.
 - **One step is small.** The Agent is told to make the smallest change that
   does the one thing asked. A change can't be applied when it adds,
   changes or removes more than 8 blocks or 30 lines: Apply is off and the
@@ -605,7 +609,11 @@ staged and slowly implemented specs.
   Skipper's page, the Skipper's I/O list ("turn on the motor" names the
   motor's ENABLE), or by the block in focus. A longer identifier is
   another name: `motor_speed_limit` does not name MOTOR_SPEED, nor
-  `motor_2` the device `motor`.
+  `motor_2` the device `motor`. io.map's reserved words (box, screen, sim,
+  module) are not devices and name nothing ("when the box starts" names
+  no output on `box`), and neither does a device token that is no device
+  name. Only -s, -es, -ed, -d and -ing count as forms of a name: "runner",
+  "faster", "stopped" are other words.
 - **Apply** writes it as before: in the simulation one revision that runs
   at once; on a box the project's file (a PUT), which runs only once
   deployed. Apply refuses if the file changed since Send. Discard drops it

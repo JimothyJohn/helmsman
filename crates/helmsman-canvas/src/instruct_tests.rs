@@ -1506,11 +1506,12 @@ fn a_held_change_with_an_unnamed_output_is_taken() {
     );
 }
 
-/// Send over a held change: it is not refused, it replaces the held
-/// change, and the request carries it as context: its instruction, that
-/// it was proposed and not applied (its warning, as the tab shows it:
-/// `ui_tests::show_changes`). Nothing of the replaced change is written;
-/// the new answer is held in its place.
+/// Send over a held change: it is not refused, and the request carries
+/// it as context: its instruction, that it was proposed and not applied
+/// (its warning, as the tab shows it: `ui_tests::show_changes`), with no
+/// "You answered:" or "nothing was changed" put in the model's mouth.
+/// Nothing of either change is written; the new answer, a change, takes
+/// the held one's place.
 #[test]
 fn an_instruction_sent_over_a_held_change_replaces_it_and_carries_it() {
     let mut fresh = mine();
@@ -1538,6 +1539,25 @@ fn an_instruction_sent_over_a_held_change_replaces_it_and_carries_it() {
     assert!(
         low.contains("not applied") && low.contains("propos"),
         "proposed and not applied: {asked}"
+    );
+    let entry: Vec<&str> = low
+        .lines()
+        .skip_while(|l| !l.contains("tidy the file"))
+        .enumerate()
+        .take_while(|(k, l)| {
+            let t = l.trim_start();
+            *k == 0 || !(t.is_empty() || t.starts_with("- ") || t.starts_with('<'))
+        })
+        .map(|(_, l)| l)
+        .collect();
+    let entry = entry.join("\n");
+    assert!(
+        entry.contains("not applied") && entry.contains("propos"),
+        "the held change's entry says so: {entry:?}"
+    );
+    assert!(
+        !entry.contains("you answered") && !entry.contains("nothing was changed"),
+        "the page's words are not the model's: {entry:?}"
     );
     assert_eq!(v.proj.files, files, "nothing of either is written");
     assert_eq!(

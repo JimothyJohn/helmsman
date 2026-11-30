@@ -61,10 +61,13 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   outputs`), and Show Changes, Apply, Discard (`agent show changes`,
   `agent apply`, `agent discard`). Nothing is written, saved, run or
   deployed until Apply. Send stays on while a change is held, its tip
-  saying that sending replaces it: the new instruction drops the held
-  change, and its request carries that change's instruction, that it was
-  proposed and not applied, and its warning or refusal. An empty or
-  over-long instruction is refused as before and keeps the held change.
+  saying that a new change will replace it: the request carries the held
+  change's instruction, that it was proposed and not applied, and every
+  line of its warning and refusal. The held change stays held, and
+  Apply still writes it, until an answer brings a new change to hold;
+  after Stop, a failed request, a refused answer or a reply that is only
+  words, it is still held and the reply is shown. An empty or over-long
+  instruction is refused as before and keeps the held change.
   Apply writes it as before (the simulation runs it at once; on a box it
   is the file's PUT, deployed only from the sheet below); Discard changes
   nothing; Apply refuses when the file changed since Send. One step is at
@@ -72,8 +75,9 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   refusal` says why. An output the instruction does not name (by its name
   in any case, `_` or space, a plural or -ed/-ing form of it, the name of
   its device in the project's io.map or the Skipper's I/O list, or the
-  block in focus) is a warning, `agent pending warning`, inside the
-  panel's width, and Apply stays on. A current file that does not
+  block in focus; io.map's reserved words box, screen, sim and module,
+  and a token that is no device name, name nothing) is a warning,
+  `agent pending warning`, inside the panel's width, and Apply stays on. A current file that does not
   compile is held to the line cap, with `agent pending note`. A new
   program from an example is not held. Tests: `ui_tests::show_changes`,
   `instruct_tests::a_held_change_*`, `box_projects_tests::on_a_box_*`,
@@ -83,8 +87,11 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   and the canvas the proposed diagram under the banner "Proposed change,
   not applied: the machine runs the current program" (`changes banner`),
   with Show current, Apply, Discard (`changes show current`, `changes
-  apply`, `changes discard`). The simulation or the box runs the current
-  program the whole time. Tests: `ui_tests::show_changes`.
+  apply`, `changes discard`), and beside the banner's Apply the same
+  warning as the tab's for an output the instruction does not name
+  (`changes warning`), inside the banner. The simulation or the box runs
+  the current program the whole time. Tests: `ui_tests::show_changes`,
+  `box_projects_tests::on_a_box_the_banner_shows_the_warning_beside_its_apply`.
 - **What changes on the machine.** On a box, the Code header's deploy
   arrow, File › Deploy, a file's right-click Deploy and Ctrl/⌘ Shift Enter
   open the sheet (`deploy sheet`) and deploy nothing. It shows each file's

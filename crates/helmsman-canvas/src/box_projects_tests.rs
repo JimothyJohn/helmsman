@@ -6339,6 +6339,11 @@ fn box_answer(h: &mut Harness, text: &str) {
 /// invert the lamp and answered: the change is held. What the page sent
 /// so far, and the inverted file.
 fn box_held(b: &Bench, jar: &Jar) -> (Harness, Vec<PReq>, String) {
+    box_held_with(b, jar, "invert the lamp")
+}
+
+/// [`box_held`], asked with `instruction`.
+fn box_held_with(b: &Bench, jar: &Jar, instruction: &str) -> (Harness, Vec<PReq>, String) {
     use crate::instruct_tests::{LAMP, st};
     let mut h = sheet_page(b, jar, LAMP);
     h.app.chrome.dock(crate::editor::Pane::Claude, true);
@@ -6346,7 +6351,7 @@ fn box_held(b: &Bench, jar: &Jar) -> (Harness, Vec<PReq>, String) {
     if h.app.chrome.rect("agent instruction").is_none() {
         h.press("tab claude");
     }
-    h.bv().instruct.draft = "invert the lamp".into();
+    h.bv().instruct.draft = instruction.into();
     h.press("agent send");
     let mut sent = settle_box(b, jar, &mut h);
     let inverted = LAMP.replace("lamp := start;", "lamp := NOT start;");
@@ -6409,11 +6414,13 @@ fn on_a_box_the_answer_is_held_and_apply_saves_the_file_and_deploys_nothing() {
     assert_eq!(b.json("/api/running"), ran, "the box still runs what it ran");
 }
 
-/// On a box too, Send over a held change is on: it replaces the held
-/// change, and the message carries it as context: its instruction, and
-/// that it was proposed and not applied (Nick, 2026-11-29).
+/// On a box too, Send over a held change is on, and the message carries
+/// it as context: its instruction, and that it was proposed and not
+/// applied, without the page's words in the model's mouth (Nick,
+/// 2026-11-29). The held change stays held until a new change takes its
+/// place.
 #[test]
-fn on_a_box_send_over_a_held_change_replaces_it_and_carries_it() {
+fn on_a_box_send_over_a_held_change_carries_it_and_keeps_it_held() {
     use crate::instruct_tests::LAMP;
     let b = Bench::new();
     let jar = Jar::default();
@@ -6429,22 +6436,82 @@ fn on_a_box_send_over_a_held_change_replaces_it_and_carries_it() {
         "sent with a change held: {:?}",
         h.bv().instruct.outcome
     );
-    assert!(h.bv().instruct.pending.is_none(), "the held change is replaced");
+    assert_eq!(
+        h.bv()
+            .instruct
+            .pending
+            .as_ref()
+            .map(|p| p.apply.instruction.as_str()),
+        Some("invert the lamp"),
+        "the held change stays held while the answer comes"
+    );
     let j: Json = serde_json::from_str(&h.bv().chat_sent[n].body).unwrap();
     let m = j["message"].as_str().unwrap_or_default().to_lowercase();
     assert!(m.contains("comment it"), "{m}");
+    let lines: Vec<&str> = m.lines().collect();
+    let at = lines
+        .iter()
+        .position(|l| l.contains("invert the lamp"))
+        .unwrap_or_else(|| panic!("the held change's instruction: {m}"));
+    let entry = lines[at..]
+        .iter()
+        .enumerate()
+        .take_while(|(k, l)| {
+            let t = l.trim_start();
+            *k == 0 || !(t.is_empty() || t.starts_with("- ") || t.starts_with('<'))
+        })
+        .map(|(_, l)| *l)
+        .collect::<Vec<_>>()
+        .join("\n");
     assert!(
-        m.contains("invert the lamp"),
-        "the replaced change's instruction: {m}"
+        entry.contains("not applied") && entry.contains("propos"),
+        "proposed and not applied: {entry:?}"
     );
     assert!(
-        m.contains("not applied") && m.contains("propos"),
-        "proposed and not applied: {m}"
+        !entry.contains("you answered") && !entry.contains("nothing was changed"),
+        "the page's words are not the model's: {entry:?}"
     );
     assert_eq!(
         b.json("/api/projects/line/files/main.st")["text"],
         LAMP,
         "nothing written"
+    );
+}
+
+/// On a box the warning is where Apply is too (Nick, 2026-11-29): a held
+/// change of an output the instruction does not name shows its warning in
+/// the Describe tab and, with Show Changes open, in the banner beside its
+/// Apply (`changes warning`); the banner's Apply takes it.
+#[test]
+fn on_a_box_the_banner_shows_the_warning_beside_its_apply() {
+    let b = Bench::new();
+    let jar = Jar::default();
+    let (mut h, _, inverted) = box_held_with(&b, &jar, "flip it");
+    h.wait(0.2);
+    assert!(
+        h.app.chrome.rect("agent pending warning").is_some(),
+        "the tab warns: LAMP is not named"
+    );
+    h.press("agent show changes");
+    settle_box(&b, &jar, &mut h);
+    h.wait(0.3);
+    let banner = h.app.chrome.rect("changes banner").expect("the banner");
+    let keys: Vec<&String> = h.app.chrome.hits.iter().map(|(k, _)| k).collect();
+    let w = h
+        .app
+        .chrome
+        .rect("changes warning")
+        .unwrap_or_else(|| panic!("the banner warns beside its Apply: {keys:?}"));
+    assert!(banner.expand(1.0).contains_rect(w), "{w:?} inside {banner:?}");
+    let apply = h.app.chrome.rect("changes apply").expect("Apply on the banner");
+    assert!(!apply.shrink(1.0).intersects(w), "clear of Apply");
+    h.press("changes apply");
+    settle_box(&b, &jar, &mut h);
+    assert!(h.bv().instruct.pending.is_none(), "{:?}", h.bv().instruct.outcome);
+    assert_eq!(
+        b.json("/api/projects/line/files/main.st")["text"],
+        inverted.as_str(),
+        "the banner's Apply saved it"
     );
 }
 
