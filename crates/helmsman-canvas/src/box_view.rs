@@ -2725,25 +2725,41 @@ impl BoxView {
         self.watches_node && self.state.lowered.is_some()
     }
 
-    /// The Skipper's module and the open project's name, when the Skipper
-    /// runs a program whose source is not the project's (compared with the
-    /// ends trimmed). Only on a Skipper's page.
+    /// Whether the Skipper runs the open project's program, as far as the
+    /// page can tell (sources compared with the ends trimmed).
     #[must_use]
-    pub fn skipper_differs(&self) -> Option<(String, String)> {
+    pub fn skipper_program(&self) -> SkipperProgram {
         if !self.watches_node {
-            return None;
+            return SkipperProgram::None;
         }
-        let o = self.projects.open.as_ref()?;
-        let l = self.state.lowered.as_ref()?;
-        if o.bufs.values().any(|b| !b.loaded) || crate::box_projects::node_source(o).trim() == l.src.trim() {
-            return None;
-        }
-        let module = self
+        let Some(o) = self.projects.open.as_ref() else {
+            return SkipperProgram::None;
+        };
+        let Some(module) = self
             .state
             .selected
             .clone()
-            .or_else(|| self.state.modules.first().map(|m| m.name.clone()))?;
-        Some((module, o.name.clone()))
+            .filter(|m| self.state.modules.iter().any(|r| r.name == *m))
+            .or_else(|| self.state.modules.first().map(|m| m.name.clone()))
+        else {
+            return SkipperProgram::None;
+        };
+        let has_source = o.bufs.keys().any(|n| {
+            std::path::Path::new(n)
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("st"))
+        });
+        let (Some(l), true) = (
+            self.state.lowered.as_ref(),
+            has_source && o.bufs.values().all(|b| b.loaded),
+        ) else {
+            return SkipperProgram::Unknown(module, o.name.clone());
+        };
+        if crate::box_projects::node_source(o).trim() == l.src.trim() {
+            SkipperProgram::Same
+        } else {
+            SkipperProgram::Differs(module, o.name.clone())
+        }
     }
 
     /// On a Skipper's page: the line that says the Skipper runs another
@@ -2754,7 +2770,7 @@ impl BoxView {
             return;
         }
         let t = theme(ui);
-        if let Some((_, project)) = self.skipper_differs() {
+        if let SkipperProgram::Differs(_, project) = self.skipper_program() {
             let project: String = project.chars().take(80).collect();
             let r = ui
                 .add(
@@ -3492,6 +3508,19 @@ impl Workspace for BoxView {
     fn download(&mut self) {
         self.projects.download();
     }
+}
+
+/// What the page can say of the Skipper's program against the open project's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SkipperProgram {
+    /// No Skipper page, no open project or no module on the Skipper.
+    None,
+    /// Both are known and the same.
+    Same,
+    /// Both are known and differ: the Skipper's module and the project.
+    Differs(String, String),
+    /// Not yet readable, or it will not lower here: the Skipper's module and the project.
+    Unknown(String, String),
 }
 
 impl Body for BoxView {

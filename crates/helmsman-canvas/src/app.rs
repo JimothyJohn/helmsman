@@ -257,7 +257,7 @@ pub struct App {
     confirm: Option<(bool, Vec<String>)>,
     /// The question Run asks when the Skipper runs another program than
     /// the open project: the Skipper's module and the project's name.
-    run_ask: Option<(String, String)>,
+    run_ask: Option<(String, String, bool)>,
     /// The guided tour, while it runs (`?tour`, Help › Take the tour).
     pub tour: Option<crate::tour::Tour>,
 }
@@ -901,7 +901,7 @@ impl App {
     /// the open project. Only its buttons answer it (Esc cancels); Enter
     /// does nothing, so a habit never runs the old program.
     fn run_ask_ui(&mut self, ctx: &egui::Context, now: f64) {
-        let Some((module, project)) = self.run_ask.clone() else {
+        let Some((module, project, known)) = self.run_ask.clone() else {
             return;
         };
         let (mut deploy, mut anyway, mut cancel) = (false, false, false);
@@ -910,9 +910,13 @@ impl App {
             ui.set_max_width(460.0);
             let r = ui.add(
                 egui::Label::new(
-                    RichText::new(format!(
-                        "The Skipper is running {module}, a different program from {project}. Run {module} anyway?"
-                    ))
+                    RichText::new(if known {
+                        format!("The Skipper is running {module}, a different program from {project}. Run {module} anyway?")
+                    } else {
+                        format!(
+                            "The page could not confirm that the Skipper's {module} is {project}'s program. Run {module} anyway?"
+                        )
+                    })
                     .size(18.0)
                     .color(t.fg),
                 )
@@ -1208,7 +1212,11 @@ impl App {
         };
         // A run of a program that is not the open project's asks first.
         if op == "run"
-            && let Some(ask) = b.skipper_differs()
+            && let Some(ask) = match b.skipper_program() {
+                crate::box_view::SkipperProgram::Differs(m, p) => Some((m, p, true)),
+                crate::box_view::SkipperProgram::Unknown(m, p) => Some((m, p, false)),
+                _ => None,
+            }
         {
             self.run_ask.get_or_insert(ask);
             return;
