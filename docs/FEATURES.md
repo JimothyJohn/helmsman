@@ -198,6 +198,10 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
     - A crash or a power cut after Stop and before the answer says
       `saved`, and a power cut after a crash before `stopped.saved` is
       true, can still start the program.
+    - Which program is loaded after the newest record was lost: it is the
+      one before it, with its own I/O list, stopped. `why` is `doubt` only
+      until the next restart, and then `recorded`. Run starts that older
+      program, so compare it with the project first.
     - A Skipper that hangs. No watchdog runs, so it stays as it is, with
       its devices' outputs, until someone resets it or cuts its power.
       That is a power-on, and starts a program recorded as running. So
