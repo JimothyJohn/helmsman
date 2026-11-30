@@ -124,8 +124,11 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   project the Devices tab shows the Skipper's list; the first edit there
   (a device renamed with its pencil, `edit device <name>`, or added from
   the blank space's New device…; a point renamed, removed, or added with
-  + Add I/O) makes io.map from that list with the edit applied, every
-  device, point and `sim` placeholder in it. An io.map that is there but
+  + Add I/O) makes io.map from that list with the edit applied: the
+  Skipper's devices and their points, without its `sim` placeholders or
+  their header (a new project does not inherit another program's
+  placeholders; the ports nothing backs get theirs at deploy). An io.map
+  that is there but
   empty is the user's and stays so. Deploy and an applied Describe
   change never write the Skipper's names over the project's io.map: the
   map sent to the Skipper uses the project's device and point names where
@@ -142,10 +145,21 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   out. A deploy to a Skipper sends nothing (no map check, no map, no
   program) until the page has read the Skipper's list, and says why; and
   it sends the program only after a replay of it ran on the box and
-  passed, with a simulated stand-in for each port the Skipper's list
-  backs and the project's io.map does not name (no stand-in is saved in
-  io.map); a replay refused for anything else sends nothing. Tests:
-  `skipper_map_tests`, `box_projects_tests::skipper_names`.
+  passed (201). That replay runs on the map the Skipper will be sent
+  (`POST /api/projects/{p}/replay` with `io_map`, used for that replay
+  alone and never stored), with a simulated stand-in for a port only the
+  Skipper backs where that map does not bind it; nothing of it is saved
+  in io.map, and a replay refused for anything else sends nothing. When
+  the map sent renames or removes a point the program running on the
+  Skipper uses, the deploy sheet says first that the Skipper's program
+  will be stopped while the new I/O list and program are sent; on Deploy
+  the page stops it, then checks and saves the map, then sends the
+  program. A stop the Skipper refuses saves nothing, and a program it
+  refuses leaves it stopped, which the refusal says. A map that renames
+  nothing the running program uses deploys with no stop. Tests:
+  `skipper_map_tests`, `box_projects_tests::skipper_names`,
+  `box_projects_tests::skipper_stop_tests`, helmsman-plc
+  `tests/projects.rs` (`a_replay_*io_map*`).
 - **+ Add I/O from the device library.** A device whose map line names
   a library entry (by its EtherNet/IP identity, `cip=VENDOR:PRODUCT:...`,
   or by `device:STEM` with its profile in the project) lists that entry's

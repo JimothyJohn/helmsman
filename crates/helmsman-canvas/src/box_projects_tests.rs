@@ -7071,8 +7071,19 @@ mod skipper_names {
             has_line(map, p);
         }
         has_line(map, SKIPPER_E1213_LINE);
-        has_line(map, "in start bool sim");
-        has_line(map, "out running bool sim");
+        // Nick 2026-11-29 (as on 2026-11-25): a new project does not inherit
+        // another program's placeholders, so the Skipper's `sim` group and
+        // its header are not copied.
+        names_nothing(map, "start");
+        names_nothing(map, "running");
+        assert!(
+            !lines_of(map).iter().any(|l| l.split(' ').nth(3) == Some("sim")),
+            "no sim point of the Skipper's in the new io.map:\n{map}"
+        );
+        assert!(
+            !map.contains(crate::placeholders::HEADER),
+            "no placeholder header:\n{map}"
+        );
         if drive_as != "drive" {
             names_nothing(map, "drive");
         }
@@ -7938,7 +7949,7 @@ mod skipper_names {
     /// A deploy against the real box until its first call to the Skipper
     /// (returned) or until it stops, with every call the box answered and
     /// the status it answered.
-    fn to_the_skipper_logged(b: &Bench, jar: &Jar, p: &mut BoxProjects) -> (Option<PReq>, Vec<(PCall, u16)>) {
+    fn to_the_skipper_logged(b: &Bench, jar: &Jar, p: &mut BoxProjects) -> (Option<PReq>, Vec<(PReq, u16)>) {
         p.deploy();
         let mut log = Vec::new();
         for _ in 0..40 {
@@ -7951,7 +7962,7 @@ mod skipper_names {
                     return (Some(q), log);
                 }
                 let a = b.send(jar, &q);
-                log.push((q.call.clone(), a.status));
+                log.push((q.clone(), a.status));
                 p.answer(q.call, &a);
             }
         }
@@ -7959,9 +7970,9 @@ mod skipper_names {
     }
 
     /// The replays the box was asked for, by the status it answered.
-    fn replays(log: &[(PCall, u16)]) -> Vec<u16> {
+    fn replays(log: &[(PReq, u16)]) -> Vec<u16> {
         log.iter()
-            .filter(|(c, _)| matches!(c, PCall::Replay(_)))
+            .filter(|(q, _)| matches!(q.call, PCall::Replay(_)))
             .map(|(_, s)| *s)
             .collect()
     }
@@ -8008,6 +8019,79 @@ mod skipper_names {
             b.json("/api/projects/first_time/files/io.map")["text"],
             users,
             "no stand-in saved on the box"
+        );
+    }
+
+    /// 1 (owner's decision, 2026-11-29): the replay before a Skipper
+    /// deploy runs on the map the Skipper will be sent, given to the box in
+    /// the replay request's `io_map`. Pinned: every line of the map sent is
+    /// in it; anything more is a `sim` stand-in for a port that map does
+    /// not name. Here the sent map binds `enabled` itself (the drive's line
+    /// loads on a box), so it needs none.
+    #[test]
+    fn the_replay_before_a_skipper_deploy_runs_on_the_map_the_skipper_is_sent() {
+        let b = Bench::new();
+        let jar = Jar::default();
+        let mut h = skippers_page(
+            &b,
+            &jar,
+            &[
+                ("main.st", READS_ENABLED),
+                (helmsman_project::IO_MAP, &io_only()),
+                ("moxa-iologik-e1213.device", E1213_PROFILE),
+            ],
+        );
+        let p = &mut h.bv().projects;
+        p.node_map = Some(recorded());
+        p.to_node = true;
+        let (sent, log) = to_the_skipper_logged(&b, &jar, p);
+        let passed: Vec<&PReq> = log
+            .iter()
+            .filter(|(q, s)| matches!(q.call, PCall::Replay(_)) && *s == 201)
+            .map(|(q, _)| q)
+            .collect();
+        let replay = passed
+            .last()
+            .unwrap_or_else(|| panic!("no replay answered 201: {log:?}"));
+        let body: Json =
+            serde_json::from_slice(replay.body.as_deref().unwrap_or(b"{}")).unwrap_or(Json::Null);
+        let given = body["io_map"]
+            .as_str()
+            .unwrap_or_else(|| panic!("the replay was not given the map: {body}"))
+            .to_string();
+        let q = sent.unwrap_or_else(|| panic!("nothing reached the Skipper: {:?}", p.deploy));
+        let text = checked_text(&q);
+        let given_lines = lines_of(&given);
+        for l in lines_of(&text)
+            .into_iter()
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        {
+            assert!(
+                given_lines.contains(&l),
+                "`{l}` of the map sent is not in the replay's:\n{given}"
+            );
+        }
+        let sent_lines = lines_of(&text);
+        for l in given_lines
+            .iter()
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        {
+            if sent_lines.contains(l) {
+                continue;
+            }
+            let w: Vec<&str> = l.split(' ').collect();
+            assert!(
+                w.len() == 4
+                    && w[3] == "sim"
+                    && !sent_lines.iter().any(|s| s.split(' ').nth(1) == Some(w[1])),
+                "`{l}` is in the replay's map and is no stand-in:\n{given}"
+            );
+        }
+        assert!(
+            !given_lines
+                .iter()
+                .any(|l| l.starts_with("in enabled ") && l.ends_with(" sim")),
+            "the sent map binds enabled: no stand-in for it:\n{given}"
         );
     }
 
@@ -8268,3 +8352,7 @@ mod skipper_names {
 // ---- What the Skipper runs, beside the open project (2026-11-29) ----
 
 mod skipper_running_tests;
+
+// ---- A deploy that renames what the Skipper runs with stops it first (2026-11-29) ----
+
+mod skipper_stop_tests;

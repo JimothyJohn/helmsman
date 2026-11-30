@@ -3023,3 +3023,176 @@ fn a_blocking_lint_refuses_the_deploy_and_a_reasoned_pragma_lets_it_through_on_r
         "the reason is on the audit trail"
     );
 }
+
+// ---- the replay's own I/O list (Nick, 2026-11-29, PR #684) ----
+//
+// `POST /api/projects/{p}/replay` takes an optional string `io_map`: that
+// one replay runs on that text in place of the project's stored io.map,
+// which it never writes. Absent (or `{}`), the replay is as before. A
+// text that does not load is refused as an unloadable stored map is. A
+// page deploying to a Skipper replays on the map the Skipper will run.
+
+/// A program reading `extra`, which the stored map (`MAP`) does not name.
+const READS_EXTRA: &str = "\
+PROGRAM conveyor
+VAR_INPUT start : BOOL; extra : BOOL; END_VAR
+VAR_OUTPUT lamp : BOOL; END_VAR
+  lamp := start AND extra;
+END_PROGRAM
+";
+
+/// `MAP` with `extra` as a placeholder.
+fn with_extra() -> String {
+    format!("{MAP}in  extra bool sim\n")
+}
+
+impl std::fmt::Display for Resp {
+    /// The status and the body as text, for a failure's message.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} {}", self.status, String::from_utf8_lossy(&self.body))
+    }
+}
+
+fn replay_with(b: &Bench, s: Option<&str>, body: &Json) -> Resp {
+    post_json(b.addr, "/api/projects/p/replay", s, body)
+}
+
+/// The stored io.map, byte for byte, and everything under the projects.
+fn stored(b: &Bench) -> (Vec<u8>, Vec<String>) {
+    let r = file(b.addr, "p", "io.map");
+    assert_eq!(r.status, 200, "{r}");
+    (r.body, tree(&b.projects_root()))
+}
+
+#[test]
+fn a_replay_with_an_io_map_binds_a_port_the_stored_map_lacks_and_stores_nothing() {
+    let b = Bench::new();
+    let s = b.login("alice", ALICE);
+    b.project(&s, "p", &[("main.st", READS_EXTRA), ("io.map", MAP)]);
+    let before = stored(&b);
+
+    // Without the field: as today, the port has no signal.
+    for body in [json!({}), json!({ "replay": null })] {
+        let r = replay_with(&b, Some(&s), &body);
+        assert_eq!(r.status, 422, "{body}: {r}");
+        assert!(r.error().contains("EXTRA"), "{body}: {}", r.error());
+    }
+    // With it: the replay runs on that text, binds `extra` and answers a
+    // replay id.
+    let r = replay_with(&b, Some(&s), &json!({ "io_map": with_extra() }));
+    assert_eq!(r.status, 201, "{r}");
+    assert!(r.json()["replay"].as_u64().is_some(), "{}", r.json());
+    // Nothing is stored: io.map byte for byte, and no file anywhere.
+    assert_eq!(
+        stored(&b),
+        before,
+        "the stored io.map and the projects are as they were"
+    );
+    // And the next replay without the field is as before.
+    let r = replay_with(&b, Some(&s), &json!({}));
+    assert_eq!(r.status, 422, "{r}");
+    assert!(r.error().contains("EXTRA"), "{}", r.error());
+}
+
+/// What a text that does not load gets: a refusal in words, never a 500
+/// or a closed socket, and nothing stored. Where the same text can
+/// be stored as io.map, the replay of the stored file is the yardstick:
+/// the field is refused (or taken) as the stored file is.
+#[test]
+fn a_replay_io_map_that_does_not_load_is_refused_cleanly_and_stores_nothing() {
+    let b = Bench::new();
+    let s = b.login("alice", ALICE);
+    // A program the stored map binds whole: a field that is ignored would
+    // replay the stored map and answer 201.
+    b.project(&s, "p", &[("main.st", SOURCE), ("io.map", MAP)]);
+    assert_eq!(
+        replay_with(&b, Some(&s), &json!({})).status,
+        201,
+        "the stored map replays"
+    );
+    let before = stored(&b);
+    let bad: Vec<(&str, String)> = vec![
+        ("a NUL", format!("{MAP}in  extra bool sim\0\n")),
+        ("a line that does not parse", format!("{MAP}in  extra bool\n")),
+        ("a megabyte of text", "x".repeat(1 << 20)),
+        ("a byte-order mark", format!("\u{feff}{}", with_extra())),
+    ];
+    for (what, text) in &bad {
+        let r = replay_with(&b, Some(&s), &json!({ "io_map": text }));
+        assert!(r.status != 0 && r.status != 500, "{what}: answered cleanly: {r}");
+        // The stored file's own fate, where it can be stored at all.
+        let q = format!("q{}", what.len());
+        let made = post_json(b.addr, "/api/projects", Some(&s), &json!({ "name": q }));
+        assert_eq!(made.status, 201, "{made}");
+        assert_eq!(put_file(b.addr, &s, &q, "main.st", SOURCE, None).status, 200);
+        let put = put_file(b.addr, &s, &q, "io.map", text, None);
+        if put.status == 200 {
+            let stored_replay = post_json(b.addr, &format!("/api/projects/{q}/replay"), Some(&s), &json!({}));
+            assert_eq!(
+                r.status / 100,
+                stored_replay.status / 100,
+                "{what}: the field is taken as the stored file is: field {r}, stored {stored_replay}"
+            );
+        } else {
+            assert!(
+                (400..500).contains(&r.status),
+                "{what}: a text no io.map may hold is refused: {r}"
+            );
+        }
+        if r.status != 201 {
+            assert!(!r.error().is_empty(), "{what}: said in words: {r}");
+        }
+        let after = file(b.addr, "p", "io.map");
+        assert_eq!(after.body, before.0, "{what}: the stored io.map is as it was");
+    }
+    // These two never load, whatever the yardstick says.
+    for (what, text) in &bad[..2] {
+        let r = replay_with(&b, Some(&s), &json!({ "io_map": text }));
+        assert!((400..500).contains(&r.status), "{what}: refused: {r}");
+    }
+    // A field of the wrong kind is refused, not ignored into a replay of
+    // the stored map.
+    for v in [json!(7), json!(["in extra bool sim"]), json!({ "text": "x" })] {
+        let r = replay_with(&b, Some(&s), &json!({ "io_map": v }));
+        assert!((400..500).contains(&r.status), "{v}: refused: {r}");
+    }
+    assert_eq!(file(b.addr, "p", "io.map").body, before.0);
+}
+
+/// Who may replay is as before: the field opens nothing.
+#[test]
+fn a_replay_io_map_from_a_caller_who_may_not_replay_gets_what_the_route_gives_today() {
+    let b = Bench::new();
+    let s = b.login("alice", ALICE);
+    b.project(&s, "p", &[("main.st", READS_EXTRA), ("io.map", MAP)]);
+    let bob = b.login("bob", BOB);
+    let before = stored(&b);
+    let body = json!({ "io_map": with_extra() });
+    let plain = json!({});
+    for (who, cred) in [
+        ("signed out", None),
+        ("the box token", Some(TOKEN)),
+        ("an operator", Some(bob.as_str())),
+    ] {
+        let with = replay_with(&b, cred, &body);
+        let without = replay_with(&b, cred, &plain);
+        assert_eq!(with.status, without.status, "{who}: {with} vs {without}");
+        assert!(with.status == 401 || with.status == 403, "{who}: {with}");
+    }
+    assert_eq!(stored(&b), before);
+}
+
+/// The route list documents the field.
+#[test]
+fn the_route_list_documents_the_replays_io_map() {
+    let b = Bench::new();
+    let index = get(b.addr, "/api").json();
+    let e = index["endpoints"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["method"] == "POST" && e["path"] == "/api/projects/{p}/replay")
+        .cloned()
+        .expect("the replay route is listed");
+    assert!(e.to_string().contains("io_map"), "{e}");
+}

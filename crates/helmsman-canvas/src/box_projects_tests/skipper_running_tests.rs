@@ -42,6 +42,14 @@ const SKIPPER_E1213: &str = "device iologik_e1213 enip-io 192.168.33.60 profile=
 /// E1213's profile (what Scan and add writes).
 const PROJ_E1213: &str = "device iologik_e1213 device:moxa-iologik-e1213 cip=991:515:0x2a629eae\nin  di_00 bool iologik_e1213 ch:DI-00\n";
 
+/// [`PROJ_E1213`] with its point on a channel the E1213 does not have.
+fn no_such_channel() -> String {
+    PROJ_E1213.replace("ch:DI-00", "ch:DI-99")
+}
+
+/// What the page says of [`no_such_channel`]'s deploy.
+const REASON: &str = "di_00: iologik_e1213 has no channel DI-99";
+
 const MISMATCH: &str = "skipper mismatch";
 const ASK: &str = "skipper run ask";
 const ASK_DEPLOY: &str = "skipper run ask deploy";
@@ -965,14 +973,19 @@ fn a_run_sent_on_a_match_survives_the_skipper_changing_before_its_answer() {
 
 // ---- C. a refused deploy stays in front of the user ----
 
-/// The recording's refusal: the project's `di_00` is the Skipper's
-/// `iologik_e1213_di_00`. The page with that deploy refused.
+/// A deploy the page refuses before anything reaches the Skipper. It was
+/// the recording's refusal (the project's `di_00` is the Skipper's
+/// `iologik_e1213_di_00`) until the project's names won on the same
+/// channel (owner's decision, 2026-11-29, PR #684), which deploys that
+/// project; a channel the E1213's profile lacks is refused the same way,
+/// in words, before anything is sent. The page with that deploy refused.
 fn refused(b: &Bench, jar: &Jar) -> (Harness, Skipper, String) {
     let main = "PROGRAM main\nVAR_INPUT\n  di_00 : BOOL;\nEND_VAR\nVAR_OUTPUT\n  lamp : BOOL;\nEND_VAR\nlamp := di_00;\nEND_PROGRAM\n";
     let mut sk = Skipper::new(Some(("main", OLD, State::Running)), SKIPPER_E1213);
+    let no_such_channel = no_such_channel();
     let files = [
         ("main.st", main),
-        ("io.map", PROJ_E1213),
+        ("io.map", no_such_channel.as_str()),
         (
             "moxa-iologik-e1213.device",
             include_str!("../../../../docs/devices/moxa-iologik-e1213.device"),
@@ -991,8 +1004,8 @@ fn refused(b: &Bench, jar: &Jar) -> (Harness, Skipper, String) {
         panic!("setup: the deploy is refused: {:?}", h.bv().projects.deploy)
     };
     assert!(
-        why.contains("di_00 is the Skipper's iologik_e1213_di_00"),
-        "setup: the recording's refusal: {why}"
+        why.contains(REASON),
+        "setup: the deploy is refused before the Skipper: {why}"
     );
     assert_eq!(sk.deploys(), 0, "setup: nothing reached the Skipper");
     (h, sk, why)
@@ -1009,10 +1022,7 @@ fn a_refused_deploy_keeps_its_reason_on_the_canvas_by_the_line_with_what_now_and
         h.app.chrome.hits.iter().map(|(k, _)| k).collect::<Vec<_>>()
     );
     let shown = text_in(&h, REFUSED);
-    assert!(
-        shown.contains("di_00 is the Skipper's iologik_e1213_di_00"),
-        "the reason: {shown:?}"
-    );
+    assert!(shown.contains(REASON), "the reason: {shown:?}");
     assert!(
         h.app.chrome.rect(REFUSED_HELP).is_some(),
         "one button to open Help on it ({REFUSED_HELP})"
@@ -1023,7 +1033,7 @@ fn a_refused_deploy_keeps_its_reason_on_the_canvas_by_the_line_with_what_now_and
     for l in button.lines().filter(|l| !l.trim().is_empty()) {
         rest = rest.replace(l, "");
     }
-    let rest = rest.replace("di_00 is the Skipper's iologik_e1213_di_00", "");
+    let rest = rest.replace(REASON, "");
     assert!(
         rest.split_whitespace().count() >= 4,
         "a sentence on what to do now besides the reason: {rest:?} (all: {shown:?})"
@@ -1061,7 +1071,7 @@ fn a_refused_deploy_keeps_its_reason_on_the_canvas_by_the_line_with_what_now_and
     assert!(h.app.chrome.showing(crate::editor::Pane::Help), "Help is open");
     let q = help_questions(&h);
     assert_eq!(q.len(), 1, "one question: {q:?}");
-    assert!(q[0].contains("iologik_e1213_di_00"), "about the refusal: {q:?}");
+    assert!(q[0].contains(REASON), "about the refusal: {q:?}");
     let v = h.app.boxv.as_ref().unwrap();
     assert!(v.chat_sent.is_empty(), "nothing to Describe");
 }
