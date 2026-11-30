@@ -1332,8 +1332,8 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   asked: 2026-11-30
   by: session 538cea33
 
-- [ ] **A deploy can drive the wrong unit when two Modbus units share an address** — Review of #684 on 2026-11-30, shown by running the code that builds the Skipper's list, and the matching rule is confirmed in the source. A device counts as the Skipper's own by host alone, so port, unit and transport are ignored. On #684's branch `run_2` for unit 2 became coil 1 on unit 1, with no message. Dev matches the same way (read, not run): it leaves out a new point on the second unit, or stops and says to use the first unit's name for the same channel. Until this is fixed, do not deploy from a project to a Skipper with more than one Modbus unit, or more than one port or protocol, at one address.
-  needs: nothing. It is J1 in #684's brief
+- [ ] **A deploy can drive the wrong unit when two Modbus units share an address** — Review of #684 on 2026-11-30, shown by running the code that builds the Skipper's list, and the matching rule is confirmed in the source. A device counts as the Skipper's own by host alone, so port, unit and transport are ignored. On #684's branch `run_2` for unit 2 became coil 1 on unit 1, with no message. Dev, staging and the release (master 3e6027c2, since 2026-11-24) match the same way. Run on dev's own merge on 2026-11-30, 3 of 25 cases reached the wrong device with no refusal, and 12 more told the user to use the other device's point. Until this is fixed, do not deploy from a project to a Skipper with more than one Modbus unit, or more than one port or protocol, at one address.
+  needs: nothing. A small separate fix that refuses these deploys is on fix/skipper-wrong-unit, for dev and then a release. J1 in #684 then supports them properly
   result: units, ports and transports at one address are separate devices, and a point never goes to another one
   est: 6h
   difficulty: high
