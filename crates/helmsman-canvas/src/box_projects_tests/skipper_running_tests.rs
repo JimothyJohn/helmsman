@@ -50,6 +50,11 @@ const ASK_CANCEL: &str = "skipper run ask cancel";
 const REFUSED: &str = "deploy refused";
 const REFUSED_HELP: &str = "deploy refused help";
 const DESCRIBE_REFUSED_HELP: &str = "agent refused help";
+const CHECKING: &str = "skipper run checking";
+
+/// The longest the page may wait for a fresh read before it asks, page
+/// seconds (the contract says seconds; this is the tests' bound).
+const QUESTION_BY: f64 = 15.0;
 
 /// A Skipper: helmsman-nodecore's view of it, and every call the page made
 /// to it. It answers only what the page asks: a program changed behind
@@ -1182,8 +1187,18 @@ fn the_line_the_refusal_and_the_question_leave_the_panels_their_width() {
 /// open project's program (`case`): Run asks with the same question and
 /// sends nothing, Cancel sends nothing; once running, Stop goes at once.
 /// `equal`: what the page will find once it can tell is the project's own
-/// program, so no "different program" line may show meanwhile.
-fn fails_closed(b: &Bench, jar: &Jar, sk: &mut Skipper, h: &mut Harness, case: &str, equal: bool) {
+/// program, so no "different program" line may show meanwhile. `slow`:
+/// the Skipper answers no read, so the question comes only once the
+/// page's wait for the answer runs out, seconds after the press.
+fn fails_closed(
+    b: &Bench,
+    jar: &Jar,
+    sk: &mut Skipper,
+    h: &mut Harness,
+    case: &str,
+    equal: bool,
+    slow: bool,
+) {
     assert_eq!(
         sk.view.module.as_ref().map(|m| m.state.clone()),
         Some(State::Stopped),
@@ -1191,6 +1206,9 @@ fn fails_closed(b: &Bench, jar: &Jar, sk: &mut Skipper, h: &mut Harness, case: &
     );
     let before = sk.controls().len();
     press_run(b, jar, sk, h);
+    if slow {
+        asks_only_after_the_wait(b, jar, sk, h, case);
+    }
     assert_eq!(
         sk.controls()[before..].to_vec(),
         Vec::<(String, String)>::new(),
@@ -1237,6 +1255,37 @@ fn fails_closed(b: &Bench, jar: &Jar, sk: &mut Skipper, h: &mut Harness, case: &
     h.wait(0.2);
 }
 
+/// Run (or Space) was just pressed and the Skipper answers no read: no
+/// question for at least a second, as a slow link's answer may still
+/// come; then, within the page's wait, the question.
+fn asks_only_after_the_wait(b: &Bench, jar: &Jar, sk: &mut Skipper, h: &mut Harness, case: &str) {
+    let pressed = h.time;
+    while h.time - pressed < 1.0 {
+        h.wait(0.1);
+        step(b, jar, sk, h);
+        assert!(
+            !asking(h),
+            "{case}: asked {:.2} s after the press, before a slow Skipper's answer could come",
+            h.time - pressed
+        );
+    }
+    wait_for_question(b, jar, sk, h, case);
+}
+
+/// Page time passes (the Skipper's reads still unanswered) until the
+/// question is up; at most [`QUESTION_BY`] seconds.
+fn wait_for_question(b: &Bench, jar: &Jar, sk: &mut Skipper, h: &mut Harness, case: &str) {
+    let from = h.time;
+    while !asking(h) {
+        assert!(
+            h.time - from < QUESTION_BY,
+            "{case}: no question {QUESTION_BY} s after the press with no answer from the Skipper"
+        );
+        h.wait(0.25);
+        step(b, jar, sk, h);
+    }
+}
+
 /// Case 1: a file of the open project has not loaded yet (the page was
 /// opening it), though the Skipper runs exactly that program. Once the
 /// file is in, Run goes at once.
@@ -1265,7 +1314,7 @@ fn run_asks_while_a_file_of_the_open_project_has_not_loaded() {
         );
     }
     assert!(!sk.held.is_empty(), "setup: the file reads are held");
-    fails_closed(&b, &jar, &mut sk, &mut h, "a file not loaded", true);
+    fails_closed(&b, &jar, &mut sk, &mut h, "a file not loaded", true, false);
 
     release(&b, &jar, &mut sk, &mut h);
     h.wait(0.2);
@@ -1307,7 +1356,7 @@ fn run_asks_while_the_skippers_source_has_not_been_read() {
         assert!(!s.modules.is_empty(), "setup: the Skipper lists its module");
         assert!(s.lowered.is_none(), "setup: its source is not read");
     }
-    fails_closed(&b, &jar, &mut sk, &mut h, "the source not read", true);
+    fails_closed(&b, &jar, &mut sk, &mut h, "the source not read", true, true);
 
     // Space, the toolbar's key, asks the same.
     space(&mut h);
@@ -1317,6 +1366,7 @@ fn run_asks_while_the_skippers_source_has_not_been_read() {
         h.wait(0.2);
         steps(&b, &jar, &mut sk, &mut h, 3);
     }
+    asks_only_after_the_wait(&b, &jar, &mut sk, &mut h, "Space");
     assert_eq!(sk.runs(), 0, "Space runs nothing while the page cannot tell");
     assert!(asking(&h), "Space asks");
     h.press(ASK_CANCEL);
@@ -1361,7 +1411,15 @@ fn run_asks_while_the_skippers_source_will_not_lower_on_the_page() {
             s.problem
         );
     }
-    fails_closed(&b, &jar, &mut sk, &mut h, "the source will not lower", false);
+    fails_closed(
+        &b,
+        &jar,
+        &mut sk,
+        &mut h,
+        "the source will not lower",
+        false,
+        false,
+    );
 }
 
 /// An ordinary load where the two turn out the same: no mismatch line at
@@ -1907,4 +1965,264 @@ fn a_skipper_module_named_like_the_project_gets_a_question_that_makes_sense() {
         !q.contains("running first_time, a different program from first_time"),
         "it reads as nonsense: {q:?}"
     );
+}
+
+// ---- round four: one press, its own answer, one wait ----
+
+/// The positions in `held_reads` of the source reads sent as calls (the
+/// ones a press sends), oldest first.
+fn press_reads(sk: &Skipper) -> Vec<usize> {
+    sk.held_reads
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| matches!(r, HeldRead::Call(_)))
+        .map(|(k, _)| k)
+        .collect()
+}
+
+/// Answers the held read at `k` now, with `src` as the module's source:
+/// what the Skipper ran when that read reached it.
+fn answer_read_with(b: &Bench, jar: &Jar, sk: &mut Skipper, h: &mut Harness, k: usize, src: &str) {
+    let mut m = sk.view.module.clone().expect("a module");
+    m.source = src.into();
+    let body = node::module_detail(&m).to_string();
+    let (msgs, answers) = match sk.held_reads.remove(k) {
+        HeldRead::Live(what) => (vec![Msg::Got(what, Ok(body))], Vec::new()),
+        HeldRead::Call(q) => {
+            sk.calls.push(q.clone());
+            (
+                Vec::new(),
+                vec![(
+                    q.call,
+                    Answer {
+                        status: 200,
+                        retry_after: None,
+                        body,
+                    },
+                )],
+            )
+        }
+    };
+    let (ctx, now) = (h.ctx.clone(), h.time);
+    h.bv().step_all(&ctx, msgs, answers, now);
+    steps(b, jar, sk, h, 5);
+    h.wait(0.2);
+}
+
+/// Press 1's read is slow; its wait runs out and the question says it
+/// could not confirm; Cancel. Another screen deploys Q. Press 2. Press 1's
+/// late answer (the old text, the project's) comes before press 2's: it
+/// decides nothing, and press 2's own answer (Q) makes the question.
+#[test]
+fn a_late_answer_to_an_earlier_press_never_decides_a_later_one() {
+    let b = Bench::new();
+    let jar = Jar::default();
+    let (mut h, mut sk) = deployed_behind(&b, &jar, PROJ);
+    sk.hold_source = true;
+    press_run(&b, &jar, &mut sk, &mut h);
+    wait_for_question(&b, &jar, &mut sk, &mut h, "press 1");
+    h.press(ASK_CANCEL);
+    steps(&b, &jar, &mut sk, &mut h, 3);
+    h.wait(0.2);
+    let first = press_reads(&sk);
+    assert!(!first.is_empty(), "setup: press 1 sent a read, still unanswered");
+    sk.module().source = OLD.into();
+    press_run(&b, &jar, &mut sk, &mut h);
+    let both = press_reads(&sk);
+    assert!(
+        both.len() > first.len(),
+        "press 2 sends a read of its own: held {:?}",
+        both.len()
+    );
+    // Press 1's answer first: the old text, equal to the project.
+    answer_read_with(&b, &jar, &mut sk, &mut h, first[0], PROJ);
+    assert_eq!(
+        sk.runs(),
+        0,
+        "press 1's late answer decided press 2 and started what the Skipper runs now: {:?}",
+        sk.controls()
+    );
+    // Press 2's answer: what the Skipper runs now.
+    let k = *press_reads(&sk).last().unwrap();
+    answer_read_with(&b, &jar, &mut sk, &mut h, k, OLD);
+    assert_eq!(sk.runs(), 0, "{:?}", sk.controls());
+    assert!(asking(&h), "press 2's own answer differs: the question");
+}
+
+/// A read asked for while project `other` was open never counts for a
+/// press made with `first_time` open.
+#[test]
+fn an_answer_asked_for_with_another_project_open_never_counts_for_a_later_press() {
+    let b = Bench::new();
+    let jar = Jar::default();
+    let (mut h, mut sk) = deployed_behind(&b, &jar, PROJ);
+    h.bv().projects.open_project("other");
+    steps(&b, &jar, &mut sk, &mut h, 10);
+    h.wait(0.2);
+    sk.hold_source = true;
+    press_run(&b, &jar, &mut sk, &mut h);
+    wait_for_question(&b, &jar, &mut sk, &mut h, "press with other open");
+    h.press(ASK_CANCEL);
+    steps(&b, &jar, &mut sk, &mut h, 3);
+    let first = press_reads(&sk);
+    assert!(!first.is_empty(), "setup: the press with other open sent a read");
+    h.bv().projects.open_project("first_time");
+    steps(&b, &jar, &mut sk, &mut h, 10);
+    h.wait(0.2);
+    assert_eq!(
+        h.bv().projects.open.as_ref().map(|o| o.name.as_str()),
+        Some("first_time"),
+        "setup: first_time open"
+    );
+    sk.module().source = OLD.into();
+    press_run(&b, &jar, &mut sk, &mut h);
+    // The read asked with other open answers now, with first_time's text.
+    answer_read_with(&b, &jar, &mut sk, &mut h, first[0], PROJ);
+    assert_eq!(
+        sk.runs(),
+        0,
+        "an answer asked for with other open decided a press made with first_time open: {:?}",
+        sk.controls()
+    );
+    if let Some(&k) = press_reads(&sk).last() {
+        answer_read_with(&b, &jar, &mut sk, &mut h, k, OLD);
+    }
+    assert_eq!(sk.runs(), 0, "{:?}", sk.controls());
+}
+
+/// A slow Skipper: the fresh answer comes a second after the press and is
+/// the project's program. The run goes, with no question, whether the
+/// page's own copy was the same or unknown.
+#[test]
+fn a_matching_answer_a_second_late_runs_with_no_question_even_when_the_pages_copy_was_unknown() {
+    for unknown in [false, true] {
+        let case = if unknown { "copy unknown" } else { "copy the same" };
+        let b = Bench::new();
+        let jar = Jar::default();
+        let mut sk = Skipper::new(Some(("main", PROJ, State::Stopped)), "");
+        sk.hold_source = unknown;
+        let mut h = skipper_page(&b, &jar, &mut sk, &Made::With(&[("main.st", PROJ)]));
+        if unknown {
+            assert!(h.bv().state.lowered.is_none(), "setup: {case}");
+        } else {
+            assert_eq!(mismatch(&h), None, "setup: {case}");
+        }
+        sk.hold_source = true;
+        let pressed = h.time;
+        press_run(&b, &jar, &mut sk, &mut h);
+        while h.time - pressed < 1.0 {
+            h.wait(0.1);
+            step(&b, &jar, &mut sk, &mut h);
+        }
+        assert!(
+            !asking(&h),
+            "{case}: asked before a Skipper a second away could answer"
+        );
+        assert_eq!(sk.runs(), 0, "{case}: no run before the answer");
+        let k = *press_reads(&sk)
+            .last()
+            .unwrap_or_else(|| panic!("{case}: the press sent a read"));
+        answer_read_with(&b, &jar, &mut sk, &mut h, k, PROJ);
+        assert_eq!(
+            sk.controls(),
+            [("main".to_string(), "run".to_string())],
+            "{case}: the answer matches: one run"
+        );
+        assert!(!asking(&h), "{case}: no question");
+    }
+}
+
+/// While the read is out the Run control says the page is checking, in
+/// the Editor's toolbar and on the Monitor; a second press does nothing;
+/// the note goes at the verdict.
+#[test]
+fn while_the_page_checks_the_run_control_says_so_on_the_editor_and_the_monitor() {
+    for monitor in [false, true] {
+        let place = if monitor { "Monitor" } else { "Editor" };
+        let b = Bench::new();
+        let jar = Jar::default();
+        let (mut h, mut sk) = deployed_behind(&b, &jar, PROJ);
+        if monitor {
+            h.app.open_monitor();
+            steps(&b, &jar, &mut sk, &mut h, 10);
+            h.wait(0.3);
+        }
+        assert!(
+            h.app.chrome.rect(CHECKING).is_none(),
+            "{place}: nothing to check yet"
+        );
+        sk.hold_source = true;
+        press_run(&b, &jar, &mut sk, &mut h);
+        assert!(
+            h.app.chrome.rect(CHECKING).is_some(),
+            "{place}: the Run control shows the page is checking ({CHECKING}); on screen: {:?}",
+            h.app.chrome.hits.iter().map(|(k, _)| k).collect::<Vec<_>>()
+        );
+        let said = text_in(&h, CHECKING);
+        assert!(!said.trim().is_empty(), "{place}: it says so in words");
+        assert!(!says_agent(&said), "{place}: {said:?}");
+        let reads = press_reads(&sk).len();
+        press_run(&b, &jar, &mut sk, &mut h);
+        assert_eq!(sk.runs(), 0, "{place}: a second press does nothing");
+        assert!(!asking(&h), "{place}: nor asks");
+        assert_eq!(press_reads(&sk).len(), reads, "{place}: nor reads again");
+        let k = *press_reads(&sk).last().unwrap();
+        answer_read_with(&b, &jar, &mut sk, &mut h, k, PROJ);
+        assert_eq!(sk.runs(), 1, "{place}: the verdict: one run");
+        assert!(
+            h.app.chrome.rect(CHECKING).is_none(),
+            "{place}: the note goes at the verdict"
+        );
+    }
+}
+
+/// One frame with no input events at all, at page time `h.time`: how long
+/// the page asked to wait for the next one (`Duration::MAX`: until an
+/// event, which here never comes).
+fn idle_frame(h: &mut Harness) -> std::time::Duration {
+    let input = RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1400.0, 1180.0))),
+        time: Some(h.time),
+        ..Default::default()
+    };
+    let Harness { ctx, app, .. } = h;
+    let mut out = ctx.run_ui(input, |ui| app.show(ui));
+    out.textures_delta.clear();
+    h.shapes = out.shapes;
+    out.viewport_output
+        .get(&egui::ViewportId::ROOT)
+        .map_or(std::time::Duration::MAX, |v| v.repaint_delay)
+}
+
+/// After the press nothing happens: no pointer, no key, the values stream
+/// silent, the Skipper silent. The page is drawn only when it asks to be
+/// (its repaint delay, as the browser's event loop honours it), and the
+/// question is still up when the wait runs out.
+#[test]
+fn the_verdict_comes_on_time_with_no_input_at_all() {
+    let b = Bench::new();
+    let jar = Jar::default();
+    let (mut h, mut sk) = deployed_behind(&b, &jar, PROJ);
+    sk.hold_source = true;
+    h.press("run");
+    steps(&b, &jar, &mut sk, &mut h, 2);
+    assert_eq!(sk.runs(), 0, "setup: no run before the answer");
+    let pressed = h.time;
+    loop {
+        let delay = idle_frame(&mut h);
+        if asking(&h) {
+            break;
+        }
+        assert!(
+            delay != std::time::Duration::MAX,
+            "the page asked for no repaint {:.2} s after the press, its read out and nothing decided",
+            h.time - pressed
+        );
+        assert!(
+            h.time - pressed < QUESTION_BY,
+            "no question {QUESTION_BY} s after the press with no input"
+        );
+        h.time += delay.as_secs_f64().clamp(1.0 / 60.0, QUESTION_BY);
+    }
+    assert_eq!(sk.runs(), 0);
 }
