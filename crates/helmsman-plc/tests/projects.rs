@@ -23,6 +23,7 @@ use std::time::{Duration, Instant};
 use helmsman_iec::{ImageSizes, compile};
 use helmsman_io::Value;
 use helmsman_io::local::Channels;
+use helmsman_io::sim::{Sim, State};
 use helmsman_plc::api::swap::Scene;
 use helmsman_plc::api::{
     Api, Approval, Catalog, Config, Devices, Extras, Limits, Live, MemAudit, MemProposals, ModuleInfo, More,
@@ -170,11 +171,29 @@ impl Bench {
         Self::build(policy, false)
     }
 
+    fn build(policy: Policy, links: bool) -> Self {
+        Self::build_on(policy, links, None)
+    }
+
+    /// A box that runs no module and has no I/O map, as one before its
+    /// first deploy. What it records is timed by `ms`, which the test
+    /// moves, so a window is as long as the test says on any machine.
+    fn idle(ms: &Arc<AtomicU64>) -> Self {
+        Self::build_on(FLOOR, false, Some(Arc::clone(ms)))
+    }
+
+    /// Waits until the scan thread has recorded at the time `ms` has now.
+    fn recorded_now(&self) {
+        let from = self.ticks.load(Ordering::SeqCst);
+        // The first may have read the time before the test moved it.
+        wait("two scans", || self.ticks.load(Ordering::SeqCst) >= from + 2);
+    }
+
     /// `links`: run device links as the real binary does, so a deploy may
     /// change the I/O map (its `box` channels are in memory: no device).
     /// Without them `start` is held on.
     #[allow(clippy::too_many_lines)]
-    fn build(policy: Policy, links: bool) -> Self {
+    fn build_on(policy: Policy, links: bool, idle: Option<Arc<AtomicU64>>) -> Self {
         let d = defaults();
         let md = ModuleDir::from_text(Path::new("conveyor"), MANIFEST, SOURCE.into(), &d).unwrap();
         let sizes = ImageSizes {
@@ -183,26 +202,40 @@ impl Bench {
             m: md.spec.m,
         };
         let module = md.module(compile(SOURCE, sizes).unwrap()).unwrap();
-        let parsed = helmsman_io::text::parse(MAP).unwrap();
+        let parsed = helmsman_io::text::parse(if idle.is_some() { "" } else { MAP }).unwrap();
         let table = SignalTable::new(&parsed.map, &parsed.safe).unwrap();
-        let mut rt = Runtime::with_signals(32, 32, vec![module], &table).unwrap();
-        let start = table.index("start").unwrap();
-        let modules = vec![
-            ModuleInfo::of(
-                &rt,
-                "conveyor",
-                "conveyor".into(),
-                SOURCE.into(),
-                Some(md.manifest.clone()),
-            )
-            .unwrap(),
-        ];
+        let programs = if idle.is_some() { vec![] } else { vec![module] };
+        let mut rt = Runtime::with_signals(32, 32, programs, &table).unwrap();
+        let start = table.index("start");
+        let modules = if idle.is_some() {
+            vec![]
+        } else {
+            vec![
+                ModuleInfo::of(
+                    &rt,
+                    "conveyor",
+                    "conveyor".into(),
+                    SOURCE.into(),
+                    Some(md.manifest.clone()),
+                )
+                .unwrap(),
+            ]
+        };
+        let runs = if idle.is_some() {
+            ChangeSet {
+                modules: BTreeMap::new(),
+                io_map: None,
+                calendar: None,
+            }
+        } else {
+            running()
+        };
         let catalog = Catalog {
             signals: Catalog::signals(&table, Some(&parsed.map), &modules),
             modules,
         };
         let store = tmp("store");
-        Store::open(&store).unwrap().commit(&running(), &meta()).unwrap();
+        Store::open(&store).unwrap().commit(&runs, &meta()).unwrap();
         let state = tmp("state");
         let mut a = Accounts::default();
         a.add("alice", Role::Engineer, ALICE, 1, [1; 16]).unwrap();
@@ -262,7 +295,7 @@ impl Bench {
             devices,
             audit: Box::new(MemAudit::new(100_000)),
             proposals: Box::new(MemProposals::new(1000)),
-            running: Some(running()),
+            running: Some(runs),
             snapshots: Some(Mutex::new(Store::open(&store).unwrap())),
             approval: Some(approval),
             chat: None,
@@ -293,7 +326,7 @@ impl Bench {
                     {
                         let mut t = table.lock().unwrap_or_else(PoisonError::into_inner);
                         // The I/O read: start is held on, the image zero.
-                        if !links {
+                        if let Some(start) = start.filter(|_| !links) {
                             t.set_input(start, Some(Value::Bool(true)));
                         }
                         let mut inputs = vec![0u8; 32];
@@ -303,7 +336,10 @@ impl Bench {
                             swapper.serve(&mut rt, &mut t);
                         }
                         reader.apply(&forces, &mut inputs, &mut t);
-                        let now = t0.elapsed();
+                        let now = idle.as_ref().map_or_else(
+                            || t0.elapsed(),
+                            |ms| Duration::from_millis(ms.load(Ordering::SeqCst)),
+                        );
                         if let Some(r) = &mut scene.recorder {
                             r.observe(now, &t);
                         }
@@ -3327,14 +3363,45 @@ fn a_replay_on_another_io_map_is_no_evidence_to_deploy_the_stored_one() {
     });
 }
 
+/// On the box's own channel `start` is a stand-in (H7): even the stored
+/// map given byte for byte is then no evidence.
 #[test]
-fn a_replay_on_the_stored_io_map_given_byte_for_byte_is_evidence_to_deploy_it() {
+fn a_replay_on_the_stored_io_map_that_reads_the_boxs_own_channel_is_no_evidence() {
     let b = replay_policy();
     let s = b.login("alice", ALICE);
     wants_a_replay(&b, &s);
     let same = replayed(&b, &s, &json!({ "io_map": MAP }));
-    let r = deploy_citing(&b, &s, same);
-    assert_eq!(r.status, 200, "the same content: {r}");
+    refused_for_stand_ins(&b, "the box's own channel", || deploy_citing(&b, &s, same));
+}
+
+/// The stored map given byte for byte is evidence when nothing stood in:
+/// the input is on one real unit, which answered, in both maps.
+#[test]
+fn a_replay_on_the_stored_io_map_given_byte_for_byte_is_evidence_to_deploy_it() {
+    let policy = Policy::parse("helmsman-policy 1\noutput-affecting engineer replay=yes\n").unwrap();
+    let unit = unit_on();
+    let b = Bench::build(policy, true);
+    let s = b.login("alice", ALICE);
+    let map = extra_at(
+        &format!("device rio modbus-tcp {} unit=1", unit.endpoint()),
+        "bool",
+        "rio di:0",
+    );
+    b.project(&s, "p", &[("main.st", FOLLOWS_EXTRA), ("io.map", &map)]);
+    let r = b.deploy(&s, "p");
+    assert_eq!(r.status, 200, "setup: the box runs that map: {r}");
+    wait("the unit's reading", || b.cmd("lamp") == Some(Value::Bool(true)));
+    let edited = FOLLOWS_EXTRA.replace("horn := NOT extra", "horn := extra");
+    assert_eq!(put_file(b.addr, &s, "p", "main.st", &edited, None).status, 200);
+    let mut id = 0;
+    wait("a replay with nothing stood in", || {
+        let r = replay_with(&b, Some(&s), &json!({ "io_map": map }));
+        let j = r.json();
+        id = j["replay"].as_u64().unwrap_or_default();
+        r.status == 201 && j["recorded_inputs"] == json!(["extra"]) && j["stand_ins"] == json!([])
+    });
+    let r = deploy_citing(&b, &s, id);
+    assert_eq!(r.status, 200, "the same content, nothing stood in: {r}");
     assert_eq!(r.json()["snapshot"], b.head(), "{r}");
 }
 
@@ -3692,18 +3759,20 @@ fn the_route_list_documents_the_replayed_maps_hash() {
 // with no `io_map` is as it was: what it lacks is missing, and its readers
 // are held.
 
-/// Lit only by a scan on zeros and on the recorded `start` (held on).
+/// Lit only by a scan on zeros.
 const ON_ZEROS: &str = "\
 PROGRAM conveyor
 VAR_INPUT start : BOOL; extra : BOOL; level : INT; rate : REAL; END_VAR
 VAR_OUTPUT lamp : BOOL; END_VAR
-  lamp := start AND NOT extra AND level = 0 AND rate = 0.0;
+  lamp := NOT start AND NOT extra AND level = 0 AND rate = 0.0;
 END_PROGRAM
 ";
 
-/// Its map: `rate`, `extra` and `level` are real and not recorded here,
-/// `unread` is read by nothing and `knob` is a placeholder. The device is
-/// loopback's closed port 1: a replay opens nothing.
+/// Its map: `rate`, `extra` and `level` are real and not recorded here.
+/// `start` is recorded, but on the box's own channel (held on): no
+/// Skipper has that input, so it is a stand-in too (H7). `unread` is read
+/// by nothing and `knob` is a placeholder. The device is loopback's closed
+/// port 1: a replay opens nothing.
 const ON_ZEROS_MAP: &str = "\
 device rio modbus-tcp 127.0.0.1:1 unit=1
 in  start  bool box di:0
@@ -3740,10 +3809,10 @@ fn a_replay_on_a_given_map_runs_unrecorded_inputs_at_zero_and_names_them() {
     let lamp = driven(&j, "lamp");
     assert!(
         !lamp.is_empty() && lamp.iter().all(|v| v == true),
-        "the program ran on zeros and the recorded start for the whole replay: {lamp:?}: {r}"
+        "the program ran on zeros for the whole replay: {lamp:?}: {r}"
     );
-    assert_eq!(j["stand_ins"], json!(["extra", "level", "rate"]), "{r}");
-    assert_eq!(j["recorded_inputs"], json!(["start"]), "{r}");
+    assert_eq!(j["stand_ins"], json!(["extra", "level", "rate", "start"]), "{r}");
+    assert_eq!(j["recorded_inputs"], json!([]), "{r}");
     assert_eq!(j["every_module_ran"], true, "{r}");
     assert_eq!(j["faults"], json!([]), "{r}");
     // It does not say the opposite beside them.
@@ -3795,11 +3864,11 @@ fn an_input_recorded_as_another_type_or_as_an_output_is_a_stand_in() {
     }
 }
 
-/// Nothing to stand in for: a recorded input, a placeholder (which starts
-/// at zero by itself) and another module's output, which the replay works
-/// out.
+/// Nothing to stand in for: a placeholder (which starts at zero by
+/// itself) and another module's output, which the replay works out. The
+/// box's own channel, though recorded, is no Skipper's input (H7).
 #[test]
-fn recorded_inputs_placeholders_and_module_outputs_are_no_stand_ins() {
+fn placeholders_and_module_outputs_are_no_stand_ins_and_the_boxs_own_channel_is() {
     let b = Bench::new();
     let s = b.login("alice", ALICE);
     let reader = "PROGRAM reader\nVAR_INPUT count : INT; knob : INT; END_VAR\nVAR_OUTPUT horn : BOOL; END_VAR\nhorn := count > 0 AND knob = 0;\nEND_PROGRAM\n";
@@ -3818,8 +3887,12 @@ fn recorded_inputs_placeholders_and_module_outputs_are_no_stand_ins() {
         Some(&json!(true)),
         "the reader saw the module's own output: {r}"
     );
-    assert_eq!(j["stand_ins"], json!([]), "{r}");
-    assert_eq!(j["recorded_inputs"], json!(["start"]), "{r}");
+    assert_eq!(
+        j["stand_ins"],
+        json!(["start"]),
+        "`start` is the box's own channel; the others are none: {r}"
+    );
+    assert_eq!(j["recorded_inputs"], json!([]), "{r}");
     assert_eq!(j["every_module_ran"], true, "{r}");
 }
 
@@ -3945,7 +4018,11 @@ fn a_replay_on_stand_ins_is_no_evidence_for_any_apply_on_the_box() {
     let plain = ask(project, &json!({}));
     let kept = get(b.addr, &format!("/api/replays/{stood_in}")).json();
     assert_eq!(kept["content"], plain["content"], "setup: the same content id");
-    assert_eq!(kept["stand_ins"], json!(["extra"]), "kept with it: {kept}");
+    assert_eq!(
+        kept["stand_ins"],
+        json!(["extra", "start"]),
+        "kept with it: {kept}"
+    );
     refused_for_stand_ins(&b, "deploy, after a replay that is evidence", || {
         deploy_citing(&b, &s, stood_in)
     });
@@ -3974,9 +4051,11 @@ fn a_replay_on_stand_ins_is_no_evidence_for_any_apply_on_the_box() {
     assert_eq!(r.status, 200, "as it was: {r}");
 }
 
-/// The bench: a box that runs no module replays a program on the map for
-/// a Skipper, with almost nothing recorded and with a second of it. Every
-/// replay that scanned says so, and one that did not does not.
+/// The bench, on the real binary: a box that runs no module replays a
+/// program on the map for a Skipper until it has recorded a second.
+/// Every replay on the way that scanned says so, and one that did not does
+/// not. How little the first had recorded is the machine's business here;
+/// the next test sets it.
 #[test]
 fn a_box_that_runs_nothing_replays_for_a_skipper_with_little_or_more_recorded() {
     let state = tmp("no-module");
@@ -4005,7 +4084,6 @@ fn a_box_that_runs_nothing_replays_for_a_skipper_with_little_or_more_recorded() 
         200
     );
     let map = "device rio modbus-tcp 127.0.0.1:1 unit=1\nin  start bool rio di:0\nin  extra bool rio di:1\nout lamp bool rio coil:0\n";
-    let mut replays = 0;
     wait("a replay of a second", || {
         let r = post_json(
             plc.addr,
@@ -4017,20 +4095,41 @@ fn a_box_that_runs_nothing_replays_for_a_skipper_with_little_or_more_recorded() 
             return false;
         }
         assert_eq!(r.status, 201, "{r}");
-        replays += 1;
         let j = r.json();
         assert_eq!(j["stand_ins"], json!(["extra", "start"]), "{r}");
         let scanned = j["ticks"].as_u64().unwrap() > 0;
-        assert_eq!(j["every_module_ran"], scanned, "replay {replays}: {r}");
+        assert_eq!(j["every_module_ran"], scanned, "{r}");
         scanned && j["window_ms"].as_u64().unwrap() >= 1000
     });
-    assert!(replays > 1, "the first had almost nothing recorded");
+}
+
+/// The same box with exactly 3 ms recorded, then a second, on any machine:
+/// each replays, on stand-ins alone, and says the program ran. It has no
+/// map, so nothing can have come from a recording.
+#[test]
+fn a_box_that_runs_nothing_replays_with_almost_nothing_recorded_and_with_a_second() {
+    let ms = Arc::new(AtomicU64::new(0));
+    let b = Bench::idle(&ms);
+    assert_eq!(get(b.addr, "/api/modules").json(), json!([]), "setup");
+    let s = b.login("alice", ALICE);
+    b.project(&s, "p", &[("main.st", FOLLOWS_EXTRA)]);
+    for window in [3, 1000] {
+        ms.store(window, Ordering::SeqCst);
+        b.recorded_now();
+        let r = replay_with(&b, Some(&s), &json!({ "io_map": SKIPPERS_EXTRA }));
+        assert_eq!(r.status, 201, "{window} ms: {r}");
+        let j = r.json();
+        assert_eq!(j["window_ms"], window, "setup: {r}");
+        assert!(j["ticks"].as_u64().unwrap() > 0, "{window} ms: {r}");
+        stood_in(&j, &format!("{window} ms recorded, no map"));
+    }
 }
 
 // ---- which recorded values count for a real input (Nick, 2026-11-30) ----
 //
-// Case G1. A recorded value counts for a real input only when it came from
-// a real device: the box's running map has the point on one, the device
+// Cases G1 and H7. A recorded value counts for a real input only when it
+// is the device's own reading of that very input: the box's running map
+// and the map given put the point on the same device (below), the device
 // gave it a value, and nobody forced it in the recording. Anything else is
 // a stand-in. `recorded_inputs` (sorted, `[]` for none) names the real
 // inputs a module read from the box's recording.
@@ -4069,9 +4168,14 @@ fn extra_on(at: &str) -> String {
 
 /// A box running `p` ([`FOLLOWS_EXTRA`]) with `extra` on `at`.
 fn extra_bench(at: &str) -> (Bench, String) {
+    extra_bench_on(&extra_on(at))
+}
+
+/// [`extra_bench`] with the whole map given.
+fn extra_bench_on(map: &str) -> (Bench, String) {
     let b = Bench::build(FLOOR, true);
     let s = b.login("alice", ALICE);
-    b.project(&s, "p", &[("main.st", FOLLOWS_EXTRA), ("io.map", &extra_on(at))]);
+    b.project(&s, "p", &[("main.st", FOLLOWS_EXTRA), ("io.map", map)]);
     let r = b.deploy(&s, "p");
     assert_eq!(r.status, 200, "setup: {r}");
     (b, s)
@@ -4079,13 +4183,18 @@ fn extra_bench(at: &str) -> (Bench, String) {
 
 /// The replay for the Skipper, once the recording has at least `ms` of it.
 fn for_the_skipper(b: &Bench, s: &str, ms: u64) -> Json {
+    for_a_skipper(b, s, SKIPPERS_EXTRA, ms)
+}
+
+/// [`for_the_skipper`] for the Skipper's list `map`.
+fn for_a_skipper(b: &Bench, s: &str, map: &str, ms: u64) -> Json {
     let mut j = Json::Null;
     wait("a recorded window", || {
-        let r = replay_with(b, Some(s), &json!({ "io_map": SKIPPERS_EXTRA }));
+        let r = replay_with(b, Some(s), &json!({ "io_map": map }));
         if r.status == 409 {
             return false;
         }
-        assert_eq!(r.status, 201, "{r}");
+        assert_eq!(r.status, 201, "{map}: {r}");
         j = r.json();
         j["window_ms"].as_u64().unwrap() >= ms
     });
@@ -4162,7 +4271,12 @@ fn an_input_of_a_device_that_never_answered_is_a_stand_in() {
 /// device's own values count. A replay with no `io_map` is as it was.
 #[test]
 fn a_forced_value_never_counts_as_a_recording_of_the_real_input() {
-    let (b, s) = extra_bench("box di:0");
+    // One unit, off, in both maps (H7): its own readings count.
+    let unit = Sim::start(State::new(16)).unwrap();
+    let on_unit = |map: &str| map.replace("127.0.0.1:1 ", &format!("{} ", unit.endpoint()));
+    let (b, s) = extra_bench_on(&on_unit(&extra_on("rio di:0")));
+    let skippers = on_unit(SKIPPERS_EXTRA);
+    let for_the_skipper = |b: &Bench, s: &str, ms: u64| for_a_skipper(b, s, &skippers, ms);
     let mut before = Json::Null;
     wait("the device's own values", || {
         before = for_the_skipper(&b, &s, 50);
@@ -4187,4 +4301,289 @@ fn a_forced_value_never_counts_as_a_recording_of_the_real_input() {
         before["reload"]
     );
     assert_eq!(before["stand_ins"], json!([]), "before the force");
+}
+
+// ---- the same input of the same device (Nick, 2026-11-30, case H7) ----
+//
+// Names match nothing by themselves: a box's `extra` may be another wire
+// than the Skipper's. A recorded value counts only when both maps put the
+// point on the same transport, address and unit, direction, resolved
+// channel and type. The simulators answer, and their inputs are on (1), so
+// a value that counts when it must not shows: `lamp` lights.
+
+/// A unit whose first inputs are on and whose first registers hold 7.
+fn unit_on() -> Sim {
+    let mut st = State::new(16);
+    st.discrete[0] = true;
+    st.discrete[1] = true;
+    st.input[0] = 7;
+    st.holding[0] = 7;
+    Sim::start(st).unwrap()
+}
+
+/// `extra` on `point` (after the type) of the device line `device`.
+fn extra_at(device: &str, ty: &str, point: &str) -> String {
+    format!("{device}\nin  extra {ty} {point}\nout lamp bool sim\nout horn bool sim\n")
+}
+
+/// [`FOLLOWS_EXTRA`] for a number: `lamp` when it is not 0.
+fn follows_a_number(ty: &str, zero: &str) -> String {
+    format!(
+        "PROGRAM conveyor\nVAR_INPUT extra : {ty}; END_VAR\nVAR_OUTPUT lamp : BOOL; horn : BOOL; END_VAR\n  lamp := extra <> {zero};\n  horn := extra = {zero};\nEND_PROGRAM\n"
+    )
+}
+
+/// A box running `main` on `map`, whose unit has answered.
+fn box_on(main: &str, map: &str, more: &[(&str, &str)]) -> (Bench, String) {
+    let b = Bench::build(FLOOR, true);
+    let s = b.login("alice", ALICE);
+    let files: Vec<(&str, &str)> = [("main.st", main), ("io.map", map)]
+        .into_iter()
+        .chain(more.iter().copied())
+        .collect();
+    b.project(&s, "p", &files);
+    let r = b.deploy(&s, "p");
+    assert_eq!(r.status, 200, "setup: {map}: {r}");
+    wait("the unit's reading", || b.cmd("lamp") == Some(Value::Bool(true)));
+    (b, s)
+}
+
+/// Whether `extra` was read from the recording on the Skipper's list
+/// `map`: in the answer's words and in what the program did, which agree.
+fn counted(b: &Bench, s: &str, map: &str) -> Result<bool, String> {
+    let j = for_a_skipper(b, s, map, 50);
+    let (lamp, horn) = (driven(&j, "lamp"), driven(&j, "horn"));
+    let said = (&j["recorded_inputs"], &j["stand_ins"]);
+    if said == (&json!(["extra"]), &json!([])) && lamp.last() == Some(&json!(true)) {
+        return Ok(true);
+    }
+    let zero = lamp.iter().all(|v| v != true) && !horn.is_empty() && horn.iter().all(|v| v == true);
+    if said == (&json!([]), &json!(["extra"])) && zero && j["every_module_ran"] == true {
+        return Ok(false);
+    }
+    Err(format!(
+        "recorded, stand-ins {said:?}; lamp {lamp:?}, horn {horn:?}"
+    ))
+}
+
+/// One Skipper's list, and whether the box's recording is of its `extra`.
+type Wiring = (&'static str, String, bool);
+
+/// Every row of `rows` against one box; all that are wrong, at once.
+#[track_caller]
+fn counts_as(b: &Bench, s: &str, rows: &[Wiring]) {
+    let wrong: Vec<String> = rows
+        .iter()
+        .filter_map(|(what, map, want)| match counted(b, s, map) {
+            Ok(got) if got == *want => None,
+            got => Some(format!("{what}: counted {got:?}, want {want}:\n{map}")),
+        })
+        .collect();
+    assert!(
+        wrong.is_empty(),
+        "{} of {} rows:\n{}",
+        wrong.len(),
+        rows.len(),
+        wrong.join("\n")
+    );
+}
+
+#[test]
+fn a_recording_counts_only_for_the_same_channel_of_the_same_device() {
+    let (unit, other) = (unit_on(), unit_on());
+    let (at, port) = (unit.endpoint(), unit.endpoint().replace("127.0.0.1:", ""));
+    let modbus = |name: &str, at: &str, params: &str| {
+        format!("device {name} modbus-tcp {at} {params}")
+            .trim_end()
+            .to_string()
+    };
+    let (b, s) = box_on(
+        FOLLOWS_EXTRA,
+        &extra_at(&modbus("rio", &at, "unit=1"), "bool", "rio di:0"),
+        &[],
+    );
+    let on = |device: String, point: &str| extra_at(&device, "bool", point);
+    counts_as(
+        &b,
+        &s,
+        &[
+            ("the same", on(modbus("rio", &at, "unit=1"), "rio di:0"), true),
+            (
+                "under another device name",
+                on(modbus("press", &at, "unit=1"), "press di:0"),
+                true,
+            ),
+            (
+                "its unit left to the default, 1",
+                on(modbus("rio", &at, ""), "rio di:0"),
+                true,
+            ),
+            (
+                "settings that are no part of what it reads",
+                on(modbus("rio", &at, "timeout_ms=700 unit=1"), "rio di:0 poll_ms=50"),
+                true,
+            ),
+            (
+                "another unit behind the address",
+                on(modbus("rio", &at, "unit=2"), "rio di:0"),
+                false,
+            ),
+            (
+                "the box's name for it, at another port",
+                on(modbus("rio", &other.endpoint(), "unit=1"), "rio di:0"),
+                false,
+            ),
+            (
+                "at another host",
+                on(modbus("rio", &format!("127.0.0.2:{port}"), "unit=1"), "rio di:0"),
+                false,
+            ),
+            (
+                "another channel, also on",
+                on(modbus("rio", &at, "unit=1"), "rio di:1"),
+                false,
+            ),
+            (
+                "another transport to the address",
+                on(
+                    "device rio enip-io 127.0.0.1 profile=moxa-e1213 rpi_ms=100".into(),
+                    "rio di:0",
+                ),
+                false,
+            ),
+            (
+                "the box's own channel",
+                on("device rio modbus-tcp 127.0.0.1:1 unit=1".into(), "box di:0"),
+                false,
+            ),
+        ],
+    );
+}
+
+/// The box's own channel, on one name and number in both maps and read by
+/// the box, is still the box's: no Skipper has it.
+#[test]
+fn the_boxs_own_channel_never_counts_whatever_the_skippers_list_says() {
+    let b = Bench::new();
+    let s = b.login("alice", ALICE);
+    let main = "PROGRAM conveyor\nVAR_INPUT start : BOOL; END_VAR\nVAR_OUTPUT lamp : BOOL; END_VAR\nlamp := start;\nEND_PROGRAM\n";
+    b.project(&s, "p", &[("main.st", main), ("io.map", MAP)]);
+    for map in [MAP, SKIPPERS_EXTRA.replace("extra", "start").as_str()] {
+        let j = for_a_skipper(&b, &s, map, 0);
+        assert_eq!(j["stand_ins"], json!(["start"]), "{map}");
+        assert_eq!(j["recorded_inputs"], json!([]), "{map}");
+        assert!(
+            driven(&j, "lamp").iter().all(|v| v != true),
+            "{map}: the box's `start` is on, and never read: {j}"
+        );
+    }
+}
+
+/// A number's channel is its table, address and format, however written.
+#[test]
+fn a_number_counts_for_the_same_register_read_the_same_way() {
+    let unit = unit_on();
+    let device = format!("device rio modbus-tcp {} unit=1", unit.endpoint());
+    let main = follows_a_number("INT", "0");
+    let (b, s) = box_on(&main, &extra_at(&device, "int", "rio ir:0"), &[]);
+    counts_as(
+        &b,
+        &s,
+        &[
+            (
+                "its format written out",
+                extra_at(&device, "int", "rio ir:0:u16"),
+                true,
+            ),
+            ("another format", extra_at(&device, "int", "rio ir:0:i16"), false),
+            ("another table", extra_at(&device, "int", "rio hr:0"), false),
+            ("another register", extra_at(&device, "int", "rio ir:1"), false),
+        ],
+    );
+    // Another type at the same address.
+    let r = put_file(b.addr, &s, "p", "main.st", &follows_a_number("REAL", "0.0"), None);
+    assert_eq!(r.status, 200, "setup: {r}");
+    counts_as(
+        &b,
+        &s,
+        &[("another type", extra_at(&device, "real", "rio ir:0:f32"), false)],
+    );
+}
+
+/// On the box the point is an output of the unit, on the Skipper an input
+/// at the same number: its commanded value is nobody's reading.
+#[test]
+fn an_output_on_the_box_never_counts_for_an_input_of_the_same_unit() {
+    let unit = unit_on();
+    let device = format!("device rio modbus-tcp {} unit=1", unit.endpoint());
+    let drives = "PROGRAM conveyor\nVAR_OUTPUT extra : BOOL; lamp : BOOL; END_VAR\n  extra := TRUE;\n  lamp := TRUE;\nEND_PROGRAM\n";
+    let (b, s) = box_on(
+        drives,
+        &format!("{device}\nout extra bool rio coil:0 safe=false\nout lamp bool sim\n"),
+        &[],
+    );
+    let r = put_file(b.addr, &s, "p", "main.st", FOLLOWS_EXTRA, None);
+    assert_eq!(r.status, 200, "setup: {r}");
+    counts_as(
+        &b,
+        &s,
+        &[(
+            "an input where the box has an output",
+            extra_at(&device, "bool", "rio di:0"),
+            false,
+        )],
+    );
+}
+
+/// A profile says what a channel is on its transport: that is compared,
+/// not the line. A channel the profile lacks is nothing to compare.
+#[test]
+fn a_profile_device_is_the_device_its_transport_reaches() {
+    const BLOCK: &str = "helmsman-device 1\nvendor Test\nmodel  block\nkind   remote-io\ntransport modbus-tcp unit=1\nin  DI-00 bool modbus-tcp=di:0\nin  DI-01 bool modbus-tcp=di:1\n";
+    let unit = unit_on();
+    let at = unit.endpoint();
+    let port = at.replace("127.0.0.1:", "");
+    let by_profile = format!("device blk device:block 127.0.0.1 modbus-tcp.port={port}");
+    let plain = format!("device rio modbus-tcp {at} unit=1");
+    let (b, s) = box_on(
+        FOLLOWS_EXTRA,
+        &extra_at(&by_profile, "bool", "blk ch:DI-00"),
+        &[("block.device", BLOCK)],
+    );
+    counts_as(
+        &b,
+        &s,
+        &[
+            (
+                "the plain form of its channel",
+                extra_at(&plain, "bool", "rio di:0"),
+                true,
+            ),
+            (
+                "the profile's own, under another name",
+                extra_at(&by_profile.replace(" blk ", " front "), "bool", "front ch:di-00"),
+                true,
+            ),
+            (
+                "the plain form of another channel",
+                extra_at(&plain, "bool", "rio di:1"),
+                false,
+            ),
+            (
+                "the plain form behind another unit",
+                extra_at(&plain.replace("unit=1", "unit=2"), "bool", "rio di:0"),
+                false,
+            ),
+        ],
+    );
+    let r = replay_with(
+        &b,
+        Some(&s),
+        &json!({ "io_map": extra_at(&by_profile, "bool", "blk ch:DI-99") }),
+    );
+    let j = r.json();
+    assert!(
+        (400..500).contains(&r.status) || (r.status == 201 && j["recorded_inputs"] == json!([])),
+        "a channel the profile lacks is refused or a stand-in, never recorded: {r}"
+    );
 }
