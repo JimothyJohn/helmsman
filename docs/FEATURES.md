@@ -119,6 +119,36 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   Deploy is off. Deploy in the simulation is unchanged, with no sheet.
   Tests: `box_projects_tests` (`every_way_to_deploy_*`, `cancel_while_*`,
   `deploy_on_the_sheet_*`, `the_sheet_names_*`).
+- **A deploy to a Skipper never reaches another device's point** (card
+  `skipper-wrong-unit`, 2026-11-30). On a Skipper's page, Deploy and Deploy
+  on the sheet compare the project's io.map with the Skipper's I/O list
+  before anything goes to the Skipper. A device is its transport, host,
+  port and unit (or EtherNet/IP connection), defaults filled in, numbers
+  compared as numbers; a profile's device is what its profile resolves to.
+  - An exact match is looked for first: that device merges as before, and
+    "(the same channel): use X, not Y" names a point of that very device.
+    A device with no exact match, at the host of a Skipper's device, or
+    under its name (when the program uses one of its points, or its
+    address is not known), is refused. The refusal names both, says what
+    differs and says "do not use" the other's points. One named by an
+    identity is scanned for first.
+  - A point under the name of a real Skipper point, in any case, is
+    refused unless it is that point (device, direction, channel and
+    format); the refusal names both with their devices and channels. A
+    `sim` point under such a name, a saved placeholder too, is refused,
+    and the refusal says to rename it or delete its line to use the real
+    one. So is a name io.map gives two points.
+  - A program port with no line in io.map binds to the Skipper's point of
+    its name, and the placeholders the page adds are not refused.
+  - Refused: nothing is sent to the Skipper, io.map is not rewritten on the
+    page or the box, and neither the page nor what Describe gives the model
+    says to use the other point or that Describe can make the change; the
+    model is told of the clash. An Apply on Describe keeps to this too. A
+    program that does not build changes none of it, and while the page has
+    not read io.map nothing goes to the Skipper.
+  Tests: `skipper_map_tests` (the merge, and the property
+  `any_merge_not_refused_*`),
+  `box_projects_tests::skipper_running_tests::wrong_device_tests` (the page).
 - **What the Skipper runs.** A box-served page watching a Skipper, a
   project open: the canvas draws the program the Skipper runs. When its
   source differs from the open project's program (leading and trailing

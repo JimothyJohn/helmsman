@@ -29,6 +29,8 @@ use helmsman_nodecore::router::{self, Effect, Outcome};
 
 use crate::remote::Fetch;
 
+mod wrong_device_tests;
+
 /// What the Skipper has run for days: the motor follows the input.
 const OLD: &str = "PROGRAM main\nVAR_INPUT\n  di_00 : BOOL;\nEND_VAR\nVAR_OUTPUT\n  motor_run : BOOL;\nEND_VAR\nmotor_run := di_00;\nEND_PROGRAM\n";
 
