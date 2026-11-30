@@ -102,6 +102,27 @@ fn old_frames_read_as_running() {
     }
 }
 
+/// Any flag but 0, with a good checksum, is stopped: `decode` and `choose`
+/// say the same of every value.
+#[test]
+fn every_flag_but_zero_decodes_as_stopped() {
+    for flag in 0..=u8::MAX {
+        let mut r = V2.to_vec();
+        r[FLAG] = flag;
+        let sum = fnv(&r[..CHECKSUM]) ^ fnv(&r[HEADER..]);
+        r[CHECKSUM..HEADER].copy_from_slice(&sum.to_le_bytes());
+        let mut slot = erased();
+        slot[..r.len()].copy_from_slice(&r);
+        let want = Some(flag != 0);
+        assert_eq!(decode(&slot).map(|d| d.4), want, "decode, flag {flag}");
+        assert_eq!(
+            choose(&erased(), &slot).map(|s| s.stopped),
+            want,
+            "choose, flag {flag}"
+        );
+    }
+}
+
 #[test]
 fn a_running_record_is_todays_byte_for_byte() {
     for (record, name, source, map, seq) in [

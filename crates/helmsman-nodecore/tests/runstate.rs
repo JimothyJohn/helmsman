@@ -358,7 +358,12 @@ impl Node {
         if step.stop_before_restart {
             self.stop();
         }
+        // Nothing arrives from here on, so one write settles it: a rule
+        // that asks again would keep the node from ever restarting.
+        let mut asked = 0;
         while let (to, Some(_)) = next(self.now, Event::SelfRestart) {
+            asked += 1;
+            assert_eq!(asked, 1, "asked again after its write: {:?}", self.now);
             let how = flash.next().unwrap_or(Flash::Lands);
             if !self.commit(self.record(), to.recorded, how, false) {
                 return;
