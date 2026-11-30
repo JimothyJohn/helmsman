@@ -2846,39 +2846,50 @@ impl BoxView {
         else {
             return SkipperProgram::None;
         };
-        let has_source = o.bufs.keys().any(|n| {
-            std::path::Path::new(n)
-                .extension()
-                .is_some_and(|e| e.eq_ignore_ascii_case("st"))
-        });
-        let (Some(l), true) = (
-            self.state.lowered.as_ref(),
-            has_source && o.bufs.values().all(|b| b.loaded),
-        ) else {
+        // The text the Skipper returned (what the page lowered, else what
+        // it read), so the verdict needs no drawn diagram.
+        let theirs = self
+            .state
+            .lowered
+            .as_ref()
+            .map(|l| l.src.as_str())
+            .or_else(|| self.state.source_text());
+        let (Some(theirs), Some(mine)) = (theirs, self.project_program()) else {
             return SkipperProgram::Unknown(module, o.name.clone());
         };
-        if crate::box_projects::node_source(o).trim() == l.src.trim() {
+        if mine != theirs.trim() {
+            SkipperProgram::Differs(module, o.name.clone())
+        } else if self.state.lowered.is_some() {
             SkipperProgram::Same
         } else {
-            SkipperProgram::Differs(module, o.name.clone())
+            SkipperProgram::Unknown(module, o.name.clone())
         }
     }
 
     /// The line that says the Skipper runs another program than the
     /// project, when that is known.
-    pub fn skipper_line(&self, ui: &mut egui::Ui, chrome: &mut Chrome) {
+    pub fn skipper_line(&self, ui: &mut egui::Ui, chrome: &mut Chrome, indent: f32, strip: Rect) {
         let t = theme(ui);
         if let SkipperProgram::Differs(_, project) = self.skipper_program() {
             let project: String = project.chars().take(80).collect();
-            let r = ui
-                .add(
-                    egui::Label::new(
-                        RichText::new(format!("The Skipper is running a different program, not {project}."))
-                            .color(t.ink(WARN)),
+            let width = short_of(ui, strip) - indent;
+            let r = egui::Frame::new()
+                .inner_margin(egui::Margin {
+                    left: indent.round() as i8,
+                    ..egui::Margin::ZERO
+                })
+                .show(ui, |ui| {
+                    ui.set_max_width(width);
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(format!("The Skipper is running a different program, not {project}."))
+                                .color(t.ink(WARN)),
+                        )
+                        .wrap(),
                     )
-                    .wrap(),
-                )
-                .tip("What the diagram shows is the program on the Skipper now. Deploy the project to replace it.");
+                    .tip("What the diagram shows is the program on the Skipper now. Deploy the project to replace it.")
+                })
+                .inner;
             chrome.hit("skipper mismatch", r.rect);
         }
     }
@@ -2890,7 +2901,7 @@ impl BoxView {
         if !self.watches_node {
             return;
         }
-        self.skipper_line(ui, chrome);
+        self.skipper_line(ui, chrome, 0.0, chrome.glyph_strip);
         let t = theme(ui);
         let Deploy::Failed(why) = &self.projects.deploy else {
             return;
@@ -2906,7 +2917,9 @@ impl BoxView {
             .take(300)
             .collect();
         let mut ask = false;
+        let width = short_of(ui, chrome.glyph_strip) - 16.0;
         let block = egui::Frame::group(ui.style()).show(ui, |ui| {
+            ui.set_max_width(width);
             ui.add(
                 egui::Label::new(RichText::new(format!("Deploy refused: {why}")).color(t.ink(RED))).wrap(),
             );
@@ -3620,6 +3633,16 @@ impl Workspace for BoxView {
     fn download(&mut self) {
         self.projects.download();
     }
+}
+
+/// The width a note may take so it stops short of the glyph strip (as the
+/// forces banner does), when the strip is beside it.
+fn short_of(ui: &egui::Ui, strip: Rect) -> f32 {
+    let room = ui.available_width();
+    if strip == Rect::NOTHING || strip.bottom() < ui.cursor().top() {
+        return room;
+    }
+    (strip.left() - 8.0 - ui.cursor().left()).clamp(160.0, room.max(160.0))
 }
 
 /// How long a Run waits for the Skipper's source, s.

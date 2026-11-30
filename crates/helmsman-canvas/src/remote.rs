@@ -902,6 +902,12 @@ impl Default for BoxState {
 }
 
 impl BoxState {
+    /// The selected module's source, as the Skipper returned it, once read.
+    #[must_use]
+    pub fn source_text(&self) -> Option<&str> {
+        self.source.as_deref()
+    }
+
     /// The selected module's source, once fetched.
     #[must_use]
     pub fn source(&self) -> Option<&str> {

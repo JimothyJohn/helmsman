@@ -708,7 +708,10 @@ impl App {
                     on_box: true,
                 });
                 let map = b.map_text().0;
-                b.skipper_line(ui, &mut self.chrome);
+                // Indented like the Monitor's own text, which sits in a panel of its own.
+                let area = ctx.content_rect();
+                let k = (area.width() / 1100.0).min(area.height() / 650.0).clamp(1.0, 3.5);
+                b.skipper_line(ui, &mut self.chrome, 12.0 * k + 3.0, Rect::NOTHING);
                 crate::editor::bottom(ui, &mut self.chrome, b);
                 self.monitor
                     .show(ui, &b.state, &mut self.chrome, engineer, t, &map);
@@ -1255,16 +1258,33 @@ impl App {
         if !self.boxv.as_ref().is_some_and(BoxView::run_read_pending) {
             return;
         }
-        let at = if self.chrome.diagram == Rect::NOTHING {
-            egui::pos2(220.0, 64.0)
+        // Below the run controls, right-aligned with them and as narrow as
+        // they are (the Editor's strip, the Monitor's Run and Restart), so
+        // it covers no note and no control and never takes a click.
+        let keys = ["run", "restart", "save", "upload", "download"];
+        let mut strip = Rect::NOTHING;
+        for (k, r) in &self.chrome.hits {
+            if keys.contains(&k.as_str()) {
+                strip = if strip == Rect::NOTHING {
+                    *r
+                } else {
+                    strip.union(*r)
+                };
+            }
+        }
+        let width = strip.width().max(150.0);
+        let at = if strip == Rect::NOTHING {
+            ctx.content_rect().right_top() + Vec2::new(-width - 8.0, 80.0)
         } else {
-            self.chrome.diagram.left_top() + Vec2::new(8.0, 8.0)
+            egui::pos2(strip.right() - width, strip.bottom() + 6.0)
         };
         let r = egui::Area::new(egui::Id::unique("skipper run checking"))
             .order(egui::Order::Foreground)
+            .interactable(false)
             .fixed_pos(at)
             .show(ctx, |ui| {
                 egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    ui.set_max_width(width - 16.0);
                     ui.add(egui::Label::new("Checking what the Skipper runs…").wrap());
                 });
             });
