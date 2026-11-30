@@ -180,6 +180,12 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
     - A crash or a power cut after Stop and before the answer says
       `saved`, and a power cut after a crash before `stopped.saved` is
       true, can still start the program.
+    - A Skipper on its first or second saved record. If the second record
+      is damaged, and the power is cut just as the Skipper erases it to
+      write it again, the first record looks like the only one there ever
+      was. If it says running, its program starts, also when the second
+      record said stopped or held a newer program. From the third record
+      on this cannot happen.
     - A Skipper that hangs. No watchdog runs, so it stays as it is, with
       its devices' outputs, until someone resets it or cuts its power.
       That is a power-on, and starts a program recorded as running. So

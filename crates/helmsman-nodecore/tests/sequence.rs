@@ -115,6 +115,8 @@ enum AtReset {
     PowerCut,
 }
 
+// What each bool tracks is independent of the others.
+#[allow(clippy::struct_excessive_bools)]
 struct Node {
     slots: [Vec<u8>; 2],
     seq: Sequence,
@@ -142,6 +144,13 @@ struct Node {
     /// said "stopped" since.
     crashed: bool,
     crash_saved: bool,
+    /// KNOWN GAP, not held here until the rule for a first record is
+    /// changed: `select` takes record 1 beside a blank slot as the first
+    /// ever. An erase cut off before anything was written makes a slot
+    /// that held record 2 just as blank, and record 1 starts if it says
+    /// running, whatever record 2 said. Only a slot that was not blank
+    /// and is now, beside record 1, is let off.
+    erased_beside_first: bool,
     last_ran: Option<String>,
     landed_start: Option<String>,
     writes: usize,
@@ -187,6 +196,7 @@ impl Node {
             stop_saved: false,
             crashed: false,
             crash_saved: false,
+            erased_beside_first: false,
             last_ran: record.filter(|s| !s).map(|_| source(0)),
             landed_start: None,
             writes: 0,
@@ -236,6 +246,10 @@ impl Node {
             assert!(up.loads, "a program that does not compile was started");
             assert!(up.map_ok, "a program was started on another map");
             assert_ne!(cause, Cause::Other, "started by a crash");
+            if self.erased_beside_first {
+                (self.stop_saved, self.crashed, self.crash_saved) = (false, false, false);
+                self.last_ran.clone_from(&self.loaded);
+            }
             // The one way a crash is forgotten: "stopped" never got to
             // flash, and then the power was cut.
             assert!(!self.crash_saved, "a crash written down did not hold");
@@ -404,7 +418,9 @@ impl Node {
         }
         let mut frame = vec![0xFF; SLOT_LEN];
         let len = encode("p", &src, &map, stopped, seq, &mut frame).unwrap();
+        let first = seq == 2;
         let old = &mut self.slots[usize::from(slot == Slot::B)];
+        let was_blank = old.iter().all(|b| *b == 0xFF);
         let (landed, until) = match flash {
             Flash::Lands | Flash::FailsButLands | Flash::Unread(true) | Flash::CutAfter => (true, len),
             Flash::Untouched => return,
@@ -420,6 +436,8 @@ impl Node {
             let sector_end = (until / SECTOR + 1) * SECTOR;
             old[until..sector_end].fill(0xFF);
         }
+        let blank = old.iter().all(|b| *b == 0xFF);
+        self.erased_beside_first = first && blank && (!was_blank || self.erased_beside_first);
     }
 
     /// Nothing may be written to flash, and the node may not reset, with
