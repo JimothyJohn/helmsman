@@ -265,6 +265,7 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   id: skipper-replay-proof
   asked: 2026-11-29
   by: session 538cea33
+  decided: 2026-11-30 Nick, in chat ("yes to all three"): run it on stand-ins
 
 - [ ] **A point you marked simulated has the name of a real Skipper output: what should a deploy do?** — If your project says `out run bool sim` and the Skipper already has a real output called `run`, a deploy today uses the real one and says nothing. Something you simulated on purpose would drive the machine. This is older than #684 and was shown by running the code that builds the map sent to the Skipper. Both cannot be in that map: names are unique there. A placeholder that an earlier deploy added for you looks the same as one you wrote.
   options: refuse and name both (recommended) — the deploy stops until you rename the simulated point, or delete its line to use the real one. You will also meet it when a placeholder's real point arrives later | ask on the deploy sheet — use the real one or cancel | keep using the real one — as today, with a line on the sheet
@@ -274,6 +275,7 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   id: sim-name-real-output
   asked: 2026-11-29
   by: session 538cea33
+  decided: 2026-11-30 Nick, in chat ("yes to all three"): refuse and name both
 
 - [ ] **After a restart, when should the Skipper start its program by itself?** — Today it always does, after a power cut, a crash, a firmware update or a saved I/O list, even if you had pressed Stop or the program had faulted. The fix was going to remember a stop only across restarts the Skipper plans itself, and leave power cuts as they are. That misses crashes: a crash restarts the Skipper (seen on the bench board), and nothing can be saved reliably during one. Saving the state as soon as it changes covers crashes and power cuts, apart from one that happens before the save finishes. It also changes what happens when power comes back.
   options: only if it was last saved as running (recommended) — Stop, a fault, or a program that will not compile keeps it stopped through power cuts and crashes until someone presses Run or Restart or deploys. If the saved state is damaged or unclear it comes back stopped, which includes a power cut in the middle of a deploy. A machine that was running still starts by itself when power returns | remember stops, except after a power cut — as above for crashes and planned restarts, but a power cut starts the program as today. It needs the reason for the restart to be reliable on both boards, which is not checked | only the restarts it plans itself — the first plan. A crash after Stop can still start the machine
@@ -283,6 +285,7 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   id: skipper-start-rule
   asked: 2026-11-29
   by: session 538cea33
+  decided: 2026-11-30 Nick, in chat ("yes to all three"): only if it was last saved as running
 
 ## Needs your hands
 
