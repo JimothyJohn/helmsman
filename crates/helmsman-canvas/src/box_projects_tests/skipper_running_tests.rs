@@ -25,6 +25,7 @@
 
 use super::*;
 use helmsman_nodecore::api::{self as node, NodeView, State};
+use helmsman_nodecore::check::{Check, Verdict};
 use helmsman_nodecore::router::{self, Effect, Outcome};
 
 use crate::remote::Fetch;
@@ -64,16 +65,68 @@ const CHECKING: &str = "skipper run checking";
 /// seconds (the contract says seconds; this is the tests' bound).
 const QUESTION_BY: f64 = 15.0;
 
+/// How long a Skipper is gone after its I/O list is saved, page seconds
+/// (the bench one answered again within 8 s, 2026-11-24).
+const RESTART_S: f64 = 6.0;
+
+/// A call that puts something on the Skipper, as its router read it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Write {
+    /// `POST /api/io_map/check`.
+    Check(String),
+    /// `PUT /api/io_map`.
+    Save(String),
+    /// `PUT /api/modules/{name}`.
+    Program { name: String, source: String },
+}
+
+/// A project replay the box was asked for: what it answered, the I/O list
+/// the request gave it, and the project's `main.st` on the box when it ran
+/// (the box replays its own files).
+#[derive(Debug, Clone)]
+pub(super) struct Ran {
+    pub(super) status: u16,
+    pub(super) io_map: Option<String>,
+    pub(super) main: String,
+    /// The box's own answer, before [`Skipper::alter_replay`].
+    pub(super) said: Json,
+}
+
 /// A Skipper: helmsman-nodecore's view of it, and every call the page made
 /// to it. It answers only what the page asks: a program changed behind
 /// the page reaches it through a read the page sends, never pushed in.
+/// A saved I/O list restarts it as the firmware does
+/// (helmsman-node-p4 `server.rs`, `bin/node.rs`): it answers, is gone for
+/// [`RESTART_S`], and then runs the program it has stored on the new list,
+/// whether that program was stopped or not; what it held in memory is gone.
 // Each bool is one of the test's switches on how the Skipper answers.
 #[allow(clippy::struct_excessive_bools)]
-struct Skipper {
-    view: NodeView,
+pub(super) struct Skipper {
+    pub(super) view: NodeView,
+    /// Page time, as of the last [`step`].
+    now: f64,
+    /// Gone until then, restarting on a saved I/O list.
+    pub(super) back_at: Option<f64>,
+    pub(super) restarts: usize,
+    /// Everything put on it, in order, each with how many of `replays`
+    /// had been carried out by then.
+    pub(super) writes: Vec<(Write, usize)>,
+    /// It refuses a program (its compiler's words) while this is set.
+    pub(super) refuse_program: bool,
+    /// The values stream is cut once (the page reads the Skipper again
+    /// when it is back).
+    pub(super) cut_stream: bool,
+    /// Every project replay the box carried out.
+    pub(super) replays: Vec<Ran>,
+    /// Changes the box's 201 to a replay before the page reads it.
+    pub(super) alter_replay: Option<fn(&mut Json)>,
+    /// A call this picks is carried out at once and its answer kept in
+    /// `late`, for [`answer_late`]: a slow answer.
+    pub(super) hold: Option<fn(&PReq) -> bool>,
+    pub(super) late: Vec<(PReq, Answer)>,
     /// More modules than a Skipper has (a hostile module list).
     extra: Vec<helmsman_nodecore::api::ModuleView>,
-    calls: Vec<PReq>,
+    pub(super) calls: Vec<PReq>,
     /// Its program's source reads are left unanswered while this is set
     /// (the read is slow or lost), kept in `held_reads` for
     /// [`release_reads`].
@@ -107,7 +160,7 @@ enum HeldRead {
 
 impl Skipper {
     /// Running `module` (`None`: nothing at all) with `io_map`.
-    fn new(module: Option<(&str, &str, State)>, io_map: &str) -> Self {
+    pub(super) fn new(module: Option<(&str, &str, State)>, io_map: &str) -> Self {
         let mut view = crate::node_api_tests::view();
         match module {
             Some((name, src, st)) => {
@@ -123,6 +176,16 @@ impl Skipper {
         view.devices.clear();
         Self {
             view,
+            now: 0.0,
+            back_at: None,
+            restarts: 0,
+            writes: Vec::new(),
+            refuse_program: false,
+            cut_stream: false,
+            replays: Vec::new(),
+            alter_replay: None,
+            hold: None,
+            late: Vec::new(),
             extra: Vec::new(),
             calls: Vec::new(),
             hold_source: false,
@@ -170,6 +233,31 @@ impl Skipper {
             .ok_or_else(|| "HTTP 404".into())
     }
 
+    /// Whether it is restarting; once it is back, what a boot leaves.
+    fn gone(&mut self) -> bool {
+        let Some(t) = self.back_at else {
+            return false;
+        };
+        if self.now < t {
+            return true;
+        }
+        self.back_at = None;
+        self.restarts += 1;
+        if let Some(m) = self.view.module.as_mut() {
+            m.state = State::Running;
+            m.scans = 0;
+        }
+        self.view.check = self.view.check.as_ref().map(|_| Check::default());
+        self.view.clock_offset_ms = None;
+        self.view.uptime_ms = 1000;
+        false
+    }
+
+    /// The last replay carried out when a write was made, if it ran.
+    pub(super) fn ran_before(&self, replays: usize) -> Option<&Ran> {
+        self.replays[..replays].last().filter(|r| r.status == 201)
+    }
+
     fn get(&self, what: &Fetch) -> Result<String, String> {
         match what {
             Fetch::Modules => Ok(self.modules_json().to_string()),
@@ -192,6 +280,14 @@ impl Skipper {
     fn answer(&mut self, q: &PReq) -> Answer {
         use helmsman_nodecore::http::{Read, parse};
         self.calls.push(q.clone());
+        if self.gone() {
+            return Answer {
+                status: 0,
+                retry_after: None,
+                body: "no answer".into(),
+            };
+        }
+        let so_far = self.replays.len();
         let ok = |body: String| Answer {
             status: 200,
             retry_after: None,
@@ -258,15 +354,42 @@ impl Skipper {
                 router::controlled(&name, action, word)
             }
             Outcome::Effect(Effect::Deploy { name, source }) => {
-                let n = source.len();
-                let m = self
-                    .view
-                    .module
-                    .get_or_insert_with(|| crate::node_api_tests::view().module.unwrap());
-                m.name.clone_from(&name);
-                m.source = source;
-                m.state = State::Running;
-                router::deployed(&name, n)
+                let write = Write::Program {
+                    name: name.clone(),
+                    source: source.clone(),
+                };
+                self.writes.push((write, so_far));
+                if self.refuse_program {
+                    router::deploy_refused(&["5:9: expected an expression".into()])
+                } else {
+                    let n = source.len();
+                    let m = self
+                        .view
+                        .module
+                        .get_or_insert_with(|| crate::node_api_tests::view().module.unwrap());
+                    m.name.clone_from(&name);
+                    m.source = source;
+                    m.state = State::Running;
+                    router::deployed(&name, n)
+                }
+            }
+            Outcome::Effect(Effect::CheckIoMap { text, .. }) => {
+                // Every device of the list answers.
+                let map = helmsman_nodecore::iomap::parse(&text).expect("the router parsed it");
+                let mut c = Check::begin(&map);
+                for k in 0..map.devices.len() {
+                    c.set(k, Verdict::Answered { ms: 4 });
+                }
+                c.finish(self.view.uptime_ms);
+                self.view.check = Some(c);
+                self.writes.push((Write::Check(text), so_far));
+                router::check_started(false)
+            }
+            Outcome::Effect(Effect::SaveIoMap { text, .. }) => {
+                self.view.io_map.clone_from(&text);
+                self.writes.push((Write::Save(text), so_far));
+                self.back_at = Some(self.now + RESTART_S);
+                router::io_map_saved(false, true)
             }
             Outcome::Effect(_) => return ok("{}".into()),
         };
@@ -307,18 +430,69 @@ fn is_control(q: &PReq) -> bool {
     q.call.on_node() && q.method == "POST" && q.url.starts_with("/api/modules/")
 }
 
+/// `q` carried out: by the Skipper, or by the box, whose project replays
+/// are kept with what each one ran on.
+fn carry(b: &Bench, jar: &Jar, sk: &mut Skipper, q: &PReq) -> Answer {
+    if q.call.on_node() {
+        return sk.answer(q);
+    }
+    let Some(project) = q.url.strip_suffix("/replay").filter(|_| q.method == "POST") else {
+        return b.send(jar, q);
+    };
+    let main = b.json(&format!("{project}/files/main.st"))["text"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    let given: Json = serde_json::from_slice(q.body.as_deref().unwrap_or(b"{}")).unwrap_or(Json::Null);
+    let mut a = b.send(jar, q);
+    sk.replays.push(Ran {
+        status: a.status,
+        io_map: given["io_map"].as_str().map(str::to_string),
+        main,
+        said: serde_json::from_str(&a.body).unwrap_or(Json::Null),
+    });
+    if let Some(alter) = sk.alter_replay.filter(|_| a.status == 201) {
+        let mut j: Json = serde_json::from_str(&a.body).unwrap();
+        alter(&mut j);
+        a.body = j.to_string();
+    }
+    a
+}
+
+/// The first answer [`Skipper::hold`] kept that `pick` picks, now.
+pub(super) fn answer_late(sk: &mut Skipper, h: &mut Harness, pick: fn(&PReq) -> bool) {
+    let at = sk.late.iter().position(|(q, _)| pick(q)).unwrap_or_else(|| {
+        panic!(
+            "no such answer is held: {:?}",
+            sk.late.iter().map(|l| &l.0).collect::<Vec<_>>()
+        )
+    });
+    let (q, a) = sk.late.remove(at);
+    let (ctx, now) = (h.ctx.clone(), h.time);
+    h.bv().step_all(&ctx, Vec::new(), vec![(q.call, a)], now);
+}
+
 /// One frame, then everything the page asked: the live view and the
 /// Skipper's calls answered by `sk`, the projects by the box.
-fn step(b: &Bench, jar: &Jar, sk: &mut Skipper, h: &mut Harness) {
+pub(super) fn step(b: &Bench, jar: &Jar, sk: &mut Skipper, h: &mut Harness) {
     h.frame(vec![]);
+    sk.now = h.time;
+    let gone = sk.gone();
     if let Some(l) = mismatch(h) {
         sk.lines_seen.push(l);
     }
     let cmds = std::mem::take(&mut h.bv().sent);
     let reqs = std::mem::take(&mut h.bv().psent);
     let mut msgs = Vec::new();
+    if sk.values_open && (gone || sk.cut_stream) {
+        sk.values_open = false;
+        sk.cut_stream = false;
+        msgs.push(Msg::Failed(Stream::Values));
+    }
     for c in cmds {
         match c {
+            Cmd::Get(what, _) if gone => msgs.push(Msg::Got(what, Err("no answer".into()))),
+            Cmd::Listen(s, _) if gone => msgs.push(Msg::Failed(s)),
             Cmd::Get(what @ (Fetch::Module(_) | Fetch::Source(_)), _) => {
                 let (Fetch::Module(n) | Fetch::Source(n)) = &what else {
                     unreachable!()
@@ -372,11 +546,11 @@ fn step(b: &Bench, jar: &Jar, sk: &mut Skipper, h: &mut Harness) {
                 sk.held_controls.push(q);
                 return None;
             }
-            let a = if q.call.on_node() {
-                sk.answer(&q)
-            } else {
-                b.send(jar, &q)
-            };
+            let a = carry(b, jar, sk, &q);
+            if sk.hold.is_some_and(|picks| picks(&q)) {
+                sk.late.push((q, a));
+                return None;
+            }
             Some((q.call, a))
         })
         .collect();
@@ -456,7 +630,7 @@ fn steps(b: &Bench, jar: &Jar, sk: &mut Skipper, h: &mut Harness, n: usize) {
 }
 
 /// How the open project came to be.
-enum Made<'a> {
+pub(super) enum Made<'a> {
     /// File › New project `first_time`: the starter program, never deployed.
     New,
     /// `first_time` with these files, `main.st` open.
@@ -465,7 +639,7 @@ enum Made<'a> {
 
 /// Alice's box-served page watching the Skipper `sk` (its token held),
 /// `first_time` open; project `other` is on the box too.
-fn skipper_page(b: &Bench, jar: &Jar, sk: &mut Skipper, made: &Made) -> Harness {
+pub(super) fn skipper_page(b: &Bench, jar: &Jar, sk: &mut Skipper, made: &Made) -> Harness {
     skipper_page_as(b, jar, sk, made, "first_time", false)
 }
 
@@ -1699,78 +1873,41 @@ fn the_monitors_run_and_space_read_afresh_and_ask() {
 
 // ---- the refusal block says nothing false ----
 
-/// The project's deploy checked on the box and taken past the box's
-/// check by hand, its I/O list `map` against the Skipper's [`MAP_NOW`]:
-/// each request the page sends answered as a Skipper answers, the program
-/// refused at the end. Whether the I/O list was saved first.
+/// A real deploy of `PROJ` with the I/O list `map` to a Skipper whose list
+/// is [`MAP_NOW`], replayed on the box first; the Skipper, restarted if its
+/// list was saved, refuses the program at the end. Whether it was saved.
 fn refused_on_the_skipper(map: &str) -> (Harness, bool) {
-    use crate::box_projects::PCall;
-    const MAP_NOW: &str = "device drive enip-io 192.168.33.1 config=1\nin  di_00 bool drive in:0.0\n";
+    const MAP_NOW: &str = "device drive enip-io 192.168.33.1 config=1 o2t=112:36 t2o=100:16 rpi_ms=20\nin  di_00 bool drive in:0.0\nout lamp bool drive out:0.0\n";
     let b = Bench::new();
     let jar = Jar::default();
     let mut sk = Skipper::new(Some(("main", OLD, State::Running)), MAP_NOW);
+    sk.view.check = Some(Check::default());
+    sk.refuse_program = true;
+    let map = format!("{MAP_NOW}{map}");
     let mut h = skipper_page(
         &b,
         &jar,
         &mut sk,
-        &Made::With(&[("main.st", PROJ), ("io.map", map)]),
+        &Made::With(&[("main.st", PROJ), ("io.map", &map)]),
     );
-    let ans = |status: u16, body: &Json| Answer {
-        status,
-        retry_after: None,
-        body: body.to_string(),
-    };
-    let t0 = h.time + 10.0;
-    let p = &mut h.bv().projects;
-    p.node_map = Some(MAP_NOW.into());
-    p.tick(t0);
-    let _ = p.poll();
-    p.deploy = Deploy::Checking;
-    p.answer(
-        PCall::Check("first_time".into()),
-        &ans(
-            200,
-            &serde_json::json!({"ok": true, "held": [], "diagnostics": [], "warnings": [],
-                "modules": [{"name": "main", "file": "main.st"}], "approval": {"needs": {}}}),
-        ),
-    );
-    let mut map_saved = false;
-    let mut t = t0;
-    for _ in 0..40 {
-        t += 0.6;
-        p.tick(t);
-        for q in p.poll() {
-            let a = match (q.method, q.url.as_str()) {
-                ("POST", "/api/io_map/check") => ans(202, &serde_json::json!({"checking": true})),
-                ("GET", "/api/io_map/check") => ans(
-                    200,
-                    &serde_json::json!({"state": "done", "may_save": true, "passed": true, "text": map,
-                        "devices": []}),
-                ),
-                ("PUT", "/api/io_map") => {
-                    map_saved = true;
-                    ans(200, &serde_json::json!({"saved": true, "restarting": true}))
-                }
-                ("PUT", "/api/modules/main") => {
-                    let no = router::deploy_refused(&["5:9: expected an expression".into()]);
-                    Answer {
-                        status: no.status,
-                        retry_after: None,
-                        body: String::from_utf8_lossy(&no.body).into_owned(),
-                    }
-                }
-                _ => ans(404, &serde_json::json!({"error": "not here"})),
-            };
-            p.answer(q.call, &a);
-        }
-        if matches!(p.deploy, Deploy::Failed(_)) {
+    h.bv().projects.deploy();
+    for _ in 0..120 {
+        step(&b, &jar, &mut sk, &mut h);
+        h.time += 0.5;
+        if matches!(h.bv().projects.deploy, Deploy::Failed(_)) {
             break;
         }
     }
     assert!(
-        matches!(&p.deploy, Deploy::Failed(w) if w.contains("5:9")),
+        matches!(&h.bv().projects.deploy, Deploy::Failed(w) if w.contains("5:9")),
         "setup: the Skipper refused the program: {:?}",
-        p.deploy
+        h.bv().projects.deploy
+    );
+    let map_saved = sk.writes.iter().any(|(w, _)| matches!(w, Write::Save(_)));
+    assert_eq!(
+        sk.restarts,
+        usize::from(map_saved),
+        "setup: it restarts on a saved list"
     );
     h.wait(0.3);
     (h, map_saved)
@@ -1781,8 +1918,8 @@ fn refused_on_the_skipper(map: &str) -> (Harness, bool) {
 /// and does not say nothing changed.
 #[test]
 fn a_refusal_after_the_io_list_was_saved_does_not_say_the_skipper_runs_what_it_ran() {
-    const MAP_NEW: &str = "device drive enip-io 192.168.33.1 config=1\nin  di_00 bool drive in:0.0\ndevice moxa modbus-tcp 192.168.33.60 unit=1\nin  di1 bool moxa di:0\n";
-    let (h, map_saved) = refused_on_the_skipper(MAP_NEW);
+    let (h, map_saved) =
+        refused_on_the_skipper("device moxa modbus-tcp 192.168.33.60 unit=1\nin  di1 bool moxa di:0\n");
     assert!(
         map_saved,
         "setup: the I/O list was saved on the Skipper before the program"
@@ -1800,8 +1937,7 @@ fn a_refusal_after_the_io_list_was_saved_does_not_say_the_skipper_runs_what_it_r
 /// list.
 #[test]
 fn a_refusal_with_nothing_sent_claims_no_new_io_list() {
-    const SAME: &str = "device drive enip-io 192.168.33.1 config=1\nin  di_00 bool drive in:0.0\n";
-    let (h, map_saved) = refused_on_the_skipper(SAME);
+    let (h, map_saved) = refused_on_the_skipper("");
     assert!(!map_saved, "setup: the same I/O list is not sent again");
     let shown = text_in(&h, REFUSED).replace('\n', " ");
     assert!(
@@ -1904,7 +2040,7 @@ fn run_covers_every_module_it_would_start_and_run_anyway_starts_only_what_was_na
 // ---- layout at laptop size, and the Monitor ----
 
 /// One frame of `h` at `size`.
-fn frame_at(h: &mut Harness, size: Vec2) {
+pub(super) fn frame_at(h: &mut Harness, size: Vec2) {
     let input = RawInput {
         screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
         time: Some(h.time),
@@ -2281,7 +2417,7 @@ fn the_verdict_comes_on_time_with_no_input_at_all() {
 const LONG_NAME: &str = "packaging_line_three_north_conveyor_b";
 
 /// Each text the last frame drew inside the control `key`, with where.
-fn text_rects_in(h: &Harness, key: &str) -> Vec<(String, Rect)> {
+pub(super) fn text_rects_in(h: &Harness, key: &str) -> Vec<(String, Rect)> {
     fn walk(s: &egui::Shape, area: Rect, out: &mut Vec<(String, Rect)>) {
         match s {
             egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, area, out)),

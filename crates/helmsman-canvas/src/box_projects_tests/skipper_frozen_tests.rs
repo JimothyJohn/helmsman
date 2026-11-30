@@ -1,0 +1,1428 @@
+//! A deploy to a Skipper is one frozen deploy (PR #684 round five, the
+//! owner's rule, 2026-11-29): it fixes what it deploys when it starts,
+//! replays exactly that on the box, and sends exactly that, or it sends
+//! nothing. "Sends" is every call that puts something on the Skipper: the
+//! I/O list's check and save, and the program.
+//!
+//! The choices the contract leaves open, as these tests hold them (the
+//! safer one for someone standing at the machine):
+//! - Until the I/O list is saved on the Skipper, a change to the project
+//!   stops the deploy, which says the project changed. The machine runs
+//!   what it ran, and nobody who saw a mistake and typed over it finds the
+//!   mistake running.
+//! - Once the list is saved the Skipper restarts with its old program on
+//!   the new list. Nothing the page does then may leave it like that: the
+//!   program that was replayed with that list still goes.
+//! - A deploy another project or a sign-out ends, ends at once, not when
+//!   its slow answer comes, which may be never.
+//!
+//! The box is the bench box's real API; the Skipper is
+//! [`super::skipper_running_tests`]'s, helmsman-nodecore's router and the
+//! firmware's restart on a saved list. Each replay is kept with the
+//! `main.st` the box had when it ran (the box replays its own files) and
+//! the I/O list it was given, and each write to the Skipper is held to
+//! the last replay before it, byte for byte ([`only_what_was_replayed`]).
+
+use super::skipper_running_tests::{
+    Made, Skipper, Write, answer_late, frame_at, skipper_page, step, text_rects_in,
+};
+use super::*;
+use crate::skipper_map_tests::{DRIVE, lines_of, recorded};
+use helmsman_nodecore::api::State;
+use helmsman_nodecore::check::Check;
+
+/// What the Skipper has run for days.
+const OLD: &str = "PROGRAM first_time\nVAR_INPUT\n  enabled : BOOL;\nEND_VAR\nVAR_OUTPUT\n  enable : INT;\nEND_VAR\nenable := 0;\nEND_PROGRAM\n";
+
+/// The project's program.
+const MAIN_ST: &str = "PROGRAM first_time\nVAR_INPUT\n  light_switch : BOOL;\nEND_VAR\nVAR_OUTPUT\n  lamp_on : BOOL;\nEND_VAR\nlamp_on := light_switch;\nEND_PROGRAM\n";
+
+/// Project `other`'s program in these tests: never the Skipper's.
+const OTHERS_MARK: &str = "motor_run";
+
+/// The project's io.map: the Skipper's E1213 as `IO`, its first input
+/// under the user's name, and the output a placeholder.
+const MAP_IO: &str = "device IO device:moxa-iologik-e1213 192.168.33.60\nin  light_switch bool IO ch:DI-00\nout lamp_on bool sim\n";
+
+const PROFILE: &str = include_str!("../../../../docs/devices/moxa-iologik-e1213.device");
+
+fn is_check(q: &PReq) -> bool {
+    q.method == "POST" && q.url.starts_with("/api/projects/") && q.url.ends_with("/check")
+}
+
+fn is_replay(q: &PReq) -> bool {
+    q.method == "POST" && q.url.starts_with("/api/projects/") && q.url.ends_with("/replay")
+}
+
+/// The Skipper's answer to the start of its check of the I/O list.
+fn is_map_check(q: &PReq) -> bool {
+    q.call.on_node() && q.method == "POST" && q.url == "/api/io_map/check"
+}
+
+/// How that check went.
+fn is_map_result(q: &PReq) -> bool {
+    q.call.on_node() && q.method == "GET" && q.url == "/api/io_map/check"
+}
+
+/// A page watching a Skipper, and both of their boxes.
+struct Rig {
+    b: Bench,
+    jar: Jar,
+    sk: Skipper,
+    h: Harness,
+}
+
+impl Rig {
+    /// `first_time` with `files` open, the Skipper running [`OLD`] on `list`.
+    fn new(list: &str, files: &[(&str, &str)]) -> Self {
+        Self::on(Bench::new(), list, files)
+    }
+
+    fn on(b: Bench, list: &str, files: &[(&str, &str)]) -> Self {
+        let jar = Jar::default();
+        let mut sk = Skipper::new(Some(("first_time", OLD, State::Running)), list);
+        sk.view.check = Some(Check::default());
+        let mut h = skipper_page(&b, &jar, &mut sk, &Made::With(files));
+        h.app.chrome.show_code();
+        let mut r = Self { b, jar, sk, h };
+        r.steps(10);
+        r
+    }
+
+    /// The recording's project, whose list the Skipper does not have yet.
+    fn recording() -> Self {
+        Self::new(
+            &recorded(),
+            &[
+                ("main.st", MAIN_ST),
+                (helmsman_project::IO_MAP, MAP_IO),
+                ("moxa-iologik-e1213.device", PROFILE),
+            ],
+        )
+    }
+
+    /// `n` rounds of [`step`], half a second of page time each, so what is
+    /// due (the check's result, the Skipper's restart) comes due.
+    fn steps(&mut self, n: usize) {
+        for _ in 0..n {
+            step(&self.b, &self.jar, &mut self.sk, &mut self.h);
+            self.h.time += 0.5;
+        }
+    }
+
+    fn p(&mut self) -> &mut BoxProjects {
+        &mut self.h.bv().projects
+    }
+
+    fn deploy(&self) -> &Deploy {
+        &self.h.app.boxv.as_ref().unwrap().projects.deploy
+    }
+
+    /// Deploy on the toolbar, then Deploy on the sheet it opens. What the
+    /// sheet itself asked the box is forgotten: what follows is the
+    /// deploy's own.
+    fn press_deploy(&mut self) {
+        self.h.press("code deploy");
+        self.steps(12);
+        self.h.frame(vec![]);
+        assert!(
+            self.h.app.chrome.rect("deploy sheet deploy").is_some(),
+            "setup: the sheet offers Deploy: {:?}",
+            self.deploy()
+        );
+        assert_eq!(self.sk.writes, [], "the sheet alone puts nothing on the Skipper");
+        self.sk.replays.clear();
+        self.sk.calls.clear();
+        self.h.press("deploy sheet deploy");
+    }
+
+    /// [`Self::press_deploy`], then on until the answer `hold` picks is
+    /// held back.
+    fn deploy_until(&mut self, hold: fn(&PReq) -> bool) {
+        // The sheet's own check and replay are answered as usual.
+        self.press_deploy();
+        self.hold_next(hold);
+    }
+
+    /// On until one more answer `hold` picks is held back.
+    fn hold_next(&mut self, hold: fn(&PReq) -> bool) {
+        let held = |sk: &Skipper| sk.late.iter().filter(|(q, _)| hold(q)).count();
+        let before = held(&self.sk);
+        self.sk.hold = Some(hold);
+        for _ in 0..40 {
+            self.steps(1);
+            if held(&self.sk) > before {
+                self.sk.hold = None;
+                return;
+            }
+        }
+        panic!(
+            "setup: the deploy never asked it: {:?}, put on the Skipper {:?}",
+            self.deploy(),
+            self.sk.writes
+        );
+    }
+
+    /// The first held answer `pick` picks, and what comes of it.
+    fn late(&mut self, pick: fn(&PReq) -> bool) {
+        answer_late(&mut self.sk, &mut self.h, pick);
+        self.steps(60);
+    }
+
+    /// Every write held to the last replay before it, byte for byte: the
+    /// I/O list to what the box was given, the program to the `main.st` it
+    /// replayed. A saved list is followed by its program.
+    #[track_caller]
+    fn only_what_was_replayed(&self, case: &str) {
+        for (w, replays) in &self.sk.writes {
+            let ran = self.sk.ran_before(*replays).unwrap_or_else(|| {
+                panic!(
+                    "{case}: put on the Skipper with no replay that ran before it: {w:?}; replays {:?}",
+                    self.sk.replays
+                )
+            });
+            match w {
+                Write::Check(t) | Write::Save(t) => assert_eq!(
+                    Some(t),
+                    ran.io_map.as_ref(),
+                    "{case}: the I/O list sent is not the one replayed"
+                ),
+                Write::Program { source, .. } => {
+                    assert_eq!(
+                        source, &ran.main,
+                        "{case}: the program sent is not the one replayed"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Nothing at all was put on the Skipper, which runs what it ran.
+    #[track_caller]
+    fn nothing_sent(&self, case: &str) {
+        assert_eq!(
+            self.sk.writes,
+            [],
+            "{case}: put on the Skipper ({:?}); replays {:?}",
+            self.deploy(),
+            self.sk.replays
+        );
+        assert_eq!(
+            self.sk.view.module.as_ref().unwrap().source,
+            OLD,
+            "{case}: it runs what it ran"
+        );
+    }
+
+    /// The page is not left at work, on the state or on the screen.
+    #[track_caller]
+    fn not_busy(&mut self, case: &str) {
+        assert!(
+            !self.deploy().busy(),
+            "{case}: the page is left at {:?}",
+            self.deploy()
+        );
+        self.h.frame(vec![]);
+        assert!(
+            !self.h.drew("Replaying in the simulation")
+                && self.h.app.chrome.rect("agent deploying").is_none(),
+            "{case}: the spinner is left on screen"
+        );
+    }
+
+    /// Why the deploy ended, in words a controls engineer reads.
+    #[track_caller]
+    fn reason(&mut self, case: &str) -> String {
+        let why = match self.deploy() {
+            Deploy::Failed(w) => w.clone(),
+            other => match &self.h.app.boxv.as_ref().unwrap().projects.notice {
+                Some((n, true)) => n.clone(),
+                _ => panic!("{case}: the deploy ended with no reason: {other:?}"),
+            },
+        };
+        let low = why.to_lowercase();
+        for jargon in ["io_map", "sha256", "sha-256", "hash", "frozen", "buffer", "agent"] {
+            assert!(!low.contains(jargon), "{case}: plain words: {why}");
+        }
+        assert!(!why.trim().is_empty(), "{case}: a reason");
+        why
+    }
+}
+
+/// The whole way: the sheet, the box's check and replay, the Skipper's
+/// check of the list, its save and restart, then the program. What the
+/// Skipper gets is what was replayed, byte for byte, and it ends up
+/// running the project on its list. The page reads the Skipper's list
+/// again after the restart, and that being the new one stops nothing.
+#[test]
+fn a_whole_deploy_puts_on_the_skipper_exactly_what_was_replayed() {
+    let mut r = Rig::recording();
+    r.press_deploy();
+    r.steps(80);
+    r.only_what_was_replayed("the whole deploy");
+    let kinds: Vec<&str> =
+        r.sk.writes
+            .iter()
+            .map(|(w, _)| match w {
+                Write::Check(_) => "check",
+                Write::Save(_) => "save",
+                Write::Program { .. } => "program",
+            })
+            .collect();
+    assert_eq!(kinds, ["check", "save", "program"], "{:?}", r.deploy());
+    assert_eq!(r.sk.restarts, 1, "it restarted on the list");
+    assert!(matches!(r.deploy(), Deploy::Done(_)), "{:?}", r.deploy());
+    r.not_busy("the whole deploy");
+    assert_eq!(r.sk.view.module.as_ref().unwrap().source, MAIN_ST);
+    let list = r.sk.view.io_map.clone();
+    assert!(
+        lines_of(&list)
+            .iter()
+            .any(|l| l == "in light_switch bool IO di:0"),
+        "{list}"
+    );
+    assert_eq!(
+        r.h.bv().state.io_map.as_deref(),
+        Some(list.as_str()),
+        "the page read the Skipper's new list"
+    );
+    // The project's own files are as the user left them.
+    assert_eq!(r.b.json("/api/projects/first_time/files/io.map")["text"], MAP_IO);
+    assert_eq!(
+        r.b.json("/api/projects/first_time/files/main.st")["text"],
+        MAIN_ST
+    );
+}
+
+// ---- A: always replayed ----
+
+/// A program with a parameter, and its map: every port has a point, so a
+/// deploy to a Skipper adds none.
+const WITH_PARAM: &str = "PROGRAM first_time\nVAR_INPUT\n  light_switch : BOOL;\n  speed : INT;\nEND_VAR\nVAR_OUTPUT\n  lamp_on : BOOL;\nEND_VAR\nlamp_on := light_switch AND speed > 3;\nEND_PROGRAM\n";
+const PARAM_MAP: &str = "in  light_switch bool sim\nin  speed int sim\nout lamp_on bool sim\n";
+
+fn speed(n: u8) -> String {
+    format!("param first_time speed int {n} min=0 max=10\n")
+}
+
+/// The box runs `first_time` as it is saved now.
+fn run_on_the_box(b: &Bench) {
+    let jar = Jar::default();
+    let mut w = page(b, &jar, Some(("alice", ALICE)));
+    w.projects.open_project("first_time");
+    settle(b, &jar, &mut w.projects);
+    w.projects.deploy();
+    settle(b, &jar, &mut w.projects);
+    assert!(
+        matches!(w.projects.deploy, Deploy::Done(_)),
+        "setup: the box runs it: {:?}",
+        w.projects.deploy
+    );
+}
+
+/// What the box says of the saved project's change.
+fn box_wants_a_replay(b: &Bench, jar: &Jar) -> bool {
+    let check = PReq::json(
+        crate::box_projects::PCall::List,
+        "POST",
+        "/api/projects/first_time/check".into(),
+        &serde_json::json!({}),
+    );
+    let j: Json = serde_json::from_str(&b.send(jar, &check).body).unwrap();
+    assert_eq!(j["ok"], true, "setup: {j}");
+    j["approval"]["needs"]["replay"].as_bool().unwrap()
+}
+
+/// The box says a change of one parameter needs no replay: that is about
+/// what the box runs, not the Skipper. The deploy to the Skipper is
+/// replayed all the same, after Deploy is pressed and before anything is
+/// put on it.
+#[test]
+fn a_change_the_box_needs_no_replay_for_is_replayed_before_the_skipper() {
+    let five = speed(5);
+    let mut r = Rig::on(
+        Bench::build(true),
+        &recorded(),
+        &[
+            ("main.st", WITH_PARAM),
+            (helmsman_project::IO_MAP, PARAM_MAP),
+            ("project.settings", &five),
+        ],
+    );
+    run_on_the_box(&r.b);
+    r.p().open_file("project.settings");
+    r.p().current_mut().unwrap().text = speed(6);
+    r.p().save();
+    r.steps(6);
+    assert!(
+        !box_wants_a_replay(&r.b, &r.jar),
+        "setup: the box needs no replay for this"
+    );
+    r.press_deploy();
+    r.steps(80);
+    let statuses: Vec<u16> = r.sk.replays.iter().map(|x| x.status).collect();
+    assert_eq!(
+        statuses,
+        [201],
+        "one replay after Deploy; put on the Skipper: {:?}",
+        r.sk.writes
+    );
+    r.only_what_was_replayed("a parameter");
+    assert!(matches!(r.deploy(), Deploy::Done(_)), "{:?}", r.deploy());
+}
+
+/// A plain box deploy is as it was: for that same change it checks and
+/// deploys with no replay; a logic change is replayed with no `io_map`
+/// and cites it, whatever the answer says of the map.
+#[test]
+fn a_box_deploy_replays_only_when_the_box_wants_it_and_sends_no_map() {
+    let b = Bench::build(true);
+    let jar = Jar::default();
+    let mut v = page(&b, &jar, Some(("alice", ALICE)));
+    let p = &mut v.projects;
+    let five = speed(5);
+    make(
+        &b,
+        &jar,
+        p,
+        "first_time",
+        &[
+            ("main.st", WITH_PARAM),
+            (helmsman_project::IO_MAP, PARAM_MAP),
+            ("project.settings", &five),
+        ],
+    );
+    run_on_the_box(&b);
+    let deployed = |p: &mut BoxProjects| -> Vec<(String, Json)> {
+        let mut log = Vec::new();
+        p.deploy();
+        for _ in 0..40 {
+            let reqs = p.poll();
+            if reqs.is_empty() {
+                break;
+            }
+            for q in reqs {
+                assert!(!q.call.on_node(), "a box deploy sends a Skipper nothing: {q:?}");
+                if let Some(what) = ["check", "replay", "deploy"]
+                    .iter()
+                    .find(|w| q.url == format!("/api/projects/first_time/{w}"))
+                {
+                    let body = serde_json::from_slice(q.body.as_deref().unwrap()).unwrap();
+                    log.push(((*what).to_string(), body));
+                }
+                let mut a = b.send(&jar, &q);
+                // As a box that does not say which map it replayed.
+                if is_replay(&q) && a.status == 201 {
+                    let mut j: Json = serde_json::from_str(&a.body).unwrap();
+                    j.as_object_mut().unwrap().remove("io_map_sha256");
+                    a.body = j.to_string();
+                }
+                p.answer(q.call, &a);
+            }
+        }
+        assert!(matches!(p.deploy, Deploy::Done(_)), "{:?}", p.deploy);
+        log
+    };
+    p.open_file("project.settings");
+    p.current_mut().unwrap().text = speed(6);
+    assert_eq!(
+        deployed(p),
+        [
+            ("check".to_string(), serde_json::json!({})),
+            ("deploy".to_string(), serde_json::json!({})),
+        ],
+        "a parameter: no replay"
+    );
+    p.open_file("main.st");
+    p.current_mut().unwrap().text = WITH_PARAM.replace("speed > 3", "speed > 4");
+    let log = deployed(p);
+    let steps: Vec<&str> = log.iter().map(|(w, _)| w.as_str()).collect();
+    assert_eq!(steps, ["check", "replay", "deploy"], "a logic change");
+    assert_eq!(log[1].1, serde_json::json!({}), "no io_map for a box deploy");
+    assert!(log[2].1["replay"].as_u64().is_some(), "{log:?}");
+}
+
+// ---- B: frozen ----
+
+/// One race: the answer held back while something else happens.
+type Hold = (&'static str, fn(&PReq) -> bool);
+
+/// Until the list is saved: the Skipper's own check of the list changes
+/// nothing on it, so in the last two it has been asked.
+const BEFORE_THE_SAVE: [Hold; 4] = [
+    ("during the check", is_check),
+    ("during the replay", is_replay),
+    ("as the Skipper starts its check", is_map_check),
+    ("as the Skipper's check ends", is_map_result),
+];
+
+/// `first_time`'s second text.
+fn second() -> String {
+    MAIN_ST.replace(":= light_switch", ":= NOT light_switch")
+}
+
+/// Nothing was put on the Skipper after the first `before` writes, and
+/// those are its check of the list that was replayed.
+#[track_caller]
+fn nothing_changed_on_it(r: &Rig, before: usize, case: &str) {
+    assert_eq!(
+        r.sk.writes.len(),
+        before,
+        "{case}: put on the Skipper after it: {:?}",
+        r.sk.writes
+    );
+    assert!(
+        r.sk.writes.iter().all(|(w, _)| matches!(w, Write::Check(_))),
+        "{case}: {:?}",
+        r.sk.writes
+    );
+    r.only_what_was_replayed(case);
+    assert_eq!(r.sk.view.module.as_ref().unwrap().source, OLD, "{case}");
+}
+
+/// Typing in the program or the I/O list before the list is saved:
+/// nothing more is sent, and the page says the project changed, on the
+/// canvas too. The typing is kept.
+#[track_caller]
+fn typing_stops_it(hold: Hold, file: &str, typed: &str) {
+    let (when, hold) = hold;
+    let case = format!("{file} typed in {when}");
+    let mut r = Rig::recording();
+    r.deploy_until(hold);
+    let before = r.sk.writes.len();
+    r.p().open_file(file);
+    r.p().current_mut().unwrap().text = typed.into();
+    r.steps(4);
+    r.late(hold);
+    nothing_changed_on_it(&r, before, &case);
+    r.not_busy(&case);
+    let why = r.reason(&case);
+    assert!(
+        why.to_lowercase().contains("chang"),
+        "{case}: says it changed: {why}"
+    );
+    r.h.wait(0.3);
+    let shown = text_in(&r.h, "deploy refused").replace('\n', " ");
+    assert!(
+        shown.to_lowercase().contains("chang"),
+        "{case}: the canvas says it too: {shown:?}"
+    );
+    assert_eq!(text_of(r.p(), file), typed, "{case}: the typing is kept");
+}
+
+#[test]
+fn typing_during_the_check_stops_the_deploy_and_says_so() {
+    typing_stops_it(BEFORE_THE_SAVE[0], "main.st", &second());
+    let more = format!("{MAP_IO}in  spare bool IO ch:DI-01\n");
+    typing_stops_it(BEFORE_THE_SAVE[0], helmsman_project::IO_MAP, &more);
+}
+
+#[test]
+fn typing_during_the_replay_stops_the_deploy_and_says_so() {
+    typing_stops_it(BEFORE_THE_SAVE[1], "main.st", &second());
+    let more = format!("{MAP_IO}in  spare bool IO ch:DI-01\n");
+    typing_stops_it(BEFORE_THE_SAVE[1], helmsman_project::IO_MAP, &more);
+}
+
+#[test]
+fn typing_while_the_skipper_checks_the_list_saves_nothing_and_says_so() {
+    typing_stops_it(BEFORE_THE_SAVE[2], "main.st", &second());
+    typing_stops_it(BEFORE_THE_SAVE[3], "main.st", &second());
+}
+
+/// A change that is saved and then typed back before the replay's answer:
+/// the page holds the text it began with, but the box replayed the other.
+#[test]
+fn a_change_saved_and_typed_back_never_sends_a_program_the_box_did_not_replay() {
+    let mut r = Rig::recording();
+    r.deploy_until(is_check);
+    r.p().open_file("main.st");
+    r.p().current_mut().unwrap().text = second();
+    r.p().save();
+    r.steps(6);
+    assert_eq!(
+        r.b.json("/api/projects/first_time/files/main.st")["text"],
+        second().as_str(),
+        "setup: the box has the change"
+    );
+    r.p().current_mut().unwrap().text = MAIN_ST.into();
+    r.steps(1);
+    r.late(is_check);
+    r.only_what_was_replayed("saved, then typed back");
+    r.not_busy("saved, then typed back");
+}
+
+fn is_others_file(q: &PReq) -> bool {
+    q.method == "GET" && q.url.starts_with("/api/projects/other/files/")
+}
+
+/// A deploy left behind says why and leaves the page free at once, its
+/// slow answer still out.
+#[track_caller]
+fn left(r: &mut Rig, case: &str) {
+    r.steps(4);
+    r.not_busy(&format!("{case}, its answer still out"));
+    r.reason(case);
+}
+
+/// Another project opened while the deploy is out, its files read or not:
+/// nothing more goes to the Skipper, the other project's program least of
+/// all.
+#[track_caller]
+fn another_project_sends_nothing(hold: Hold, loaded: bool) {
+    let (when, hold) = hold;
+    let case = format!("another project {when}, its files read: {loaded}");
+    let mut r = Rig::recording();
+    r.deploy_until(hold);
+    let before = r.sk.writes.len();
+    if !loaded {
+        r.sk.hold = Some(is_others_file);
+    }
+    r.p().open_project("other");
+    r.steps(4);
+    let o = r.p().open.as_ref().expect("other is open");
+    assert_eq!(o.name, "other", "setup: {case}");
+    let read = o.bufs.get("main.st").is_some_and(|f| f.loaded);
+    assert_eq!(read, loaded, "setup: {case}");
+    r.late(hold);
+    nothing_changed_on_it(&r, before, &case);
+    r.not_busy(&case);
+    r.reason(&case);
+    if !loaded {
+        r.sk.hold = None;
+        while r.sk.late.iter().any(|(q, _)| is_others_file(q)) {
+            r.late(is_others_file);
+        }
+        assert!(
+            text_of(r.p(), "main.st").contains(OTHERS_MARK),
+            "setup: {case}: read now"
+        );
+        nothing_changed_on_it(&r, before, &format!("{case}, read since"));
+        r.not_busy(&case);
+    }
+}
+
+#[test]
+fn another_project_during_the_check_sends_nothing() {
+    another_project_sends_nothing(BEFORE_THE_SAVE[0], true);
+    another_project_sends_nothing(BEFORE_THE_SAVE[0], false);
+}
+
+#[test]
+fn another_project_whose_files_are_read_during_the_replay_sends_nothing() {
+    another_project_sends_nothing(BEFORE_THE_SAVE[1], true);
+}
+
+#[test]
+fn another_project_whose_files_are_not_read_during_the_replay_sends_nothing() {
+    another_project_sends_nothing(BEFORE_THE_SAVE[1], false);
+}
+
+#[test]
+fn another_project_while_the_skipper_checks_the_list_saves_nothing() {
+    another_project_sends_nothing(BEFORE_THE_SAVE[2], true);
+    another_project_sends_nothing(BEFORE_THE_SAVE[3], true);
+}
+
+/// The page is free at once when another project opens, not when the slow
+/// answer comes, which may be never.
+#[test]
+fn another_project_frees_the_page_with_the_answer_still_out() {
+    for (when, hold) in BEFORE_THE_SAVE {
+        let mut r = Rig::recording();
+        r.deploy_until(hold);
+        r.p().open_project("other");
+        left(&mut r, &format!("another project {when}"));
+    }
+}
+
+/// Another person signing in starts the page over: nothing is sent, and
+/// the page is free at once.
+#[test]
+fn starting_over_ends_the_deploy_and_sends_nothing() {
+    for (when, hold) in BEFORE_THE_SAVE {
+        let case = format!("start over {when}");
+        let mut r = Rig::recording();
+        r.deploy_until(hold);
+        let before = r.sk.writes.len();
+        r.p().start_over();
+        left(&mut r, &case);
+        r.late(hold);
+        nothing_changed_on_it(&r, before, &case);
+        r.not_busy(&case);
+    }
+}
+
+/// Another project opened and the first one again before the answer: it is
+/// open with the same text, and its deploy is still over.
+#[test]
+fn going_to_another_project_and_back_does_not_bring_the_deploy_back() {
+    for (when, hold) in BEFORE_THE_SAVE {
+        let case = format!("there and back {when}");
+        let mut r = Rig::recording();
+        r.deploy_until(hold);
+        let before = r.sk.writes.len();
+        r.p().open_project("other");
+        r.steps(4);
+        r.p().open_project("first_time");
+        r.steps(6);
+        assert_eq!(text_of(r.p(), "main.st"), MAIN_ST, "setup: {case}");
+        r.late(hold);
+        nothing_changed_on_it(&r, before, &case);
+        r.not_busy(&case);
+    }
+}
+
+/// On until the new list is saved on the Skipper, which is restarting.
+fn until_saved(r: &mut Rig) {
+    for _ in 0..60 {
+        r.steps(1);
+        if r.sk.back_at.is_some() {
+            return;
+        }
+    }
+    panic!(
+        "setup: the list was never saved: {:?} {:?}",
+        r.deploy(),
+        r.sk.writes
+    );
+}
+
+/// The program replayed with the saved list reached the Skipper.
+#[track_caller]
+fn the_pair_is_whole(r: &mut Rig, case: &str) {
+    r.only_what_was_replayed(case);
+    assert_eq!(r.sk.restarts, 1, "setup: {case}");
+    assert_eq!(
+        r.sk.view.module.as_ref().unwrap().source,
+        r.sk.replays.last().unwrap().main,
+        "{case}: the new list is left with the old program ({:?})",
+        r.deploy()
+    );
+    r.not_busy(case);
+}
+
+/// After the save the Skipper runs its old program on the new list.
+/// Whatever the page does then, the program replayed with that list goes,
+/// and nothing else.
+#[track_caller]
+fn still_goes(what: &str, act: fn(&mut Rig)) {
+    let case = format!("{what} once the list is saved");
+    let mut r = Rig::recording();
+    r.press_deploy();
+    until_saved(&mut r);
+    act(&mut r);
+    r.steps(80);
+    the_pair_is_whole(&mut r, &case);
+}
+
+#[test]
+fn typing_once_the_list_is_saved_still_sends_the_replayed_program() {
+    still_goes("typing", |r| {
+        r.p().open_file("main.st");
+        r.p().current_mut().unwrap().text = second();
+    });
+}
+
+#[test]
+fn another_project_once_the_list_is_saved_still_sends_the_replayed_program() {
+    still_goes("another project", |r| r.p().open_project("other"));
+}
+
+#[test]
+fn starting_over_once_the_list_is_saved_still_sends_the_replayed_program() {
+    still_goes("start over", |r| r.p().start_over());
+}
+
+// ---- B: a Describe change meanwhile ----
+
+/// The project of the Describe races: `LAMP`, whose ports the Skipper's
+/// drive has, and a point on an E1213 the Skipper does not have.
+const DESCRIBED_MAP: &str = "device IO device:moxa-iologik-e1213 192.168.33.60\nin  part bool IO ch:DI-00\n";
+
+/// That project open, with "invert the lamp" answered and held.
+fn described() -> Rig {
+    use crate::instruct_tests::{LAMP, st};
+    let mut r = Rig::new(
+        SKIPPER_LIST,
+        &[
+            ("main.st", LAMP),
+            (helmsman_project::IO_MAP, DESCRIBED_MAP),
+            ("moxa-iologik-e1213.device", PROFILE),
+        ],
+    );
+    r.h.app.chrome.dock(crate::editor::Pane::Claude, true);
+    r.h.wait(0.2);
+    if r.h.app.chrome.rect("agent instruction").is_none() {
+        r.h.press("tab claude");
+    }
+    r.h.bv().instruct.draft = "invert the lamp".into();
+    r.h.press("agent send");
+    r.steps(4);
+    let inverted = LAMP.replace("lamp := start;", "lamp := NOT start;");
+    for _ in 0..3 {
+        let n = r.h.bv().chat_sent.len();
+        box_answer(&mut r.h, &st(&inverted));
+        r.steps(6);
+        if !r.h.bv().instruct.busy() || r.h.bv().chat_sent.len() == n {
+            break;
+        }
+    }
+    assert!(
+        r.h.bv().instruct.pending.is_some(),
+        "setup: held: {:?}",
+        r.h.bv().instruct.outcome
+    );
+    r.h.app.chrome.show_code();
+    r.h.wait(0.3);
+    r
+}
+
+/// Apply. With `fails`, its placeholder pass meets a point the Skipper
+/// cannot have (typed in io.map, unsaved, and typed back after).
+fn apply(r: &mut Rig, fails: bool) {
+    if fails {
+        r.p().open_file(helmsman_project::IO_MAP);
+        r.p().current_mut().unwrap().text = format!("{DESCRIBED_MAP}in  bad bool IO ch:DI-99\n");
+        assert!(
+            r.p().for_skipper().is_some_and(|m| !m.refused.is_empty()),
+            "setup: the placeholder pass will fail"
+        );
+        r.p().open_file("main.st");
+    }
+    apply_on_box(r.h.bv());
+    if fails {
+        r.p().open_file(helmsman_project::IO_MAP);
+        r.p().current_mut().unwrap().text = DESCRIBED_MAP.into();
+        r.p().open_file("main.st");
+    }
+    r.steps(4);
+    assert!(text_of(r.p(), "main.st").contains("NOT start"), "setup: applied");
+}
+
+/// A Describe change applied during the check or the replay changes the
+/// project: nothing is sent.
+#[track_caller]
+fn an_apply_sends_nothing(fails: bool) {
+    for (when, hold) in &BEFORE_THE_SAVE[..2] {
+        let case = format!("applied {when}, its placeholder pass fails: {fails}");
+        let mut r = described();
+        r.deploy_until(*hold);
+        apply(&mut r, fails);
+        r.late(*hold);
+        r.nothing_sent(&case);
+        r.not_busy(&case);
+        let why = r.reason(&case);
+        assert!(why.to_lowercase().contains("chang"), "{case}: {why}");
+    }
+}
+
+#[test]
+fn a_describe_change_applied_during_the_check_or_the_replay_sends_nothing() {
+    an_apply_sends_nothing(false);
+}
+
+#[test]
+fn a_describe_change_whose_placeholder_pass_fails_meanwhile_sends_nothing() {
+    an_apply_sends_nothing(true);
+}
+
+/// Applied once the list is saved, it neither changes nor clears what the
+/// deploy sends, whether or not its placeholder pass works.
+#[test]
+fn a_describe_change_applied_once_the_list_is_saved_changes_nothing_sent() {
+    for fails in [false, true] {
+        let case = format!("applied once the list is saved, its placeholder pass fails: {fails}");
+        let mut r = described();
+        r.press_deploy();
+        until_saved(&mut r);
+        apply(&mut r, fails);
+        r.steps(80);
+        the_pair_is_whole(&mut r, &case);
+        assert!(
+            !r.sk.view.module.as_ref().unwrap().source.contains("NOT start"),
+            "{case}: the change is not on the Skipper"
+        );
+    }
+}
+
+// ---- B: the Skipper's list, and late answers ----
+
+/// The Skipper's list changed behind the page, which reads it meanwhile:
+/// what was replayed is no longer what would run. Refused, saying so.
+#[test]
+fn a_skipper_whose_list_changed_meanwhile_is_sent_nothing() {
+    let changed = recorded().replace("in  moving   bool drive in:0.1\n", "");
+    assert_ne!(changed, recorded(), "setup");
+    for (when, hold) in BEFORE_THE_SAVE {
+        let case = format!("the list changed {when}");
+        let mut r = Rig::recording();
+        r.deploy_until(hold);
+        let before = r.sk.writes.len();
+        r.sk.view.io_map.clone_from(&changed);
+        r.sk.cut_stream = true;
+        for _ in 0..60 {
+            r.steps(1);
+            if r.h.bv().state.io_map.as_deref() == Some(changed.as_str()) {
+                break;
+            }
+        }
+        assert_eq!(
+            r.h.bv().state.io_map.as_deref(),
+            Some(changed.as_str()),
+            "setup: {case}: the page read the new list"
+        );
+        r.late(hold);
+        nothing_changed_on_it(&r, before, &case);
+        assert_eq!(r.sk.view.io_map, changed, "{case}: its list is as it was changed");
+        r.not_busy(&case);
+        let why = r.reason(&case);
+        assert!(
+            why.contains("Skipper") && why.to_lowercase().contains("chang"),
+            "{case}: says the Skipper's list changed: {why}"
+        );
+    }
+}
+
+/// A deploy whose `hold` answer is out, ended by another project; then
+/// `first_time` again with its [`second`] text, deployed until its own
+/// `hold` answer is out. The first deploy's comes: the second neither
+/// moves nor ends. Then its own comes, and it goes with what it replayed.
+#[track_caller]
+fn an_earlier_deploys_answer_drives_nothing(hold: Hold) {
+    let (when, hold) = hold;
+    let case = format!("an earlier deploy's answer from {when}");
+    let mut r = Rig::recording();
+    r.deploy_until(hold);
+    r.p().open_project("other");
+    r.steps(4);
+    r.p().open_project("first_time");
+    r.steps(6);
+    r.not_busy(&format!("{case}: the first deploy ended"));
+    r.sk.writes.clear();
+    r.p().open_file("main.st");
+    r.p().current_mut().unwrap().text = second();
+    r.steps(2);
+    r.deploy_until(hold);
+    the_late_one_drives_nothing(&mut r, hold, &case);
+}
+
+/// Two answers `hold` picks are out, the first an earlier run's.
+#[track_caller]
+fn the_late_one_drives_nothing(r: &mut Rig, hold: fn(&PReq) -> bool, case: &str) {
+    let (stage, writes, replays) = (r.deploy().clone(), r.sk.writes.len(), r.sk.replays.len());
+    assert!(stage.busy(), "setup: {case}: {stage:?}");
+    answer_late(&mut r.sk, &mut r.h, hold);
+    r.steps(3);
+    assert_eq!(
+        (r.deploy(), r.sk.writes.len(), r.sk.replays.len()),
+        (&stage, writes, replays),
+        "{case}: it moved the later deploy: {:?}",
+        r.sk.writes
+    );
+    r.late(hold);
+    r.steps(60);
+    r.only_what_was_replayed(case);
+    assert!(matches!(r.deploy(), Deploy::Done(_)), "{case}: {:?}", r.deploy());
+    assert_eq!(
+        r.sk.view.module.as_ref().unwrap().source,
+        second(),
+        "{case}: the later deploy's program runs"
+    );
+}
+
+#[test]
+fn a_late_check_of_an_earlier_deploy_never_drives_a_later_one() {
+    an_earlier_deploys_answer_drives_nothing(BEFORE_THE_SAVE[0]);
+}
+
+#[test]
+fn a_late_replay_of_an_earlier_deploy_never_drives_a_later_one() {
+    an_earlier_deploys_answer_drives_nothing(BEFORE_THE_SAVE[1]);
+}
+
+#[test]
+fn a_late_answer_of_the_skipper_to_an_earlier_deploy_never_drives_a_later_one() {
+    an_earlier_deploys_answer_drives_nothing(BEFORE_THE_SAVE[2]);
+    an_earlier_deploys_answer_drives_nothing(BEFORE_THE_SAVE[3]);
+}
+
+/// The sheet's own replay, of a text typed over since, answered while the
+/// deploy waits for its own.
+#[test]
+fn a_late_replay_of_a_cancelled_sheet_never_drives_a_deploy() {
+    let mut r = Rig::recording();
+    r.h.press("code deploy");
+    r.hold_next(is_replay);
+    r.h.frame(vec![]);
+    r.h.press("deploy sheet cancel");
+    r.steps(4);
+    r.not_busy("the sheet cancelled, its replay still out");
+    r.p().open_file("main.st");
+    r.p().current_mut().unwrap().text = second();
+    r.steps(2);
+    r.deploy_until(is_replay);
+    the_late_one_drives_nothing(&mut r, is_replay, "the cancelled sheet's replay");
+}
+
+// ---- C: no io.map, every port on the Skipper's list ----
+
+/// A project with no io.map whose every port the Skipper's list has is
+/// replayed on that list and goes. The Skipper has the list already: the
+/// program alone is sent, and no io.map is made.
+#[test]
+fn a_project_with_no_map_is_replayed_on_the_skippers_list_and_goes() {
+    let main = OLD.replace(
+        "enable := 0;",
+        "IF enabled THEN\n  enable := 1;\nELSE\n  enable := 0;\nEND_IF;",
+    );
+    let mut r = Rig::new(DRIVE, &[("main.st", &main)]);
+    r.press_deploy();
+    r.steps(80);
+    let ran = r.sk.replays.last().cloned();
+    let given = ran.as_ref().and_then(|x| x.io_map.clone()).unwrap_or_else(|| {
+        panic!(
+            "the replay was given no I/O list: {:?} {:?}",
+            r.sk.replays,
+            r.deploy()
+        )
+    });
+    assert_eq!(
+        lines_of(given.trim_end()),
+        lines_of(DRIVE.trim_end()),
+        "it is the Skipper's list"
+    );
+    assert_eq!(ran.unwrap().status, 201, "{:?}", r.deploy());
+    assert!(matches!(r.deploy(), Deploy::Done(_)), "{:?}", r.deploy());
+    assert!(
+        matches!(r.sk.writes.as_slice(), [(Write::Program { .. }, _)]),
+        "the program alone: {:?}",
+        r.sk.writes
+    );
+    r.only_what_was_replayed("no io.map");
+    assert_eq!(r.sk.restarts, 0);
+    assert_eq!(
+        r.b.get("/api/projects/first_time/files/io.map").0,
+        404,
+        "none is made"
+    );
+}
+
+// ---- D: a project device with a Skipper device's name at a new address ----
+
+/// `drive` moved to another unit, with a point the Skipper's drive does
+/// not have and one of the Skipper's own names.
+const MOVED: &str = "device drive modbus-tcp 192.168.33.99 unit=1\nin  part bool drive di:3\nin  enabled bool drive di:0\nin  light_switch bool sim\nout lamp_on bool sim\n";
+
+/// A program that uses such a point is refused by name: the point would
+/// be left out, or read from the unit at the old address. No placeholder
+/// stands in for it.
+#[track_caller]
+fn a_moved_point_is_refused(point: &str) {
+    let main = MAIN_ST.replace("light_switch", point);
+    let mut r = Rig::new(
+        &recorded(),
+        &[("main.st", &main), (helmsman_project::IO_MAP, MOVED)],
+    );
+    r.p().deploy();
+    r.steps(80);
+    r.nothing_sent(point);
+    r.not_busy(point);
+    let why = r.reason(point);
+    assert!(
+        why.contains(point) && why.contains("drive"),
+        "{point}: names the point and its device: {why}"
+    );
+    for map in [
+        text_of(r.p(), helmsman_project::IO_MAP),
+        r.b.json("/api/projects/first_time/files/io.map")["text"]
+            .as_str()
+            .unwrap()
+            .to_string(),
+    ] {
+        assert!(
+            !lines_of(&map)
+                .iter()
+                .any(|l| l == &format!("in {point} bool sim")),
+            "{point}: no placeholder in its place:\n{map}"
+        );
+    }
+}
+
+#[test]
+fn a_program_using_a_moved_devices_left_out_point_is_refused_by_name() {
+    a_moved_point_is_refused("part");
+}
+
+#[test]
+fn a_program_using_a_moved_devices_point_at_the_old_address_is_refused_by_name() {
+    a_moved_point_is_refused("enabled");
+}
+
+/// A program that uses neither deploys as today, without the moved unit.
+#[test]
+fn a_program_using_no_point_of_a_moved_device_deploys_as_today() {
+    let mut r = Rig::new(
+        &recorded(),
+        &[("main.st", MAIN_ST), (helmsman_project::IO_MAP, MOVED)],
+    );
+    r.p().deploy();
+    r.steps(80);
+    assert!(matches!(r.deploy(), Deploy::Done(_)), "{:?}", r.deploy());
+    r.only_what_was_replayed("no point of the moved device");
+    assert!(
+        !r.sk.view.io_map.contains("192.168.33.99"),
+        "{}",
+        r.sk.view.io_map
+    );
+}
+
+// ---- E: the box says which map it replayed ----
+
+/// What a 201 is changed to, and how.
+type Altered = (&'static str, fn(&mut Json));
+
+/// Nothing is sent after a 201 changed by `alter`; what the page says.
+#[track_caller]
+fn refused_with(case: &str, alter: fn(&mut Json)) -> String {
+    let mut r = Rig::recording();
+    r.press_deploy();
+    r.sk.alter_replay = Some(alter);
+    r.steps(80);
+    assert_eq!(
+        r.sk.replays.iter().map(|x| x.status).collect::<Vec<_>>(),
+        [201],
+        "setup: {case}: {:?}",
+        r.deploy()
+    );
+    r.nothing_sent(case);
+    r.not_busy(case);
+    r.reason(case).to_lowercase()
+}
+
+/// An older box passes `io_map` over and replays its own map: its 201 says
+/// nothing of which, and nothing is sent.
+#[test]
+fn a_replay_by_a_box_that_does_not_say_which_list_it_ran_sends_nothing() {
+    let cases: [Altered; 2] = [
+        ("no hash", |j| {
+            j.as_object_mut().unwrap().remove("io_map_sha256");
+        }),
+        ("a null hash", |j| j["io_map_sha256"] = Json::Null),
+    ];
+    for (case, alter) in cases {
+        let why = refused_with(case, alter);
+        assert!(
+            why.contains("box") && why.contains("updat"),
+            "{case}: the box needs updating: {why}"
+        );
+    }
+}
+
+#[test]
+fn a_replay_of_another_list_sends_nothing() {
+    let cases: [Altered; 3] = [
+        ("another map's hash", |j| {
+            j["io_map_sha256"] = "0".repeat(64).into();
+        }),
+        ("an empty hash", |j| j["io_map_sha256"] = "".into()),
+        ("a number", |j| j["io_map_sha256"] = 7.into()),
+    ];
+    for (case, alter) in cases {
+        let why = refused_with(case, alter);
+        assert!(
+            why.contains("replay") && (why.contains("i/o list") || why.contains("map")),
+            "{case}: the replay was not of this list: {why}"
+        );
+    }
+}
+
+// ---- F1: the replay runs on stand-ins, and only one that ran will do ----
+//
+// Nick, 2026-11-30. The 201 names the real inputs it ran at zero
+// (`stand_ins`) and says whether every module scanned (`every_module_ran`).
+
+/// The Skipper's only input here is one the box never recorded: the box
+/// runs it on a stand-in and says so, and the deploy goes.
+#[test]
+fn a_deploy_whose_input_the_box_never_recorded_runs_it_on_a_stand_in_and_goes() {
+    let mut r = Rig::recording();
+    r.press_deploy();
+    r.steps(80);
+    let said = &r
+        .sk
+        .replays
+        .last()
+        .unwrap_or_else(|| panic!("no replay: {:?}", r.deploy()))
+        .said;
+    assert_eq!(said["stand_ins"], serde_json::json!(["light_switch"]), "{said}");
+    assert_eq!(said["every_module_ran"], true, "{said}");
+    assert_eq!(said["faults"], serde_json::json!([]), "{said}");
+    r.only_what_was_replayed("on a stand-in");
+    assert!(matches!(r.deploy(), Deploy::Done(_)), "{:?}", r.deploy());
+}
+
+/// An older box does not say what it ran on or whether it ran: refused.
+#[test]
+fn a_replay_that_does_not_say_what_ran_sends_nothing() {
+    fn without(j: &mut Json, key: &str) {
+        j.as_object_mut().unwrap().remove(key);
+    }
+    let cases: [Altered; 5] = [
+        ("no stand_ins", |j| without(j, "stand_ins")),
+        ("stand_ins that are no list", |j| j["stand_ins"] = "none".into()),
+        ("no every_module_ran", |j| without(j, "every_module_ran")),
+        ("every_module_ran in words", |j| {
+            j["every_module_ran"] = "true".into();
+        }),
+        ("no faults", |j| without(j, "faults")),
+    ];
+    for (case, alter) in cases {
+        let why = refused_with(case, alter);
+        assert!(
+            why.contains("box") && why.contains("updat"),
+            "{case}: the box needs updating: {why}"
+        );
+    }
+}
+
+/// A module that never ran showed nothing: refused, saying it did not run.
+#[test]
+fn a_replay_in_which_a_module_never_ran_sends_nothing() {
+    let why = refused_with("a module never ran", |j| j["every_module_ran"] = false.into());
+    assert!(
+        ["not run", "never ran", "did not all run"]
+            .iter()
+            .any(|w| why.contains(w)),
+        "says it did not run: {why}"
+    );
+}
+
+/// A program that divides by zero on its first scan, with `map`: nothing
+/// is sent, and the refusal names the module and its fault. Not from the
+/// sheet, which may have Deploy off once it knows.
+#[track_caller]
+fn a_fault_sends_nothing(case: &str, map: &str) {
+    let faults = MAIN_ST.replace(
+        "END_VAR\nlamp_on",
+        "END_VAR\nVAR\n  n : INT;\n  z : INT;\nEND_VAR\nn := 10 / z;\nlamp_on",
+    );
+    assert_ne!(faults, MAIN_ST, "setup");
+    let mut r = Rig::new(
+        &recorded(),
+        &[
+            ("main.st", &faults),
+            (helmsman_project::IO_MAP, map),
+            ("moxa-iologik-e1213.device", PROFILE),
+        ],
+    );
+    r.p().deploy();
+    r.steps(80);
+    assert!(
+        !r.sk.replays.is_empty(),
+        "setup: {case}: replayed: {:?}",
+        r.deploy()
+    );
+    r.nothing_sent(case);
+    r.not_busy(case);
+    let why = r.reason(case);
+    assert!(
+        why.contains("first_time") && why.to_lowercase().contains("division by zero"),
+        "{case}: names the module and its fault: {why}"
+    );
+}
+
+#[test]
+fn a_program_that_faults_in_the_replay_sends_nothing_and_names_the_fault() {
+    a_fault_sends_nothing(
+        "on placeholders",
+        "in  light_switch bool sim\nout lamp_on bool sim\n",
+    );
+}
+
+/// The same with an input the box never recorded: held, the program would
+/// hide its fault until the Skipper ran it.
+#[test]
+fn an_unrecorded_input_never_hides_a_fault_from_the_replay() {
+    a_fault_sends_nothing("on an input never recorded", MAP_IO);
+}
+
+/// The sheet open on a replay whose stand-ins `alter` sets, at `size`.
+fn sheet_with(alter: fn(&mut Json), size: Vec2) -> Rig {
+    let mut r = Rig::recording();
+    r.sk.alter_replay = Some(alter);
+    r.h.press("code deploy");
+    r.steps(12);
+    for _ in 0..30 {
+        frame_at(&mut r.h, size);
+    }
+    assert!(
+        r.h.app.chrome.rect("deploy sheet").is_some(),
+        "setup: the sheet is up"
+    );
+    assert!(
+        !r.sk.replays.is_empty(),
+        "the sheet ran the replay it speaks of: {:?}",
+        r.deploy()
+    );
+    r
+}
+
+/// The sheet's words on the replay, on one line.
+fn replay_words(h: &Harness) -> String {
+    text_in(h, "deploy sheet replay")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn many_inputs() -> Vec<String> {
+    (0..40)
+        .map(|n| format!("conveyor_{n:02}_photo_eye_blocked"))
+        .collect()
+}
+
+/// The default window and a laptop's.
+const SIZES: [Vec2; 2] = [Vec2::new(1400.0, 1180.0), Vec2::new(1280.0, 800.0)];
+
+/// The sheet names each input with no recording, says they were simulated
+/// at 0 or FALSE and that the recorded values came from the box, and
+/// claims nothing of the machine.
+#[test]
+fn the_sheet_names_the_simulated_inputs_and_says_where_the_values_came_from() {
+    let r = sheet_with(
+        |j| {
+            j["stand_ins"] = serde_json::json!(["guard_closed", "level"]);
+            j["every_module_ran"] = true.into();
+        },
+        SIZES[0],
+    );
+    let words = replay_words(&r.h);
+    let low = words.to_lowercase();
+    for part in [
+        "guard_closed",
+        "level",
+        "simulated at 0 or false",
+        "recorded",
+        "box",
+    ] {
+        assert!(low.contains(part), "`{part}`: {words:?}");
+    }
+    for claim in ["passed", "proven", "proved", "verified", "safe", "agent"] {
+        assert!(!low.contains(claim), "`{claim}` was not shown: {words:?}");
+    }
+    let r = sheet_with(
+        |j| {
+            j["stand_ins"] = serde_json::json!([]);
+            j["every_module_ran"] = true.into();
+        },
+        SIZES[0],
+    );
+    let words = replay_words(&r.h);
+    assert!(
+        !words.to_lowercase().contains("simulated at"),
+        "none were simulated: {words:?}"
+    );
+    assert!(
+        words.to_lowercase().contains("box"),
+        "the values still came from the box: {words:?}"
+    );
+}
+
+/// Forty long names wrap at both widths: each is there, none past the
+/// sheet's edge, the sheet no wider, and Deploy still in the window.
+#[test]
+fn a_long_list_of_simulated_inputs_wraps_inside_the_sheet() {
+    for size in SIZES {
+        let one = sheet_with(
+            |j| {
+                j["stand_ins"] = serde_json::json!(["level"]);
+                j["every_module_ran"] = true.into();
+            },
+            size,
+        );
+        let width = one.h.rect("deploy sheet").width();
+        let r = sheet_with(
+            |j| {
+                j["stand_ins"] = many_inputs().into();
+                j["every_module_ran"] = true.into();
+            },
+            size,
+        );
+        let sheet = r.h.rect("deploy sheet");
+        let words = replay_words(&r.h);
+        for name in many_inputs() {
+            assert!(words.contains(&name), "{size:?}: {name}: {words:?}");
+        }
+        for (text, at) in text_rects_in(&r.h, "deploy sheet replay") {
+            assert!(
+                at.left() >= sheet.left() - 0.5 && at.right() <= sheet.right() + 0.5,
+                "{size:?}: past the sheet {sheet:?}: {at:?} {text:?}"
+            );
+        }
+        assert!(
+            (sheet.width() - width).abs() <= 1.0,
+            "{size:?}: the sheet grew from {width} to {}",
+            sheet.width()
+        );
+        let window = Rect::from_min_size(Pos2::ZERO, size);
+        let deploy = r.h.rect("deploy sheet deploy");
+        assert!(
+            window.contains_rect(deploy),
+            "{size:?}: Deploy is out of the window: {deploy:?}"
+        );
+    }
+}
+
+// ---- F2: a placeholder is never a real point ----
+
+/// A placeholder an earlier deploy added, under the name of what is now a
+/// real output of the Skipper: refused before anything is sent, the file
+/// left as it is. Its line deleted, as the page says, the project deploys
+/// on the real one.
+#[test]
+fn a_placeholder_under_a_real_outputs_name_is_refused_until_its_line_is_deleted() {
+    let main = OLD.replace(
+        "enable := 0;",
+        "IF enabled THEN\n  enable := 1;\nELSE\n  enable := 0;\nEND_IF;",
+    );
+    let rest = format!("{}\nin  spare bool sim\n", crate::placeholders::HEADER);
+    let map = format!("{rest}out ENABLE int sim\n");
+    let mut r = Rig::new(
+        &recorded(),
+        &[("main.st", &main), (helmsman_project::IO_MAP, &map)],
+    );
+    r.p().deploy();
+    r.steps(80);
+    r.nothing_sent("a placeholder");
+    r.not_busy("a placeholder");
+    let why = r.reason("a placeholder");
+    let low = why.to_lowercase();
+    for part in ["enable", "drive", "out:17:u8", "rename", "delete"] {
+        assert!(low.contains(part), "`{part}`: {why}");
+    }
+    assert_eq!(
+        text_of(r.p(), helmsman_project::IO_MAP),
+        map,
+        "left as it was on the page"
+    );
+    assert_eq!(
+        r.b.json("/api/projects/first_time/files/io.map")["text"],
+        map.as_str(),
+        "and on the box"
+    );
+
+    r.p().open_file(helmsman_project::IO_MAP);
+    r.p().current_mut().unwrap().text = rest;
+    r.p().deploy();
+    r.steps(80);
+    r.only_what_was_replayed("its line deleted");
+    assert!(matches!(r.deploy(), Deploy::Done(_)), "{:?}", r.deploy());
+    assert!(
+        lines_of(&r.sk.view.io_map)
+            .iter()
+            .any(|l| l == "out enable int drive out:17:u8"),
+        "{}",
+        r.sk.view.io_map
+    );
+}

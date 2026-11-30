@@ -7972,7 +7972,7 @@ mod skipper_names {
     /// The replays the box was asked for, by the status it answered.
     fn replays(log: &[(PReq, u16)]) -> Vec<u16> {
         log.iter()
-            .filter(|(q, _)| matches!(q.call, PCall::Replay(_)))
+            .filter(|(q, _)| matches!(q.call, PCall::Replay { .. }))
             .map(|(_, s)| *s)
             .collect()
     }
@@ -8047,7 +8047,7 @@ mod skipper_names {
         let (sent, log) = to_the_skipper_logged(&b, &jar, p);
         let passed: Vec<&PReq> = log
             .iter()
-            .filter(|(q, s)| matches!(q.call, PCall::Replay(_)) && *s == 201)
+            .filter(|(q, s)| matches!(q.call, PCall::Replay { .. }) && *s == 201)
             .map(|(q, _)| q)
             .collect();
         let replay = passed
@@ -8255,7 +8255,7 @@ mod skipper_names {
                 for q in reqs {
                     // The Skipper's clock and uptime are read too: only a
                     // deploy's calls are what this waits for.
-                    if matches!(q.call, PCall::NodeMapSend(_) | PCall::DeployModule(_)) {
+                    if matches!(q.call, PCall::NodeMapSend { .. } | PCall::DeployModule { .. }) {
                         return Some(q);
                     }
                     if q.call.on_node() {
@@ -8356,3 +8356,7 @@ mod skipper_running_tests;
 // ---- A deploy that renames what the Skipper runs with stops it first (2026-11-29) ----
 
 mod skipper_stop_tests;
+
+// ---- A deploy to a Skipper sends exactly what was replayed (2026-11-29) ----
+
+mod skipper_frozen_tests;
