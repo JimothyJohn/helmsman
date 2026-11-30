@@ -1978,3 +1978,153 @@ fn deploy_stays_on_for_a_skipper_when_the_box_already_runs_the_program() {
     r.only_what_was_replayed("the box runs it already");
     assert_eq!(r.sk.view.module.as_ref().unwrap().source, WITH_PARAM);
 }
+
+// ---- J1: another unit, port or transport is another device ----
+
+/// The Skipper's `press`: Modbus unit 1, `valve` on its first coil.
+const PRESS: &str =
+    "device press modbus-tcp 192.168.33.70 unit=1\nin  part bool press di:0\nout valve bool press coil:0\n";
+
+/// `press` with its line edited, `pump` on the first coil it has then.
+fn edited_press(line: &str, coil: &str) -> String {
+    format!(
+        "device press {line}\nout pump bool press {coil} safe=false\nin  go bool sim\nout lamp bool sim\n"
+    )
+}
+
+/// Its unit, port or transport edited under the Skipper's name for it: a
+/// program that drives `pump` is refused, naming both, and nothing is sent
+/// (`valve` would be the coil it drove). No placeholder stands in for it.
+#[test]
+fn an_edited_unit_port_or_transport_never_drives_the_old_device() {
+    for (what, line, coil) in [
+        ("the unit", "modbus-tcp 192.168.33.70 unit=2", "coil:0"),
+        ("the port", "modbus-tcp 192.168.33.70:503 unit=1", "coil:0"),
+        (
+            "the transport",
+            "enip-io 192.168.33.70 profile=moxa-e1213 rpi_ms=100",
+            "do:0",
+        ),
+    ] {
+        let map = edited_press(line, coil);
+        let main = "PROGRAM first_time\nVAR_INPUT\n  go : BOOL;\nEND_VAR\nVAR_OUTPUT\n  pump : BOOL;\nEND_VAR\npump := go;\nEND_PROGRAM\n";
+        let mut r = Rig::new(PRESS, &[("main.st", main), (helmsman_project::IO_MAP, &map)]);
+        r.p().deploy();
+        r.steps(80);
+        r.nothing_sent(what);
+        r.not_busy(what);
+        let why = r.reason(what);
+        assert!(
+            why.contains("pump") && why.contains("press"),
+            "{what}: names the point and its device: {why}"
+        );
+        assert!(
+            !text_of(r.p(), helmsman_project::IO_MAP).contains("out pump bool sim"),
+            "{what}: no placeholder in its place"
+        );
+    }
+}
+
+/// Unit 2 under a name of its own, beside the Skipper's unit 1: both go,
+/// and the program's output is unit 2's coil.
+#[test]
+fn a_second_unit_at_the_skippers_host_is_deployed_as_its_own_device() {
+    let map = "device second modbus-tcp 192.168.33.70 unit=2\nout pump bool second coil:0 safe=false\nin  go bool sim\n";
+    let main = "PROGRAM first_time\nVAR_INPUT\n  go : BOOL;\nEND_VAR\nVAR_OUTPUT\n  pump : BOOL;\nEND_VAR\npump := go;\nEND_PROGRAM\n";
+    let mut r = Rig::new(PRESS, &[("main.st", main), (helmsman_project::IO_MAP, map)]);
+    r.p().deploy();
+    r.steps(80);
+    assert!(matches!(r.deploy(), Deploy::Done(_)), "{:?}", r.deploy());
+    r.only_what_was_replayed("a second unit");
+    let list = lines_of(&r.sk.view.io_map);
+    for want in [
+        "device press modbus-tcp 192.168.33.70 unit=1",
+        "out valve bool press coil:0",
+        "device second modbus-tcp 192.168.33.70 unit=2",
+    ] {
+        assert!(list.iter().any(|l| l == want), "`{want}`: {list:?}");
+    }
+    assert!(
+        list.iter().any(|l| l.starts_with("out pump bool second coil:0")),
+        "{list:?}"
+    );
+}
+
+// ---- what the mutants of ff563a76 got through ----
+
+/// The address a scan gave a device named by its identity is part of what
+/// the deploy fixed: a scan that finds it elsewhere meanwhile changes
+/// nothing that goes. Either the list replayed is sent, or nothing.
+#[test]
+fn a_device_a_scan_finds_elsewhere_meanwhile_changes_nothing_sent() {
+    let b = Bench::new();
+    let jar = Jar::default();
+    let mut v = page(&b, &jar, Some(("alice", ALICE)));
+    let map = "device IO device:moxa-iologik-e1213 cip=991:515:0x2a629eae\nin  light_switch bool IO ch:DI-00\nout lamp_on bool sim\n";
+    let p = &mut v.projects;
+    make(
+        &b,
+        &jar,
+        p,
+        "first_time",
+        &[
+            ("main.st", MAIN_ST),
+            (helmsman_project::IO_MAP, map),
+            ("moxa-iologik-e1213.device", PROFILE),
+        ],
+    );
+    let found = |host: &str| vec![("cip=991:515:0x2a629eae".to_string(), host.to_string())];
+    p.node_map = Some(DRIVE.into());
+    p.to_node = true;
+    p.found_hosts = found("192.168.33.60");
+    p.deploy();
+    let mut replayed = None;
+    let mut sent = None;
+    for _ in 0..40 {
+        for q in p.poll() {
+            if q.call.on_node() {
+                sent = sent.or(Some(q));
+                continue;
+            }
+            let a = b.send(&jar, &q);
+            if is_replay(&q) {
+                assert_eq!(a.status, 201, "setup: {}", a.body);
+                let body: Json = serde_json::from_slice(q.body.as_deref().unwrap()).unwrap();
+                replayed = body["io_map"].as_str().map(str::to_string);
+                // The next scan answers before the replay does.
+                p.found_hosts = found("192.168.33.61");
+            }
+            p.answer(q.call, &a);
+        }
+    }
+    let replayed = replayed.unwrap_or_else(|| panic!("setup: replayed: {:?}", p.deploy));
+    assert!(replayed.contains("192.168.33.60"), "setup: {replayed}");
+    if let Some(q) = sent {
+        assert_eq!(
+            skipper_names::checked_text(&q),
+            replayed,
+            "the list sent is the one replayed"
+        );
+    } else {
+        assert!(!p.deploy.busy(), "{:?}", p.deploy);
+    }
+}
+
+/// Saved, with the text back before the page next looks: no edit is left
+/// to see, so it is the save that ends the deploy.
+#[test]
+fn a_save_whose_text_is_back_before_the_page_looks_ends_the_deploy() {
+    for (when, hold) in &BEFORE_THE_SAVE[..2] {
+        let case = format!("saved {when}, the text back at once");
+        let mut r = Rig::recording();
+        r.deploy_until(*hold);
+        r.p().open_file("main.st");
+        r.p().current_mut().unwrap().text = second();
+        r.p().save();
+        r.p().current_mut().unwrap().text = MAIN_ST.into();
+        r.late(*hold);
+        r.nothing_sent(&case);
+        r.not_busy(&case);
+        assert!(r.reason(&case).to_lowercase().contains("chang"), "{case}");
+    }
+}
