@@ -95,9 +95,22 @@ pub(super) struct Ran {
 /// What a request left in the Skipper's one slot for its scan loop.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum Slot {
-    Control(State),
+    Control(router::Control),
     Program { name: String, source: String },
 }
+
+/// A request the Skipper has not answered: what it asked, and when.
+struct Waiting {
+    q: PReq,
+    asked: Slot,
+    since: f64,
+}
+
+/// Picks a call whose reply is lost, and whether it is done all the same.
+pub(super) type Lost = (fn(&PReq) -> bool, bool);
+
+/// How long the firmware waits for its scan loop (`APPLY_TIMEOUT`).
+const APPLY_S: f64 = 2.0;
 
 /// The firmware's words when its scan loop does not look in two seconds
 /// (helmsman-node-p4 `server.rs`).
@@ -105,8 +118,7 @@ const NOT_TAKEN: &str = "the scan loop did not take the control in time";
 const NOT_TAKEN_PROGRAM: &str = "the scan loop did not take the program in time";
 
 /// The list [`PROJ`]'s deploy makes with no io.map: a placeholder a port.
-/// What [`Skipper::new`] takes for an empty list (U3: an empty one is not
-/// the project's, so Run would ask).
+/// On an empty list Run would ask about the list (U3).
 pub(super) fn projs_list() -> String {
     format!(
         "{}\nin  di_00 bool sim\nout lamp bool sim\n",
@@ -134,30 +146,34 @@ pub(super) struct Skipper {
     /// had been carried out by then.
     pub(super) writes: Vec<(Write, usize)>,
     /// It refuses a program (its compiler's words) while this is set. It
-    /// has dropped the one it ran by then, and starts that again from its
-    /// first values (node.rs), or cannot (`unrestorable`) and is faulted.
+    /// has dropped the one it ran by then, and compiles that again, still
+    /// stopped if it was, with its state and scan count as they were; or it
+    /// cannot (`unrestorable`) and is faulted (node.rs).
     pub(super) refuse_program: bool,
     pub(super) unrestorable: bool,
+    /// It has no program to run or stop: a control is answered 200 with
+    /// the state "unknown", and nothing changes.
+    lost: bool,
     /// It runs a program and cannot keep it (202, `kept` false).
     pub(super) keep_fails: bool,
     /// What its flash has, while another program runs that is not kept.
     kept: Option<(String, String)>,
-    /// Its scan loop looks at nothing until then, as the firmware's can:
-    /// what it is asked waits in its one slot, answered 503, and is done
-    /// when the loop looks again. A timeout does not clear the slot, a
-    /// later request takes its place, a restart empties it. Until then
-    /// every read says what it said before.
+    /// Its scan loop looks at nothing until then, as the firmware's can
+    /// (feat/node-sim's holds.rs). What it is asked is left in its one
+    /// slot and answered 503 after [`APPLY_S`]. That does not clear the
+    /// slot: the loop does what is in it when it looks again, a later
+    /// request takes its place, and a restart empties it. Until the loop
+    /// looks every read says what it said before.
     pub(super) stuck_until: Option<f64>,
     pub(super) slot: Option<Slot>,
-    /// The next control loses its slot to another request: that one's
-    /// state (`None`: a program's, read as "unknown") is what it is
-    /// answered, 200.
-    pub(super) replaced_by: Option<Option<State>>,
+    waiting: Vec<Waiting>,
+    /// What the loop last did for a control (each reads it, whoever it was
+    /// for), and whether it did a program (the first that looks takes it).
+    controlled: Option<&'static str>,
+    programmed: Option<bool>,
     /// The next call this picks is answered nothing, done or not (`true`:
     /// done).
-    pub(super) no_reply: Option<(fn(&PReq) -> bool, bool)>,
-    /// The next control is refused with this status, and not done.
-    pub(super) refuse_control: Option<u16>,
+    pub(super) no_reply: Option<Lost>,
     /// When each read of its modules or one of them was answered.
     pub(super) state_reads: Vec<f64>,
     /// Its I/O list cannot be read (500), or is never answered.
@@ -225,11 +241,7 @@ impl Skipper {
             }
             None => view.module = None,
         }
-        view.io_map = if io_map.is_empty() {
-            projs_list()
-        } else {
-            io_map.into()
-        };
+        view.io_map = io_map.into();
         view.signals.clear();
         view.devices.clear();
         Self {
@@ -240,13 +252,15 @@ impl Skipper {
             writes: Vec::new(),
             refuse_program: false,
             unrestorable: false,
+            lost: false,
             keep_fails: false,
             kept: None,
             stuck_until: None,
             slot: None,
-            replaced_by: None,
+            waiting: Vec::new(),
+            controlled: None,
+            programmed: None,
             no_reply: None,
-            refuse_control: None,
             state_reads: Vec::new(),
             fail_list: false,
             hold_list: false,
@@ -316,6 +330,7 @@ impl Skipper {
         self.restarts += 1;
         self.slot = None;
         self.stuck_until = None;
+        self.lost = false;
         if let Some(m) = self.view.module.as_mut() {
             if let Some((name, source)) = self.kept.take() {
                 m.name = name;
@@ -330,23 +345,142 @@ impl Skipper {
         false
     }
 
-    /// The scan loop looks again: what is in the slot is done.
+    /// The scan loop looks again, once it can: what is in the slot is done.
     fn look(&mut self) {
         if self.stuck_until.is_none_or(|t| self.now < t) {
             return;
         }
         self.stuck_until = None;
         match self.slot.take() {
-            Some(Slot::Control(st)) => {
-                if let Some(m) = self.view.module.as_mut() {
-                    m.state = st;
-                }
+            Some(Slot::Control(action)) => {
+                self.do_control(action);
             }
-            // Nobody writes it to flash: the request that would was
-            // answered 503.
-            Some(Slot::Program { name, source }) => self.run_program(&name, source, false),
+            // On flash only once its request sees that it was done.
+            Some(Slot::Program { name, source }) => {
+                let ok = self.do_program(&name, source, false);
+                self.programmed = Some(ok);
+            }
             None => {}
         }
+    }
+
+    /// The loop does `action`: the state it is answered with.
+    fn do_control(&mut self, action: router::Control) -> &'static str {
+        let (st, word) = match action {
+            router::Control::Stop => (State::Stopped, "stopped"),
+            _ => (State::Running, "running"),
+        };
+        let word = match self.view.module.as_mut().filter(|_| !self.lost) {
+            Some(m) => {
+                m.state = st;
+                word
+            }
+            None => "unknown",
+        };
+        self.controlled = Some(word);
+        word
+    }
+
+    /// The loop does a program: whether it compiled.
+    fn do_program(&mut self, name: &str, source: String, keep: bool) -> bool {
+        if self.refuse_program {
+            if let Some(m) = self.view.module.as_mut().filter(|_| self.unrestorable) {
+                m.state =
+                    State::Faulted("deploy refused and the previous program could not be restored".into());
+                self.lost = true;
+            }
+            return false;
+        }
+        self.run_program(name, source, keep);
+        true
+    }
+
+    /// Leaves `q` in the slot of a loop that does not look, to be answered
+    /// by [`Self::waited`]; `false` if it is no control or program, or the
+    /// loop looks.
+    fn leaves(&mut self, q: &PReq) -> bool {
+        let Some(rest) = q.url.strip_prefix("/api/modules/") else {
+            return false;
+        };
+        if self.stuck_until.is_none() || !q.call.on_node() || self.back_at.is_some() {
+            return false;
+        }
+        let asked = match (q.method, rest.split_once('/')) {
+            ("POST", Some((_, "run"))) => Slot::Control(router::Control::Run),
+            ("POST", Some((_, "stop"))) => Slot::Control(router::Control::Stop),
+            ("POST", Some((_, "restart"))) => Slot::Control(router::Control::Restart),
+            ("PUT", None) => {
+                let source = String::from_utf8(q.body.clone().unwrap_or_default()).unwrap();
+                let name = rest.to_string();
+                self.writes.push((
+                    Write::Program {
+                        name: name.clone(),
+                        source: source.clone(),
+                    },
+                    self.replays.len(),
+                ));
+                Slot::Program { name, source }
+            }
+            _ => return false,
+        };
+        match asked {
+            Slot::Control(_) => self.controlled = None,
+            Slot::Program { .. } => self.programmed = None,
+        }
+        self.calls.push(q.clone());
+        self.slot = Some(asked.clone());
+        self.waiting.push(Waiting {
+            q: q.clone(),
+            asked,
+            since: self.now,
+        });
+        true
+    }
+
+    /// The answers of the requests that waited long enough: 503 after
+    /// [`APPLY_S`] (that is looked at first), else what the loop says it
+    /// did once the slot is empty; none at all from a restarting Skipper.
+    fn waited(&mut self, gone: bool) -> Vec<(crate::box_projects::PCall, Answer)> {
+        let mut out = Vec::new();
+        for w in std::mem::take(&mut self.waiting) {
+            let name = w.q.url.trim_start_matches("/api/modules/");
+            let name = name.split_once('/').map_or(name, |(n, _)| n);
+            let reply = if gone {
+                None
+            } else if self.now - w.since >= APPLY_S {
+                let words = match w.asked {
+                    Slot::Control(_) => NOT_TAKEN,
+                    Slot::Program { .. } => NOT_TAKEN_PROGRAM,
+                };
+                Some(helmsman_nodecore::http::Response::error(503, words))
+            } else if self.slot.is_some() {
+                self.waiting.push(w);
+                continue;
+            } else {
+                Some(match &w.asked {
+                    Slot::Control(action) => {
+                        router::controlled(name, *action, self.controlled.unwrap_or("unknown"))
+                    }
+                    Slot::Program { source, .. } => match self.programmed.take() {
+                        None => {
+                            helmsman_nodecore::http::Response::error(500, "the scan loop reported nothing")
+                        }
+                        Some(false) => router::deploy_refused(&["5:9: expected an expression".into()]),
+                        Some(true) => {
+                            self.kept = None;
+                            router::deployed(name, source.len())
+                        }
+                    },
+                })
+            };
+            let a = reply.map_or_else(no_answer, |r| Answer {
+                status: r.status,
+                retry_after: None,
+                body: String::from_utf8_lossy(&r.body).into_owned(),
+            });
+            out.push((w.q.call, a));
+        }
+        out
     }
 
     fn run_program(&mut self, name: &str, source: String, keep: bool) {
@@ -363,6 +497,7 @@ impl Skipper {
         m.source = source;
         m.state = State::Running;
         m.scans = 0;
+        self.lost = false;
     }
 
     /// The last replay carried out when a write was made, if it ran.
@@ -391,11 +526,6 @@ impl Skipper {
     /// What becomes of `q`: [`Self::reply`], unless its reply is lost.
     fn answer(&mut self, q: &PReq) -> Answer {
         let lost = self.no_reply.filter(|(picks, _)| picks(q));
-        let none = || Answer {
-            status: 0,
-            retry_after: None,
-            body: "no answer".into(),
-        };
         match lost {
             None => self.reply(q),
             Some((_, done)) => {
@@ -405,7 +535,7 @@ impl Skipper {
                 } else {
                     self.calls.push(q.clone());
                 }
-                none()
+                no_answer()
             }
         }
     }
@@ -416,11 +546,7 @@ impl Skipper {
         use helmsman_nodecore::http::{Read, parse};
         self.calls.push(q.clone());
         if self.gone() {
-            return Answer {
-                status: 0,
-                retry_after: None,
-                body: "no answer".into(),
-            };
+            return no_answer();
         }
         if q.method == "GET" && (q.url == "/api/modules" || Self::source_read(q).is_some()) {
             self.state_reads.push(self.now);
@@ -489,27 +615,9 @@ impl Skipper {
             Outcome::Reply(r) => r,
             Outcome::Stream => return ok(String::new()),
             Outcome::Effect(Effect::Control { name, action }) => {
-                let (st, word) = match action {
-                    router::Control::Stop => (State::Stopped, "stopped"),
-                    _ => (State::Running, "running"),
-                };
-                if let Some(status) = self.refuse_control.take() {
-                    helmsman_nodecore::http::Response::error(status, "refused")
-                } else if self.stuck_until.is_some() {
-                    self.slot = Some(Slot::Control(st));
-                    helmsman_nodecore::http::Response::error(503, NOT_TAKEN)
-                } else {
-                    let (st, word) = match self.replaced_by.take() {
-                        None => (Some(st), word),
-                        Some(None) => (None, "unknown"),
-                        Some(Some(State::Stopped)) => (Some(State::Stopped), "stopped"),
-                        Some(Some(st)) => (Some(st), "running"),
-                    };
-                    if let (Some(m), Some(st)) = (self.view.module.as_mut(), st) {
-                        m.state = st;
-                    }
-                    router::controlled(&name, action, word)
-                }
+                assert!(self.stuck_until.is_none(), "a held control: see `leaves`");
+                let word = self.do_control(action);
+                router::controlled(&name, action, word)
             }
             Outcome::Effect(Effect::Deploy { name, source }) => {
                 let write = Write::Program {
@@ -517,28 +625,14 @@ impl Skipper {
                     source: source.clone(),
                 };
                 self.writes.push((write, so_far));
-                let n = source.len();
-                if self.stuck_until.is_some() {
-                    self.slot = Some(Slot::Program { name, source });
-                    helmsman_nodecore::http::Response::error(503, NOT_TAKEN_PROGRAM)
-                } else if self.refuse_program {
-                    if let Some(m) = self.view.module.as_mut() {
-                        m.scans = 0;
-                        if self.unrestorable {
-                            m.state = State::Faulted(
-                                "deploy refused and the previous program could not be restored".into(),
-                            );
-                        }
-                    }
+                assert!(self.stuck_until.is_none(), "a held program: see `leaves`");
+                let (n, keep) = (source.len(), !self.keep_fails);
+                if !self.do_program(&name, source, keep) {
                     router::deploy_refused(&["5:9: expected an expression".into()])
+                } else if keep {
+                    router::deployed(&name, n)
                 } else {
-                    let keep = !self.keep_fails;
-                    self.run_program(&name, source, keep);
-                    if keep {
-                        router::deployed(&name, n)
-                    } else {
-                        router::deployed_not_kept(&name, "no flash store")
-                    }
+                    router::deployed_not_kept(&name, "no flash store")
                 }
             }
             Outcome::Effect(Effect::CheckIoMap { text, .. }) => {
@@ -591,6 +685,15 @@ impl Skipper {
             .iter()
             .filter(|q| q.method == "PUT" && q.url.starts_with("/api/modules/"))
             .count()
+    }
+}
+
+/// What the page is told of a call that nothing answered.
+fn no_answer() -> Answer {
+    Answer {
+        status: 0,
+        retry_after: None,
+        body: "no answer".into(),
     }
 }
 
@@ -704,7 +807,8 @@ pub(super) fn step(b: &Bench, jar: &Jar, sk: &mut Skipper, h: &mut Harness) {
     if sk.values_open {
         msgs.push(Msg::Event(Stream::Values, "values".into(), sk.values()));
     }
-    let answers = reqs
+    let waited = sk.waited(gone);
+    let mut answers: Vec<_> = reqs
         .into_iter()
         .filter_map(|q| {
             if sk.hold_list && q.call.on_node() && q.method == "GET" && q.url == "/api/io_map" {
@@ -731,6 +835,9 @@ pub(super) fn step(b: &Bench, jar: &Jar, sk: &mut Skipper, h: &mut Harness) {
                 sk.held_controls.push(q);
                 return None;
             }
+            if sk.leaves(&q) {
+                return None;
+            }
             let a = carry(b, jar, sk, &q);
             if sk.copy.is_some_and(|picks| picks(&q)) {
                 sk.copies.push((q.clone(), a.clone()));
@@ -742,6 +849,7 @@ pub(super) fn step(b: &Bench, jar: &Jar, sk: &mut Skipper, h: &mut Harness) {
             Some((q.call, a))
         })
         .collect();
+    answers.extend(waited);
     let (ctx, now) = (h.ctx.clone(), h.time);
     h.bv().step_all(&ctx, msgs, answers, now);
 }
@@ -1253,7 +1361,7 @@ fn stop_on_a_mismatch_is_sent_at_once() {
 fn run_with_the_same_program_is_sent_at_once() {
     let b = Bench::new();
     let jar = Jar::default();
-    let mut sk = Skipper::new(Some(("main", PROJ, State::Stopped)), "");
+    let mut sk = Skipper::new(Some(("main", PROJ, State::Stopped)), &projs_list());
     let mut h = skipper_page(&b, &jar, &mut sk, &Made::With(&[("main.st", PROJ)]));
     press_run(&b, &jar, &mut sk, &mut h);
     assert_eq!(sk.controls(), [("main".to_string(), "run".to_string())]);
@@ -1301,7 +1409,7 @@ fn the_skippers_program_changing_while_asked_still_runs_once_on_run_anyway() {
 fn a_run_sent_on_a_match_survives_the_skipper_changing_before_its_answer() {
     let b = Bench::new();
     let jar = Jar::default();
-    let mut sk = Skipper::new(Some(("main", PROJ, State::Stopped)), "");
+    let mut sk = Skipper::new(Some(("main", PROJ, State::Stopped)), &projs_list());
     let mut h = skipper_page(&b, &jar, &mut sk, &Made::With(&[("main.st", PROJ)]));
     sk.hold_controls = true;
     press_run(&b, &jar, &mut sk, &mut h);
@@ -1703,7 +1811,7 @@ fn wait_for_question(b: &Bench, jar: &Jar, sk: &mut Skipper, h: &mut Harness, ca
 fn run_asks_while_a_file_of_the_open_project_has_not_loaded() {
     let b = Bench::new();
     let jar = Jar::default();
-    let mut sk = Skipper::new(Some(("main", PROJ, State::Stopped)), "");
+    let mut sk = Skipper::new(Some(("main", PROJ, State::Stopped)), &projs_list());
     let mut h = skipper_page(&b, &jar, &mut sk, &Made::With(&[("main.st", PROJ)]));
     h.bv().projects.open_project("other");
     steps(&b, &jar, &mut sk, &mut h, 10);
@@ -1758,7 +1866,7 @@ fn run_asks_while_a_file_of_the_open_project_has_not_loaded() {
 fn run_asks_while_the_skippers_source_has_not_been_read() {
     let b = Bench::new();
     let jar = Jar::default();
-    let mut sk = Skipper::new(Some(("main", PROJ, State::Stopped)), "");
+    let mut sk = Skipper::new(Some(("main", PROJ, State::Stopped)), &projs_list());
     sk.hold_source = true;
     let mut h = skipper_page(&b, &jar, &mut sk, &Made::With(&[("main.st", PROJ)]));
     {
@@ -1837,17 +1945,24 @@ fn run_asks_while_the_skippers_source_will_not_lower_on_the_page() {
 /// new project from File › New beside a Skipper running the starter).
 #[test]
 fn an_ordinary_load_of_the_same_program_never_shows_a_mismatch_line_and_run_goes_at_once() {
-    for (way, made, src) in [
+    for (way, made, src, list) in [
         (
             "a project made with the page",
             Made::With(&[("main.st", PROJ)]),
             PROJ,
+            projs_list(),
         ),
-        ("File › New project", Made::New, crate::sim_projects::STARTER),
+        // It has no ports, so its list is an empty one.
+        (
+            "File › New project",
+            Made::New,
+            crate::sim_projects::STARTER,
+            String::new(),
+        ),
     ] {
         let b = Bench::new();
         let jar = Jar::default();
-        let mut sk = Skipper::new(Some(("main", src, State::Stopped)), "");
+        let mut sk = Skipper::new(Some(("main", src, State::Stopped)), &list);
         let mut h = skipper_page(&b, &jar, &mut sk, &made);
         assert!(
             first_time_lines(&sk).is_empty(),
@@ -1872,7 +1987,7 @@ fn an_ordinary_load_of_the_same_program_never_shows_a_mismatch_line_and_run_goes
 /// deploys `behind` over the Skipper's module under the same name; the
 /// page is told nothing.
 fn deployed_behind(b: &Bench, jar: &Jar, behind: &str) -> (Harness, Skipper) {
-    let mut sk = Skipper::new(Some(("main", PROJ, State::Stopped)), "");
+    let mut sk = Skipper::new(Some(("main", PROJ, State::Stopped)), &projs_list());
     let mut h = skipper_page(b, jar, &mut sk, &Made::With(&[("main.st", PROJ)]));
     assert_eq!(mismatch(&h), None, "setup: the same program at first");
     sk.module().source = behind.into();
@@ -2182,7 +2297,7 @@ fn a_describe_refusal_on_the_playground_offers_no_help_and_a_box_page_opens_none
 fn run_covers_every_module_it_would_start_and_run_anyway_starts_only_what_was_named() {
     let b = Bench::new();
     let jar = Jar::default();
-    let mut sk = Skipper::new(Some(("main", PROJ, State::Stopped)), "");
+    let mut sk = Skipper::new(Some(("main", PROJ, State::Stopped)), &projs_list());
     let mut aux = sk.view.module.clone().unwrap();
     aux.name = "aux".into();
     aux.source = "PROGRAM aux\nVAR_OUTPUT\n  horn : BOOL;\nEND_VAR\nhorn := TRUE;\nEND_PROGRAM\n".into();
@@ -2471,7 +2586,7 @@ fn a_matching_answer_a_second_late_runs_with_no_question_even_when_the_pages_cop
         let case = if unknown { "copy unknown" } else { "copy the same" };
         let b = Bench::new();
         let jar = Jar::default();
-        let mut sk = Skipper::new(Some(("main", PROJ, State::Stopped)), "");
+        let mut sk = Skipper::new(Some(("main", PROJ, State::Stopped)), &projs_list());
         sk.hold_source = unknown;
         let mut h = skipper_page(&b, &jar, &mut sk, &Made::With(&[("main.st", PROJ)]));
         if unknown {
@@ -2867,30 +2982,28 @@ fn the_checking_note_covers_no_note_or_control_and_sits_alike_on_the_monitor() {
     );
 }
 
-// ---- H6: a Run or a Stop whose result is not known (2026-11-30) ----
+// ---- H6: a Run whose result is not known (2026-11-30) ----
 //
+// (Stop's own rules, P1 to P6 of stop-press.md, are fix/stop-press's.)
 // A 503 from the Skipper, or no reply, does not mean nothing was done: the
-// request waits in its one slot until the scan loop looks, and what is read
-// meanwhile is what was there before (feat/node-sim's holds.rs). A 200 is
-// no better by itself: a Stop that lost the slot to a Run is answered 200
-// with the state "running", and the machine is never stopped. The page
-// goes by the state in the reply. When that does not say, it says that the
-// result is not known and that it may still happen, reads the Skipper
-// again, says what it found, and sends nothing more by itself. It says so
-// in `control result`, on the Editor and the Monitor, with the Messages
-// folded, and until it is over: a failed Stop is never quiet.
+// request stays in its one slot until the scan loop looks, and what is
+// read meanwhile is what was there before (feat/node-sim's holds.rs). A
+// 200 says "running" only when its state is that. When the reply does not
+// say, the page says that the result is not known and that it may still
+// happen, reads the Skipper again and says what it found, and sends
+// nothing more by itself. It says so in `control result`, on the Editor
+// and the Monitor, with the Messages folded, for as long as the Skipper is
+// still found stopped.
 
 const CONTROL: &str = "control result";
 
-/// What no page may say while a control's result is not known, or when the
-/// machine is not as it says.
-const NOT_KNOWN_CLAIMS: [&str; 6] = [
+/// What the page never says of a Run whose result it does not know.
+const NOT_KNOWN_CLAIMS: [&str; 5] = [
     "was not changed",
     "nothing changed",
     "nothing was changed",
     "keeps running",
     "still runs",
-    "was not stopped",
 ];
 
 /// `word` as a word of `text`, case aside.
@@ -2909,10 +3022,10 @@ fn control_said(h: &Harness) -> String {
     })
 }
 
-/// `first_time` on the program the Skipper has, which is in `state`, with
+/// `first_time` on the program and the list the Skipper has, stopped, with
 /// the Editor or the Monitor up.
-fn same_program(b: &Bench, jar: &Jar, state: State, monitor: bool) -> (Harness, Skipper) {
-    let mut sk = Skipper::new(Some(("main", PROJ, state)), "");
+fn same_program(b: &Bench, jar: &Jar, monitor: bool) -> (Harness, Skipper) {
+    let mut sk = Skipper::new(Some(("main", PROJ, State::Stopped)), &projs_list());
     let mut h = skipper_page(b, jar, &mut sk, &Made::With(&[("main.st", PROJ)]));
     assert_eq!(mismatch(&h), None, "setup: the same program");
     if monitor {
@@ -2924,304 +3037,237 @@ fn same_program(b: &Bench, jar: &Jar, state: State, monitor: bool) -> (Harness, 
     (h, sk)
 }
 
-/// `secs` of page time, half a second a step: all that [`CONTROL`] said on
-/// the way, and every note with it.
-fn watched(b: &Bench, jar: &Jar, sk: &mut Skipper, h: &mut Harness, secs: f64) -> Vec<String> {
+/// What the page said and how the Skipper was at that time.
+struct Said {
+    control: String,
+    notice: String,
+    running: bool,
+}
+
+fn runs_now(sk: &Skipper) -> bool {
+    sk.view.module.as_ref().unwrap().state == State::Running
+}
+
+/// `secs` of page time, half a second a step: what was said at each.
+fn watched(b: &Bench, jar: &Jar, sk: &mut Skipper, h: &mut Harness, secs: f64) -> Vec<Said> {
     let mut seen = Vec::new();
     let end = h.time + secs;
     while h.time < end {
         step(b, jar, sk, h);
         h.time += 0.5;
         h.frame(vec![]);
-        let note = h.bv().projects.notice.clone().map_or_else(String::new, |n| n.0);
-        for said in [control_said(h), note] {
-            if !said.is_empty() && seen.last() != Some(&said) {
-                seen.push(said);
-            }
-        }
+        seen.push(Said {
+            control: control_said(h),
+            notice: h.bv().projects.notice.clone().map_or_else(String::new, |n| n.0),
+            running: runs_now(sk),
+        });
     }
     seen
 }
 
-fn is_stop_or_run(q: &PReq) -> bool {
-    is_control(q)
+/// Everything said, each once, for a failure's message.
+fn texts(seen: &[Said]) -> Vec<&str> {
+    let mut out: Vec<&str> = Vec::new();
+    for s in seen.iter().flat_map(|s| [s.control.as_str(), s.notice.as_str()]) {
+        if !s.is_empty() && !out.contains(&s) {
+            out.push(s);
+        }
+    }
+    out
 }
 
-/// How a control goes wrong: what it is, and what becomes of it.
-type Trouble = (&'static str, fn(&mut Skipper), bool);
+/// Never said to run while it is stopped, and never that nothing changed.
+#[track_caller]
+fn claims_nothing(seen: &[Said], case: &str) {
+    for s in seen {
+        for text in [&s.control, &s.notice] {
+            let low = text.to_lowercase();
+            for claim in NOT_KNOWN_CLAIMS {
+                assert!(!low.contains(claim), "{case}: `{claim}`: {text:?}");
+            }
+            assert!(
+                s.running || !low.contains("running again"),
+                "{case}: it is stopped: {text:?}"
+            );
+        }
+    }
+}
 
-/// Each way a control's reply does not say what came of it, and whether it
-/// is done in the end.
-const TROUBLES: [Trouble; 5] = [
+/// How a Run goes wrong: before it is sent, then once it was not answered
+/// or was answered 503; and whether the program runs in the end.
+type Trouble = (&'static str, fn(&mut Skipper), fn(&mut Skipper), bool);
+
+const TROUBLES: [Trouble; 6] = [
     (
-        "503, done 6 s later",
+        "503, done 6 s after that",
+        |sk| sk.stuck_until = Some(f64::MAX),
         |sk| sk.stuck_until = Some(sk.now + 6.0),
         true,
     ),
     (
         "503, and the loop does not look again",
         |sk| sk.stuck_until = Some(f64::MAX),
+        |_| (),
         false,
     ),
     (
+        "503, then another screen's Stop takes its place",
+        |sk| sk.stuck_until = Some(f64::MAX),
+        |sk| {
+            assert_eq!(
+                sk.slot,
+                Some(Slot::Control(router::Control::Run)),
+                "setup: still there"
+            );
+            sk.slot = Some(Slot::Control(router::Control::Stop));
+            sk.stuck_until = Some(sk.now + 6.0);
+        },
+        false,
+    ),
+    // A restart runs what the Skipper has, whatever was in the slot.
+    (
+        "503, then a restart empties the slot",
+        |sk| sk.stuck_until = Some(f64::MAX),
+        |sk| sk.back_at = Some(sk.now + 8.0),
+        true,
+    ),
+    (
         "no reply, done",
-        |sk| sk.no_reply = Some((is_stop_or_run, true)),
+        |sk| sk.no_reply = Some((is_control, true)),
+        |_| (),
         true,
     ),
     (
         "no reply, never got there",
-        |sk| sk.no_reply = Some((is_stop_or_run, false)),
-        false,
-    ),
-    (
-        "503, then a restart of the Skipper empties the slot",
-        |sk| {
-            sk.stuck_until = Some(f64::MAX);
-            sk.back_at = Some(sk.now + 8.0);
-        },
+        |sk| sk.no_reply = Some((is_control, false)),
+        |_| (),
         false,
     ),
 ];
 
-/// A control in each trouble: said to be not known, read again, said as
-/// found (to the end, where it changes), and sent once.
+/// A Run in each trouble: said to be not known, read again, said as found
+/// and as it then changes, and sent once.
 #[track_caller]
-fn not_known(stop: bool, monitor: bool) {
-    let (op, from, to) = if stop {
-        ("stop", State::Running, State::Stopped)
-    } else {
-        ("run", State::Stopped, State::Running)
-    };
-    let names = |s: &State| {
-        if *s == State::Running {
-            "running"
-        } else {
-            "stopped"
-        }
-    };
-    for (what, go_wrong, done) in TROUBLES {
-        let case = format!(
-            "{op} on the {}: {what}",
-            if monitor { "Monitor" } else { "Editor" }
-        );
+fn run_not_known(monitor: bool) {
+    for (what, before, after, runs) in TROUBLES {
+        let case = format!("on the {}: {what}", if monitor { "Monitor" } else { "Editor" });
         let b = Bench::new();
         let jar = Jar::default();
-        let (mut h, mut sk) = same_program(&b, &jar, from.clone(), monitor);
+        let (mut h, mut sk) = same_program(&b, &jar, monitor);
         sk.now = h.time;
-        if what.contains("a restart") {
-            // The request goes first; the Skipper is gone for a while then.
-            sk.stuck_until = Some(f64::MAX);
-        } else {
-            go_wrong(&mut sk);
-        }
+        before(&mut sk);
         h.press("run");
-        let asked = sk.now;
-        let mut seen = watched(&b, &jar, &mut sk, &mut h, 3.0);
-        assert_eq!(
-            sk.controls(),
-            [("main".to_string(), op.to_string())],
-            "setup: {case}: it was sent"
+        let mut seen = watched(&b, &jar, &mut sk, &mut h, 5.0);
+        let run = [("main".to_string(), "run".to_string())];
+        assert_eq!(sk.controls(), run, "setup: {case}: it was sent");
+        assert!(
+            sk.waiting.is_empty() && sk.no_reply.is_none(),
+            "setup: {case}: the page has its answer"
         );
-        if what.contains("a restart") {
-            go_wrong(&mut sk);
-        }
+        let answered = sk.now;
+        after(&mut sk);
         seen.extend(watched(&b, &jar, &mut sk, &mut h, 40.0));
-        assert_eq!(
-            sk.controls().len(),
-            1,
-            "{case}: nothing is sent again by itself: {:?}",
-            sk.controls()
-        );
+        assert_eq!(runs_now(&sk), runs, "setup: {case}: how it ends");
+        assert_eq!(sk.controls(), run, "{case}: nothing is sent again by itself");
         assert_eq!(sk.deploys(), 0, "{case}");
+        let unknown = |s: &Said| {
+            let low = s.control.to_lowercase();
+            word_in(&low, "run") && low.contains("not known") && low.contains("may still")
+        };
         assert!(
-            seen.iter().any(|s| {
-                let low = s.to_lowercase();
-                word_in(&low, op) && low.contains("not known") && low.contains("may still")
-            }),
-            "{case}: it says the {op}'s result is not known and it may still happen: {seen:?}"
+            seen.iter().any(unknown),
+            "{case}: {CONTROL} says the run's result is not known and it may still happen: {:?}",
+            texts(&seen)
         );
-        for s in &seen {
-            let low = s.to_lowercase();
-            for claim in NOT_KNOWN_CLAIMS {
-                assert!(!low.contains(claim), "{case}: `{claim}`: {s:?}");
-            }
-            // Never as done while the Skipper is as it was.
-            if !done {
-                assert!(
-                    !low.contains("safe values") && !low.contains("running again"),
-                    "{case}: never as done: {s:?}"
-                );
-            }
-        }
+        claims_nothing(&seen, &case);
         assert!(
-            sk.state_reads.iter().any(|t| *t > asked),
+            sk.state_reads.iter().any(|t| *t > answered - 3.0),
             "{case}: the Skipper is read again"
         );
-        // A restart runs what the Skipper has, stopped or not.
-        let now = if what.contains("a restart") {
-            State::Running
-        } else if done {
-            to.clone()
+        let last = seen.last().unwrap();
+        if runs {
+            assert!(
+                seen.iter()
+                    .any(|s| s.running && word_in(&s.control, "running") && !word_in(&s.control, "stopped")),
+                "{case}: it says it found it running: {:?}",
+                texts(&seen)
+            );
+            assert!(
+                !last.control.to_lowercase().contains("may still"),
+                "{case}: it has happened: {:?}",
+                last.control
+            );
         } else {
-            from.clone()
-        };
-        assert_eq!(
-            sk.view.module.as_ref().unwrap().state,
-            now,
-            "setup: {case}: how it ends"
-        );
-        let last = control_said(&h);
-        let other = if now == State::Running {
-            State::Stopped
-        } else {
-            State::Running
-        };
-        assert!(
-            word_in(&last, names(&now)) && !word_in(&last, names(&other)),
-            "{case}: at the end it says it found it {}: {last:?}",
-            names(&now)
-        );
+            assert!(
+                unknown(last) && word_in(&last.control, "stopped") && !word_in(&last.control, "running"),
+                "{case}: 40 s on it is found stopped, and may still start: {:?}",
+                last.control
+            );
+        }
     }
-}
-
-#[test]
-fn a_stop_whose_result_is_not_known_is_said_read_again_and_never_resent() {
-    not_known(true, false);
 }
 
 #[test]
 fn a_run_whose_result_is_not_known_is_said_read_again_and_never_resent() {
-    not_known(false, false);
+    run_not_known(false);
 }
 
 #[test]
-fn on_the_monitor_a_stop_whose_result_is_not_known_says_the_same() {
-    not_known(true, true);
+fn on_the_monitor_a_run_whose_result_is_not_known_says_the_same() {
+    run_not_known(true);
 }
 
-/// A 200 that does not say the machine is as asked: the Stop (or the Run)
-/// lost the Skipper's slot to another request and is never done. It is
-/// never said to be, and a Stop that failed so stays in view.
+/// A 200 says it runs only when its state is "running". Another screen's
+/// Stop took the Run's place before the loop looked ("stopped"), or the
+/// Skipper has no program since a refused deploy ("unknown"): the Run was
+/// not done, and that stays in view.
 #[test]
-fn a_200_that_does_not_say_so_is_never_taken_for_a_stop_or_a_run() {
+fn a_run_answered_200_with_another_state_is_never_said_to_run() {
     for monitor in [false, true] {
-        for (op, from, replaced) in [
-            ("stop", State::Running, Some(State::Running)),
-            ("stop", State::Running, None),
-            ("run", State::Stopped, Some(State::Stopped)),
-        ] {
-            let case = format!("{op}, answered 200 {replaced:?}, monitor {monitor}");
+        for lost in [false, true] {
+            let state = if lost { "unknown" } else { "stopped" };
+            let case = format!("{state}, monitor {monitor}");
             let b = Bench::new();
             let jar = Jar::default();
-            let (mut h, mut sk) = same_program(&b, &jar, from.clone(), monitor);
-            sk.replaced_by = Some(replaced);
+            let (mut h, mut sk) = same_program(&b, &jar, monitor);
+            sk.lost = lost;
+            sk.now = h.time;
+            if !lost {
+                sk.stuck_until = Some(f64::MAX);
+            }
             h.press("run");
+            for _ in 0..10 {
+                if lost || !sk.waiting.is_empty() {
+                    break;
+                }
+                step(&b, &jar, &mut sk, &mut h);
+            }
+            if !lost {
+                assert_eq!(sk.waiting.len(), 1, "setup: {case}: the Run waits");
+                sk.slot = Some(Slot::Control(router::Control::Stop));
+                sk.stuck_until = Some(sk.now);
+            }
             let seen = watched(&b, &jar, &mut sk, &mut h, 20.0);
             assert_eq!(
                 sk.controls(),
-                [("main".to_string(), op.to_string())],
+                [("main".to_string(), "run".to_string())],
                 "setup: {case}"
             );
-            assert_eq!(
-                sk.view.module.as_ref().unwrap().state,
-                from,
-                "setup: {case}: never done"
-            );
-            for s in &seen {
-                let low = s.to_lowercase();
-                assert!(
-                    !low.contains("safe values") && !low.contains("running again"),
-                    "{case}: said to be done, and it is not: {s:?}"
-                );
-            }
-            let last = control_said(&h);
             assert!(
-                word_in(&last, op),
-                "{case}: it stays in view that the {op} failed: {seen:?}"
+                sk.waiting.is_empty() && sk.controlled == Some(state),
+                "setup: {case}: it was answered {:?}",
+                sk.controlled
             );
-        }
-    }
-}
-
-/// Whatever a Stop is refused with, it stays in view while the machine
-/// runs, with the Messages folded. Only a reply that means it was refused
-/// before anything changed may say that nothing did.
-#[test]
-fn a_failed_stop_is_never_quiet() {
-    for monitor in [false, true] {
-        for status in [401, 404, 409, 500] {
-            let case = format!("a stop refused with {status}, monitor {monitor}");
-            let b = Bench::new();
-            let jar = Jar::default();
-            let (mut h, mut sk) = same_program(&b, &jar, State::Running, monitor);
-            sk.refuse_control = Some(status);
-            h.press("run");
-            let seen = watched(&b, &jar, &mut sk, &mut h, 35.0);
-            assert_eq!(sk.controls().len(), 1, "{case}: {:?}", sk.controls());
-            let last = control_said(&h);
+            assert!(!runs_now(&sk), "setup: {case}: it was not done");
+            claims_nothing(&seen, &case);
+            let last = &seen.last().unwrap().control;
             assert!(
-                word_in(&last, "stop"),
-                "{case}: still in view after 35 s: {seen:?}"
+                word_in(last, "run") && !word_in(last, "running"),
+                "{case}: it stays in view that the Run was not done: {:?}",
+                texts(&seen)
             );
-            if status == 500 {
-                for s in &seen {
-                    for claim in NOT_KNOWN_CLAIMS {
-                        assert!(!s.to_lowercase().contains(claim), "{case}: `{claim}`: {s:?}");
-                    }
-                }
-            }
         }
     }
-}
-
-/// A Stop that failed, or whose result is not known, holds the next press
-/// back for no time at all: today a press within 5 s is dropped, as if it
-/// were the first one's double click. (With no answer yet it may be one.)
-#[test]
-fn a_stop_after_one_that_failed_is_sent_at_once() {
-    let ways: [(&str, fn(&mut Skipper)); 4] = [
-        ("503", |sk| sk.stuck_until = Some(f64::MAX)),
-        ("500", |sk| sk.refuse_control = Some(500)),
-        ("401", |sk| sk.refuse_control = Some(401)),
-        ("no reply", |sk| sk.no_reply = Some((is_stop_or_run, false))),
-    ];
-    let mut dropped = Vec::new();
-    for (what, go_wrong) in ways {
-        let b = Bench::new();
-        let jar = Jar::default();
-        let (mut h, mut sk) = same_program(&b, &jar, State::Running, false);
-        go_wrong(&mut sk);
-        h.press("run");
-        steps(&b, &jar, &mut sk, &mut h, 3);
-        assert_eq!(sk.controls().len(), 1, "setup: {what}: the first was answered");
-        h.press("run");
-        steps(&b, &jar, &mut sk, &mut h, 3);
-        assert!(!asking(&h), "{what}");
-        if sk.controls() != vec![("main".to_string(), "stop".to_string()); 2] {
-            dropped.push(what);
-        }
-    }
-    assert!(
-        dropped.is_empty(),
-        "the second Stop was dropped after: {dropped:?}"
-    );
-}
-
-/// What is said of a Stop goes once the Skipper says it is stopped by a
-/// Stop that was answered so.
-#[test]
-fn a_stop_that_is_answered_stopped_clears_what_was_said_of_the_one_before() {
-    let b = Bench::new();
-    let jar = Jar::default();
-    let (mut h, mut sk) = same_program(&b, &jar, State::Running, false);
-    sk.refuse_control = Some(500);
-    h.press("run");
-    watched(&b, &jar, &mut sk, &mut h, 3.0);
-    assert!(word_in(&control_said(&h), "stop"), "{:?}", control_said(&h));
-    h.press("run");
-    watched(&b, &jar, &mut sk, &mut h, 5.0);
-    assert_eq!(sk.view.module.as_ref().unwrap().state, State::Stopped, "setup");
-    assert_eq!(control_said(&h), "", "nothing failed is left to say");
 }
 
 // ---- U3: Run also asks when the Skipper's I/O list is not the project's ----
@@ -3305,15 +3351,70 @@ fn run_asks_when_the_skippers_list_differs_and_each_way_out_does_its_one_thing()
         assert_eq!(sk.runs(), 1, "{what}: Run anyway runs it once");
         assert_eq!(sk.deploys(), 0, "{what}");
     }
+    let b = Bench::new();
+    let jar = Jar::default();
+    let list = WIRED.replace("drive out:0.0", "sim");
+    let (mut h, mut sk) = wired(&b, &jar, &list, State::Stopped);
+    press_run(&b, &jar, &mut sk, &mut h);
+    asks_about_the_list(&h, &sk, "Deploy", "");
+    h.press(ASK_DEPLOY);
+    steps(&b, &jar, &mut sk, &mut h, 3);
+    h.wait(0.2);
+    assert!(!asking(&h), "Deploy closes the question");
+    assert_eq!(sk.controls(), vec![], "and runs nothing");
+    assert!(
+        h.app.chrome.rect("deploy sheet").is_some() || h.bv().projects.deploy != Deploy::Idle,
+        "it starts the project's deploy: {:?}",
+        h.bv().projects.deploy
+    );
+}
+
+/// The page's own deploy changes the list and then sends the program that
+/// was replayed on it: the page knows the two belong together. Stopped,
+/// Run goes at once.
+#[test]
+fn run_after_the_pages_own_deploy_of_both_is_sent_at_once() {
+    let b = Bench::new();
+    let jar = Jar::default();
+    let list = WIRED.replace("out lamp bool drive out:0.0\n", "");
+    let mut sk = Skipper::new(Some(("main", OLD, State::Running)), &list);
+    sk.view.check = Some(Check::default());
+    let mut h = skipper_page(
+        &b,
+        &jar,
+        &mut sk,
+        &Made::With(&[("main.st", PROJ), ("io.map", WIRED)]),
+    );
+    h.bv().projects.deploy();
+    for _ in 0..80 {
+        step(&b, &jar, &mut sk, &mut h);
+        h.time += 0.5;
+    }
+    assert!(
+        matches!(h.bv().projects.deploy, Deploy::Done(_)),
+        "setup: {:?}",
+        h.bv().projects.deploy
+    );
+    assert_eq!(sk.restarts, 1, "setup: the list was saved");
+    sk.module().state = State::Stopped;
+    steps(&b, &jar, &mut sk, &mut h, 5);
+    h.wait(0.3);
+    press_run(&b, &jar, &mut sk, &mut h);
+    assert_eq!(sk.runs(), 1, "no question: {:?}", sk.controls());
+    assert!(!asking(&h));
 }
 
 /// The same list, written another way, is the same: a fresh page runs it
-/// at once, as with a list of placeholders alone.
+/// at once, as it does with a device on it the project does not name.
 #[test]
 fn run_with_the_same_program_and_list_is_sent_at_once_however_the_list_is_written() {
     for list in [
         WIRED.to_string(),
         format!("# as it was sent\n\n{}", WIRED.replace("in  di_00", "in di_00")),
+        // A device the project does not name stays on the Skipper's list.
+        format!(
+            "{WIRED}device spare enip-io 192.168.33.60 profile=moxa-e1213 rpi_ms=100\nin  spare_di_00 bool spare di:0\n"
+        ),
     ] {
         let b = Bench::new();
         let jar = Jar::default();
@@ -3429,4 +3530,43 @@ fn space_and_the_monitors_run_ask_about_the_list() {
         steps(&b, &jar, &mut sk, &mut h, 5);
     }
     asks_about_the_list(&h, &sk, "Space", "");
+}
+
+/// K2 in the module editor's own words, on a Skipper with no projects:
+/// the tip over the module's name does not say it either.
+#[test]
+fn the_module_editors_tip_never_says_the_old_version_keeps_running() {
+    let src = PROJ.replace("PROGRAM main", "PROGRAM drive");
+    let mut bv = BoxView::new();
+    bv.watches_node = true;
+    bv.projects.available = Some(false);
+    let list = r#"[{"name":"drive","origin":"node","scan_ms":10.0,"status":{"state":"running"}}]"#;
+    bv.state.apply(Msg::Got(Fetch::Modules, Ok(list.into())), 1.0);
+    bv.state.select("drive");
+    let detail = serde_json::json!({ "name": "drive", "status": {"state": "running"}, "source": src });
+    bv.state.apply(
+        Msg::Got(Fetch::Module("drive".into()), Ok(detail.to_string())),
+        1.1,
+    );
+    let engineer = Session {
+        user: None,
+        role: "engineer".into(),
+    };
+    let mut h = Harness::new(bv, Some(engineer));
+    h.app.chrome.show_code();
+    h.wait(0.3);
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::splat(4000.0));
+    let before = texts_in(&h, screen);
+    let at = h.rect("code file").center();
+    h.frame(vec![Event::PointerMoved(at)]);
+    h.wait(1.0);
+    let tip: Vec<String> = texts_in(&h, screen)
+        .into_iter()
+        .filter(|t| !before.contains(t))
+        .collect();
+    assert!(!tip.is_empty(), "setup: the tip is up");
+    assert!(
+        !tip.iter().any(|t| t.to_lowercase().contains("keeps running")),
+        "{tip:?}"
+    );
 }
