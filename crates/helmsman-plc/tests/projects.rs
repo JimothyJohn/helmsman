@@ -22,14 +22,17 @@ use std::time::{Duration, Instant};
 
 use helmsman_iec::{ImageSizes, compile};
 use helmsman_io::Value;
+use helmsman_io::local::Channels;
+use helmsman_plc::api::swap::Scene;
 use helmsman_plc::api::{
     Api, Approval, Catalog, Config, Devices, Extras, Limits, Live, MemAudit, MemProposals, ModuleInfo, More,
     Plant, Publisher, Shared, swap,
 };
 use helmsman_plc::force::{self, Forces};
+use helmsman_plc::link::LinkSet;
 use helmsman_plc::manifest::ModuleDir;
 use helmsman_plc::policy::account::{self, Accounts, Logins};
-use helmsman_plc::policy::pin::{Gate, Pins};
+use helmsman_plc::policy::pin::{Gate, MIN_ITERATIONS, Pins};
 use helmsman_plc::policy::{FLOOR, Policy, Role};
 use helmsman_plc::project::build::{self, Shape};
 use helmsman_plc::project::{self, Files, Projects};
@@ -163,8 +166,15 @@ impl Bench {
         Self::with_policy(FLOOR)
     }
 
-    #[allow(clippy::too_many_lines)]
     fn with_policy(policy: Policy) -> Self {
+        Self::build(policy, false)
+    }
+
+    /// `links`: run device links as the real binary does, so a deploy may
+    /// change the I/O map (its `box` channels are in memory: no device).
+    /// Without them `start` is held on.
+    #[allow(clippy::too_many_lines)]
+    fn build(policy: Policy, links: bool) -> Self {
         let d = defaults();
         let md = ModuleDir::from_text(Path::new("conveyor"), MANIFEST, SOURCE.into(), &d).unwrap();
         let sizes = ImageSizes {
@@ -199,7 +209,7 @@ impl Bench {
         a.add("bob", Role::Operator, BOB, 1, [2; 16]).unwrap();
         a.add("carol", Role::Integrator, CAROL, 1, [3; 16]).unwrap();
         a.save(&state).unwrap();
-        let mut recorder = Recorder::new(&table, RecordConfig::default(), None);
+        let recorder = Recorder::new(&table, RecordConfig::default(), None);
         let (handle, swapper) = swap::channel(Duration::from_secs(5));
         let t0 = Instant::now();
         let clock = Arc::new(AtomicU64::new(0));
@@ -224,6 +234,19 @@ impl Bench {
             swap: handle,
         };
         let table = Arc::new(Mutex::new(table));
+        let devices = Arc::new(Devices::new(["box".to_string()]));
+        let mut approval = approval;
+        if links {
+            let dv = Arc::clone(&devices);
+            let mut set = LinkSet::new(
+                Arc::clone(&table),
+                Arc::new(helmsman_io::open),
+                Arc::new(|| Box::new(Channels::new())),
+                Arc::new(move |r: &helmsman_plc::link::LinkReport| dv.set(&r.name, r.error.clone())),
+            );
+            set.start(&parsed.map).unwrap();
+            approval.swap = approval.swap.with_links(Arc::new(Mutex::new(set)));
+        }
         let live = Arc::new(Live::default());
         let cfg = Config {
             bind: "127.0.0.1:0".parse().unwrap(),
@@ -236,7 +259,7 @@ impl Bench {
         let shared = Shared {
             catalog,
             live: Arc::clone(&live),
-            devices: Arc::new(Devices::new(["box".to_string()])),
+            devices,
             audit: Box::new(MemAudit::new(100_000)),
             proposals: Box::new(MemProposals::new(1000)),
             running: Some(running()),
@@ -260,17 +283,30 @@ impl Bench {
             let (forces, image) = (Arc::clone(&forces), Arc::clone(&image));
             let mut publisher = Publisher::new(live, Duration::from_millis(5));
             let mut reader = force::Reader::default();
+            let mut scene = Scene {
+                calendar: None,
+                recorder: Some(recorder),
+                wall: None,
+            };
             thread::spawn(move || {
                 while !stop.load(Ordering::Relaxed) {
                     {
                         let mut t = table.lock().unwrap_or_else(PoisonError::into_inner);
                         // The I/O read: start is held on, the image zero.
-                        t.set_input(start, Some(Value::Bool(true)));
+                        if !links {
+                            t.set_input(start, Some(Value::Bool(true)));
+                        }
                         let mut inputs = vec![0u8; 32];
-                        swapper.serve(&mut rt, &mut t);
+                        if links {
+                            swapper.serve_scene(&mut rt, &mut t, Some(&mut scene));
+                        } else {
+                            swapper.serve(&mut rt, &mut t);
+                        }
                         reader.apply(&forces, &mut inputs, &mut t);
                         let now = t0.elapsed();
-                        recorder.observe(now, &t);
+                        if let Some(r) = &mut scene.recorder {
+                            r.observe(now, &t);
+                        }
                         rt.tick_with(now, &inputs, &mut t);
                         publisher.publish(now, &rt, &t);
                         image
@@ -3640,4 +3676,348 @@ fn the_route_list_documents_the_replayed_maps_hash() {
         .cloned()
         .expect("the replay route is listed");
     assert!(e.to_string().contains("io_map_sha256"), "{e}");
+}
+
+// ---- a replay for a Skipper runs on stand-ins (Nick, 2026-11-30) ----
+//
+// PR #684 round five, case F1. A project replay given its `io_map` runs
+// every real input a module reads, and the recording does not have as it
+// is in that map, at FALSE, 0 or 0.0. The 201 says which (`stand_ins`:
+// sorted signal names, `[]` when none) and whether every module ran
+// (`every_module_ran`: true only when there is a module and each one
+// scanned at least once). Both are on the stored evidence too. The content
+// id does not say a replay used stand-ins, so the evidence must: such a
+// replay never lets anything be deployed or applied on this box. A replay
+// with no `io_map` is as it was: what it lacks is missing, and its readers
+// are held.
+
+/// Lit only by a scan on zeros and on the recorded `start` (held on).
+const ON_ZEROS: &str = "\
+PROGRAM conveyor
+VAR_INPUT start : BOOL; extra : BOOL; level : INT; rate : REAL; END_VAR
+VAR_OUTPUT lamp : BOOL; END_VAR
+  lamp := start AND NOT extra AND level = 0 AND rate = 0.0;
+END_PROGRAM
+";
+
+/// Its map: `rate`, `extra` and `level` are real and not recorded here,
+/// `unread` is read by nothing and `knob` is a placeholder. The device is
+/// loopback's closed port 1: a replay opens nothing.
+const ON_ZEROS_MAP: &str = "\
+device rio modbus-tcp 127.0.0.1:1 unit=1
+in  start  bool box di:0
+in  rate   real rio ir:4:f32
+in  extra  bool box di:1
+in  level  int  rio ir:0
+in  unread bool box di:2
+in  knob   int  sim
+out lamp   bool box do:0 safe=false
+";
+
+/// The values the proposed program drove `signal` to, in order.
+fn driven(j: &Json, signal: &str) -> Vec<Json> {
+    j["signals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["signal"] == signal)
+        .and_then(|s| s["proposed_track"]["steps"].as_array().cloned())
+        .unwrap_or_default()
+        .into_iter()
+        .map(|step| step[1].clone())
+        .collect()
+}
+
+#[test]
+fn a_replay_on_a_given_map_runs_unrecorded_inputs_at_zero_and_names_them() {
+    let b = Bench::new();
+    let s = b.login("alice", ALICE);
+    b.project(&s, "p", &[("main.st", ON_ZEROS), ("io.map", ON_ZEROS_MAP)]);
+    let r = replay_with(&b, Some(&s), &json!({ "io_map": ON_ZEROS_MAP }));
+    assert_eq!(r.status, 201, "{r}");
+    let j = r.json();
+    let lamp = driven(&j, "lamp");
+    assert!(
+        !lamp.is_empty() && lamp.iter().all(|v| v == true),
+        "the program ran on zeros and the recorded start for the whole replay: {lamp:?}: {r}"
+    );
+    assert_eq!(j["stand_ins"], json!(["extra", "level", "rate"]), "{r}");
+    assert_eq!(j["every_module_ran"], true, "{r}");
+    assert_eq!(j["faults"], json!([]), "{r}");
+    // It does not say the opposite beside them.
+    let note = j["reload"]["note"].as_str().unwrap_or_default();
+    assert!(
+        !note.contains("held") && !note.contains("fed every signal"),
+        "nothing was held, and the recording did not feed them: {note}"
+    );
+    assert_ne!(j["reload"]["complete"], true, "{r}");
+    // What is kept says so too.
+    let kept = get(b.addr, &format!("/api/replays/{}", j["replay"])).json();
+    assert_eq!(kept["stand_ins"], j["stand_ins"], "kept: {kept}");
+    assert_eq!(kept["every_module_ran"], true, "kept: {kept}");
+}
+
+/// Recorded under its name as another type, or as an output: not its
+/// recording, so it is at zero.
+#[test]
+fn an_input_recorded_as_another_type_or_as_an_output_is_a_stand_in() {
+    for (what, program, map, name) in [
+        (
+            "another type",
+            "PROGRAM conveyor\nVAR_INPUT start : INT; END_VAR\nVAR_OUTPUT lamp : BOOL; END_VAR\nlamp := start = 0;\nEND_PROGRAM\n",
+            "device rio modbus-tcp 127.0.0.1:1 unit=1\nin  start int rio ir:0\nout lamp bool box do:0 safe=false\n",
+            "start",
+        ),
+        (
+            "an output",
+            "PROGRAM conveyor\nVAR_INPUT horn : BOOL; END_VAR\nVAR_OUTPUT lamp : BOOL; END_VAR\nlamp := NOT horn;\nEND_PROGRAM\n",
+            "in  horn bool box di:3\nout lamp bool box do:0 safe=false\n",
+            "horn",
+        ),
+    ] {
+        let b = Bench::new();
+        let s = b.login("alice", ALICE);
+        b.project(&s, "p", &[("main.st", program), ("io.map", map)]);
+        let r = replay_with(&b, Some(&s), &json!({ "io_map": map }));
+        assert_eq!(r.status, 201, "{what}: {r}");
+        let j = r.json();
+        let lamp = driven(&j, "lamp");
+        assert!(
+            !lamp.is_empty() && lamp.iter().all(|v| v == true),
+            "{what}: it ran at zero: {lamp:?}: {r}"
+        );
+        assert_eq!(j["stand_ins"], json!([name]), "{what}: {r}");
+        assert_eq!(j["every_module_ran"], true, "{what}: {r}");
+    }
+}
+
+/// Nothing to stand in for: a recorded input, a placeholder (which starts
+/// at zero by itself) and another module's output, which the replay works
+/// out.
+#[test]
+fn recorded_inputs_placeholders_and_module_outputs_are_no_stand_ins() {
+    let b = Bench::new();
+    let s = b.login("alice", ALICE);
+    let reader = "PROGRAM reader\nVAR_INPUT count : INT; knob : INT; END_VAR\nVAR_OUTPUT horn : BOOL; END_VAR\nhorn := count > 0 AND knob = 0;\nEND_PROGRAM\n";
+    let counts = "PROGRAM conveyor\nVAR_INPUT start : BOOL; END_VAR\nVAR_OUTPUT lamp : BOOL; count : INT; END_VAR\nlamp := start;\ncount := 5;\nEND_PROGRAM\n";
+    let map = format!("{MAP}in  count int module conveyor\nin  knob int sim\n");
+    b.project(
+        &s,
+        "p",
+        &[("main.st", counts), ("reader.st", reader), ("io.map", &map)],
+    );
+    let r = replay_with(&b, Some(&s), &json!({ "io_map": map }));
+    assert_eq!(r.status, 201, "{r}");
+    let j = r.json();
+    assert_eq!(
+        driven(&j, "horn").last(),
+        Some(&json!(true)),
+        "the reader saw the module's own output: {r}"
+    );
+    assert_eq!(j["stand_ins"], json!([]), "{r}");
+    assert_eq!(j["every_module_ran"], true, "{r}");
+}
+
+/// A module that never scanned did not run, whatever the rest did: here
+/// the reader of one that faults on its first scan. (Two that wait for
+/// each other are refused before any replay.)
+#[test]
+fn a_module_that_never_scanned_is_not_said_to_have_run() {
+    let bad = "PROGRAM bad\nVAR_OUTPUT flag : BOOL; END_VAR\nVAR n : INT; z : INT; END_VAR\nn := 10 / z;\nflag := TRUE;\nEND_PROGRAM\n";
+    let reader = "PROGRAM reader\nVAR_INPUT flag : BOOL; END_VAR\nVAR_OUTPUT lamp : BOOL; END_VAR\nlamp := flag;\nEND_PROGRAM\n";
+    let map = "in  flag bool module bad\nout lamp bool box do:0 safe=false\n";
+    let b = Bench::new();
+    let s = b.login("alice", ALICE);
+    b.project(
+        &s,
+        "p",
+        &[("bad.st", bad), ("reader.st", reader), ("io.map", map)],
+    );
+    let r = replay_with(&b, Some(&s), &json!({ "io_map": map }));
+    assert_eq!(r.status, 201, "setup: {r}");
+    let j = r.json();
+    assert_eq!(j["faults"][0]["module"], "bad", "setup: {r}");
+    assert_eq!(j["every_module_ran"], false, "the reader never scanned: {r}");
+    assert_eq!(j["stand_ins"], json!([]), "a module's output is none: {r}");
+}
+
+/// With no `io_map` nothing changes: the module that reads what the
+/// recording lacks is held for the whole replay, and no field says it ran.
+#[test]
+fn a_replay_with_no_given_map_still_holds_on_an_unrecorded_input() {
+    let b = Bench::new();
+    let s = b.login("alice", ALICE);
+    b.project(&s, "p", &[("main.st", ON_ZEROS), ("io.map", ON_ZEROS_MAP)]);
+    for body in [json!({}), json!({ "replay": null })] {
+        let r = replay_with(&b, Some(&s), &body);
+        assert_eq!(r.status, 201, "{body}: {r}");
+        let j = r.json();
+        let mut missing: Vec<&str> = j["reload"]["unrecorded"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|u| u["signal"].as_str().unwrap())
+            .collect();
+        missing.sort_unstable();
+        assert_eq!(missing, ["extra", "level", "rate"], "{body}: {r}");
+        assert_eq!(j["reload"]["complete"], false, "{body}: {r}");
+        assert!(
+            j["reload"]["note"].as_str().unwrap().contains("held"),
+            "{body}: {r}"
+        );
+        assert!(
+            driven(&j, "lamp").iter().all(|v| v != true),
+            "{body}: the held program drove nothing on: {r}"
+        );
+        assert!(
+            j["stand_ins"].as_array().is_none_or(Vec::is_empty),
+            "{body}: none stood in: {r}"
+        );
+        assert_ne!(j["every_module_ran"], true, "{body}: {r}");
+    }
+}
+
+/// Refused because the replay cited ran on stand-ins, in words, with
+/// nothing applied, stored or run.
+#[track_caller]
+fn refused_for_stand_ins(b: &Bench, what: &str, cite: impl Fn() -> Resp) {
+    let before = deployed_state(b);
+    let r = cite();
+    assert_eq!(r.status, 428, "{what}: {r}");
+    assert_eq!(r.json()["changed"], false, "{what}: {r}");
+    let why = r.error().to_lowercase();
+    assert!(
+        ["simulated", "stand-in", "no recording", "not recorded"]
+            .iter()
+            .any(|w| why.contains(w)),
+        "{what}: says why: {r}"
+    );
+    assert_eq!(
+        deployed_state(b),
+        before,
+        "{what}: nothing applied, stored or run"
+    );
+}
+
+/// The trap: the replay is given the stored map byte for byte, so its
+/// content id is the deploy's own. With a stand-in in it, it is no
+/// evidence to deploy the project or to roll to the snapshot of that
+/// content, before or after a replay that is. A replay with no stand-ins
+/// is evidence for both, as it was.
+#[test]
+fn a_replay_on_stand_ins_is_no_evidence_for_any_apply_on_the_box() {
+    let policy = Policy::parse("helmsman-policy 1\noutput-affecting engineer replay=yes\n").unwrap();
+    let b = Bench::build(policy, true);
+    let s = b.login("alice", ALICE);
+    let map = format!("{MAP}in  extra bool box di:1\n");
+    b.project(&s, "p", &[("main.st", READS_EXTRA), ("io.map", &map)]);
+    let first = b.head();
+    let given = json!({ "io_map": map });
+    let ask = |path: &str, body: &Json| {
+        let mut r = post_json(b.addr, path, Some(&s), body);
+        // Right after an apply there is no window yet.
+        wait("a recorded window", || {
+            if r.status != 201 {
+                assert_eq!(r.status, 409, "{path}: {r}");
+                r = post_json(b.addr, path, Some(&s), body);
+            }
+            r.status == 201
+        });
+        r.json()
+    };
+    let roll = |to: &str, replay: &Json| {
+        post_json(
+            b.addr,
+            &format!("/api/snapshots/{to}/rollback"),
+            Some(&s),
+            &json!({ "replay": replay }),
+        )
+    };
+    let project = "/api/projects/p/replay";
+
+    let stood_in = ask(project, &given)["replay"].as_u64().unwrap();
+    refused_for_stand_ins(&b, "deploy", || deploy_citing(&b, &s, stood_in));
+    let plain = ask(project, &json!({}));
+    let kept = get(b.addr, &format!("/api/replays/{stood_in}")).json();
+    assert_eq!(kept["content"], plain["content"], "setup: the same content id");
+    assert_eq!(kept["stand_ins"], json!(["extra"]), "kept with it: {kept}");
+    refused_for_stand_ins(&b, "deploy, after a replay that is evidence", || {
+        deploy_citing(&b, &s, stood_in)
+    });
+    let r = deploy_citing(&b, &s, plain["replay"].as_u64().unwrap());
+    assert_eq!(r.status, 200, "no stand-ins: as it was: {r}");
+    let second = b.head();
+    assert_ne!(first, second, "setup: deployed");
+
+    // Back to the first, and the same replay again: its content is the
+    // second snapshot's.
+    let back = ask(&format!("/api/snapshots/{first}/replay"), &json!({}));
+    let r = roll(&first, &back["replay"]);
+    assert_eq!(r.status, 200, "{r}");
+    wait("the first program", || b.head() == first);
+    let again = ask(project, &given);
+    assert_eq!(again["content"], second.as_str(), "setup: the snapshot's content");
+    refused_for_stand_ins(&b, "rollback", || roll(&second, &again["replay"]));
+    // The snapshot's own replay holds the module and is evidence, as before.
+    let own = ask(&format!("/api/snapshots/{second}/replay"), &json!({}));
+    assert_eq!(own["reload"]["complete"], false, "held, as before: {own}");
+    assert!(
+        own["stand_ins"].as_array().is_none_or(Vec::is_empty),
+        "a snapshot's replay has none: {own}"
+    );
+    let r = roll(&second, &own["replay"]);
+    assert_eq!(r.status, 200, "as it was: {r}");
+}
+
+/// The bench: a box that runs no module replays a program on the map for
+/// a Skipper, with almost nothing recorded and with a second of it. Every
+/// replay that scanned says so, and one that did not does not.
+#[test]
+fn a_box_that_runs_nothing_replays_for_a_skipper_with_little_or_more_recorded() {
+    let state = tmp("no-module");
+    let mut a = Accounts::default();
+    a.add("alice", Role::Engineer, ALICE, MIN_ITERATIONS, [1; 16])
+        .unwrap();
+    a.save(&state).unwrap();
+    let plc = plc_projects(&state);
+    assert_eq!(get(plc.addr, "/api/modules").json(), json!([]), "setup");
+    let login = send(
+        plc.addr,
+        "POST",
+        "/api/login",
+        None,
+        "application/json",
+        json!({ "user": "alice", "password": ALICE })
+            .to_string()
+            .as_bytes(),
+    );
+    assert_eq!(login.status, 200, "{login}");
+    let s = login.json()["token"].as_str().unwrap().to_string();
+    let made = post_json(plc.addr, "/api/projects", Some(&s), &json!({ "name": "p" }));
+    assert_eq!(made.status, 201, "{made}");
+    assert_eq!(
+        put_file(plc.addr, &s, "p", "main.st", READS_EXTRA, None).status,
+        200
+    );
+    let map = "device rio modbus-tcp 127.0.0.1:1 unit=1\nin  start bool rio di:0\nin  extra bool rio di:1\nout lamp bool rio coil:0\n";
+    let mut replays = 0;
+    wait("a replay of a second", || {
+        let r = post_json(
+            plc.addr,
+            "/api/projects/p/replay",
+            Some(&s),
+            &json!({ "io_map": map }),
+        );
+        if r.status == 409 {
+            return false;
+        }
+        assert_eq!(r.status, 201, "{r}");
+        replays += 1;
+        let j = r.json();
+        assert_eq!(j["stand_ins"], json!(["extra", "start"]), "{r}");
+        let scanned = j["ticks"].as_u64().unwrap() > 0;
+        assert_eq!(j["every_module_ran"], scanned, "replay {replays}: {r}");
+        scanned && j["window_ms"].as_u64().unwrap() >= 1000
+    });
+    assert!(replays > 1, "the first had almost nothing recorded");
 }
