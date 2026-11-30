@@ -527,6 +527,9 @@ pub struct BoxProjects {
     /// view fills it in each frame).
     pub found_hosts: Vec<(String, String)>,
     map_send: Option<MapSend>,
+    /// The Deploy sheet found the Skipper's list unread: it goes on when
+    /// the list is read.
+    after_list: bool,
     /// The map the last [`Self::add_placeholders`] made for the Skipper
     /// (the project's lines with the Skipper's own, under the project's
     /// names): what the deploy sends, as the project's io.map keeps only
@@ -688,6 +691,10 @@ struct MapSend {
 /// Seconds a Skipper takes to restart on a saved map before its program
 /// is sent (it answered again within 8 s on the bench, 2026-11-24).
 const MAP_RESTART_S: f64 = 8.0;
+/// Said when Deploy is pressed before the Skipper's list is read: its own
+/// devices would be missing from what is sent.
+const NOT_READ: &str =
+    "Not deployed: the Skipper's I/O list has not been read yet. Wait for it to load, then deploy again.";
 /// Reads of a check's result before giving up (one a second).
 const MAP_POLLS: u32 = 60;
 
@@ -831,6 +838,10 @@ impl BoxProjects {
     /// The open project's program, its function blocks with it, to the
     /// watched node under the program's name.
     fn send_to_node(&mut self) {
+        if self.node_map.is_none() {
+            self.deploy = Deploy::Failed(NOT_READ.into());
+            return;
+        }
         let Some(module) = self.modules.first().cloned() else {
             return;
         };
@@ -880,6 +891,10 @@ impl BoxProjects {
     /// after a map save when they are due.
     pub fn tick(&mut self, now: f64) {
         self.now = now;
+        if self.after_list && self.node_map.is_some() {
+            self.after_list = false;
+            self.deploy_with(false);
+        }
         let Some(m) = &mut self.map_send else { return };
         if m.poll_at.is_some_and(|t| now >= t) {
             m.poll_at = None;
@@ -1771,6 +1786,7 @@ impl BoxProjects {
     /// deploys nothing.
     pub fn close_sheet(&mut self) {
         self.sheet = None;
+        self.after_list = false;
         if !self.deploy.busy() {
             self.preview = false;
         }
@@ -1780,6 +1796,12 @@ impl BoxProjects {
     /// already (a second scan would find no more).
     fn deploy_with(&mut self, scanned: bool) {
         if self.deploy.busy() || self.open.is_none() {
+            return;
+        }
+        self.after_list = false;
+        if self.to_node && self.node_map.is_none() {
+            self.deploy = Deploy::Failed(NOT_READ.into());
+            self.after_list = self.sheet.is_some();
             return;
         }
         self.format();

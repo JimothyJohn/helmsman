@@ -168,6 +168,9 @@ struct Names {
     /// A Skipper point (its device and name, lower case) to the project's
     /// name for it.
     points: BTreeMap<(String, String), String>,
+    /// Skipper points (device, name; lower case) that lose their place to
+    /// a project point of their name on another channel.
+    dropped: BTreeSet<(String, String)>,
 }
 
 /// `line` with its `n`th word (from 0) replaced.
@@ -321,6 +324,14 @@ pub fn for_skipper(
     // The Skipper's own lines, under the project's names for them.
     let mut map = node
         .lines()
+        .filter(|l| {
+            let one = iomap::skim(l.split('#').next().unwrap_or(""));
+            one.signals.first().is_none_or(|p| {
+                !names
+                    .dropped
+                    .contains(&(p.device.to_ascii_lowercase(), p.name.to_ascii_lowercase()))
+            })
+        })
         .map(|l| renamed(l, &names))
         .collect::<Vec<_>>()
         .join("\n");
@@ -463,22 +474,41 @@ fn point(
 ) {
     let name = s.name.as_str();
     let dev = via.get(&s.device.to_ascii_lowercase());
+    // The point's address on its device's transport.
+    let at = match dev {
+        Some(Some(v)) => match (&v.channels, s.point.strip_prefix("ch:")) {
+            (Some(ch), Some(c)) => ch
+                .get(&c.to_ascii_uppercase())
+                .and_then(|a| a.get(&v.driver))
+                .cloned(),
+            (_, None) => Some(s.point.clone()),
+            (None, Some(_)) => None,
+        },
+        _ => None,
+    };
     if points.contains(&name.to_ascii_lowercase()) {
         // A Skipper point of that name, on the project's device for its
-        // device: the project's name for it already.
+        // device: the project's name for it already, when it is on the
+        // channel the project says; else the name cannot be both.
         if let Some(Some(Via {
             skippers: Some(n),
             own: true,
             ..
         })) = dev
-            && theirs
+            && let Some(t) = theirs
                 .iter()
-                .any(|p| p.name.eq_ignore_ascii_case(name) && p.device.eq_ignore_ascii_case(n))
+                .find(|p| p.name.eq_ignore_ascii_case(name) && p.device.eq_ignore_ascii_case(n))
         {
-            names
-                .points
-                .entry((n.to_ascii_lowercase(), name.to_ascii_lowercase()))
-                .or_insert_with(|| name.to_string());
+            let key = (n.to_ascii_lowercase(), name.to_ascii_lowercase());
+            if at.as_ref().is_some_and(|a| *a != t.point || s.dir != t.dir) {
+                out.refused.push(format!(
+                    "{name}: io.map has it on {} of {}, and the Skipper has {name} on {}. Give one of them another name",
+                    s.point, s.device, t.point
+                ));
+                names.dropped.insert(key);
+            } else {
+                names.points.entry(key).or_insert_with(|| name.to_string());
+            }
         }
         return;
     }
@@ -506,15 +536,6 @@ fn point(
         points.insert(name.to_ascii_lowercase());
         return;
     };
-    // The point's address on the device's transport.
-    let at = match (&v.channels, s.point.strip_prefix("ch:")) {
-        (Some(ch), Some(c)) => ch
-            .get(&c.to_ascii_uppercase())
-            .and_then(|a| a.get(&v.driver))
-            .cloned(),
-        (_, None) => Some(s.point.clone()),
-        (None, Some(_)) => None,
-    };
     if let Some(n) = &v.skippers {
         // A channel its profile does not have is on no Skipper device.
         if v.own && at.is_none() && v.channels.is_some() {
@@ -523,7 +544,7 @@ fn point(
                 .push(format!("{name}: {} has no channel {c} on {}", s.device, v.driver));
             return;
         }
-        let same = v.own.then_some(()).and(at).and_then(|at| {
+        let same = v.own.then_some(()).and(at.clone()).and_then(|at| {
             theirs
                 .iter()
                 .find(|p| p.dir == s.dir && p.device.eq_ignore_ascii_case(n) && p.point == at)
@@ -543,11 +564,18 @@ fn point(
                     points.insert(name.to_ascii_lowercase());
                 }
             }
-            None => out.notes.push(format!(
-                "{name} is left out: its device is the Skipper's {n}, whose points are its own."
-            )),
+            // A new point on the Skipper's device: sent on it.
+            None if v.own && at.is_some() => {}
+            None => {
+                out.notes.push(format!(
+                    "{name} is left out: its device is the Skipper's {n}, whose points are its own."
+                ));
+                return;
+            }
         }
-        return;
+        if same.is_some() {
+            return;
+        }
     }
     let Some(at) = at else {
         let c = s.point.strip_prefix("ch:").unwrap_or(&s.point);
