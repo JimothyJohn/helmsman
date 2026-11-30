@@ -5719,9 +5719,11 @@ fn on_a_skippers_page_the_agent_gets_its_io_list() {
     assert!(first.contains("names of at most 32 characters"), "{first}");
 }
 
-/// The Skipper's list as its `GET /api/io_map` gives it.
-const SKIPPER_LIST: &str =
-    "device drive enip-io 192.168.33.1 config=1\nin  start bool drive in:0.0\nout lamp bool drive out:0.0\n";
+/// The Skipper's list as its `GET /api/io_map` gives it: the bench drive's
+/// line whole (2026-11-29: `config=1` alone is no line a Skipper holds;
+/// its own parser and router refuse it, "explicit needs config=, o2t= and
+/// t2o=").
+const SKIPPER_LIST: &str = "device drive enip-io 192.168.33.1 config=1 o2t=112:36 t2o=100:16 rpi_ms=20\nin  start bool drive in:0.0\nout lamp bool drive out:0.0\n";
 
 /// Nick 2026-11-24: "you really need a way to create simulated, place
 /// holder inputs and outputs". Deploy on a Skipper writes a placeholder
@@ -5820,24 +5822,17 @@ fn a_device_added_by_its_profile_goes_to_a_skipper_in_its_form() {
     // The scan finds it: the deploy goes on, made for the Skipper.
     p.scanned(vec![("cip=991:515:0x2a629eae".into(), "192.168.33.60".into())]);
     assert!(p.deploy.busy(), "{:?}", p.deploy);
-    // SKIPPER_LIST's drive line (`config=1` alone) does not load on a box,
-    // so the box's replay may stop the deploy before the Skipper: either
-    // way, what the Skipper would be sent is the E1213 in its form, and
-    // nothing says to use the Skipper's names.
-    match skipper_names::on_to_the_skipper(&b, &jar, p) {
-        Some(q) => assert_eq!(
-            skipper_names::checked_text(&q),
-            format!(
-                "{}\ndevice iologik_e1213 enip-io 192.168.33.60 profile=moxa-e1213 rpi_ms=100\nin  part bool iologik_e1213 di:0\n",
-                SKIPPER_LIST.trim_end(),
-            )
-        ),
-        None => assert!(
-            matches!(&p.deploy, Deploy::Failed(w) if w.contains("replay") && !w.contains("the same channel")),
-            "{:?}",
-            p.deploy
-        ),
-    }
+    // The deploy reaches the Skipper with its list and the E1213 in its
+    // form, and the Skipper's router takes that map.
+    let q = skipper_names::on_to_the_skipper(&b, &jar, p)
+        .unwrap_or_else(|| panic!("nothing reached the Skipper: {:?}", p.deploy));
+    assert_eq!(
+        skipper_names::checked_text(&q),
+        format!(
+            "{}\ndevice iologik_e1213 enip-io 192.168.33.60 profile=moxa-e1213 rpi_ms=100\nin  part bool iologik_e1213 di:0\n",
+            SKIPPER_LIST.trim_end(),
+        )
+    );
     // The project's io.map is the user's, as it was.
     assert_eq!(text_of(p, "io.map"), map);
     assert_eq!(b.json("/api/projects/line/files/io.map")["text"], map);
