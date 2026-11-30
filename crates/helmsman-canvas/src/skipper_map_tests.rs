@@ -572,3 +572,512 @@ fn a_project_point_takes_its_own_channel_never_the_skippers_point_of_that_name()
         assert!(m.refused.iter().any(|r| r.contains("start")), "{:?}", m.refused);
     }
 }
+
+// ---- a name is the same point only on the same channel (2026-11-29) ----
+//
+// PR #684 round five, case D. A project's real point is the Skipper's
+// point of that name only when the device (under the merge's rules), the
+// direction and the resolved channel are all the same. Otherwise the
+// deploy is refused naming both, so a program never reads or drives a
+// channel the project did not give that name. A project `sim` point named
+// like a Skipper's real output is another card (`sim-name-real-output`),
+// and no row or generated map here has one.
+
+/// One row: what it is, the Skipper's list, the project's io.map, whether
+/// the project has its profiles, and words one refusal has together.
+type Refused = (&'static str, String, String, bool, &'static [&'static str]);
+
+/// A Skipper drive's line and the E1213's, with no points.
+const DRIVE_LINE: &str = "device drive enip-io 192.168.33.1 config=1 o2t=112:36 t2o=100:16 rpi_ms=20\n";
+const E1213_LINE: &str = "device IO device:moxa-iologik-e1213 192.168.33.60\n";
+
+#[test]
+fn a_name_the_skipper_has_on_another_channel_is_refused_naming_both() {
+    let rows: Vec<Refused> = vec![
+        (
+            "on another of the Skipper's devices, by a profile's channel",
+            recorded(),
+            format!("{E1213_LINE}in  enabled bool IO ch:DI-01\n"),
+            true,
+            &["enabled", "IO", "drive"],
+        ),
+        (
+            "on another of the Skipper's devices, by its address",
+            recorded(),
+            format!("{DRIVE_LINE}in  iologik_e1213_di_00 bool drive in:0.2\n"),
+            true,
+            &["iologik_e1213_di_00", "drive", "iologik_e1213"],
+        ),
+        (
+            "on a device the Skipper does not have",
+            recorded(),
+            "device press modbus-tcp 192.168.33.70 unit=1\nin  enabled bool press di:0\n".into(),
+            true,
+            &["enabled", "press", "drive"],
+        ),
+        (
+            "an output on a device the Skipper does not have",
+            recorded(),
+            "device press modbus-tcp 192.168.33.70 unit=1\nout vmax int press hr:4:u32\n".into(),
+            true,
+            &["vmax", "press", "drive"],
+        ),
+        (
+            "a channel of a profile the project does not have",
+            recorded(),
+            format!("{E1213_LINE}in  iologik_e1213_di_00 bool IO ch:DI-00\n"),
+            false,
+            &["iologik_e1213_di_00", "IO"],
+        ),
+        (
+            "a channel the profile does not have",
+            recorded(),
+            format!("{E1213_LINE}in  iologik_e1213_di_00 bool IO ch:DI-99\n"),
+            true,
+            &["iologik_e1213_di_00", "DI-99"],
+        ),
+        (
+            "a channel on a line with no profile",
+            recorded(),
+            "device IO enip-io 192.168.33.60 profile=moxa-e1213 rpi_ms=100\nin  iologik_e1213_di_00 bool IO ch:DI-00\n"
+                .into(),
+            true,
+            &["iologik_e1213_di_00", "DI-00"],
+        ),
+        (
+            "another channel of the same device",
+            format!("{DRIVE_LINE}in  light bool drive in:0.0\nin  start bool drive in:0.1\n"),
+            format!("{DRIVE_LINE}in  start bool drive in:0.2\n"),
+            true,
+            &["start", "in:0.2", "in:0.1"],
+        ),
+        (
+            "another channel of the same device, the names apart in case",
+            format!("{DRIVE_LINE}in  Start bool drive in:0.1\n"),
+            format!("{DRIVE_LINE}in  start bool drive in:0.2\n"),
+            true,
+            &["start", "in:0.2", "in:0.1"],
+        ),
+        (
+            "the other direction at the same place",
+            format!("{DRIVE_LINE}in  run bool drive in:0.0\n"),
+            format!("{DRIVE_LINE}out run bool drive out:0.0\n"),
+            true,
+            &["run", "out:0.0", "in:0.0"],
+        ),
+        (
+            "the other direction of the same number",
+            "device press modbus-tcp 192.168.33.70 unit=1\nin  run bool press di:0\n".into(),
+            "device press modbus-tcp 192.168.33.70 unit=1\nout run bool press coil:0\n".into(),
+            true,
+            &["run", "coil:0", "di:0"],
+        ),
+        (
+            "renamed to a name the Skipper still has on another channel",
+            format!("{DRIVE_LINE}in  light bool drive in:0.0\nin  start bool drive in:0.1\n"),
+            format!("{DRIVE_LINE}in  start bool drive in:0.0\n"),
+            true,
+            &["start", "in:0.0", "in:0.1"],
+        ),
+        // Not a name: an address the unit's line on the Skipper cannot
+        // have, which its parser would refuse once sent.
+        (
+            "a Modbus address on a unit the Skipper drives by EtherNet/IP",
+            SKIPPER_E1213.into(),
+            "device IO modbus-tcp 192.168.33.60 unit=1\nout lamp bool IO coil:0\n".into(),
+            true,
+            &["lamp", "coil:0"],
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (what, node, project, has_profiles, words) in &rows {
+        let none = |_: &str| None;
+        let m = if *has_profiles {
+            for_skipper(Some(project), node, &profiles, &nothing)
+        } else {
+            for_skipper(Some(project), node, &none, &nothing)
+        };
+        let named = m.refused.iter().any(|r| {
+            let low = r.to_lowercase();
+            words.iter().all(|w| low.contains(&w.to_lowercase()))
+        });
+        if !named {
+            wrong.push(format!(
+                "{what}: want one refusal with {words:?}; refused {:?}, notes {:?}, sent:\n{}",
+                m.refused, m.notes, m.map
+            ));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} of {} rows:\n{}",
+        wrong.len(),
+        rows.len(),
+        wrong.join("\n")
+    );
+}
+
+/// The other half: the same device, direction and resolved channel is one
+/// point however it is spelt, and a name a rename in the same map freed
+/// can be used again. Each row: the point lines the map sent has, each
+/// name once.
+#[test]
+fn the_same_channel_is_one_point_and_a_freed_name_can_be_used_again() {
+    let rows: Vec<(&str, String, String, &[&str])> = vec![
+        (
+            "the same point by its profile's channel",
+            recorded(),
+            format!("{E1213_LINE}in  iologik_e1213_di_00 bool IO ch:DI-00\n"),
+            &["in iologik_e1213_di_00 bool IO di:0"],
+        ),
+        (
+            "the Skipper reads the unit by Modbus, the project by its profile",
+            "device rio modbus-tcp 192.168.33.60 unit=1\nin  part bool rio di:0\n".into(),
+            format!("{E1213_LINE}in  part bool IO ch:DI-00\n"),
+            &["in part bool IO di:0"],
+        ),
+        (
+            "start renamed go, and a new start on the next channel",
+            format!("{DRIVE_LINE}in  start bool drive in:0.0\n"),
+            format!("{DRIVE_LINE}in  go bool drive in:0.0\nin  start bool drive in:0.1\n"),
+            &["in go bool drive in:0.0", "in start bool drive in:0.1"],
+        ),
+        (
+            "the same, the new start written first",
+            format!("{DRIVE_LINE}in  start bool drive in:0.0\n"),
+            format!("{DRIVE_LINE}in  start bool drive in:0.1\nin  go bool drive in:0.0\n"),
+            &["in go bool drive in:0.0", "in start bool drive in:0.1"],
+        ),
+        (
+            "start renamed go, and a new start on another device",
+            format!("{DRIVE_LINE}in  start bool drive in:0.0\n{SKIPPER_E1213}"),
+            format!("{DRIVE_LINE}in  go bool drive in:0.0\n{E1213_LINE}in  start bool IO ch:DI-01\n"),
+            &["in go bool drive in:0.0", "in start bool IO di:1"],
+        ),
+        (
+            "two names swapped, each freed by the other's rename",
+            format!("{DRIVE_LINE}in  start bool drive in:0.0\nin  stop bool drive in:0.1\n"),
+            format!("{DRIVE_LINE}in  stop bool drive in:0.0\nin  start bool drive in:0.1\n"),
+            &["in stop bool drive in:0.0", "in start bool drive in:0.1"],
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (what, node, project, want) in &rows {
+        let m = for_skipper(Some(project), node, &profiles, &nothing);
+        let lines = lines_of(&m.map);
+        let parsed = helmsman_nodecore::iomap::parse(&m.map);
+        let missing: Vec<&&str> = want.iter().filter(|w| !lines.iter().any(|l| l == **w)).collect();
+        if !m.refused.is_empty() || !missing.is_empty() || parsed.is_err() {
+            wrong.push(format!(
+                "{what}: refused {:?}, missing {missing:?}, the Skipper's parser {:?}, sent:\n{}",
+                m.refused,
+                parsed.err(),
+                m.map
+            ));
+            continue;
+        }
+        one_spelling(&m.map).unwrap_or_else(|e| wrong.push(format!("{what}: {e}:\n{}", m.map)));
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} of {} rows:\n{}",
+        wrong.len(),
+        rows.len(),
+        wrong.join("\n")
+    );
+}
+
+/// No device or point name twice, case aside, and every point names its
+/// device as that device's own line spells it.
+fn one_spelling(map: &str) -> Result<(), String> {
+    let mut devices: Vec<String> = Vec::new();
+    let mut points: Vec<String> = Vec::new();
+    let lines = lines_of(map);
+    for l in &lines {
+        let w: Vec<&str> = l.split(' ').collect();
+        let (seen, name) = match w[0] {
+            "device" => (&mut devices, w[1]),
+            "in" | "out" => (&mut points, w[1]),
+            _ => continue,
+        };
+        if seen.iter().any(|s| s.eq_ignore_ascii_case(name)) {
+            return Err(format!("{name} is there twice"));
+        }
+        seen.push(name.into());
+    }
+    for l in &lines {
+        let w: Vec<&str> = l.split(' ').collect();
+        if matches!(w[0], "in" | "out") && w[3] != "sim" && !devices.iter().any(|d| d == w[3]) {
+            return Err(format!("`{l}` names a device no line spells so ({devices:?})"));
+        }
+    }
+    Ok(())
+}
+
+/// Device names apart only in case (the Skipper's `io`, the project's
+/// `IO`): the map sent spells the device one way and both parsers take it.
+#[test]
+fn device_names_apart_only_in_case_go_to_the_skipper_under_one_spelling() {
+    let node = format!(
+        "{DRIVE_LINE}in  enabled bool drive in:0.0\n{}in  di_01 bool io di:1\n",
+        SKIPPER_E1213
+            .replace(" iologik_e1213 ", " io ")
+            .replace("iologik_e1213_di_00", "di_00")
+    );
+    helmsman_nodecore::iomap::parse(&node).expect("setup: the Skipper holds this list");
+    for project in [
+        format!("{E1213_LINE}in  light bool IO ch:DI-00\n"),
+        format!("{E1213_LINE}in  di_00 bool IO ch:DI-00\n"),
+        // Nothing but the device's line.
+        E1213_LINE.to_string(),
+        "device IO enip-io 192.168.33.60 profile=moxa-e1213 rpi_ms=100\nin  light bool IO di:0\n".to_string(),
+        // A new point beside the Skipper's own.
+        format!("{E1213_LINE}in  third bool IO ch:DI-02\n"),
+    ] {
+        let m = for_skipper(Some(&project), &node, &profiles, &nothing);
+        assert!(m.refused.is_empty(), "{project}: {:?}", m.refused);
+        both_take(&m.map);
+        if let Err(e) = one_spelling(&m.map) {
+            panic!("{project}: {e}:\n{}", m.map);
+        }
+        assert_eq!(m.map.matches("192.168.33.60 ").count(), 1, "{}", m.map);
+        // Made again from what it made, it is the same.
+        let again = for_skipper(Some(&m.map), &node, &profiles, &nothing);
+        assert_eq!(again.map, m.map, "{project}");
+    }
+}
+
+// The property: whatever the two maps, a merge that succeeds binds each
+// real point of the project where the project put it.
+
+/// How a generated device's line is written.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Kind {
+    Modbus,
+    Enip,
+    /// By the E1213's profile (a project's only).
+    Profile,
+}
+
+/// A generated point: output or not, its name, which device, which
+/// channel, and (on `EtherNet/IP`) whether it is spelt by the assembly.
+type GenPoint = (bool, usize, usize, u8, bool);
+
+const HOSTS: [u8; 4] = [60, 61, 62, 63];
+const SKIPPER_NAMES: [&str; 4] = ["io", "drive", "rio", "press"];
+const PROJECT_NAMES: [&str; 6] = ["IO", "Drive", "rio", "press", "motor", "line"];
+const POINT_NAMES: [&str; 7] = ["start", "Start", "go", "stop", "lamp", "LAMP", "run"];
+
+/// A generated map: its devices (name, the host's last byte, how the line
+/// is written) and its points.
+#[derive(Debug, Clone)]
+struct Gen {
+    devices: Vec<(&'static str, u8, Kind)>,
+    points: Vec<GenPoint>,
+}
+
+/// A point's address as its map writes it.
+fn address(kind: Kind, out: bool, n: u8, by_assembly: bool) -> String {
+    match (kind, out, by_assembly) {
+        (Kind::Profile, false, _) => format!("ch:DI-{n:02}"),
+        (Kind::Profile, true, _) => format!("ch:DO-{n:02}"),
+        (Kind::Enip, false, true) => format!("in:0.{n}"),
+        (Kind::Enip, true, true) => format!("out:0.{n}"),
+        (_, false, _) => format!("di:{n}"),
+        (Kind::Enip, true, false) => format!("do:{n}"),
+        (Kind::Modbus, true, _) => format!("coil:{n}"),
+    }
+}
+
+impl Gen {
+    /// As a map; devices and points a map may not hold together (a name or
+    /// a channel twice) are left out, the first kept.
+    fn text(&self) -> String {
+        use std::fmt::Write as _;
+        let mut out = String::new();
+        for (name, host, kind) in &self.devices {
+            let _ = match kind {
+                Kind::Modbus => writeln!(out, "device {name} modbus-tcp 192.168.33.{host} unit=1"),
+                Kind::Enip => writeln!(
+                    out,
+                    "device {name} enip-io 192.168.33.{host} profile=moxa-e1213 rpi_ms=100"
+                ),
+                Kind::Profile => writeln!(out, "device {name} device:moxa-iologik-e1213 192.168.33.{host}"),
+            };
+        }
+        for (dir, name, _, device, at) in self.kept() {
+            let _ = writeln!(out, "{dir} {name} bool {device} {at}");
+        }
+        out
+    }
+
+    /// The points in the text: direction, name, host, device name, address.
+    fn kept(&self) -> Vec<(&'static str, &'static str, u8, &'static str, String)> {
+        let mut out: Vec<(&str, &str, u8, &str, String)> = Vec::new();
+        let mut channels = Vec::new();
+        for (is_out, name, device, n, by_assembly) in &self.points {
+            if self.devices.is_empty() {
+                break;
+            }
+            let (dev, host, kind) = self.devices[device % self.devices.len()];
+            let name = POINT_NAMES[*name];
+            // The E1213 has four outputs, and one channel is one point
+            // whichever way it is spelt.
+            let channel = (*is_out, host, n % 4);
+            if channels.contains(&channel) || out.iter().any(|p| p.1.eq_ignore_ascii_case(name)) {
+                continue;
+            }
+            channels.push(channel);
+            let at = address(kind, *is_out, n % 4, *by_assembly);
+            out.push((if *is_out { "out" } else { "in" }, name, host, dev, at));
+        }
+        out
+    }
+}
+
+/// Up to three devices, one a host, named apart case aside, and points.
+fn a_map(
+    names: &'static [&'static str],
+    kinds: &'static [Kind],
+) -> impl proptest::strategy::Strategy<Value = Gen> {
+    use proptest::prelude::*;
+    let device = (0..names.len(), 0..HOSTS.len(), 0..kinds.len());
+    let point = (
+        any::<bool>(),
+        0..POINT_NAMES.len(),
+        0..3_usize,
+        0..4_u8,
+        any::<bool>(),
+    );
+    (
+        proptest::collection::vec(device, 0..4),
+        proptest::collection::vec(point, 0..6),
+    )
+        .prop_map(move |(ds, points)| {
+            let mut devices: Vec<(&'static str, u8, Kind)> = Vec::new();
+            for (n, h, k) in ds {
+                let (name, host) = (names[n], HOSTS[h]);
+                if !devices
+                    .iter()
+                    .any(|d| d.0.eq_ignore_ascii_case(name) || d.1 == host)
+                {
+                    devices.push((name, host, kinds[k]));
+                }
+            }
+            Gen { devices, points }
+        })
+}
+
+/// What must hold of the map made from `project` on a Skipper running
+/// `node`, when it is not refused.
+fn binds_as_the_project_says(node: &Gen, project: &Gen) -> Result<bool, String> {
+    use helmsman_nodecore::iomap::{Dir, parse};
+    let m = for_skipper(Some(&project.text()), &node.text(), &profiles, &nothing);
+    // Nothing on either side is no map to send, not a merge.
+    if !m.refused.is_empty() || (node.text() + &project.text()).is_empty() {
+        return Ok(false);
+    }
+    let sent = parse(&m.map).map_err(|e| format!("the Skipper refuses the map sent: {e:?}\n{}", m.map))?;
+    one_spelling(&m.map).map_err(|e| format!("{e}:\n{}", m.map))?;
+    for (dir, name, host, device, at) in project.kept() {
+        let Some(p) = sent.points.iter().find(|p| p.name.eq_ignore_ascii_case(name)) else {
+            if m.notes.iter().any(|n| n.contains(name)) {
+                continue;
+            }
+            return Err(format!(
+                "`{dir} {name}` is left out without a word ({:?}):\n{}",
+                m.notes, m.map
+            ));
+        };
+        let line = lines_of(&m.map)
+            .into_iter()
+            .find(|l| l.starts_with("device ") && l.contains(&format!(" 192.168.33.{host} ")))
+            .ok_or_else(|| format!("no device at .{host} for `{dir} {name}` ({device}):\n{}", m.map))?;
+        // What the project's address is on the transport that was sent:
+        // the profile's own table for a channel, else as written.
+        let driver = line.split(' ').nth(2).unwrap();
+        let resolved = at.strip_prefix("ch:").map_or_else(
+            || at.clone(),
+            |ch| {
+                let n = ch[3..].trim_start_matches('0');
+                let n = if n.is_empty() { "0" } else { n };
+                match (&ch[..2], driver) {
+                    ("DI", _) => format!("di:{n}"),
+                    (_, "enip-io") => format!("do:{n}"),
+                    _ => format!("coil:{n}"),
+                }
+            },
+        );
+        let sent_as = line.split(' ').nth(1).unwrap();
+        let alone = parse(&format!("{line}\n{dir} {name} bool {sent_as} {resolved}\n")).map_err(|e| {
+            format!(
+                "`{dir} {name}` at {at} is no channel of {line}, and was not refused ({e:?}):\n{}",
+                m.map
+            )
+        })?;
+        let want = &alone.points[0];
+        let on_host = (!p.is_sim()).then(|| sent.devices[p.device].host);
+        let want_dir = if dir == "out" { Dir::Out } else { Dir::In };
+        if on_host != Some([192, 168, 33, host]) || p.dir != want_dir || p.addr != want.addr {
+            return Err(format!(
+                "the project's `{dir} {name}` is .{host} {at}; sent as {:?} {:?} on {on_host:?}:\n{}",
+                p.dir, p.addr, m.map
+            ));
+        }
+    }
+    Ok(true)
+}
+
+/// For any small project and Skipper lists, a merge that succeeds is a map
+/// the Skipper takes, with no name twice, and has each real point of the
+/// project on its own unit, direction and resolved channel (or says it
+/// left it out). Left out of what is generated: `sim` points in the
+/// project, and a project device under a Skipper device's name at another
+/// address, whose points a deploy judges by what the program uses.
+#[test]
+fn any_merge_that_succeeds_binds_each_project_point_where_the_project_put_it() {
+    use proptest::test_runner::{Config, RngAlgorithm, TestCaseError, TestRng, TestRunner};
+    // The same cases every run, and no file of failures beside the source.
+    let config = Config {
+        cases: 4000,
+        failure_persistence: None,
+        ..Config::default()
+    };
+    let mut runner = TestRunner::new_with_rng(config, TestRng::deterministic_rng(RngAlgorithm::ChaCha));
+    let maps = (
+        a_map(&SKIPPER_NAMES, &[Kind::Modbus, Kind::Enip]),
+        a_map(&PROJECT_NAMES, &[Kind::Modbus, Kind::Enip, Kind::Profile]),
+    );
+    let made = std::cell::Cell::new(0_u32);
+    let ran = runner.run(&maps, |(node, mut project)| {
+        project.devices.retain(|d| {
+            !node
+                .devices
+                .iter()
+                .any(|n| n.0.eq_ignore_ascii_case(d.0) && n.1 != d.1)
+        });
+        let list = node.text();
+        if !list.is_empty()
+            && let Err(e) = helmsman_nodecore::iomap::parse(&list)
+        {
+            return Err(TestCaseError::fail(format!(
+                "setup: no list a Skipper holds: {e:?}\n{list}"
+            )));
+        }
+        match binds_as_the_project_says(&node, &project) {
+            Ok(ok) => {
+                made.set(made.get() + u32::from(ok && !project.kept().is_empty()));
+                Ok(())
+            }
+            Err(why) => Err(TestCaseError::fail(format!(
+                "{why}\n-- the Skipper's list:\n{list}-- the project's io.map:\n{}",
+                project.text()
+            ))),
+        }
+    });
+    if let Err(e) = ran {
+        panic!("{e}");
+    }
+    // Not vacuous: many of them were merges with points to place.
+    assert!(made.get() > 400, "only {} merges succeeded", made.get());
+}
