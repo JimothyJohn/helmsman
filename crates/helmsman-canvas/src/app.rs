@@ -38,6 +38,11 @@ const PROPOSALS_EVERY: f64 = 30.0;
 /// while the box's list still shows the state it was decided from, s.
 const CONTROL_HOLD: f64 = 5.0;
 
+/// A second click before the box shows the first one's effect.
+fn held(ctl: Option<&ControlSent>, op: &str, states: &[(String, String)], now: f64) -> bool {
+    ctl.is_some_and(|c| now < c.until && c.op == op && c.states == states)
+}
+
 /// A Run, Stop or Restart sent to a box, until the box's list shows it.
 struct ControlSent {
     /// Page time the hold ends.
@@ -257,7 +262,7 @@ pub struct App {
     confirm: Option<(bool, Vec<String>)>,
     /// The question Run asks when the Skipper runs another program than
     /// the open project: the Skipper's module and the project's name.
-    run_ask: Option<(String, String, bool)>,
+    run_ask: Option<(Vec<String>, String, bool)>,
     /// The guided tour, while it runs (`?tour`, Help › Take the tour).
     pub tour: Option<crate::tour::Tour>,
 }
@@ -703,6 +708,7 @@ impl App {
                     on_box: true,
                 });
                 let map = b.map_text().0;
+                b.skipper_line(ui, &mut self.chrome);
                 crate::editor::bottom(ui, &mut self.chrome, b);
                 self.monitor
                     .show(ui, &b.state, &mut self.chrome, engineer, t, &map);
@@ -751,6 +757,7 @@ impl App {
         self.tour_ui(&ctx);
         self.box_popup(&ctx, now);
         self.confirm_ui(&ctx, now);
+        self.run_read_ui(now);
         self.run_ask_ui(&ctx, now);
         theme::pointer_cursor(&ctx);
     }
@@ -901,7 +908,7 @@ impl App {
     /// the open project. Only its buttons answer it (Esc cancels); Enter
     /// does nothing, so a habit never runs the old program.
     fn run_ask_ui(&mut self, ctx: &egui::Context, now: f64) {
-        let Some((module, project, known)) = self.run_ask.clone() else {
+        let Some((modules, project, known)) = self.run_ask.clone() else {
             return;
         };
         let (mut deploy, mut anyway, mut cancel) = (false, false, false);
@@ -911,10 +918,14 @@ impl App {
             let r = ui.add(
                 egui::Label::new(
                     RichText::new(if known {
-                        format!("The Skipper is running {module}, a different program from {project}. Run {module} anyway?")
+                        format!(
+                            "The program on the Skipper is not {project}'s. Run anyway starts {} as it is.",
+                            modules.join(", ")
+                        )
                     } else {
                         format!(
-                            "The page could not confirm that the Skipper's {module} is {project}'s program. Run {module} anyway?"
+                            "The page could not confirm that the program on the Skipper is {project}'s. Run anyway starts {} as it is.",
+                            modules.join(", ")
                         )
                     })
                     .size(18.0)
@@ -954,7 +965,7 @@ impl App {
                     .state
                     .modules
                     .iter()
-                    .filter(|x| x.name == module)
+                    .filter(|x| modules.contains(&x.name))
                     .map(|x| (x.name.clone(), x.state.clone()))
                     .collect();
                 self.ctl = Some(ControlSent {
@@ -962,7 +973,9 @@ impl App {
                     op: "run",
                     states,
                 });
-                b.projects.control(&module, "run");
+                for module in &modules {
+                    b.projects.control(module, "run");
+                }
             }
         } else if cancel || m.should_close() {
             self.run_ask = None;
@@ -1210,23 +1223,20 @@ impl App {
             Action::Restart => ("restart", targets.to_vec()),
             _ => return,
         };
-        // A run of a program that is not the open project's asks first.
-        if op == "run"
-            && let Some(ask) = match b.skipper_program() {
-                crate::box_view::SkipperProgram::Differs(m, p) => Some((m, p, true)),
-                crate::box_view::SkipperProgram::Unknown(m, p) => Some((m, p, false)),
-                _ => None,
+        // A run on a Skipper's page starts with a read of what the Skipper
+        // runs now; the answer decides ([`Self::run_read_ui`]). Nothing is
+        // sent before it, and a second press while it is out does nothing.
+        if op == "run" && !matches!(b.skipper_program(), crate::box_view::SkipperProgram::None) {
+            if self.run_ask.is_none() {
+                b.start_run_read(names, now);
             }
-        {
-            self.run_ask.get_or_insert(ask);
             return;
         }
-        if self
-            .ctl
-            .as_ref()
-            .is_some_and(|c| now < c.until && c.op == op && c.states == states)
-        {
+        if held(self.ctl.as_ref(), op, &states, now) {
             return;
+        }
+        if op == "stop" {
+            b.cancel_run_read();
         }
         self.ctl = Some(ControlSent {
             until: now + CONTROL_HOLD,
@@ -1235,6 +1245,38 @@ impl App {
         });
         for n in names {
             b.projects.control(&n, op);
+        }
+    }
+
+    /// The answer to a Run's read of the Skipper: the run goes out when the
+    /// Skipper runs the project's program, the question otherwise.
+    fn run_read_ui(&mut self, now: f64) {
+        let Some(b) = self.boxv.as_mut() else { return };
+        match b.run_read_poll(now) {
+            Some(crate::box_view::RunVerdict::Run(names)) => {
+                let states: Vec<(String, String)> = b
+                    .state
+                    .modules
+                    .iter()
+                    .filter(|m| names.contains(&m.name))
+                    .map(|m| (m.name.clone(), m.state.clone()))
+                    .collect();
+                if held(self.ctl.as_ref(), "run", &states, now) {
+                    return;
+                }
+                self.ctl = Some(ControlSent {
+                    until: now + CONTROL_HOLD,
+                    op: "run",
+                    states,
+                });
+                for n in names {
+                    b.projects.control(&n, "run");
+                }
+            }
+            Some(crate::box_view::RunVerdict::Ask(m, p, known)) => {
+                self.run_ask.get_or_insert((m, p, known));
+            }
+            None => {}
         }
     }
 

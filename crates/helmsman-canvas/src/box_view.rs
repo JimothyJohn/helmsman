@@ -174,8 +174,8 @@ pub struct BoxView {
     /// A project New project made, until it is deployed or another opens:
     /// the diagram (what runs, another program) is not shown for it.
     fresh: Option<String>,
-    /// The project the last deploy was refused for (its refusal stays on the canvas).
-    refused_for: Option<String>,
+    /// A Run waiting for the Skipper's source, read afresh.
+    run_read: Option<RunRead>,
     /// The revision Back and Forward (the Agent tab, the Code tab) last
     /// showed; `None`: the newest.
     history_at: Option<u32>,
@@ -463,7 +463,7 @@ impl BoxView {
             clock: crate::skipper_clock::SkipperClock::default(),
             agent_pending: false,
             fresh: None,
-            refused_for: None,
+            run_read: None,
             history_at: None,
             code_at: None,
         }
@@ -486,11 +486,13 @@ impl BoxView {
             self.start_afresh(name);
         }
         let open = self.projects.open.as_ref().map(|o| o.name.as_str());
-        self.refused_for = match (&self.projects.deploy, self.refused_for.take()) {
-            (Deploy::Failed(_), None) => open.map(str::to_string),
-            (Deploy::Failed(_), kept) => kept,
-            _ => None,
-        };
+        match &self.projects.deploy {
+            Deploy::Failed(_) if self.projects.deploy_project.is_none() => {
+                self.projects.deploy_project = open.map(str::to_string);
+            }
+            Deploy::Idle | Deploy::Done(_) => self.projects.deploy_project = None,
+            _ => {}
+        }
         if self.fresh.as_deref() != open || matches!(self.projects.deploy, Deploy::Done(_)) {
             self.fresh = None;
         }
@@ -548,6 +550,7 @@ impl BoxView {
                         .node_info(&a, now, crate::sim_projects::wall_ms(), self.node_token);
                 }
                 PCall::SetTime => self.clock.time_set(&a),
+                PCall::NodeSource(m) => self.run_read_got(&m, a.status, &a.body),
                 PCall::NodeMap(op) => self.devices_ui.node_map.answer(op, a.status, &a.body),
                 PCall::DesignProject(name) => self.design_project_answer(&name, &a),
                 call => self.projects.answer_for(call, &a, signed_in),
@@ -2725,7 +2728,91 @@ impl BoxView {
         self.watches_node && self.state.lowered.is_some()
     }
 
-    /// Whether the Skipper runs the open project's program, as far as the
+    /// The open project's program as the Skipper would get it, trimmed;
+    /// `None` until every file has loaded and one is a program.
+    fn project_program(&self) -> Option<String> {
+        let o = self.projects.open.as_ref()?;
+        let has_source = o.bufs.keys().any(|n| {
+            std::path::Path::new(n)
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("st"))
+        });
+        (has_source && o.bufs.values().all(|b| b.loaded))
+            .then(|| crate::box_projects::node_source(o).trim().to_string())
+    }
+
+    /// Starts the read a Run waits on: each of `modules`' source is asked
+    /// of the Skipper afresh. One read at a time.
+    pub fn start_run_read(&mut self, modules: Vec<String>, now: f64) {
+        let Some(project) = self.projects.open.as_ref().map(|o| o.name.clone()) else {
+            return;
+        };
+        if self.run_read.is_some() {
+            return;
+        }
+        let wait = if matches!(self.skipper_program(), SkipperProgram::Unknown(..)) {
+            RUN_READ_WAIT_UNKNOWN
+        } else {
+            RUN_READ_WAIT
+        };
+        for m in &modules {
+            self.projects.read_node_source(m);
+        }
+        self.run_read = Some(RunRead {
+            project,
+            modules,
+            got: std::collections::BTreeMap::new(),
+            since: now,
+            wait,
+        });
+    }
+
+    /// The Run waiting is dropped (a Stop, or the question took over).
+    pub fn cancel_run_read(&mut self) {
+        self.run_read = None;
+    }
+
+    fn run_read_got(&mut self, module: &str, status: u16, body: &str) {
+        let Some(r) = &mut self.run_read else { return };
+        let text = (200..300)
+            .contains(&status)
+            .then(|| serde_json::from_str::<serde_json::Value>(body).ok())
+            .flatten()
+            .and_then(|j| j["source"].as_str().map(str::to_string));
+        r.got.insert(module.to_string(), text);
+    }
+
+    /// What the waiting Run comes to, once every answer is in (or
+    /// [`RUN_READ_WAIT`] seconds passed): decided on the text the Skipper
+    /// returned, never on a copy the page kept.
+    pub fn run_read_poll(&mut self, now: f64) -> Option<RunVerdict> {
+        let r = self.run_read.as_ref()?;
+        if self.projects.open.as_ref().map(|o| &o.name) != Some(&r.project) {
+            self.run_read = None;
+            return None;
+        }
+        if r.got.len() < r.modules.len() && now - r.since < r.wait {
+            return None;
+        }
+        let r = self.run_read.take()?;
+        let mine = self.project_program();
+        let (mut differs, mut unknown) = (false, false);
+        for m in &r.modules {
+            match (r.got.get(m).and_then(Option::as_ref), &mine) {
+                (Some(t), Some(mine)) if t.trim() == mine => unknown |= !lowers(t),
+                (Some(_), Some(_)) => differs = true,
+                _ => unknown = true,
+            }
+        }
+        if !differs && !unknown {
+            return Some(RunVerdict::Run(r.modules));
+        }
+        // The page's own copy follows, so the line and the diagram agree.
+        self.state.reread_source();
+        Some(RunVerdict::Ask(r.modules, r.project, differs))
+    }
+
+    /// Whether the Skipper's program is the open project's, as far as the
     /// page can tell (sources compared with the ends trimmed).
     #[must_use]
     pub fn skipper_program(&self) -> SkipperProgram {
@@ -2762,6 +2849,25 @@ impl BoxView {
         }
     }
 
+    /// The line that says the Skipper runs another program than the
+    /// project, when that is known.
+    pub fn skipper_line(&self, ui: &mut egui::Ui, chrome: &mut Chrome) {
+        let t = theme(ui);
+        if let SkipperProgram::Differs(_, project) = self.skipper_program() {
+            let project: String = project.chars().take(80).collect();
+            let r = ui
+                .add(
+                    egui::Label::new(
+                        RichText::new(format!("The Skipper is running a different program, not {project}."))
+                            .color(t.ink(WARN)),
+                    )
+                    .wrap(),
+                )
+                .tip("What the diagram shows is the program on the Skipper now. Deploy the project to replace it.");
+            chrome.hit("skipper mismatch", r.rect);
+        }
+    }
+
     /// On a Skipper's page: the line that says the Skipper runs another
     /// program than the project, and the last deploy's refusal with what
     /// to do next, kept on the canvas until a deploy goes through.
@@ -2769,23 +2875,12 @@ impl BoxView {
         if !self.watches_node {
             return;
         }
+        self.skipper_line(ui, chrome);
         let t = theme(ui);
-        if let SkipperProgram::Differs(_, project) = self.skipper_program() {
-            let project: String = project.chars().take(80).collect();
-            let r = ui
-                .add(
-                    egui::Label::new(
-                        RichText::new(format!("The Skipper is running a different program, not {project}.")).color(t.ink(WARN)),
-                    )
-                    .wrap(),
-                )
-                .tip("What the diagram shows is the program on the Skipper now. Deploy the project to replace it.");
-            chrome.hit("skipper mismatch", r.rect);
-        }
         let Deploy::Failed(why) = &self.projects.deploy else {
             return;
         };
-        if self.projects.open.as_ref().map(|o| &o.name) != self.refused_for.as_ref() {
+        if self.projects.open.as_ref().map(|o| &o.name) != self.projects.deploy_project.as_ref() {
             return;
         }
         let why: String = why
@@ -2802,9 +2897,11 @@ impl BoxView {
             );
             ui.add(
                 egui::Label::new(
-                    RichText::new(
-                        "The Skipper still runs what it ran before. Fix what this names and deploy again.",
-                    )
+                    RichText::new(if self.projects.map_saved {
+                        "The Skipper has the new I/O list and is running its earlier program on it. Fix what this names and deploy again."
+                    } else {
+                        "The Skipper still runs what it ran before. Fix what this names and deploy again."
+                    })
                     .color(t.fg),
                 )
                 .wrap(),
@@ -3508,6 +3605,51 @@ impl Workspace for BoxView {
     fn download(&mut self) {
         self.projects.download();
     }
+}
+
+/// How long a Run waits for the Skipper's source, s.
+const RUN_READ_WAIT: f64 = 4.0;
+/// ...when the page cannot tell what the Skipper runs anyway: the answer
+/// is not hoped for long before the question.
+const RUN_READ_WAIT_UNKNOWN: f64 = 0.2;
+
+/// A Run waiting for the Skipper's source, read afresh.
+#[derive(Debug)]
+struct RunRead {
+    project: String,
+    modules: Vec<String>,
+    /// Each module's source as the Skipper returned it (`None`: it did not).
+    got: std::collections::BTreeMap<String, Option<String>>,
+    since: f64,
+    /// Seconds after `since` the missing answers stop being waited for.
+    wait: f64,
+}
+
+/// What a Run's read came to.
+#[derive(Debug)]
+pub enum RunVerdict {
+    /// The Skipper runs the project's program: run these modules.
+    Run(Vec<String>),
+    /// Ask first: the modules, the project, and whether a difference is known
+    /// (else the page could not confirm).
+    Ask(Vec<String>, String, bool),
+}
+
+/// Whether the page can draw `src` (the text a Skipper returned).
+fn lowers(src: &str) -> bool {
+    let t = src.trim();
+    if t.is_empty() {
+        return true;
+    }
+    if t.starts_with('<') {
+        return false;
+    }
+    let sizes = helmsman_iec::ImageSizes {
+        i: 4096,
+        q: 4096,
+        m: 4096,
+    };
+    helmsman_iec::compile(t, sizes).is_ok()
 }
 
 /// What the page can say of the Skipper's program against the open project's.

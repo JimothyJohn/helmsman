@@ -3450,7 +3450,7 @@ fn outcome_ui(ui: &mut egui::Ui, chrome: &mut crate::editor::Chrome, o: &Outcome
                 Tone::Error => "Nothing in the program changed.",
             });
         chrome.hit("agent result", r.rect);
-        if matches!(o.kind, Kind::Refused) {
+        if matches!(o.kind, Kind::Refused) && chrome.help_on {
             let r = ui
                 .button("Ask Help")
                 .tip("Opens Help with this refusal as the question.");
