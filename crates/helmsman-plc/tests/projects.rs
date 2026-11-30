@@ -3196,3 +3196,126 @@ fn the_route_list_documents_the_replays_io_map() {
         .expect("the replay route is listed");
     assert!(e.to_string().contains("io_map"), "{e}");
 }
+
+// ---- what a replay on its own I/O list is evidence of ----
+
+/// A box whose policy says in so many words that an output-affecting
+/// change needs a replay (not left to the floor's own defaults).
+fn replay_policy() -> Bench {
+    Bench::with_policy(Policy::parse("helmsman-policy 1\noutput-affecting engineer replay=yes\n").unwrap())
+}
+
+/// Project `p`, an output-affecting change to the box's program with the
+/// map the box runs: [`replay_policy`] wants a replay of exactly it.
+fn wants_a_replay(b: &Bench, s: &str) {
+    b.project(
+        s,
+        "p",
+        &[("main.st", MAIN), ("blocks.st", BLOCKS), ("io.map", MAP)],
+    );
+    let check = post_json(b.addr, "/api/projects/p/check", Some(s), &json!({}));
+    assert_eq!(check.status, 200, "{check}");
+    let j = check.json();
+    assert_eq!(j["approval"]["tier"], "output-affecting", "{j}");
+    assert_eq!(j["approval"]["needs"]["replay"], true, "{j}");
+    let r = post_json(b.addr, "/api/projects/p/deploy", Some(s), &json!({}));
+    assert_eq!(r.status, 428, "a deploy that cites no replay: {r}");
+}
+
+/// The replay id a replay answered with 201.
+fn replayed(b: &Bench, s: &str, body: &Json) -> u64 {
+    let r = replay_with(b, Some(s), body);
+    assert_eq!(r.status, 201, "{body}: {r}");
+    r.json()["replay"]
+        .as_u64()
+        .unwrap_or_else(|| panic!("no replay id: {r}"))
+}
+
+fn deploy_citing(b: &Bench, s: &str, replay: u64) -> Resp {
+    post_json(
+        b.addr,
+        "/api/projects/p/deploy",
+        Some(s),
+        &json!({ "replay": replay }),
+    )
+}
+
+/// What a deploy changes: the store's head and history, the project the
+/// box says it runs, the program it runs, and the project's files.
+fn deployed_state(b: &Bench) -> (String, Json, Json, Json, (Vec<u8>, Vec<String>)) {
+    (
+        b.head(),
+        get(b.addr, "/api/snapshots").json()["log"].clone(),
+        get(b.addr, "/api/running").json(),
+        get(b.addr, "/api/modules/conveyor").json()["source"].clone(),
+        stored(b),
+    )
+}
+
+/// A deploy citing `replay` is refused because that replay was of other
+/// content (not for a short window or an unknown id, which are 428 too),
+/// and nothing is applied, stored or run.
+#[track_caller]
+fn refused_as_other_content(b: &Bench, s: &str, replay: u64, what: &str) {
+    let before = deployed_state(b);
+    let r = deploy_citing(b, s, replay);
+    assert_eq!(r.status, 428, "{what}: {r}");
+    assert!(r.error().contains("different content"), "{what}: {r}");
+    assert_eq!(r.json()["changed"], false, "{what}: {r}");
+    assert_eq!(
+        deployed_state(b),
+        before,
+        "{what}: nothing applied, stored or run"
+    );
+}
+
+#[test]
+fn a_replay_on_another_io_map_is_no_evidence_to_deploy_the_stored_one() {
+    let b = replay_policy();
+    let s = b.login("alice", ALICE);
+    wants_a_replay(&b, &s);
+    let other = replayed(&b, &s, &json!({ "io_map": with_extra() }));
+    refused_as_other_content(&b, &s, other, "a replay on another map");
+    // A replay of what is stored does not make the first one evidence.
+    let own = replayed(&b, &s, &json!({}));
+    assert_ne!(own, other);
+    refused_as_other_content(&b, &s, other, "the other map's, after the stored one's");
+    // Its own id is accepted, and that program is what runs.
+    let r = deploy_citing(&b, &s, own);
+    assert_eq!(r.status, 200, "a replay of the stored map: {r}");
+    assert_eq!(r.json()["snapshot"], b.head(), "{r}");
+    wait("the deployed program", || {
+        get(b.addr, "/api/modules/conveyor").json()["source"]
+            .as_str()
+            .is_some_and(|t| t.contains("l(set := start"))
+    });
+}
+
+#[test]
+fn a_replay_on_the_stored_io_map_given_byte_for_byte_is_evidence_to_deploy_it() {
+    let b = replay_policy();
+    let s = b.login("alice", ALICE);
+    wants_a_replay(&b, &s);
+    let same = replayed(&b, &s, &json!({ "io_map": MAP }));
+    let r = deploy_citing(&b, &s, same);
+    assert_eq!(r.status, 200, "the same content: {r}");
+    assert_eq!(r.json()["snapshot"], b.head(), "{r}");
+}
+
+/// The content id is of the text, not of what it means: a map that binds
+/// the same points with another comment or another newline at its end is
+/// other content, so its replay is no evidence for the stored one.
+#[test]
+fn a_replay_on_an_io_map_that_differs_in_a_comment_or_a_newline_is_no_evidence() {
+    let b = replay_policy();
+    let s = b.login("alice", ALICE);
+    wants_a_replay(&b, &s);
+    for (what, text) in [
+        ("a comment more", format!("# the same points\n{MAP}")),
+        ("a newline more", format!("{MAP}\n")),
+        ("a newline less", MAP.trim_end().to_string()),
+    ] {
+        let n = replayed(&b, &s, &json!({ "io_map": text }));
+        refused_as_other_content(&b, &s, n, what);
+    }
+}
