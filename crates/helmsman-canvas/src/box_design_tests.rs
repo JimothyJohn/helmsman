@@ -324,6 +324,9 @@ fn on_a_box_build_is_off_while_a_change_is_held() {
     let b = Bench::new();
     let jar = Jar::default();
     let (mut v, ctx) = with_project(&b, &jar);
+    // The entry is shelved on the page for now (Nick, 2026-11-25); the
+    // design tests turn it back on, as `ui_tests::design::boxed` does.
+    v.design.shelved = false;
     v.design.read = Some(crate::design_step::Read::new(
         lamp_and_horn_design(),
         1,

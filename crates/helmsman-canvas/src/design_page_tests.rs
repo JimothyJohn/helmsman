@@ -413,9 +413,11 @@ fn a_held_design_batch_is_counted_only_once_applied_and_apply_checks_the_file() 
     assert_eq!(built(&mut v), before, "nothing counted");
 }
 
-/// `mine` with [`lamp_and_horn_design`] kept and "comment it" held.
+/// `mine` with the design entry served (it is shelved on the page
+/// otherwise: `design_step_tests::the_design_entry_is_shelved_on_both_pages`),
+/// [`lamp_and_horn_design`] kept and "comment it" held.
 fn kept_and_held() -> PlaygroundView {
-    let mut v = mine();
+    let mut v = served();
     v.proj.files.insert(DESIGN_FILE.into(), lamp_and_horn_design());
     v.proj.save_as("kept the design", None);
     assert_eq!(
