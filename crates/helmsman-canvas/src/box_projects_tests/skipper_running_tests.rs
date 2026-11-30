@@ -52,19 +52,42 @@ const REFUSED_HELP: &str = "deploy refused help";
 const DESCRIBE_REFUSED_HELP: &str = "agent refused help";
 
 /// A Skipper: helmsman-nodecore's view of it, and every call the page made
-/// to it.
+/// to it. It answers only what the page asks: a program changed behind
+/// the page reaches it through a read the page sends, never pushed in.
+// Each bool is one of the test's switches on how the Skipper answers.
+#[allow(clippy::struct_excessive_bools)]
 struct Skipper {
     view: NodeView,
+    /// More modules than a Skipper has (a hostile module list).
+    extra: Vec<helmsman_nodecore::api::ModuleView>,
     calls: Vec<PReq>,
-    /// Its program's source is not answered (the read is slow or lost):
-    /// the page knows a module runs, not what it is.
+    /// Its program's source reads are left unanswered while this is set
+    /// (the read is slow or lost), kept in `held_reads` for
+    /// [`release_reads`].
     hold_source: bool,
+    held_reads: Vec<HeldRead>,
+    /// Its program's source reads are answered with an error.
+    fail_source: bool,
+    /// Every read of a module's source the page sent, by module name.
+    source_reads: Vec<String>,
     /// The box's answers to the open project's file reads are held here,
     /// unanswered, while this is set ([`release`] delivers them).
     hold_files: bool,
     held: Vec<PReq>,
+    /// Runs, stops and restarts are held unanswered while this is set.
+    hold_controls: bool,
+    held_controls: Vec<PReq>,
+    /// The values stream is open: each [`step`] sends it a values event,
+    /// as a Skipper does every few ms.
+    values_open: bool,
     /// Every mismatch line a [`step`] saw on screen.
     lines_seen: Vec<String>,
+}
+
+/// A source read the Skipper has not answered yet.
+enum HeldRead {
+    Live(Fetch),
+    Call(PReq),
 }
 
 impl Skipper {
@@ -85,25 +108,66 @@ impl Skipper {
         view.devices.clear();
         Self {
             view,
+            extra: Vec::new(),
             calls: Vec::new(),
             hold_source: false,
+            held_reads: Vec::new(),
+            fail_source: false,
+            source_reads: Vec::new(),
             hold_files: false,
             held: Vec::new(),
+            hold_controls: false,
+            held_controls: Vec::new(),
+            values_open: false,
             lines_seen: Vec::new(),
         }
     }
 
+    /// The module the Skipper runs; the test changes it behind the page.
+    fn module(&mut self) -> &mut helmsman_nodecore::api::ModuleView {
+        self.view.module.as_mut().expect("the Skipper runs a module")
+    }
+
+    fn all(&self) -> Vec<&helmsman_nodecore::api::ModuleView> {
+        self.view.module.iter().chain(self.extra.iter()).collect()
+    }
+
+    fn modules_json(&self) -> Json {
+        Json::Array(self.all().into_iter().map(node::module).collect())
+    }
+
+    fn values(&self) -> String {
+        let mut v = node::values_event(&self.view);
+        v["modules"] = self.modules_json();
+        v.to_string()
+    }
+
+    fn detail(&self, n: &str) -> Result<String, String> {
+        if self.fail_source {
+            return Err("HTTP 500".into());
+        }
+        self.all()
+            .into_iter()
+            .find(|m| m.name == n)
+            .map(|m| node::module_detail(m).to_string())
+            .ok_or_else(|| "HTTP 404".into())
+    }
+
     fn get(&self, what: &Fetch) -> Result<String, String> {
         match what {
-            Fetch::Modules => Ok(node::modules(&self.view).to_string()),
-            Fetch::Module(n) | Fetch::Source(n) => match &self.view.module {
-                Some(m) if &m.name == n => Ok(node::module_detail(m).to_string()),
-                _ => Err("HTTP 404".into()),
-            },
+            Fetch::Modules => Ok(self.modules_json().to_string()),
+            Fetch::Module(n) | Fetch::Source(n) => self.detail(n),
             Fetch::Devices => Ok(node::devices(&self.view).to_string()),
             Fetch::IoMap => Ok(node::io_map(&self.view).to_string()),
             Fetch::Adapter => Err("HTTP 404".into()),
         }
+    }
+
+    /// The module a `GET /api/modules/{name}` call reads, if `q` is one.
+    fn source_read(q: &PReq) -> Option<String> {
+        let rest = q.url.strip_prefix("/api/modules/")?;
+        (q.method == "GET" && !rest.is_empty() && !rest.contains('/') && !rest.contains('?'))
+            .then(|| rest.to_string())
     }
 
     /// `q` through the Skipper's router; a run, stop or deploy changes
@@ -111,6 +175,36 @@ impl Skipper {
     fn answer(&mut self, q: &PReq) -> Answer {
         use helmsman_nodecore::http::{Read, parse};
         self.calls.push(q.clone());
+        let ok = |body: String| Answer {
+            status: 200,
+            retry_after: None,
+            body,
+        };
+        if let Some(n) = Self::source_read(q) {
+            return match self.detail(&n) {
+                Ok(b) => ok(b),
+                Err(e) => Answer {
+                    status: e.trim_start_matches("HTTP ").parse().unwrap_or(500),
+                    retry_after: None,
+                    body: r#"{"error":"no such module"}"#.into(),
+                },
+            };
+        }
+        // A control of one of the extra modules: the router knows only one.
+        if q.method == "POST"
+            && let Some((n, op)) = q
+                .url
+                .strip_prefix("/api/modules/")
+                .and_then(|r| r.split_once('/'))
+            && let Some(m) = self.extra.iter_mut().find(|m| m.name == n)
+        {
+            m.state = if op == "stop" {
+                State::Stopped
+            } else {
+                State::Running
+            };
+            return ok(serde_json::json!({ "module": n, "action": op }).to_string());
+        }
         let settings = helmsman_nodecore::settings::Settings {
             token: "bench-token-2026".into(),
             ..helmsman_nodecore::settings::Settings::default()
@@ -126,11 +220,6 @@ impl Skipper {
         )
         .into_bytes();
         raw.extend_from_slice(&body);
-        let ok = |body: &str| Answer {
-            status: 200,
-            retry_after: None,
-            body: body.into(),
-        };
         let Ok(Read::Done(r, _)) = parse(&raw) else {
             return Answer {
                 status: 400,
@@ -140,7 +229,7 @@ impl Skipper {
         };
         let reply = match router::handle(&r, &self.view, &settings) {
             Outcome::Reply(r) => r,
-            Outcome::Stream => return ok(""),
+            Outcome::Stream => return ok(String::new()),
             Outcome::Effect(Effect::Control { name, action }) => {
                 let (st, word) = match action {
                     router::Control::Stop => (State::Stopped, "stopped"),
@@ -162,7 +251,7 @@ impl Skipper {
                 m.state = State::Running;
                 router::deployed(&name, n)
             }
-            Outcome::Effect(_) => return ok("{}"),
+            Outcome::Effect(_) => return ok("{}".into()),
         };
         Answer {
             status: reply.status,
@@ -197,6 +286,10 @@ impl Skipper {
     }
 }
 
+fn is_control(q: &PReq) -> bool {
+    q.call.on_node() && q.method == "POST" && q.url.starts_with("/api/modules/")
+}
+
 /// One frame, then everything the page asked: the live view and the
 /// Skipper's calls answered by `sk`, the projects by the box.
 fn step(b: &Bench, jar: &Jar, sk: &mut Skipper, h: &mut Harness) {
@@ -209,23 +302,34 @@ fn step(b: &Bench, jar: &Jar, sk: &mut Skipper, h: &mut Harness) {
     let mut msgs = Vec::new();
     for c in cmds {
         match c {
-            Cmd::Get(Fetch::Module(_) | Fetch::Source(_), _) if sk.hold_source => {}
+            Cmd::Get(what @ (Fetch::Module(_) | Fetch::Source(_)), _) => {
+                let (Fetch::Module(n) | Fetch::Source(n)) = &what else {
+                    unreachable!()
+                };
+                sk.source_reads.push(n.clone());
+                if sk.hold_source {
+                    sk.held_reads.push(HeldRead::Live(what));
+                } else {
+                    let a = sk.get(&what);
+                    msgs.push(Msg::Got(what, a));
+                }
+            }
             Cmd::Get(what, _) => {
                 let a = sk.get(&what);
                 msgs.push(Msg::Got(what, a));
             }
             Cmd::Listen(Stream::Values, _) => {
+                sk.values_open = true;
                 msgs.push(Msg::Opened(Stream::Values));
-                msgs.push(Msg::Event(
-                    Stream::Values,
-                    "values".into(),
-                    node::values_event(&sk.view).to_string(),
-                ));
             }
             // A Skipper serves no traced scans.
             Cmd::Listen(s, _) => msgs.push(Msg::Failed(s)),
+            Cmd::Close(Stream::Values) => sk.values_open = false,
             Cmd::Close(_) => {}
         }
+    }
+    if sk.values_open {
+        msgs.push(Msg::Event(Stream::Values, "values".into(), sk.values()));
     }
     let answers = reqs
         .into_iter()
@@ -238,6 +342,19 @@ fn step(b: &Bench, jar: &Jar, sk: &mut Skipper, h: &mut Harness) {
                 !(q.method == "POST" && q.url.starts_with("/api/modules/") && !q.call.on_node()),
                 "a module control went to the box, not the Skipper: {q:?}"
             );
+            if q.call.on_node()
+                && let Some(n) = Skipper::source_read(&q)
+            {
+                sk.source_reads.push(n);
+                if sk.hold_source {
+                    sk.held_reads.push(HeldRead::Call(q));
+                    return None;
+                }
+            }
+            if sk.hold_controls && is_control(&q) {
+                sk.held_controls.push(q);
+                return None;
+            }
             let a = if q.call.on_node() {
                 sk.answer(&q)
             } else {
@@ -248,6 +365,45 @@ fn step(b: &Bench, jar: &Jar, sk: &mut Skipper, h: &mut Harness) {
         .collect();
     let (ctx, now) = (h.ctx.clone(), h.time);
     h.bv().step_all(&ctx, msgs, answers, now);
+}
+
+/// The source reads [`Skipper::hold_source`] held, answered now with what
+/// the Skipper runs now.
+fn release_reads(b: &Bench, jar: &Jar, sk: &mut Skipper, h: &mut Harness) {
+    sk.hold_source = false;
+    let mut msgs = Vec::new();
+    let mut answers = Vec::new();
+    for r in std::mem::take(&mut sk.held_reads) {
+        match r {
+            HeldRead::Live(what) => {
+                let a = sk.get(&what);
+                msgs.push(Msg::Got(what, a));
+            }
+            HeldRead::Call(q) => {
+                let a = sk.answer(&q);
+                answers.push((q.call, a));
+            }
+        }
+    }
+    let (ctx, now) = (h.ctx.clone(), h.time);
+    h.bv().step_all(&ctx, msgs, answers, now);
+    steps(b, jar, sk, h, 5);
+    h.wait(0.2);
+}
+
+/// The controls [`Skipper::hold_controls`] held, answered now.
+fn release_controls(b: &Bench, jar: &Jar, sk: &mut Skipper, h: &mut Harness) {
+    sk.hold_controls = false;
+    let answers = std::mem::take(&mut sk.held_controls)
+        .into_iter()
+        .map(|q| {
+            let a = sk.answer(&q);
+            (q.call, a)
+        })
+        .collect();
+    let (ctx, now) = (h.ctx.clone(), h.time);
+    h.bv().step_all(&ctx, Vec::new(), answers, now);
+    steps(b, jar, sk, h, 5);
 }
 
 /// The mismatch lines [`step`] saw that name `first_time` (project
@@ -275,32 +431,11 @@ fn release(b: &Bench, jar: &Jar, sk: &mut Skipper, h: &mut Harness) {
     steps(b, jar, sk, h, 5);
 }
 
-/// The Skipper's module list alone, read again (its state, not its source).
-fn skipper_lists(sk: &Skipper, h: &mut Harness) {
-    let msgs = vec![Msg::Got(Fetch::Modules, sk.get(&Fetch::Modules))];
-    let (ctx, now) = (h.ctx.clone(), h.time);
-    h.bv().step_all(&ctx, msgs, Vec::new(), now);
-    h.frame(vec![]);
-}
-
 /// `n` rounds of [`step`].
 fn steps(b: &Bench, jar: &Jar, sk: &mut Skipper, h: &mut Harness, n: usize) {
     for _ in 0..n {
         step(b, jar, sk, h);
     }
-}
-
-/// The Skipper's module list and its module, as the page would read them
-/// again: what it runs now reaches the page.
-fn skipper_says(sk: &Skipper, h: &mut Harness) {
-    let mut msgs = vec![Msg::Got(Fetch::Modules, sk.get(&Fetch::Modules))];
-    if let Some(m) = &sk.view.module {
-        let what = Fetch::Module(m.name.clone());
-        msgs.push(Msg::Got(what.clone(), sk.get(&what)));
-    }
-    let (ctx, now) = (h.ctx.clone(), h.time);
-    h.bv().step_all(&ctx, msgs, Vec::new(), now);
-    h.frame(vec![]);
 }
 
 /// How the open project came to be.
@@ -720,8 +855,8 @@ fn the_skippers_program_changing_while_asked_still_runs_once_on_run_anyway() {
     let b = Bench::new();
     let jar = Jar::default();
     let (mut h, mut sk) = asked(&b, &jar, State::Stopped);
-    sk.view.module.as_mut().unwrap().source = OLD.replace("motor_run := di_00;", "motor_run := NOT di_00;");
-    skipper_says(&sk, &mut h);
+    // Another screen deploys over it; the page hears of it only by asking.
+    sk.module().source = OLD.replace("motor_run := di_00;", "motor_run := NOT di_00;");
     h.wait(0.2);
     steps(&b, &jar, &mut sk, &mut h, 3);
     if asking(&h) {
@@ -737,7 +872,7 @@ fn the_skippers_program_changing_while_asked_still_runs_once_on_run_anyway() {
     let jar = Jar::default();
     let (mut h, mut sk) = asked(&b, &jar, State::Stopped);
     sk.view.module = None;
-    skipper_says(&sk, &mut h);
+    steps(&b, &jar, &mut sk, &mut h, 3);
     h.wait(0.2);
     if asking(&h) {
         h.press(ASK_ANYWAY);
@@ -747,41 +882,41 @@ fn the_skippers_program_changing_while_asked_still_runs_once_on_run_anyway() {
 }
 
 /// Run sent with the programs the same, and the Skipper's program changes
-/// before the run's answer comes: one run, no crash, and the line shows.
+/// (another screen deployed) before the run's answer comes: one run, no
+/// crash. Stopped again, Run reads it afresh and asks, and the line shows.
 #[test]
 fn a_run_sent_on_a_match_survives_the_skipper_changing_before_its_answer() {
     let b = Bench::new();
     let jar = Jar::default();
     let mut sk = Skipper::new(Some(("main", PROJ, State::Stopped)), "");
     let mut h = skipper_page(&b, &jar, &mut sk, &Made::With(&[("main.st", PROJ)]));
-    h.press("run");
-    h.frame(vec![]);
-    let held: Vec<PReq> = std::mem::take(&mut h.bv().psent);
+    sk.hold_controls = true;
+    press_run(&b, &jar, &mut sk, &mut h);
     assert!(
-        held.iter().any(|q| q.url == "/api/modules/main/run"),
-        "setup: the run is on its way: {held:?}"
+        sk.held_controls.iter().any(|q| q.url == "/api/modules/main/run"),
+        "setup: the run is on its way: {:?}",
+        sk.held_controls
     );
-    sk.view.module.as_mut().unwrap().source = OLD.into();
-    skipper_says(&sk, &mut h);
-    let answers: Vec<(crate::box_projects::PCall, Answer)> = held
-        .into_iter()
-        .map(|q| {
-            let a = if q.call.on_node() {
-                sk.answer(&q)
-            } else {
-                b.send(&jar, &q)
-            };
-            (q.call, a)
-        })
-        .collect();
-    let (ctx, now) = (h.ctx.clone(), h.time);
-    h.bv().step_all(&ctx, Vec::new(), answers, now);
-    steps(&b, &jar, &mut sk, &mut h, 5);
+    sk.module().source = OLD.into();
+    release_controls(&b, &jar, &mut sk, &mut h);
     h.wait(0.2);
     assert_eq!(sk.runs(), 1, "{:?}", sk.controls());
+
+    // Stopped from elsewhere: the next Run reads what the Skipper has.
+    sk.module().state = State::Stopped;
+    steps(&b, &jar, &mut sk, &mut h, 5);
+    h.wait(0.2);
+    press_run(&b, &jar, &mut sk, &mut h);
+    assert_eq!(
+        sk.runs(),
+        1,
+        "the changed program is not run unasked: {:?}",
+        sk.controls()
+    );
+    assert!(asking(&h), "Run asks: the Skipper runs another program now");
     assert!(
-        mismatch(&h).is_some(),
-        "the Skipper runs another program now: the line shows"
+        mismatch(&h).is_some_and(|l| l.contains("first_time")),
+        "the line shows once the page has read it"
     );
 }
 
@@ -971,25 +1106,18 @@ fn a_describe_refusal_offers_what_now_and_help_and_opens_nothing_by_itself() {
 /// sit inside the window, and the question's buttons do not overlap.
 #[test]
 fn the_line_the_refusal_and_the_question_leave_the_panels_their_width() {
-    let b = Bench::new();
-    let jar = Jar::default();
-    let (mut h, mut sk, _) = refused(&b, &jar);
-    h.app.chrome.dock(crate::editor::Pane::Io, true);
-    h.wait(0.3);
-    // The widths with nothing new on screen: the project is the Skipper's.
-    h.bv().projects.deploy = Deploy::Idle;
-    let o = h
-        .bv()
-        .projects
-        .open
-        .as_ref()
-        .map(crate::box_projects::node_source)
-        .unwrap();
-    sk.view.module.as_mut().unwrap().source = o;
-    skipper_says(&sk, &mut h);
-    h.wait(0.3);
-    assert_eq!(mismatch(&h), None, "setup: the same program");
-    let (left, right) = (h.rect("left"), h.rect("right"));
+    // The widths with nothing new on screen: a page whose project is
+    // what the Skipper runs, the Io tab docked right.
+    let (left, right) = {
+        let b = Bench::new();
+        let jar = Jar::default();
+        let mut sk = Skipper::new(Some(("main", PROJ, State::Running)), "");
+        let mut h = skipper_page(&b, &jar, &mut sk, &Made::With(&[("main.st", PROJ)]));
+        h.app.chrome.dock(crate::editor::Pane::Io, true);
+        h.wait(0.3);
+        assert_eq!(mismatch(&h), None, "setup: the same program");
+        (h.rect("left"), h.rect("right"))
+    };
     let held = |h: &Harness, what: &str| {
         let l = h.rect("left").right() - left.right();
         let r = right.left() - h.rect("right").left();
@@ -999,10 +1127,14 @@ fn the_line_the_refusal_and_the_question_leave_the_panels_their_width() {
             "with {what} the right panel grew {r} pt"
         );
     };
-    // The mismatch line.
-    sk.view.module.as_mut().unwrap().source = OLD.into();
-    sk.view.module.as_mut().unwrap().state = State::Stopped;
-    skipper_says(&sk, &mut h);
+    // The mismatch line: the Skipper runs another program.
+    let b = Bench::new();
+    let jar = Jar::default();
+    let (mut h, mut sk, _) = refused(&b, &jar);
+    h.app.chrome.dock(crate::editor::Pane::Io, true);
+    h.bv().projects.deploy = Deploy::Idle;
+    sk.module().state = State::Stopped;
+    steps(&b, &jar, &mut sk, &mut h, 5);
     h.wait(0.3);
     assert!(mismatch(&h).is_some(), "the line");
     held(&h, "the line");
@@ -1091,8 +1223,7 @@ fn fails_closed(b: &Bench, jar: &Jar, sk: &mut Skipper, h: &mut Harness, case: &
     assert_eq!(sk.controls().len(), before, "{case}: Cancel sends nothing");
 
     // Running: Stop is never asked.
-    sk.view.module.as_mut().unwrap().state = State::Running;
-    skipper_lists(sk, h);
+    sk.module().state = State::Running;
     steps(b, jar, sk, h, 3);
     h.wait(0.2);
     press_run(b, jar, sk, h);
@@ -1102,7 +1233,6 @@ fn fails_closed(b: &Bench, jar: &Jar, sk: &mut Skipper, h: &mut Harness, case: &
         "{case}: Stop is sent at once"
     );
     assert!(!asking(h), "{case}: no question for a stop");
-    skipper_lists(sk, h);
     steps(b, jar, sk, h, 3);
     h.wait(0.2);
 }
@@ -1194,11 +1324,10 @@ fn run_asks_while_the_skippers_source_has_not_been_read() {
     h.wait(0.2);
     assert_eq!(sk.runs(), 0);
 
+    // The Skipper answers again; the page never got that source, and Run
+    // reads it afresh.
     sk.hold_source = false;
-    skipper_says(&sk, &mut h);
-    steps(&b, &jar, &mut sk, &mut h, 5);
-    h.wait(0.2);
-    assert!(h.bv().state.lowered.is_some(), "setup: the source is read now");
+    sk.held_reads.clear();
     let before = sk.controls().len();
     press_run(&b, &jar, &mut sk, &mut h);
     assert_eq!(
@@ -1266,4 +1395,516 @@ fn an_ordinary_load_of_the_same_program_never_shows_a_mismatch_line_and_run_goes
         );
         assert!(!asking(&h), "{way}");
     }
+}
+
+// ---- G. Run reads the Skipper's program afresh (review of PR #683) ----
+
+/// `first_time` on [`PROJ`] and the Skipper on it too, stopped, the page
+/// loaded: the two are the same. Then another screen (a tab, the CLI)
+/// deploys `behind` over the Skipper's module under the same name; the
+/// page is told nothing.
+fn deployed_behind(b: &Bench, jar: &Jar, behind: &str) -> (Harness, Skipper) {
+    let mut sk = Skipper::new(Some(("main", PROJ, State::Stopped)), "");
+    let mut h = skipper_page(b, jar, &mut sk, &Made::With(&[("main.st", PROJ)]));
+    assert_eq!(mismatch(&h), None, "setup: the same program at first");
+    sk.module().source = behind.into();
+    steps(b, jar, &mut sk, &mut h, 10);
+    h.wait(0.2);
+    (h, sk)
+}
+
+/// Run pressed with the Skipper's source reads held: what the page sent
+/// before any answer came.
+fn press_run_unanswered(b: &Bench, jar: &Jar, sk: &mut Skipper, h: &mut Harness) {
+    sk.hold_source = true;
+    let reads = sk.source_reads.len();
+    press_run(b, jar, sk, h);
+    assert_eq!(sk.runs(), 0, "no run is sent before the fresh read is answered");
+    assert!(
+        sk.source_reads[reads..].iter().any(|m| m == "main"),
+        "Run reads the Skipper's program afresh: reads after the press {:?}",
+        &sk.source_reads[reads..]
+    );
+}
+
+/// The hole the review found: the page judged "the same" on a copy it
+/// never read again, and Run started what another screen deployed.
+#[test]
+fn run_reads_the_skippers_program_afresh_and_asks_when_another_screen_deployed_over_it() {
+    let b = Bench::new();
+    let jar = Jar::default();
+    let (mut h, mut sk) = deployed_behind(&b, &jar, OLD);
+    press_run_unanswered(&b, &jar, &mut sk, &mut h);
+    release_reads(&b, &jar, &mut sk, &mut h);
+    assert_eq!(sk.runs(), 0, "the fresh answer differs: nothing run");
+    assert!(asking(&h), "the fresh answer differs: Run asks");
+    assert!(
+        mismatch(&h).is_some_and(|l| l.contains("first_time")),
+        "and the mismatch line shows: {:?}",
+        mismatch(&h)
+    );
+    h.press(ASK_ANYWAY);
+    steps(&b, &jar, &mut sk, &mut h, 5);
+    assert_eq!(sk.controls(), [("main".to_string(), "run".to_string())]);
+}
+
+#[test]
+fn run_after_a_fresh_read_that_matches_sends_exactly_one_run() {
+    let b = Bench::new();
+    let jar = Jar::default();
+    let (mut h, mut sk) = deployed_behind(&b, &jar, &format!("\n{PROJ}\n"));
+    press_run_unanswered(&b, &jar, &mut sk, &mut h);
+    release_reads(&b, &jar, &mut sk, &mut h);
+    assert_eq!(
+        sk.controls(),
+        [("main".to_string(), "run".to_string())],
+        "the fresh answer is the project's program: one run"
+    );
+    assert!(!asking(&h));
+}
+
+/// Stop needs no read: it goes at once while the Skipper answers no read.
+#[test]
+fn stop_is_sent_at_once_with_the_skippers_reads_unanswered() {
+    let b = Bench::new();
+    let jar = Jar::default();
+    let (mut h, mut sk) = deployed_behind(&b, &jar, OLD);
+    sk.module().state = State::Running;
+    steps(&b, &jar, &mut sk, &mut h, 5);
+    h.wait(0.2);
+    sk.hold_source = true;
+    press_run(&b, &jar, &mut sk, &mut h);
+    assert_eq!(
+        sk.controls(),
+        [("main".to_string(), "stop".to_string())],
+        "Stop goes at once"
+    );
+    assert!(!asking(&h));
+}
+
+/// The fresh read fails, or brings a source the page cannot lower (a
+/// broken program, `PLCopen` XML): the question in its "could not confirm"
+/// form, nothing run, never "the same" from the copy read at load.
+#[test]
+fn a_fresh_read_that_fails_or_will_not_lower_asks_and_never_judges_the_old_copy_the_same() {
+    let xml = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<project xmlns=\"http://www.plcopen.org/xml/tc6_0201\"><types><pous/></types></project>\n";
+    let broken = "PROGRAM main\nVAR_OUTPUT\n  lamp : BOOL;\nEND_VAR\nlamp := ;\nEND_PROGRAM\n";
+    for (case, behind, fail) in [
+        ("an error", PROJ, true),
+        ("a source that will not lower", broken, false),
+        ("PLCopen XML", xml, false),
+    ] {
+        let b = Bench::new();
+        let jar = Jar::default();
+        let (mut h, mut sk) = deployed_behind(&b, &jar, behind);
+        sk.fail_source = fail;
+        press_run(&b, &jar, &mut sk, &mut h);
+        assert_eq!(sk.runs(), 0, "{case}: nothing run");
+        assert!(asking(&h), "{case}: Run asks");
+        let q = text_in(&h, ASK);
+        assert!(
+            !q.contains("different program"),
+            "{case}: the page could not confirm, it does not know it differs: {q:?}"
+        );
+    }
+}
+
+/// The fresh read never answers and Run is pressed again meanwhile: at
+/// most one question, no run.
+#[test]
+fn a_fresh_read_that_never_answers_with_run_pressed_twice_runs_nothing_and_asks_at_most_once() {
+    let b = Bench::new();
+    let jar = Jar::default();
+    let (mut h, mut sk) = deployed_behind(&b, &jar, PROJ);
+    press_run_unanswered(&b, &jar, &mut sk, &mut h);
+    press_run(&b, &jar, &mut sk, &mut h);
+    steps(&b, &jar, &mut sk, &mut h, 10);
+    h.wait(1.0);
+    assert_eq!(sk.runs(), 0, "{:?}", sk.controls());
+    let questions = h.app.chrome.hits.iter().filter(|(k, _)| k == ASK).count();
+    assert!(questions <= 1, "{questions} questions up");
+}
+
+/// The fresh answer comes after the person opened another project: no
+/// run, no crash.
+#[test]
+fn a_fresh_answer_after_another_project_opened_runs_nothing() {
+    let b = Bench::new();
+    let jar = Jar::default();
+    let (mut h, mut sk) = deployed_behind(&b, &jar, PROJ);
+    press_run_unanswered(&b, &jar, &mut sk, &mut h);
+    h.bv().projects.open_project("other");
+    steps(&b, &jar, &mut sk, &mut h, 10);
+    release_reads(&b, &jar, &mut sk, &mut h);
+    assert_eq!(
+        sk.runs(),
+        0,
+        "an answer for first_time is no run for other: {:?}",
+        sk.controls()
+    );
+}
+
+/// The Skipper answers with another module list (its module renamed
+/// behind the page): nothing is run unasked.
+#[test]
+fn a_skipper_whose_module_list_changed_behind_the_page_runs_nothing_unasked() {
+    let b = Bench::new();
+    let jar = Jar::default();
+    let (mut h, mut sk) = deployed_behind(&b, &jar, PROJ);
+    let m = sk.module();
+    m.name = "drive".into();
+    m.source = PROJ.replace("PROGRAM main", "PROGRAM drive");
+    steps(&b, &jar, &mut sk, &mut h, 5);
+    h.wait(0.2);
+    press_run(&b, &jar, &mut sk, &mut h);
+    steps(&b, &jar, &mut sk, &mut h, 5);
+    assert_eq!(sk.runs(), 0, "{:?}", sk.controls());
+}
+
+/// The Monitor's Run and Space read afresh too.
+#[test]
+fn the_monitors_run_and_space_read_afresh_and_ask() {
+    let b = Bench::new();
+    let jar = Jar::default();
+    let (mut h, mut sk) = deployed_behind(&b, &jar, OLD);
+    h.app.open_monitor();
+    steps(&b, &jar, &mut sk, &mut h, 10);
+    h.wait(0.3);
+    assert!(h.app.chrome.rect("run").is_some(), "setup: Run on the Monitor");
+    press_run(&b, &jar, &mut sk, &mut h);
+    assert_eq!(sk.runs(), 0, "Monitor: {:?}", sk.controls());
+    assert!(asking(&h), "Monitor: Run asks");
+    h.press(ASK_CANCEL);
+    steps(&b, &jar, &mut sk, &mut h, 3);
+
+    let b = Bench::new();
+    let jar = Jar::default();
+    let (mut h, mut sk) = deployed_behind(&b, &jar, OLD);
+    space(&mut h);
+    steps(&b, &jar, &mut sk, &mut h, 5);
+    if h.drew("Start the machine?") {
+        h.key(egui::Key::Enter);
+        h.wait(0.2);
+        steps(&b, &jar, &mut sk, &mut h, 5);
+    }
+    assert_eq!(sk.runs(), 0, "Space: {:?}", sk.controls());
+    assert!(asking(&h), "Space: asks once it has read the change");
+}
+
+// ---- the refusal block says nothing false ----
+
+/// The project's deploy checked on the box and taken past the box's
+/// check by hand, its I/O list `map` against the Skipper's [`MAP_NOW`]:
+/// each request the page sends answered as a Skipper answers, the program
+/// refused at the end. Whether the I/O list was saved first.
+fn refused_on_the_skipper(map: &str) -> (Harness, bool) {
+    use crate::box_projects::PCall;
+    const MAP_NOW: &str = "device drive enip-io 192.168.33.1 config=1\nin  di_00 bool drive in:0.0\n";
+    let b = Bench::new();
+    let jar = Jar::default();
+    let mut sk = Skipper::new(Some(("main", OLD, State::Running)), MAP_NOW);
+    let mut h = skipper_page(
+        &b,
+        &jar,
+        &mut sk,
+        &Made::With(&[("main.st", PROJ), ("io.map", map)]),
+    );
+    let ans = |status: u16, body: &Json| Answer {
+        status,
+        retry_after: None,
+        body: body.to_string(),
+    };
+    let t0 = h.time + 10.0;
+    let p = &mut h.bv().projects;
+    p.node_map = Some(MAP_NOW.into());
+    p.tick(t0);
+    let _ = p.poll();
+    p.deploy = Deploy::Checking;
+    p.answer(
+        PCall::Check("first_time".into()),
+        &ans(
+            200,
+            &serde_json::json!({"ok": true, "held": [], "diagnostics": [], "warnings": [],
+                "modules": [{"name": "main", "file": "main.st"}], "approval": {"needs": {}}}),
+        ),
+    );
+    let mut map_saved = false;
+    let mut t = t0;
+    for _ in 0..40 {
+        t += 0.6;
+        p.tick(t);
+        for q in p.poll() {
+            let a = match (q.method, q.url.as_str()) {
+                ("POST", "/api/io_map/check") => ans(202, &serde_json::json!({"checking": true})),
+                ("GET", "/api/io_map/check") => ans(
+                    200,
+                    &serde_json::json!({"state": "done", "may_save": true, "passed": true, "text": map,
+                        "devices": []}),
+                ),
+                ("PUT", "/api/io_map") => {
+                    map_saved = true;
+                    ans(200, &serde_json::json!({"saved": true, "restarting": true}))
+                }
+                ("PUT", "/api/modules/main") => {
+                    let no = router::deploy_refused(&["5:9: expected an expression".into()]);
+                    Answer {
+                        status: no.status,
+                        retry_after: None,
+                        body: String::from_utf8_lossy(&no.body).into_owned(),
+                    }
+                }
+                _ => ans(404, &serde_json::json!({"error": "not here"})),
+            };
+            p.answer(q.call, &a);
+        }
+        if matches!(p.deploy, Deploy::Failed(_)) {
+            break;
+        }
+    }
+    assert!(
+        matches!(&p.deploy, Deploy::Failed(w) if w.contains("5:9")),
+        "setup: the Skipper refused the program: {:?}",
+        p.deploy
+    );
+    h.wait(0.3);
+    (h, map_saved)
+}
+
+/// The I/O list went first and the Skipper restarted on it; then the
+/// program was refused. The block says the Skipper has the new I/O list
+/// and does not say nothing changed.
+#[test]
+fn a_refusal_after_the_io_list_was_saved_does_not_say_the_skipper_runs_what_it_ran() {
+    const MAP_NEW: &str = "device drive enip-io 192.168.33.1 config=1\nin  di_00 bool drive in:0.0\ndevice moxa modbus-tcp 192.168.33.60 unit=1\nin  di1 bool moxa di:0\n";
+    let (h, map_saved) = refused_on_the_skipper(MAP_NEW);
+    assert!(
+        map_saved,
+        "setup: the I/O list was saved on the Skipper before the program"
+    );
+    let shown = text_in(&h, REFUSED).replace('\n', " ");
+    let low = shown.to_lowercase();
+    assert!(
+        !low.contains("still runs what it ran") && !low.contains("nothing changed"),
+        "the I/O list changed on the Skipper: the block may not say nothing did: {shown:?}"
+    );
+    assert!(shown.contains("I/O list"), "it names the I/O list: {shown:?}");
+}
+
+/// Nothing reached the Skipper before the refusal: no claim of a new I/O
+/// list.
+#[test]
+fn a_refusal_with_nothing_sent_claims_no_new_io_list() {
+    const SAME: &str = "device drive enip-io 192.168.33.1 config=1\nin  di_00 bool drive in:0.0\n";
+    let (h, map_saved) = refused_on_the_skipper(SAME);
+    assert!(!map_saved, "setup: the same I/O list is not sent again");
+    let shown = text_in(&h, REFUSED).replace('\n', " ");
+    assert!(
+        !shown.to_lowercase().contains("new i/o list"),
+        "nothing was sent: {shown:?}"
+    );
+}
+
+// ---- Describe's Ask Help only where Help is ----
+
+/// The playground has no Help tab: its Describe refusal offers no Ask
+/// Help, and moving to a box page in the same session opens none.
+#[test]
+fn a_describe_refusal_on_the_playground_offers_no_help_and_a_box_page_opens_none() {
+    use crate::instruct::{Kind, Outcome};
+    let b = Bench::new();
+    let jar = Jar::default();
+    let mut sk = Skipper::new(Some(("main", PROJ, State::Running)), "");
+    let mut h = skipper_page(&b, &jar, &mut sk, &Made::With(&[("main.st", PROJ)]));
+    // The same session on the playground.
+    h.app.source = crate::app::Source::Sim;
+    h.wait(0.3);
+    assert!(h.app.sim.is_some(), "setup: the playground");
+    let mut o = Outcome::new(Kind::Refused, "Not changed:");
+    o.problems = vec!["the change switches horn, which the instruction did not name".into()];
+    h.app.sim.as_mut().unwrap().instruct.outcome = Some(o);
+    h.wait(0.3);
+    assert!(
+        h.app.chrome.rect("agent result").is_some(),
+        "setup: the refusal is shown"
+    );
+    assert!(
+        h.app.chrome.rect(DESCRIBE_REFUSED_HELP).is_none(),
+        "the playground has no Help tab: {DESCRIBE_REFUSED_HELP} is drawn there"
+    );
+    // Back to the box page: nothing opens or is asked by itself.
+    h.app.source = crate::app::Source::Box;
+    steps(&b, &jar, &mut sk, &mut h, 10);
+    h.wait(0.5);
+    assert!(
+        !h.app.chrome.showing(crate::editor::Pane::Help),
+        "Help did not open by itself on the box page"
+    );
+    assert!(help_questions(&h).is_empty(), "nothing was asked");
+}
+
+// ---- every module Run would start ----
+
+/// A Skipper listing two modules (hostile: a Skipper runs one): `main` is
+/// the project's program, `aux` is no part of it. Run starts nothing the
+/// page has not confirmed or named in the question, and "run anyway"
+/// starts exactly what the question named.
+#[test]
+fn run_covers_every_module_it_would_start_and_run_anyway_starts_only_what_was_named() {
+    let b = Bench::new();
+    let jar = Jar::default();
+    let mut sk = Skipper::new(Some(("main", PROJ, State::Stopped)), "");
+    let mut aux = sk.view.module.clone().unwrap();
+    aux.name = "aux".into();
+    aux.source = "PROGRAM aux\nVAR_OUTPUT\n  horn : BOOL;\nEND_VAR\nhorn := TRUE;\nEND_PROGRAM\n".into();
+    sk.extra.push(aux);
+    let mut h = skipper_page(&b, &jar, &mut sk, &Made::With(&[("main.st", PROJ)]));
+    assert_eq!(
+        h.bv().state.modules.len(),
+        2,
+        "setup: the page lists both: {:?}",
+        h.bv().state.modules.iter().map(|m| &m.name).collect::<Vec<_>>()
+    );
+    press_run(&b, &jar, &mut sk, &mut h);
+    let started: Vec<String> = sk
+        .controls()
+        .into_iter()
+        .filter(|(_, op)| op == "run")
+        .map(|(m, _)| m)
+        .collect();
+    assert!(
+        !started.iter().any(|m| m == "aux"),
+        "aux is not the project's program and nobody was asked: it was started: {started:?}"
+    );
+    if asking(&h) {
+        let q = text_in(&h, ASK);
+        let before = sk.controls().len();
+        h.press(ASK_ANYWAY);
+        steps(&b, &jar, &mut sk, &mut h, 5);
+        let ran: Vec<String> = sk.controls()[before..]
+            .iter()
+            .filter(|(_, op)| op == "run")
+            .map(|(m, _)| m.clone())
+            .collect();
+        assert!(!ran.is_empty(), "run anyway runs");
+        for m in &ran {
+            assert!(
+                q.contains(m.as_str()),
+                "{m} started but the question did not name it: {q:?}"
+            );
+        }
+    }
+}
+
+// ---- layout at laptop size, and the Monitor ----
+
+/// One frame of `h` at `size`.
+fn frame_at(h: &mut Harness, size: Vec2) {
+    let input = RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)),
+        time: Some(h.time),
+        ..Default::default()
+    };
+    h.time += 1.0 / 60.0;
+    let Harness { ctx, app, .. } = h;
+    let mut out = ctx.run_ui(input, |ui| app.show(ui));
+    out.textures_delta.clear();
+    h.shapes = out.shapes;
+}
+
+/// The run-control strip floating over the canvas: its glyphs' bounds.
+fn strip(h: &Harness) -> Rect {
+    ["run", "restart", "save", "upload", "download"]
+        .iter()
+        .filter_map(|k| h.app.chrome.rect(k))
+        .fold(Rect::NOTHING, Rect::union)
+}
+
+/// 1280 x 800 with both side panels open: the line and the refusal's Ask
+/// Help are whole, on the canvas, clear of the run-control strip, and the
+/// panels keep their width.
+#[test]
+fn at_laptop_size_the_line_and_the_refusals_button_are_whole_and_clear_of_the_run_controls() {
+    let size = Vec2::new(1280.0, 800.0);
+    let settle = |h: &mut Harness| {
+        for _ in 0..30 {
+            frame_at(h, size);
+        }
+    };
+    let (left, right) = {
+        let b = Bench::new();
+        let jar = Jar::default();
+        let mut sk = Skipper::new(Some(("main", PROJ, State::Running)), "");
+        let mut h = skipper_page(&b, &jar, &mut sk, &Made::With(&[("main.st", PROJ)]));
+        h.app.chrome.dock(crate::editor::Pane::Io, true);
+        settle(&mut h);
+        (h.rect("left"), h.rect("right"))
+    };
+    let b = Bench::new();
+    let jar = Jar::default();
+    let (mut h, _sk, _) = refused(&b, &jar);
+    h.app.chrome.dock(crate::editor::Pane::Io, true);
+    settle(&mut h);
+    let canvas = h.app.chrome.diagram;
+    assert!(
+        canvas.width() <= 800.0,
+        "setup: both panels open, the canvas {canvas:?}"
+    );
+    let window = Rect::from_min_size(Pos2::ZERO, size);
+    let glyphs = strip(&h);
+    assert!(glyphs.is_positive(), "setup: the run controls are drawn");
+    for k in [MISMATCH, REFUSED, REFUSED_HELP] {
+        let r = h.rect(k);
+        assert!(window.contains_rect(r), "{k} inside the window: {r:?}");
+        assert!(canvas.contains_rect(r), "{k} on the canvas {canvas:?}: {r:?}");
+    }
+    for k in [MISMATCH, REFUSED_HELP] {
+        let r = h.rect(k);
+        assert!(
+            !r.intersects(glyphs),
+            "{k} {r:?} is under the run-control strip {glyphs:?}"
+        );
+    }
+    let l = h.rect("left").right() - left.right();
+    let r = right.left() - h.rect("right").left();
+    assert!((-0.5..=8.0).contains(&l), "the left pane grew {l} pt");
+    assert!((-0.5..=8.0).contains(&r), "the right panel grew {r} pt");
+}
+
+/// The Monitor, whose Run is gated too, shows the line as the Editor does.
+#[test]
+fn the_monitor_shows_the_mismatch_line() {
+    let b = Bench::new();
+    let jar = Jar::default();
+    let mut sk = Skipper::new(Some(("main", OLD, State::Running)), "");
+    let mut h = skipper_page(&b, &jar, &mut sk, &Made::With(&[("main.st", PROJ)]));
+    assert!(mismatch(&h).is_some(), "setup: the line on the Editor");
+    h.app.open_monitor();
+    steps(&b, &jar, &mut sk, &mut h, 10);
+    h.wait(0.3);
+    assert!(
+        mismatch(&h).is_some_and(|l| l.contains("first_time")),
+        "the line on the Monitor; on screen: {:?}",
+        h.app.chrome.hits.iter().map(|(k, _)| k).collect::<Vec<_>>()
+    );
+}
+
+/// The Skipper's module has the project's name: the question still makes
+/// sense ("running `first_time`, a different program from `first_time`"
+/// does not).
+#[test]
+fn a_skipper_module_named_like_the_project_gets_a_question_that_makes_sense() {
+    let b = Bench::new();
+    let jar = Jar::default();
+    let named = OLD.replace("PROGRAM main", "PROGRAM first_time");
+    let mut sk = Skipper::new(Some(("first_time", &named, State::Stopped)), "");
+    let mut h = skipper_page(&b, &jar, &mut sk, &Made::With(&[("main.st", PROJ)]));
+    press_run(&b, &jar, &mut sk, &mut h);
+    assert_eq!(sk.runs(), 0);
+    assert!(asking(&h), "Run asks");
+    let q = text_in(&h, ASK).replace('\n', " ");
+    assert!(q.contains("first_time"), "it names the project: {q:?}");
+    assert!(
+        !q.contains("running first_time, a different program from first_time"),
+        "it reads as nonsense: {q:?}"
+    );
 }
