@@ -1680,6 +1680,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "helmsman-nodesim"
+version = "0.1.0"
+dependencies = [
+ "helmsman-iec",
+ "helmsman-nodecore",
+ "serde_json",
+]
+
+[[package]]
 name = "helmsman-plc"
 version = "0.1.0"
 dependencies = [

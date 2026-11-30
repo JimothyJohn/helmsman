@@ -1,0 +1,422 @@
+//! The control port: faults, the request log, the node's state, device
+//! answers. Its shapes are this crate's own (card `node-sim`); what a
+//! refusal says is the node's.
+
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+
+use crate::fixtures::{MAP, MAP_2, OTHER, PRESS};
+use crate::harness::{Reply, Sim, Start, TOKEN, find, request, try_raw, wait, when};
+
+/// Every step a fault can be armed for.
+const STEPS: [&str; 5] = ["deploy", "check", "save", "control", "module"];
+
+/// The request of a step, as a page sends it, against [`MAP`] and [`PRESS`]:
+/// each would change something if it were carried out.
+fn sent(step: &str) -> Vec<u8> {
+    let text = Some("text/plain");
+    match step {
+        "deploy" => request("PUT", "/api/modules/other", Some(TOKEN), text, OTHER.as_bytes()),
+        "check" => request("POST", "/api/io_map/check", Some(TOKEN), text, MAP.as_bytes()),
+        "save" => request("PUT", "/api/io_map", Some(TOKEN), text, MAP_2.as_bytes()),
+        "control" => request("POST", "/api/modules/press/stop", Some(TOKEN), None, b""),
+        "module" => request("GET", "/api/modules/press", None, None, b""),
+        other => panic!("no step {other}"),
+    }
+}
+
+/// As the log writes the step's request.
+fn line(step: &str, status: &str) -> String {
+    let what = match step {
+        "deploy" => "PUT /api/modules/other",
+        "check" => "POST /api/io_map/check",
+        "save" => "PUT /api/io_map",
+        "control" => "POST /api/modules/press/stop",
+        "module" => "GET /api/modules/press",
+        other => panic!("no step {other}"),
+    };
+    format!("{what} {status}")
+}
+
+/// A node that has run a while, with `latched` set (so a restart of the
+/// program would show) and a passed check of [`MAP_2`] (so a save would be
+/// carried out).
+fn ready() -> Sim {
+    let sim = Start::with(MAP, ("press", PRESS)).start();
+    sim.set("go", true);
+    sim.wait_signal("latched", true);
+    sim.set("go", false);
+    sim.wait_signal("lamp", false);
+    sim.pass_check(MAP_2);
+    sim
+}
+
+/// Nothing of any step was carried out on a [`ready`] node.
+#[track_caller]
+fn untouched(sim: &Sim, step: &str) {
+    let s = sim.state();
+    assert_eq!(
+        (&s["boots"], &s["module"], &s["run"]),
+        (&json!(1), &json!("press"), &json!("running")),
+        "{step}: {s}"
+    );
+    sim.wait_scans(20);
+    assert_eq!(
+        sim.signal("latched")["value"],
+        true,
+        "{step}: the program was restarted"
+    );
+    assert_eq!(sim.map_text(), MAP, "{step}");
+    let c = sim.get("/api/io_map/check");
+    assert_eq!(
+        (&c["state"], &c["text"]),
+        (&json!("done"), &json!(MAP_2)),
+        "{step}: {c}"
+    );
+}
+
+/// The step done as if no fault had ever been armed.
+#[track_caller]
+fn carried_out(sim: &Sim, step: &str, r: &Reply) {
+    let status = match step {
+        "deploy" => 201,
+        "check" => 202,
+        _ => 200,
+    };
+    assert_eq!(r.status, status, "{step}: {}", r.text());
+    match step {
+        "deploy" => assert_eq!(sim.source("other"), OTHER),
+        "check" => assert_eq!(sim.wait_checked()["text"], MAP),
+        "save" => {
+            sim.wait_boot(2);
+            assert_eq!(sim.map_text(), MAP_2);
+        }
+        "control" => assert_eq!(sim.state()["run"], "stopped"),
+        _ => assert_eq!(r.json()["source"], PRESS),
+    }
+}
+
+/// What the node itself says when it cannot do the step and has not done
+/// it: server.rs:270 and 298, server.rs:203 (a check), flash.rs:38 through
+/// server.rs:232-235 (a save), router.rs:176-179 (a module's source).
+#[test]
+fn a_refusal_is_the_nodes_own_and_nothing_is_carried_out() {
+    for (step, status, error) in [
+        ("deploy", 503, "the scan loop did not take the program in time"),
+        ("check", 409, "a check is already running"),
+        ("save", 500, "the flash driver failed"),
+        ("control", 503, "the scan loop did not take the control in time"),
+        ("module", 404, "no such module on this node"),
+    ] {
+        let sim = ready();
+        sim.fault(&json!({ "step": step, "mode": "refuse", "times": 2 }));
+        for _ in 0..2 {
+            let r = try_raw(sim.api, &sent(step)).unwrap_or_else(|| panic!("{step}: no reply"));
+            assert_eq!(r.status, status, "{step}: {}", r.text());
+            assert_eq!(r.json(), json!({ "error": error }), "{step}");
+            assert_eq!(r.header("access-control-allow-origin"), Some("*"), "{step}");
+        }
+        assert_eq!(sim.logged(&line(step, &status.to_string())), 2, "{step}");
+        untouched(&sim, step);
+        // It was armed for two.
+        let r = try_raw(sim.api, &sent(step)).unwrap();
+        carried_out(&sim, step, &r);
+    }
+}
+
+/// A dropped request gets no reply at all, is logged with no status, and
+/// was not carried out. `times` is 1 unless given.
+#[test]
+fn a_drop_closes_without_a_reply_and_nothing_is_carried_out() {
+    for step in STEPS {
+        let sim = ready();
+        sim.fault(&json!({ "step": step, "mode": "drop" }));
+        let r = try_raw(sim.api, &sent(step));
+        assert!(r.is_none(), "{step}: {r:?}");
+        assert_eq!(sim.logged(&line(step, "null")), 1, "{step}: {:?}", sim.log());
+        untouched(&sim, step);
+        let r = try_raw(sim.api, &sent(step)).unwrap();
+        carried_out(&sim, step, &r);
+    }
+}
+
+/// A delayed request is carried out first and answered late: what it did
+/// is there for others to see while its reply is not. The reply goes when
+/// `ms` are up, or at once when the faults are cleared. A save restarts
+/// the node after its reply, as it always does (server.rs:115-122).
+#[test]
+fn a_delay_carries_the_request_out_and_answers_late() {
+    for step in STEPS {
+        let sim = ready();
+        sim.fault(&json!({ "step": step, "mode": "delay", "ms": 600_000 }));
+        let raw = sent(step);
+        let api = sim.api;
+        let asked = std::thread::spawn(move || try_raw(api, &raw));
+        wait("the request to be logged", || {
+            when(sim.logged(&line(step, "null")) == 1, sim.log())
+        });
+        match step {
+            "deploy" => {
+                wait("the deploy to have run", || {
+                    let s = sim.state();
+                    when(s["module"] == "other" && s["run"] == "running", s)
+                });
+            }
+            "check" => {
+                wait("the check to have finished", || {
+                    let c = sim.get("/api/io_map/check");
+                    when(c["text"] == MAP && c["state"] == "done", c)
+                });
+            }
+            "control" => {
+                sim.wait_run("stopped");
+            }
+            "save" | "module" => untouched(&sim, step),
+            other => panic!("no step {other}"),
+        }
+        assert!(!asked.is_finished(), "{step}: answered already");
+        assert_eq!(sim.logged(&line(step, "null")), 1, "{step}");
+        assert_eq!(sim.boots(), 1, "{step}");
+
+        let r = sim.ctl("DELETE", "/faults", "");
+        assert_eq!(r.status, 200, "{}", r.text());
+        let r = asked
+            .join()
+            .unwrap()
+            .unwrap_or_else(|| panic!("{step}: no reply after the delay"));
+        carried_out(&sim, step, &r);
+        wait("the log to have its status", || {
+            when(
+                sim.logged(&line(step, &r.status.to_string())) >= 1 && sim.logged(&line(step, "null")) == 0,
+                sim.log(),
+            )
+        });
+    }
+}
+
+#[test]
+fn a_delay_lasts_its_ms() {
+    let sim = Start::with(MAP, ("press", PRESS)).start();
+    sim.fault(&json!({ "step": "module", "mode": "delay", "ms": 700, "times": 1 }));
+    let asked = Instant::now();
+    assert_eq!(sim.source("press"), PRESS);
+    // Only from below.
+    assert!(
+        asked.elapsed() >= Duration::from_millis(700),
+        "{:?}",
+        asked.elapsed()
+    );
+}
+
+/// A fault is for requests the node would have carried out. One it turns
+/// away itself gets the node's own answer, and uses up no fault: the token
+/// rules hold with a fault armed.
+#[test]
+fn a_request_the_node_turns_away_itself_meets_no_fault() {
+    let sim = ready();
+    for step in ["deploy", "check", "save", "control"] {
+        sim.fault(&json!({ "step": step, "mode": "drop" }));
+    }
+    let text = Some("text/plain");
+    for token in [None, Some("tok-7f3a91c3")] {
+        for (method, path, body) in [
+            ("PUT", "/api/modules/other", OTHER),
+            ("POST", "/api/io_map/check", MAP),
+            ("PUT", "/api/io_map", MAP_2),
+            ("POST", "/api/modules/press/stop", ""),
+        ] {
+            assert_eq!(
+                sim.ask(method, path, token, text, body).status,
+                401,
+                "{method} {path}"
+            );
+        }
+    }
+    assert_eq!(sim.deploy("other", " ").status, 400);
+    assert_eq!(sim.control("nobody", "stop").status, 404);
+    assert_eq!(sim.put_map("nonsense\n").status, 422);
+    assert_eq!(sim.start_check("nonsense\n").status, 422);
+    assert_eq!(sim.put_map(MAP).status, 409, "that text was not checked");
+    // Each is still armed.
+    for step in ["deploy", "check", "save", "control"] {
+        assert!(try_raw(sim.api, &sent(step)).is_none(), "{step}");
+    }
+    untouched(&sim, "all");
+}
+
+/// Faults are the test's, not the node's: they outlive a restart. One step
+/// holds one fault, the last one armed, and the others are their own.
+#[test]
+fn a_fault_outlives_a_restart_is_replaced_by_the_next_and_is_cleared() {
+    let sim = Start::with(MAP, ("press", PRESS)).start();
+    sim.fault(&json!({ "step": "deploy", "mode": "refuse", "times": 5 }));
+    sim.fault(&json!({ "step": "control", "mode": "drop", "times": 5 }));
+    sim.power_cycle();
+    assert_eq!(sim.deploy("other", OTHER).status, 503);
+    sim.fault(&json!({ "step": "deploy", "mode": "drop", "times": 1 }));
+    assert!(try_raw(sim.api, &sent("deploy")).is_none());
+    assert_eq!(sim.deploy("press", PRESS).status, 201);
+    assert!(try_raw(sim.api, &sent("control")).is_none());
+    let r = sim.ctl("DELETE", "/faults", "");
+    assert_eq!(r.status, 200, "{}", r.text());
+    assert_eq!(sim.control("press", "stop").status, 200);
+}
+
+/// A body that is not exactly a fault, or a device's answer, is 400 with
+/// the reason, and arms nothing: a test with a typo fails there and not
+/// three steps later.
+#[test]
+fn a_garbage_body_is_refused_and_arms_nothing() {
+    let sim = ready();
+    let deep = "[".repeat(8000);
+    for body in [
+        "",
+        "garbage",
+        "null",
+        "[]",
+        "{}",
+        "{\"step\":\"deploy\"",
+        &deep,
+        r#"{"step":"deploy"}"#,
+        r#"{"mode":"refuse"}"#,
+        r#"{"step":"reboot","mode":"refuse"}"#,
+        r#"{"step":"Deploy","mode":"refuse"}"#,
+        r#"{"step":"deploy","mode":"explode"}"#,
+        r#"{"step":1,"mode":"refuse"}"#,
+        r#"{"step":["deploy"],"mode":"refuse"}"#,
+        r#"{"step":"deploy","mode":"delay"}"#,
+        r#"{"step":"deploy","mode":"delay","ms":-1}"#,
+        r#"{"step":"deploy","mode":"delay","ms":1.5}"#,
+        r#"{"step":"deploy","mode":"delay","ms":"5"}"#,
+        r#"{"step":"deploy","mode":"delay","ms":18446744073709551615}"#,
+        r#"{"step":"deploy","mode":"drop","times":0}"#,
+        r#"{"step":"deploy","mode":"drop","times":-1}"#,
+        r#"{"step":"deploy","mode":"drop","times":"2"}"#,
+        r#"{"step":"deploy","mode":"drop","tims":2}"#,
+    ] {
+        let shown = &body[..body.len().min(60)];
+        let r = sim.ctl("POST", "/faults", body);
+        assert_eq!(r.status, 400, "{shown}: {}", r.text());
+        assert!(
+            r.json()["error"].as_str().is_some_and(|e| !e.is_empty()),
+            "{shown}: {}",
+            r.text()
+        );
+    }
+    for body in [
+        "",
+        "{}",
+        r#"{"name":"rio"}"#,
+        r#"{"answer":"down"}"#,
+        r#"{"name":"","answer":"down"}"#,
+        r#"{"name":7,"answer":"down"}"#,
+        r#"{"name":"rio","answer":"maybe"}"#,
+        r#"{"name":"rio","answer":"down","error":5}"#,
+        r#"{"name":"rio","answer":"down","eror":"x"}"#,
+    ] {
+        let r = sim.ctl("POST", "/devices", body);
+        assert_eq!(r.status, 400, "{body}: {}", r.text());
+    }
+    let bytes = request(
+        "POST",
+        "/faults",
+        None,
+        Some("application/json"),
+        b"{\"step\":\"\xff\xfe\"}",
+    );
+    assert_eq!(try_raw(sim.control, &bytes).map(|r| r.status), Some(400));
+
+    assert_eq!(find(&sim.get("/api/devices"), "rio")["state"], "up");
+    untouched(&sim, "garbage");
+    for step in ["module", "deploy"] {
+        let r = try_raw(sim.api, &sent(step)).unwrap_or_else(|| panic!("{step}: dropped"));
+        carried_out(&sim, step, &r);
+    }
+}
+
+/// The log is what the API was asked, in order, with the status it gave:
+/// a script can tell what a page did. It has the method, the path and the
+/// status and nothing else: no header, no query, no body, no token. It
+/// goes on across a restart.
+#[test]
+fn the_log_has_each_request_in_order_and_no_secret() {
+    let sim = Start::with(MAP, ("press", PRESS)).start();
+    assert_eq!(sim.log(), [""; 0]);
+    let secret = format!("/api/modules?token={TOKEN}&x=1");
+    assert_eq!(sim.ask("GET", &secret, Some(TOKEN), None, "").status, 200);
+    assert_eq!(
+        sim.ask("OPTIONS", "/api/modules/press", None, None, "").status,
+        204
+    );
+    assert_eq!(
+        sim.ask("PUT", "/api/modules/press", None, None, PRESS).status,
+        401
+    );
+    assert_eq!(sim.control("press", "stop").status, 200);
+    assert_eq!(
+        sim.ask("DELETE", "/api/modules/press", None, None, "").status,
+        405
+    );
+    let form = format!("map=x&auth={TOKEN}");
+    assert_eq!(sim.ask("POST", "/io_map", None, None, &form).status, 422);
+    drop(sim.events());
+    sim.fault(&json!({ "step": "deploy", "mode": "drop" }));
+    assert!(
+        sim.attempt("PUT", "/api/modules/press", Some(TOKEN), None, PRESS)
+            .is_none()
+    );
+    sim.power_cycle();
+    let log = sim.log();
+    let want = [
+        "GET /api/modules 200",
+        "OPTIONS /api/modules/press 204",
+        "PUT /api/modules/press 401",
+        "POST /api/modules/press/stop 200",
+        "DELETE /api/modules/press 405",
+        "POST /io_map 422",
+        "GET /api/events 200",
+        "PUT /api/modules/press null",
+        // The wait for the next boot.
+        "GET /api/node 200",
+    ];
+    assert_eq!(log, want);
+
+    let raw = sim.ctl("GET", "/log", "");
+    assert!(!raw.text().contains(TOKEN), "{}", raw.text());
+    for entry in raw.json().as_array().unwrap() {
+        let mut keys: Vec<&String> = entry.as_object().unwrap().keys().collect();
+        keys.sort();
+        assert_eq!(keys, ["method", "path", "status"], "{entry}");
+    }
+    for path in ["/state", "/outputs"] {
+        let text = sim.ctl("GET", path, "").text();
+        assert!(!text.contains(TOKEN), "{path}: {text}");
+    }
+}
+
+/// The state is four fields, and the outputs are the running map's `out`
+/// points by name, numbers as numbers.
+#[test]
+fn the_state_and_the_outputs_have_their_shape() {
+    let sim = Start::with(MAP, ("press", PRESS)).start();
+    let s = sim.state();
+    let mut keys: Vec<&String> = s.as_object().unwrap().keys().collect();
+    keys.sort();
+    assert_eq!(keys, ["boots", "module", "run", "scans"], "{s}");
+    sim.set("gain", 0.25);
+    sim.wait_output("twice", 0.5);
+    let o = sim.ctl("GET", "/outputs", "").expect(200);
+    let mut names: Vec<&String> = o.as_object().unwrap().keys().collect();
+    names.sort();
+    assert_eq!(names, ["echo", "lamp", "tally", "twice"], "{o}");
+    assert!(
+        o["lamp"].is_boolean() && o["tally"].is_i64() && o["twice"].is_f64(),
+        "{o}"
+    );
+    let none = Start::default().start();
+    let s = none.state();
+    assert_eq!((&s["module"], &s["scans"]), (&Value::Null, &json!(0)), "{s}");
+    let o = none.ctl("GET", "/outputs", "").expect(200);
+    assert_eq!(o["do0"], false, "the factory map's outputs: {o}");
+}
