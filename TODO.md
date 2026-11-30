@@ -1341,6 +1341,15 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   asked: 2026-11-30
   by: session 538cea33
 
+- [ ] **The Skipper can accept an I/O address far past the end of a device's data** — Found by #684's tester on 2026-11-30. In nodecore's list parser (crates/helmsman-nodecore/src/iomap.rs ~995) the end of an assembly address is worked out in 16 bits, and both firmwares build without overflow checks. Run on the Studio with the same build setting, the real parser accepted `in:65535:u8`, `in:65533:i32` and `out:65535:u32` for assemblies of 16 and 36 bytes. Not run on a Skipper, and nobody has traced what it does with such an address (it could crash, or read or write nothing). Check every other sum in the parser and the I/O plan as well. The page's own merge has the same kind of overflow, which #684's J10 covers.
+  needs: nothing
+  result: an address past the end of the device's data is refused whatever the build settings, with tests at every limit, and what the old firmware does with one is known
+  est: 3h
+  difficulty: high
+  id: skipper-address-overflow
+  asked: 2026-11-30
+  by: session 538cea33
+
 ## Canvas overhaul (interview 2026-11-21)
 
 Nick's notes, 2026-11-21: turn the node map into 3D with height as abstraction, dive into blocks, bloom, fast snap navigation, device-library graphics on connections, and convert technical drawings (panel layouts, CAD, DXF, schematics) into matched components, "starting now". Decided in the interview that day: (1) one 3D stack for every level: plant and devices on top, programs and POUs in the middle, the ST diagram's blocks at the bottom; a dive goes down a level; (2) rendered by egui on glow with our own GL pass through a paint callback (camera, picking, two-pass bloom), no engine crate and no backend change; (3) for engineers and demos first: 3D on a desktop GPU, the 2D view kept reachable and tested; (4) two tracks at once: drawings now, and the 3D canvas, then navigation, then device graphics; (5) dive: a fly-through by default and a free orbit over the whole stack as a second mode, both offered; (6) drawings start with ASCII DXF panel layouts, read by a small reader of our own (no new crate, wasm-safe), built against DXFs vendors publish for parts already in the library; (7) a drawing gives devices matched to the library with a draft io.map, their placement in the 3D map and its wiring as connections; (8) a part not in the library or matching more than one record is shown and the engineer decides: never a guessed model; (9) device graphics are line art per device family in the canvas's own style (the library has no images, and vendor photos are not ours to publish); (10) first milestone: the playground's example in 3D behind a toggle, 2D still the default.
