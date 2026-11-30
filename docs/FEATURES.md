@@ -193,12 +193,20 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   with its module and every simulated input, and a box whose answer
   lacks one of these needs updating. The sheet (`deploy sheet replay`)
   names the inputs "simulated at 0 or FALSE", says that conditions
-  needing them at another value may not have run, and names the inputs
-  that used the box's recording. A Skipper never gets project.settings:
+  needing them at another value may not have run, names those that had
+  no value for part of the recording (`partial_inputs`), and names the
+  inputs that used the box's own readings of them. The page compiles
+  the program with the Skipper's image sizes before anything is sent,
+  and one it cannot compile is refused, naming the address. A Skipper
+  never gets project.settings:
   a project that sets a parameter of its program is refused before
   anything is sent, naming the parameters (put the value in the program,
-  under `VAR`; a `VAR_INPUT` would get a placeholder at 0). Other
-  settings stop nothing, and the sheet gives the Skipper's scan time and
+  under `VAR`; a `VAR_INPUT` would get a placeholder at 0). So is one
+  whose settings give the program an `i=` or `q=` window while it uses
+  any direct %I or %Q address, with `AT` or without. With no such window
+  the sheet says the replay does not check those addresses on the
+  Skipper. Other settings stop nothing. The sheet gives the scan time
+  the Skipper reports (or says it could not be read) and
   the replay's when they differ. The sheet says when the Skipper's I/O
   list changes, its own placeholders dropped among the changes, and
   compares only with what the Skipper runs, never with the box's
@@ -214,7 +222,16 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   project changed; another project opened, the page started over or the
   Skipper's list read as changed ends it with the reason, at once for
   the first two. Once the list is saved the program replayed with it
-  still goes. The list is saved only when it differs from the Skipper's,
+  still goes. The deploy's own saves, a second one too, and a file it
+  does not need that is still loading end nothing; one it needs makes it
+  wait or refuse by name. "Nothing was sent" is said only when nothing
+  was, else "Nothing on the Skipper was changed" while that is known. A
+  point on an undeclared device is refused, naming both. A program the
+  Skipper refuses (422), or a write answered 503, 500 or nothing, is
+  never said to leave the old program running; after a 422 the page says
+  it may have restarted or faulted, and what it then read. One that runs
+  but is not kept (202) is never "deployed": a restart runs the older
+  one. The list is saved only when it differs from the Skipper's,
   and a late answer from another deploy drives nothing. With no `io_map`
   a replay is as it was (an input the recording lacks holds its module).
   A project replay's body is empty, `{}`, `{"replay": null}` (or a
@@ -255,8 +272,18 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   ask deploy`, the project's normal deploy), Run anyway (`skipper run ask
   anyway`, the one run of what the Skipper has) and Cancel (`skipper run
   ask cancel`, nothing sent). Enter there is not Run anyway. Stop is never
-  asked; with the same program Run is sent at once. Tests:
-  `box_projects_tests::skipper_running_tests`.
+  asked. Run asks the same about the Skipper's I/O list, read afresh:
+  when the project's deploy would change it or be refused over it, when
+  the page saw it change since its own deploy of both, or when it cannot
+  be read ("could not confirm"). With the same program and list, Run is
+  sent at once. Tests: `box_projects_tests::skipper_running_tests`.
+- **A Run whose result is not known says so.** A 503 or no reply does not
+  mean that the Skipper did nothing: it may still do it. The Editor and
+  the Monitor (`control result`) say that the Run's result is not known
+  and that it may still happen, read the Skipper again and say whether
+  they found it running or stopped. That stays while it is stopped, and
+  nothing is sent again. A 200 counts as running only when its state is
+  "running". Tests: `box_projects_tests::skipper_running_tests`.
 - **A refused deploy stays in front.** While the open project's last
   deploy is refused, the canvas keeps the reason by the mismatch line
   (`deploy refused`) with a sentence on what to do now and one button
