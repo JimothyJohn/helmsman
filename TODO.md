@@ -297,6 +297,15 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   by: session 538cea33
   decided: 2026-11-30 Nick, in chat ("Stay stopped after a crash"): come back stopped after a crash
 
+- [ ] **Should the Skipper start its program again after a restart it plans itself?** — It plans three: saving settings, saving an I/O list, and a firmware update (which will need the program stopped anyway). The plan was a marker left just before such a restart, so a running program starts again and a crash does not. Its tests and review found several ways a leftover marker could make a crash look planned (memory caching on the P4, the bootloader, older firmware). None is proved to happen, and some only a bench test can rule out. Not starting again is simpler. After a new I/O list it is also safer: the old program would otherwise start on a list it was not deployed with.
+  options: never (recommended) — only a power-on with a good "running" record starts the program. After saving settings or an I/O list it stays stopped until Run, Restart or an accepted deploy. A deploy that changes the list starts the new program, and a refused one leaves the machine stopped | only after saving settings — needs the marker and its bench tests | after any planned restart — the old program also starts on a new I/O list until the new one arrives
+  recommend: never — the restart has already interrupted the machine, pressing Run is a small cost, and no leftover marker can start it. It also gives #684 most of its stop-first
+  stakes: high
+  result: the start rule for planned restarts on both boards. The stop fix's coder, the bench update and #684 wait for it
+  id: skipper-planned-restart
+  asked: 2026-11-30
+  by: session 538cea33
+
 ## Needs your hands
 
 - [ ] **Film the Skipper and the motor it controls for the benefits reel** — Why: reel v5 (~/Movies/helmsman-benefits-reel-v5.mp4, 34.5 s, PR #646, you said "Way better") shows one device at a time, so a viewer can't tell what controls what. Shots, landscape 1080p or higher, into ~/Movies/helmsman-benefits/footage/: (1) Skipper and motor in one frame, the cable going in, the LED turning green (replaces the H3 plug-in shot); (2) the motor playing the song with the Skipper in view, with sound (step 3, Control devices); (3) optional: an idle shot of both for step 2, Scan (otherwise the current scan take stays, per your answer). Files only, never committed.
@@ -1170,7 +1179,7 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
 - [ ] **A stopped Skipper starts its program again after an I/O list save** — Found on 2026-11-29 reading #683, then confirmed in the firmware source (not yet on hardware). "Stopped" is a RAM variable (crates/helmsman-node-p4/src/bin/node.rs: `let mut stopped = false` before the scan loop), boot marks the stored program Running, nothing on flash records a stop, and a list save restarts the node (src/server.rs, `Effect::SaveIoMap`). So Stop, then a list save, starts the stored program on the NEW list with no question; a deploy that changes the list does the same until its program arrives about 8 s later, and for good if that program is refused. It also breaks the stop-first deploy Nick approved for #684: stop, check, save, program would run the old program on renamed points while the page said "stopped". A second stop after the restart leaves a window. Proposed: the list save also records that the program was stopped (the program record in nodecore program.rs has a reserved byte, zero in every frame written so far, so old frames still read as running); boot honours it; Run or an accepted deploy clears it, so a power cut does not leave a machine stopped for a reason nobody remembers. The node says over its API that it does this, and the page refuses a deploy that renames or removes a point the running program uses on a Skipper that does not say so. Check the ESP32 node too (crates/helmsman-node keeps the same variable). A firmware update of the bench Skipper asks Nick first: it restarts the unit and a motor is on it.
   needs: the stand-in Skipper; then Nick's go to update the bench Skipper
   result: a stopped Skipper stays stopped across a list save, shown on the stand-in and on the bench, and #684's stop-first deploy is true
-  depends: node-sim, skipper-start-rule
+  depends: node-sim, skipper-start-rule, skipper-planned-restart
   est: 16h
   difficulty: high
   id: map-save-restart
@@ -1273,6 +1282,16 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   est: 6h
   difficulty: high
   id: placeholder-start-value
+  asked: 2026-11-30
+  by: session 538cea33
+
+- [ ] **A watchdog for the Skipper: a hang should become a stopped restart** — esp-hal turns the chip's watchdogs off at start-up on both boards, and neither firmware turns one back on (read 2026-11-30). A hung Skipper stays silent until someone resets it or cuts its power. A power-on can then start a program that was running, and the devices may keep their last outputs meanwhile. With the stop fix, a watchdog reset would come back stopped. It must not trip on a slow flash write or a compile. It does not stop a drive that keeps turning when its controller goes quiet.
+  needs: the stop fix merged, and bench time without motor motion (Nick's OK)
+  result: a hang restarts the node within a known time and it comes back stopped, shown on the bench. Normal deploys, saves and updates never trip it
+  depends: map-save-restart
+  est: 8h
+  difficulty: high
+  id: skipper-watchdog
   asked: 2026-11-30
   by: session 538cea33
 
