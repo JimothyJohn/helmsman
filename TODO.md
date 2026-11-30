@@ -1350,6 +1350,15 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   asked: 2026-11-30
   by: session 538cea33
 
+- [ ] **The page can say "stopped" while the machine runs, and ignores more Stop presses after one fails** — Found by #684's tester on 2026-11-30 and confirmed in the source on dev and the release (master 3e6027c2). Any successful reply to a Stop is shown as "stopped: its outputs are at their safe values", but a Skipper also answers 200 with state "running" when a Run or deploy has replaced the Stop. For up to 5 s after a press, the page ignores more Stop presses while the state it shows has not changed, even when the first Stop failed. After a 503 it says nothing changed, though the Stop can still happen or be lost. Run and Stop share a button, so a quick second press could be a Run once the stop shows (read, being measured). Until this is fixed, use the machine's own stop, or cut its power, and never go by the page alone.
+  needs: nothing. The branch is fix/stop-press, for dev and then a release
+  result: every Stop press is sent, none can turn into a Run, and the page says "stopped" only when the machine's own reply says so
+  est: 6h
+  difficulty: high
+  id: stop-press-page
+  asked: 2026-11-30
+  by: session 538cea33
+
 ## Canvas overhaul (interview 2026-11-21)
 
 Nick's notes, 2026-11-21: turn the node map into 3D with height as abstraction, dive into blocks, bloom, fast snap navigation, device-library graphics on connections, and convert technical drawings (panel layouts, CAD, DXF, schematics) into matched components, "starting now". Decided in the interview that day: (1) one 3D stack for every level: plant and devices on top, programs and POUs in the middle, the ST diagram's blocks at the bottom; a dive goes down a level; (2) rendered by egui on glow with our own GL pass through a paint callback (camera, picking, two-pass bloom), no engine crate and no backend change; (3) for engineers and demos first: 3D on a desktop GPU, the 2D view kept reachable and tested; (4) two tracks at once: drawings now, and the 3D canvas, then navigation, then device graphics; (5) dive: a fly-through by default and a free orbit over the whole stack as a second mode, both offered; (6) drawings start with ASCII DXF panel layouts, read by a small reader of our own (no new crate, wasm-safe), built against DXFs vendors publish for parts already in the library; (7) a drawing gives devices matched to the library with a draft io.map, their placement in the 3D map and its wiring as connections; (8) a part not in the library or matching more than one record is shown and the engineer decides: never a guessed model; (9) device graphics are line art per device family in the canvas's own style (the library has no images, and vendor photos are not ours to publish); (10) first milestone: the playground's example in 3D behind a toggle, 2D still the default.
