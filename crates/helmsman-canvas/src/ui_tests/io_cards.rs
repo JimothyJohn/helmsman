@@ -1030,7 +1030,14 @@ fn an_inputs_simulate_button_keeps_the_button_size_beside_16_pt_lines() {
         h.has("io simulate start"),
         "an input's details offer to simulate it"
     );
-    let sizes = sizes_on(&h, "start", "Simulate");
+    // The button's own label, inside the button: "Simulate" alone would
+    // also match the grey place line "Simulated: not assigned…".
+    let sizes: Vec<f32> = sections_in(&h, h.rect("io simulate start").expand(1.0))
+        .into_iter()
+        .filter(|(t, ..)| t == "Simulate…")
+        .map(|(_, size, _)| size)
+        .collect();
+    assert_eq!(sizes.len(), 1, "the button draws its label once: {sizes:?}");
     assert!(
         all_at(&sizes, crate::theme::BODY),
         "Simulate… at {sizes:?} pt, want the buttons' {} pt",
