@@ -533,6 +533,9 @@ const WAITS: &str = "Apply waits for the answer to the instruction under way.";
 pub struct Instruct {
     /// The change waiting for Apply or Discard.
     pub pending: Option<Pending>,
+    /// The project open on the page, as the page last said
+    /// ([`Self::held_elsewhere`]).
+    pub here: Option<String>,
     /// The label of the design batch last built, as its change carries it.
     pub batch_label: String,
     /// A hash of the file the instruction under way changes, as it was at
@@ -620,10 +623,29 @@ impl Instruct {
         self.recall_text(&last)
     }
 
+    /// The project a held change belongs to, when another is open.
+    #[must_use]
+    pub fn held_elsewhere(&self) -> Option<&str> {
+        let p = self.pending.as_ref()?;
+        let here = self.here.as_deref()?;
+        (p.apply.project != here).then_some(p.apply.project.as_str())
+    }
+
+    /// Why Apply is off for a reason of the page, if it is.
+    #[must_use]
+    pub fn apply_off(&self) -> Option<String> {
+        if self.busy() {
+            Some(WAITS.to_string())
+        } else {
+            self.held_elsewhere()
+                .map(|a| format!("This change is for {a}: open {a} to apply it, or Discard it."))
+        }
+    }
+
     /// Puts back the instruction of a change that was held, unless it was a
     /// design batch's label, which is no instruction to say again.
-    fn recall_held(&mut self, text: &str) {
-        if text != self.batch_label {
+    fn recall_held(&mut self, text: &str, project: &str) {
+        if text != self.batch_label && self.here.as_deref().is_none_or(|h| h == project) {
             self.recall_text(text);
         }
     }
@@ -646,6 +668,10 @@ impl Instruct {
         let n = self.draft.trim().chars().count();
         if self.busy() {
             Some("Still working on the last instruction.".into())
+        } else if let Some(a) = self.held_elsewhere() {
+            Some(format!(
+                "A change is held for {a}: open {a} and Apply it, or Discard it, first."
+            ))
         } else if n == 0 {
             Some("Type an instruction first.".into())
         } else if n > MAX_INSTRUCTION {
@@ -674,6 +700,7 @@ impl Instruct {
     /// # Errors
     /// [`Self::refusal`].
     pub fn start_with(&mut self, env: &Env<'_>, earlier: &[String], plan: bool) -> Result<Ask, String> {
+        self.here = Some(env.project.to_string());
         if let Some(why) = self.refusal() {
             return Err(why);
         }
@@ -1443,18 +1470,19 @@ impl Instruct {
         if let Some(why) = p.summary.refusal() {
             return Err(why);
         }
-        if self.busy() {
-            return Err(WAITS.into());
+        if let Some(why) = self.apply_off() {
+            return Err(why);
         }
         if crate::change::hash(file_now) != self.sent {
             let file = p.apply.file.clone();
             let instruction = p.apply.instruction.clone();
+            let project = p.apply.project.clone();
             self.pending = None;
             let why = format!("{file} changed since this was asked for. Nothing was applied: ask again.");
             let mut o = Outcome::new(Kind::Refused, format!("{} is unchanged.", capital(&file)));
             o.problems = vec![why.clone()];
             self.outcome = Some(o);
-            self.recall_held(&instruction);
+            self.recall_held(&instruction, &project);
             return Err(why);
         }
         self.pending
@@ -1471,7 +1499,7 @@ impl Instruct {
             Kind::Said,
             format!("Discarded. {} is unchanged.", capital(&p.apply.file)),
         ));
-        self.recall_held(&p.apply.instruction);
+        self.recall_held(&p.apply.instruction, &p.apply.project);
     }
 
     /// `apply` was written, saved as a revision; `undo` the revision
@@ -1484,6 +1512,24 @@ impl Instruct {
         o.problems.clone_from(&apply.warnings);
         o.undo = undo;
         self.outcome = Some(o);
+    }
+
+    /// [`Self::applied`] for the answer of the request in flight, written
+    /// without being held: that request is over. (An earlier held change
+    /// applied with [`Self::applied`] leaves a request in flight alone.)
+    pub fn answer_applied(&mut self, apply: &Apply, undo: Option<Undo>) {
+        self.run = None;
+        self.applied(apply, undo);
+    }
+
+    /// [`Self::not_written`] for the answer of the request in flight: that
+    /// request is over, and its instruction is back in the box.
+    pub fn answer_not_written(&mut self, file: &str, why: &str) {
+        let back = self.run.take().is_some();
+        self.not_written(file, why);
+        if back {
+            self.recall();
+        }
     }
 
     /// A green answer the caller could not write, and why.
@@ -3366,12 +3412,12 @@ fn answer_area(
         // A change held beside the request: Apply waits, Discard does not.
         if let Some(p) = &s.pending {
             ui.add_space(8.0);
-            act = pending_ui(ui, chrome, p, true).or(act);
+            act = pending_ui(ui, chrome, p, s.apply_off().as_deref()).or(act);
         }
         return act;
     }
     if let Some(p) = &s.pending {
-        act = pending_ui(ui, chrome, p, false).or(act);
+        act = pending_ui(ui, chrome, p, s.apply_off().as_deref()).or(act);
         // The answer to a later instruction, while the change stays held.
         if let Some(o) = &s.outcome {
             ui.add_space(8.0);
@@ -3430,7 +3476,7 @@ fn pending_ui(
     ui: &mut egui::Ui,
     chrome: &mut crate::editor::Chrome,
     p: &Pending,
-    waiting: bool,
+    off: Option<&str>,
 ) -> Option<Act> {
     use egui::RichText;
 
@@ -3498,11 +3544,11 @@ fn pending_ui(
         if r.clicked() {
             act = Some(Act::ShowChanges);
         }
-        let on = refusal.is_none() && !waiting;
+        let on = refusal.is_none() && off.is_none();
         let r = crate::glyphs::action_wide(ui, crate::glyphs::Icon::Apply, on, true, wide).tip(
             refusal.clone().unwrap_or_else(|| {
-                if waiting {
-                    WAITS.to_string()
+                if let Some(why) = off {
+                    why.to_string()
                 } else {
                     "Apply: writes the change into the file.".to_string()
                 }

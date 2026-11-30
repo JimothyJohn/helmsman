@@ -657,7 +657,7 @@ impl PlaygroundView {
                     .save_as(&what, apply.as_ref().map(|a| a.record.as_str()));
                 self.reload();
                 if let Some(a) = &apply {
-                    self.instruct.applied(a, None);
+                    self.instruct.answer_applied(a, None);
                     self.log_outcome();
                 }
                 let size = if dropped > 0 {
@@ -3016,7 +3016,7 @@ impl PlaygroundView {
             self.program_name = None;
             if let Some(a) = self.to_name.take() {
                 self.instruct
-                    .not_written(&a.file, "No name was given, so no project was made.");
+                    .answer_not_written(&a.file, "No name was given, so no project was made.");
             }
         } else {
             self.program_name = Some(p);
@@ -4039,15 +4039,12 @@ impl Body for PlaygroundView {
         // running is untouched: its scans go on, nothing of them is drawn.
         self.sync_shown();
         if self.shown_change.is_some() {
+            self.instruct.here = Some(self.proj.open.clone());
+            let off = self.instruct.apply_off();
             let refusal = self.instruct.pending.as_ref().and_then(|p| p.summary.refusal());
             let warning = self.instruct.pending.as_ref().and_then(|p| p.summary.warning());
-            let act = crate::change_ui::banner(
-                ui,
-                chrome,
-                refusal.as_deref(),
-                warning.as_deref(),
-                self.instruct.busy(),
-            );
+            let act =
+                crate::change_ui::banner(ui, chrome, refusal.as_deref(), warning.as_deref(), off.as_deref());
             if let Some(sh) = &mut self.shown_change {
                 sh.viewer.canvas(ui, None);
             }
@@ -4600,6 +4597,7 @@ impl PlaygroundView {
         // Where the diagram's selection is being used: a click here keeps it.
         chrome.hit("agent tab", ui.clip_rect());
         let ctx = ui.ctx().clone();
+        self.instruct.here = Some(self.proj.open.clone());
         egui::ScrollArea::vertical().id_salt("pg-claude").show(ui, |ui| {
             // Room for the scroll bar: a full-width field plus the bar is
             // wider than the panel, and a resizable panel grows to fit.

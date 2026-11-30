@@ -1077,7 +1077,7 @@ impl BoxView {
     fn agent_hold(&mut self, apply: crate::instruct::Apply) {
         let Some((_, _, files)) = self.agent_files() else {
             self.instruct
-                .not_written(&apply.file, "The project is no longer open.");
+                .answer_not_written(&apply.file, "The project is no longer open.");
             return self.log_agent();
         };
         let focus = self.instruct.named_text();
@@ -1812,6 +1812,7 @@ impl BoxView {
             self.chat.status(ui.ctx());
         }
         let ctx = ui.ctx().clone();
+        self.instruct.here = self.projects.open.as_ref().map(|o| o.name.clone());
         let view = crate::instruct::View {
             target: self
                 .agent_files()
@@ -4333,15 +4334,12 @@ impl Body for BoxView {
         // running the program it runs.
         self.sync_shown();
         if self.shown_change.is_some() {
+            self.instruct.here = self.projects.open.as_ref().map(|o| o.name.clone());
+            let off = self.instruct.apply_off();
             let refusal = self.instruct.pending.as_ref().and_then(|p| p.summary.refusal());
             let warning = self.instruct.pending.as_ref().and_then(|p| p.summary.warning());
-            let act = crate::change_ui::banner(
-                ui,
-                chrome,
-                refusal.as_deref(),
-                warning.as_deref(),
-                self.instruct.busy(),
-            );
+            let act =
+                crate::change_ui::banner(ui, chrome, refusal.as_deref(), warning.as_deref(), off.as_deref());
             if let Some(sh) = &mut self.shown_change {
                 sh.viewer.canvas(ui, None);
             }
