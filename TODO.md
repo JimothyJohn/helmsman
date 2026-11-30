@@ -315,6 +315,15 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   asked: 2026-11-30
   by: session 538cea33
 
+- [ ] **Should a deploy give the Skipper its program and its I/O list in one step?** — Today the page saves the new list, the Skipper restarts, and about 8 seconds later the page sends the program. Review of #684 found several ways that gap goes wrong. If the page is interrupted while the list is being saved, the Skipper can run the old program on the new list. A laptop that wakes up late can send an old program over a newer one. A sign-out partway can leave the page saying the wrong thing. #684 keeps adding rules around the gap. The Skipper already stores both in one record, and one request has room for both. A new request would send both, plus what the page last saw on the Skipper. The Skipper would refuse if that has changed or the program does not compile for the new list. Otherwise it would zero its outputs, save both together and restart.
+  options: one step, and a new list comes back stopped (recommended) — the Skipper has the old pair or the new pair, never a mix. After a list change the new program is loaded and waits for Run. If only the program changed it starts as today, with the same check first | one step, and the new program starts by itself — no Run to press, but a restart the Skipper planned starts the machine, so it needs the marker | keep two steps — the page keeps its rules for every way they can be interrupted, and a closed page can still leave the new list without its program
+  recommend: one step, and a new list comes back stopped — it removes the gap and replaces most of stop-first. The stop fix already changes the same firmware code
+  stakes: high
+  result: how #684 deploys to a Skipper. It is a new Skipper API request, in both firmwares and the simulator. Older Skippers need an update before a deploy can change their list. The stop fix's coder, the bench update and #684 wait for it
+  id: skipper-one-step-deploy
+  asked: 2026-11-30
+  by: session 538cea33
+
 ## Needs your hands
 
 - [ ] **Film the Skipper and the motor it controls for the benefits reel** — Why: reel v5 (~/Movies/helmsman-benefits-reel-v5.mp4, 34.5 s, PR #646, you said "Way better") shows one device at a time, so a viewer can't tell what controls what. Shots, landscape 1080p or higher, into ~/Movies/helmsman-benefits/footage/: (1) Skipper and motor in one frame, the cable going in, the LED turning green (replaces the H3 plug-in shot); (2) the motor playing the song with the Skipper in view, with sound (step 3, Control devices); (3) optional: an idle shot of both for step 2, Scan (otherwise the current scan take stays, per your answer). Files only, never committed.
@@ -1319,6 +1328,15 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   est: 6h
   difficulty: high
   id: skipper-timeout-not-no
+  asked: 2026-11-30
+  by: session 538cea33
+
+- [ ] **A deploy can drive the wrong unit when two Modbus units share an address** — Review of #684 on 2026-11-30, shown by running the code that builds the Skipper's list, and the matching rule is confirmed in the source. A device counts as the Skipper's own by host alone, so port, unit and transport are ignored. On #684's branch `run_2` for unit 2 became coil 1 on unit 1, with no message. Dev matches the same way (read, not run): it leaves out a new point on the second unit, or stops and says to use the first unit's name for the same channel. Until this is fixed, do not deploy from a project to a Skipper with more than one Modbus unit, or more than one port or protocol, at one address.
+  needs: nothing. It is J1 in #684's brief
+  result: units, ports and transports at one address are separate devices, and a point never goes to another one
+  est: 6h
+  difficulty: high
+  id: skipper-wrong-unit
   asked: 2026-11-30
   by: session 538cea33
 
