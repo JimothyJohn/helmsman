@@ -840,6 +840,12 @@ impl Logins {
         current.is_some_and(|c| ct_eq(&c, &s.stamp))
     }
 
+    /// The clock the sessions are timed by.
+    #[must_use]
+    pub fn now(&self) -> Instant {
+        (self.clock)()
+    }
+
     /// Whether the session whose token hashes to `key` has made a request
     /// within `idle`: [`Self::live`], and used that recently.
     #[must_use]

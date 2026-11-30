@@ -2390,9 +2390,14 @@ module's unit tests.
   second for sessions that expired or were revoked, and for sessions
   with no request for 15 minutes (`forces::FORCE_IDLE`, checked by
   `Logins::used_within` against the session's last request, which it
-  never restarts): the force is released and the session stays signed
-  in, so an account's 12 h session does not hold a force for 12 h. Every force ends when a project
-  is deployed. Making, replacing and releasing are audited with the
+  never restarts), and for forces made an hour ago (`forces::FORCE_TTL`,
+  from the time the force was made on the sessions' clock; forcing the
+  input again is a new force and a new hour): the force is released and
+  the session stays signed in, so neither a closed laptop nor a page
+  left open holds a force past those limits, whatever the session's own
+  12 h. The audit says which: "its session ended", "its session made no
+  request for 15 minutes" or "it was forced an hour ago". Every force
+  ends when a project is deployed. Making, replacing and releasing are audited with the
   person; an automatic release is audited as the box's, with why.
 - **Seen.** `GET /api/forces` lists them; `/api/signals` (and each
   signal) carries `forced`; the values stream carries `forced` per

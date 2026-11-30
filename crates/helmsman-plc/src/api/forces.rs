@@ -9,8 +9,11 @@
 //!
 //! A force belongs to the session that made it: it ends when that session
 //! logs out, expires, is revoked, or has made no request for
-//! [`FORCE_IDLE`], whatever its own limits (the API sweeps for those
-//! every second; the session itself stays signed in), and every force ends when a project is deployed. Making,
+//! [`FORCE_IDLE`] (15 minutes, whatever its own limits), and in any case
+//! [`FORCE_TTL`] (an hour) after the force was made, however busy the
+//! session is; forcing again starts a new hour. The API sweeps for those
+//! every second and the session itself stays signed in. Every force ends
+//! when a project is deployed. Making,
 //! replacing and releasing are each audited, an automatic release too
 //! (`by the box`). Reads mark what is forced: `forced: true` on a forced
 //! signal (`/api/signals`, the values stream), and a `forces` list on the
@@ -141,6 +144,9 @@ pub(super) fn mutate(req: &Request, ctx: &Ctx, rest: &[&str]) -> Response {
             });
             match made {
                 Ok((f, replaced)) => {
+                    if let Some(l) = super::logins(ctx) {
+                        forces.note_made(f.id, l.now());
+                    }
                     let detail = format!(
                         "force {}: {} := {}{}",
                         f.id,
@@ -272,27 +278,49 @@ fn parse(req: &Request, ctx: &Ctx) -> Result<(Point, helmsman_io::Value), (u16, 
     }
 }
 
+/// The longest a force lasts, however busy its session: it is released this
+/// long after it was made, and forcing the input again starts a new hour.
+pub const FORCE_TTL: std::time::Duration = std::time::Duration::from_hours(1);
 /// How long a session may go without a request before its forces end.
 pub const FORCE_IDLE: std::time::Duration = std::time::Duration::from_mins(15);
 
 /// Ends the forces of sessions that are gone (logged out, expired,
-/// revoked) or unused for [`FORCE_IDLE`], each audited as the box's. Called by the API about once a
+/// revoked), unused for [`FORCE_IDLE`], or made [`FORCE_TTL`] ago, each
+/// audited as the box's with its reason. Called by the API about once a
 /// second, and at logout.
 pub(super) fn sweep(ctx: &Ctx) {
     let (Some(forces), Some(logins)) = (&ctx.forces, super::logins(ctx)) else {
         return;
     };
-    let dead: Vec<[u8; 32]> = forces
-        .sessions()
-        .into_iter()
-        .filter(|k| !logins.used_within(k, FORCE_IDLE))
+    let held = forces.list();
+    let ids: Vec<u64> = held.iter().map(|f| f.id).collect();
+    let now = logins.now();
+    let made = forces.made_at(&ids, now);
+    // Why each force goes, if it does: its session ended, the session made
+    // no request for FORCE_IDLE, or the force is FORCE_TTL old.
+    let why: Vec<(u64, &str)> = held
+        .iter()
+        .zip(made)
+        .filter_map(|(f, at)| {
+            let reason = if !logins.live(&f.session) {
+                "its session ended"
+            } else if !logins.used_within(&f.session, FORCE_IDLE) {
+                "its session made no request for 15 minutes"
+            } else if now.saturating_duration_since(at) >= FORCE_TTL {
+                "it was forced an hour ago"
+            } else {
+                return None;
+            };
+            Some((f.id, reason))
+        })
         .collect();
-    if dead.is_empty() {
+    if why.is_empty() {
         return;
     }
-    let gone = forces.release_where(|f| dead.contains(&f.session));
+    let gone = forces.release_where(|f| why.iter().any(|(id, _)| *id == f.id));
     for f in gone {
-        system_audit(ctx, &f, "its session ended");
+        let reason = why.iter().find(|(id, _)| *id == f.id).map_or("", |(_, r)| r);
+        system_audit(ctx, &f, reason);
     }
 }
 
