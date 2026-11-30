@@ -1217,6 +1217,43 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   asked: 2026-11-29
   by: session 538cea33
 
+- [ ] **A deploy to the Skipper can leave an output on that no program controls** — Read in the P4 firmware on 2026-11-29 (src/bin/node.rs, scan loop), not tried on hardware. A deploy swaps the program and its bindings but never clears the output image, and every running scan sends the whole image. An output the old program turned on and the new one does not write stays on until a stop, a restart or a fault. A fault zeroes what is sent but not that image, so a deploy after a fault can turn an output back on. Shared values (Modbus) that a deploy unbinds may keep their old value too. Check the ESP32 firmware.
+  result: nothing an earlier program set is sent after a deploy, a fault or a run. Outputs the new program does not drive are at their safe value, held by tests of logic both firmwares use
+  depends: node-sim
+  est: 6h
+  difficulty: high
+  id: skipper-stale-outputs
+  asked: 2026-11-29
+  by: session 538cea33
+
+- [ ] **After a Stop or a fault the Skipper's page can show old values as live** — Read in the P4 firmware on 2026-11-29: signals are rebuilt only by a running scan, but `seq` and the time still move on, with quality good. After a Stop a lamp can read TRUE while its output is 0, and an input does not follow the machine. Someone could trust that screen to see whether it is safe. Confirm it in the stand-in smoke, then fix it on the node: keep reading inputs, and show the outputs really sent.
+  result: while stopped or faulted the page shows live inputs and the outputs really sent, or marks the values old
+  depends: node-sim
+  est: 6h
+  difficulty: high
+  id: skipper-stopped-values
+  asked: 2026-11-29
+  by: session 538cea33
+
+- [ ] **A Stop must always get through to the Skipper** — Read in the P4 firmware on 2026-11-29. Four connections serve everything and each open values stream holds one, so four open pages can lock out everyone, including a Stop. The read timeout starts again on every read, so a slow client can hold a connection for a long time. Deploys and controls share one pending slot: a deploy can overwrite a waiting Stop, which is still answered 200 (state "unknown"). The slot is in the stop fix (map-save-restart); the rest is here.
+  result: with every stream slot taken and slow clients connected, a Stop is accepted and carried out, and its answer says what happened
+  depends: node-sim
+  est: 8h
+  difficulty: high
+  id: skipper-stop-gets-through
+  asked: 2026-11-29
+  by: session 538cea33
+
+- [ ] **Skipper deploys: smaller faults found by modelling the firmware** — Read in the P4 firmware on 2026-11-29, not on hardware. (1) A refused deploy drops the running program and compiles it again, so it loses its variables, latches and timers mid-cycle while the state still says running. (2) Two deploys at once can store one program and run the other. (3) A request answered 503 can still be carried out later. (4) A deploy too big for flash runs, but the older program comes back at the next boot (the stop fix covers that start). (5) Timers count the time spent stopped. (6) Stopping a faulted program erases the fault text. (7) With no token set, the /io_map page form saves a map and restarts the node, though the page says every write is refused.
+  needs: (5) may be intended: check the docs and tests before changing it. (1) is limited by the memory for one compile at a time
+  result: each is fixed on both firmwares with a test, or written down as intended
+  depends: node-sim
+  est: 2d
+  difficulty: high
+  id: skipper-deploy-faults
+  asked: 2026-11-29
+  by: session 538cea33
+
 ## Canvas overhaul (interview 2026-11-21)
 
 Nick's notes, 2026-11-21: turn the node map into 3D with height as abstraction, dive into blocks, bloom, fast snap navigation, device-library graphics on connections, and convert technical drawings (panel layouts, CAD, DXF, schematics) into matched components, "starting now". Decided in the interview that day: (1) one 3D stack for every level: plant and devices on top, programs and POUs in the middle, the ST diagram's blocks at the bottom; a dive goes down a level; (2) rendered by egui on glow with our own GL pass through a paint callback (camera, picking, two-pass bloom), no engine crate and no backend change; (3) for engineers and demos first: 3D on a desktop GPU, the 2D view kept reachable and tested; (4) two tracks at once: drawings now, and the 3D canvas, then navigation, then device graphics; (5) dive: a fly-through by default and a free orbit over the whole stack as a second mode, both offered; (6) drawings start with ASCII DXF panel layouts, read by a small reader of our own (no new crate, wasm-safe), built against DXFs vendors publish for parts already in the library; (7) a drawing gives devices matched to the library with a draft io.map, their placement in the 3D map and its wiring as connections; (8) a part not in the library or matching more than one record is shown and the engineer decides: never a guessed model; (9) device graphics are line art per device family in the canvas's own style (the library has no images, and vendor photos are not ours to publish); (10) first milestone: the playground's example in 3D behind a toggle, 2D still the default.
