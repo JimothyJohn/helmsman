@@ -144,6 +144,9 @@ fn meta() -> Meta {
     }
 }
 
+/// What [`Bench::short`] keeps of its recording.
+const SHORT: Duration = Duration::from_millis(300);
+
 /// The box: a runtime scanning on its own thread, the API with projects
 /// and accounts (alice engineer, bob operator, carol integrator) over it,
 /// a store whose head is [`running`].
@@ -172,14 +175,21 @@ impl Bench {
     }
 
     fn build(policy: Policy, links: bool) -> Self {
-        Self::build_on(policy, links, None)
+        Self::build_on(policy, links, None, RecordConfig::default().window)
+    }
+
+    /// A box with device links that keeps only [`SHORT`] of recording, so
+    /// what was recorded before an input's first reading goes out of it.
+    fn short() -> Self {
+        Self::build_on(FLOOR, true, None, SHORT)
     }
 
     /// A box that runs no module and has no I/O map, as one before its
     /// first deploy. What it records is timed by `ms`, which the test
     /// moves, so a window is as long as the test says on any machine.
     fn idle(ms: &Arc<AtomicU64>) -> Self {
-        Self::build_on(FLOOR, false, Some(Arc::clone(ms)))
+        let window = RecordConfig::default().window;
+        Self::build_on(FLOOR, false, Some(Arc::clone(ms)), window)
     }
 
     /// Waits until the scan thread has recorded at the time `ms` has now.
@@ -193,7 +203,7 @@ impl Bench {
     /// change the I/O map (its `box` channels are in memory: no device).
     /// Without them `start` is held on.
     #[allow(clippy::too_many_lines)]
-    fn build_on(policy: Policy, links: bool, idle: Option<Arc<AtomicU64>>) -> Self {
+    fn build_on(policy: Policy, links: bool, idle: Option<Arc<AtomicU64>>, window: Duration) -> Self {
         let d = defaults();
         let md = ModuleDir::from_text(Path::new("conveyor"), MANIFEST, SOURCE.into(), &d).unwrap();
         let sizes = ImageSizes {
@@ -242,7 +252,11 @@ impl Bench {
         a.add("bob", Role::Operator, BOB, 1, [2; 16]).unwrap();
         a.add("carol", Role::Integrator, CAROL, 1, [3; 16]).unwrap();
         a.save(&state).unwrap();
-        let recorder = Recorder::new(&table, RecordConfig::default(), None);
+        let keep = RecordConfig {
+            window,
+            ..RecordConfig::default()
+        };
+        let recorder = Recorder::new(&table, keep, None);
         let (handle, swapper) = swap::channel(Duration::from_secs(5));
         let t0 = Instant::now();
         let clock = Arc::new(AtomicU64::new(0));
@@ -3380,7 +3394,7 @@ fn a_replay_on_the_stored_io_map_that_reads_the_boxs_own_channel_is_no_evidence(
 fn a_replay_on_the_stored_io_map_given_byte_for_byte_is_evidence_to_deploy_it() {
     let policy = Policy::parse("helmsman-policy 1\noutput-affecting engineer replay=yes\n").unwrap();
     let unit = unit_on();
-    let b = Bench::build(policy, true);
+    let b = Bench::build_on(policy, true, None, SHORT);
     let s = b.login("alice", ALICE);
     let map = extra_at(
         &format!("device rio modbus-tcp {} unit=1", unit.endpoint()),
@@ -4173,7 +4187,15 @@ fn extra_bench(at: &str) -> (Bench, String) {
 
 /// [`extra_bench`] with the whole map given.
 fn extra_bench_on(map: &str) -> (Bench, String) {
-    let b = Bench::build(FLOOR, true);
+    extra_bench_of(Bench::build(FLOOR, true), map)
+}
+
+/// [`extra_bench_on`] with a short recording ([`Bench::short`]).
+fn extra_bench_short(map: &str) -> (Bench, String) {
+    extra_bench_of(Bench::short(), map)
+}
+
+fn extra_bench_of(b: Bench, map: &str) -> (Bench, String) {
     let s = b.login("alice", ALICE);
     b.project(&s, "p", &[("main.st", FOLLOWS_EXTRA), ("io.map", map)]);
     let r = b.deploy(&s, "p");
@@ -4274,13 +4296,13 @@ fn a_forced_value_never_counts_as_a_recording_of_the_real_input() {
     // One unit, off, in both maps (H7): its own readings count.
     let unit = Sim::start(State::new(16)).unwrap();
     let on_unit = |map: &str| map.replace("127.0.0.1:1 ", &format!("{} ", unit.endpoint()));
-    let (b, s) = extra_bench_on(&on_unit(&extra_on("rio di:0")));
+    let (b, s) = extra_bench_short(&on_unit(&extra_on("rio di:0")));
     let skippers = on_unit(SKIPPERS_EXTRA);
     let for_the_skipper = |b: &Bench, s: &str, ms: u64| for_a_skipper(b, s, &skippers, ms);
     let mut before = Json::Null;
     wait("the device's own values", || {
         before = for_the_skipper(&b, &s, 50);
-        driven(&before, "horn").last() == Some(&json!(true))
+        before["recorded_inputs"] == json!(["extra"]) || before["recorded_inputs"].is_null()
     });
     let r = force(b.addr, &s, &json!({ "signal": "extra", "value": true }));
     assert_eq!(r.status, 201, "setup: {r}");
@@ -4335,7 +4357,7 @@ fn follows_a_number(ty: &str, zero: &str) -> String {
 
 /// A box running `main` on `map`, whose unit has answered.
 fn box_on(main: &str, map: &str, more: &[(&str, &str)]) -> (Bench, String) {
-    let b = Bench::build(FLOOR, true);
+    let b = Bench::short();
     let s = b.login("alice", ALICE);
     let files: Vec<(&str, &str)> = [("main.st", main), ("io.map", map)]
         .into_iter()
@@ -4345,6 +4367,9 @@ fn box_on(main: &str, map: &str, more: &[(&str, &str)]) -> (Bench, String) {
     let r = b.deploy(&s, "p");
     assert_eq!(r.status, 200, "setup: {map}: {r}");
     wait("the unit's reading", || b.cmd("lamp") == Some(Value::Bool(true)));
+    // Until nothing from before that reading is kept (J7).
+    let read = Instant::now();
+    wait("a window full of readings", || read.elapsed() > SHORT * 2);
     (b, s)
 }
 
@@ -4586,4 +4611,295 @@ fn a_profile_device_is_the_device_its_transport_reaches() {
         (400..500).contains(&r.status) || (r.status == 201 && j["recorded_inputs"] == json!([])),
         "a channel the profile lacks is refused or a stand-in, never recorded: {r}"
     );
+}
+
+// ---- what a replay was of: the program and the settings (2026-11-30, J2) ----
+//
+// The box replays its own files, so `io_map_sha256` alone said nothing of
+// the program. From the same read of the files it built, a project
+// replay's 201 gives `program_sha256`, of the program text as a Skipper is
+// sent it (every `.st` but the requirement tests, in name order, a line
+// break between two only where the first has none at its end: never the
+// build's text, which names its files in comments), and `settings_sha256`,
+// of project.settings as it is (`null` with no such file). The texts here
+// are written out by hand: the shared join is not what they are held to.
+
+/// A block and a program that uses it, the block's file with no line break
+/// at its end, with a requirement test beside them.
+const JOIN_BLOCK: &str = "FUNCTION_BLOCK Follow\nVAR_INPUT i : BOOL; END_VAR\nVAR_OUTPUT q : BOOL; END_VAR\nq := i;\nEND_FUNCTION_BLOCK";
+const JOIN_MAIN: &str = "PROGRAM conveyor\nVAR_INPUT start : BOOL; END_VAR\nVAR_OUTPUT lamp : BOOL; END_VAR\nVAR f : Follow; END_VAR\nf(i := start);\nlamp := f.q; (* caf\u{e9} *)\nEND_PROGRAM\n";
+
+#[test]
+fn a_replay_says_which_program_and_settings_it_ran_by_their_sha256() {
+    let settings = "# how it runs\nprogram conveyor scan_ms=4";
+    let cases: Vec<(&str, Vec<(&str, &str)>, String, Json)> = vec![
+        (
+            "one file",
+            vec![("main.st", SOURCE)],
+            SOURCE.to_string(),
+            Json::Null,
+        ),
+        (
+            "two files, a break put between them, the test left out",
+            vec![
+                ("main.st", JOIN_MAIN),
+                ("block.st", JOIN_BLOCK),
+                ("test_lamp.st", TEST_GREEN),
+                ("project.settings", settings),
+            ],
+            format!("{JOIN_BLOCK}\n{JOIN_MAIN}"),
+            json!(sha256(settings)),
+        ),
+        (
+            "name order, capitals first, and no break where there is one",
+            vec![("a.st", JOIN_MAIN), ("Z.st", &*format!("{JOIN_BLOCK}\n").leak())],
+            format!("{JOIN_BLOCK}\n{JOIN_MAIN}"),
+            Json::Null,
+        ),
+        (
+            "CRLF kept, an empty settings file a text",
+            vec![
+                ("main.st", &*SOURCE.replace('\n', "\r\n").leak()),
+                ("project.settings", ""),
+            ],
+            SOURCE.replace('\n', "\r\n"),
+            json!(sha256("")),
+        ),
+    ];
+    for (what, files, joined, settings) in cases {
+        let b = Bench::new();
+        let s = b.alice();
+        let mut files = files;
+        files.push(("io.map", MAP));
+        b.project(&s, "p", &files);
+        for body in [json!({}), json!({ "io_map": MAP })] {
+            let r = replay_with(&b, Some(&s), &body);
+            assert_eq!(r.status, 201, "{what}: {r}");
+            let j = r.json();
+            assert_eq!(
+                j["program_sha256"],
+                sha256(&joined).as_str(),
+                "{what}, {body}: of exactly {joined:?}"
+            );
+            assert_eq!(j.get("settings_sha256"), Some(&settings), "{what}, {body}");
+            let kept = get(b.addr, &format!("/api/replays/{}", j["replay"])).json();
+            assert_eq!(kept["program_sha256"], j["program_sha256"], "{what}: kept");
+            assert_eq!(kept.get("settings_sha256"), Some(&settings), "{what}: kept");
+        }
+    }
+}
+
+/// The hashes are of the files that were built, never of a second read:
+/// with the program and its settings saved over and over meanwhile, each
+/// answer's are those of the content it names. (The two texts make
+/// contents apart by the program alone and by the settings alone.)
+#[test]
+fn a_replays_hashes_are_of_the_files_it_built_while_they_are_saved() {
+    let b = Bench::new();
+    let s = b.alice();
+    let program = [
+        SOURCE.to_string(),
+        SOURCE.replace("lamp := start", "lamp := NOT start"),
+    ];
+    let settings = [
+        "program conveyor scan_ms=2\n".to_string(),
+        "program conveyor scan_ms=4\n".to_string(),
+    ];
+    b.project(&s, "p", &[("io.map", MAP)]);
+    // Each pair of texts, quiet: the content it builds.
+    let mut of = BTreeMap::new();
+    for p in &program {
+        for t in &settings {
+            for (f, text) in [("main.st", p), ("project.settings", t)] {
+                assert_eq!(put_file(b.addr, &s, "p", f, text, None).status, 200);
+            }
+            let r = replay_with(&b, Some(&s), &json!({ "io_map": MAP }));
+            assert_eq!(r.status, 201, "setup: {r}");
+            let content = r.json()["content"].as_str().unwrap().to_string();
+            of.insert(content, (json!(sha256(p)), json!(sha256(t))));
+        }
+    }
+    assert_eq!(of.len(), 4, "setup: four contents");
+    let stop = AtomicBool::new(false);
+    thread::scope(|scope| {
+        for (f, texts) in [("main.st", &program), ("project.settings", &settings)] {
+            let (b, s, stop) = (&b, &s, &stop);
+            scope.spawn(move || {
+                for text in texts.iter().cycle() {
+                    if stop.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    let _ = put_file(b.addr, s, "p", f, text, None);
+                }
+            });
+        }
+        let mut wrong = None;
+        for _ in 0..60 {
+            let r = replay_with(&b, Some(&s), &json!({ "io_map": MAP }));
+            if r.status != 201 {
+                wrong = Some(format!("setup: {r}"));
+                break;
+            }
+            let j = r.json();
+            let said = (j["program_sha256"].clone(), j["settings_sha256"].clone());
+            let built = of.get(j["content"].as_str().unwrap()).cloned();
+            if built.as_ref() != Some(&said) {
+                wrong = Some(format!("built {built:?}, said {said:?}"));
+                break;
+            }
+        }
+        stop.store(true, Ordering::SeqCst);
+        assert_eq!(wrong, None, "the hashes are of the files it built");
+    });
+}
+
+/// `test_` in any case is a requirement test: the box builds it into
+/// nothing, and it is in nothing it hashes. (One project throughout: its
+/// name is part of what it builds.)
+#[test]
+fn a_test_file_in_any_case_is_in_neither_the_build_nor_the_hash() {
+    let b = Bench::new();
+    let s = b.alice();
+    b.project(&s, "p", &[("main.st", SOURCE), ("io.map", MAP)]);
+    let of = |what: &str| {
+        let r = replay_with(&b, Some(&s), &json!({ "io_map": MAP }));
+        assert_eq!(r.status, 201, "setup: {what}: {r}");
+        (r.json()["content"].clone(), r.json()["program_sha256"].clone())
+    };
+    let before = of("before");
+    assert_eq!(before.1, sha256(SOURCE).as_str(), "its program");
+    for file in ["test_a.st", "Test_b.st", "TEST_C.st"] {
+        assert_eq!(put_file(b.addr, &s, "p", file, JOIN_BLOCK, None).status, 200);
+        assert_eq!(of(file), before, "{file}");
+    }
+    // Any other file is in both.
+    assert_eq!(
+        put_file(b.addr, &s, "p", "tests.st", JOIN_BLOCK, None).status,
+        200
+    );
+    let after = of("tests.st");
+    assert!(after.0 != before.0 && after.1 != before.1, "{after:?}");
+}
+
+/// The route list says what the answer carries.
+#[test]
+fn the_route_list_documents_the_replays_program_and_settings_hashes() {
+    let b = Bench::new();
+    let index = get(b.addr, "/api").json();
+    let e = index["endpoints"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["method"] == "POST" && e["path"] == "/api/projects/{p}/replay")
+        .cloned()
+        .expect("the replay route is listed");
+    for field in ["program_sha256", "settings_sha256"] {
+        assert!(e.to_string().contains(field), "{field}: {e}");
+    }
+}
+
+// ---- a value for the whole window, and whose value it is (J7, J8) ----
+//
+// J7: an input counts as recorded only with a value for the WHOLE window
+// replayed; else it is a stand-in for all of it, so no module is held by a
+// missing input. A recording starts with none until the device's first
+// reading, and the box keeps ten minutes: until that start goes out of the
+// window the input is a stand-in. J8: a forced value is the person's until
+// a real read writes the input, however long ago the force ended.
+
+/// `extra` on the unit at `at`, with `more` after its point.
+fn on_the_unit(unit: &Sim, more: &str) -> String {
+    extra_at(
+        &format!("device rio modbus-tcp {} unit=1", unit.endpoint()),
+        "bool",
+        &format!("rio di:0{more}"),
+    )
+}
+
+/// The recording has the device's readings, and their missing start.
+#[test]
+fn an_input_with_no_value_at_the_start_of_the_window_is_a_stand_in_throughout() {
+    let unit = unit_on();
+    let map = on_the_unit(&unit, "");
+    let (b, s) = extra_bench_on(&map);
+    wait("the unit's reading", || b.cmd("lamp") == Some(Value::Bool(true)));
+    stood_in(&for_a_skipper(&b, &s, &map, 100), "its first reading came later");
+}
+
+/// The readings fill the window, then the unit goes away: none for the
+/// end of it, then for none of it. Back, it counts once they fill it.
+#[test]
+fn an_input_lost_during_the_window_is_a_stand_in_throughout() {
+    let unit = unit_on();
+    let map = on_the_unit(&unit, "");
+    let (b, s) = box_on(FOLLOWS_EXTRA, &map, &[]);
+    assert_eq!(counted(&b, &s, &map), Ok(true), "setup: the readings fill it");
+    drop(unit);
+    wait("the input is missing", || {
+        get(b.addr, "/api/signals/extra").json()["value"].is_null()
+    });
+    stood_in(&for_a_skipper(&b, &s, &map, 100), "lost at the end of the window");
+    let lost = Instant::now();
+    wait("a window without it", || lost.elapsed() > SHORT * 2);
+    stood_in(&for_a_skipper(&b, &s, &map, 100), "lost for all of it");
+}
+
+/// A unit read every 60 s, read once (off), forced on and released: what
+/// the box holds is still the person's value. It never counts, once the
+/// force is out of the window and after a reload starts the recording
+/// again, until a read writes the input.
+#[test]
+fn a_released_forces_value_never_counts_before_the_next_read() {
+    let unit = Sim::start(State::new(16)).unwrap();
+    let map = on_the_unit(&unit, " poll_ms=60000");
+    let (b, s) = extra_bench_short(&map);
+    let value = || get(b.addr, "/api/signals/extra").json()["value"].clone();
+    wait("the one read", || value() == json!(false));
+    let r = force(b.addr, &s, &json!({ "signal": "extra", "value": true }));
+    assert_eq!(r.status, 201, "setup: {r}");
+    wait("the force", || value() == json!(true));
+    assert_eq!(release(b.addr, &s, "/api/forces").status, 200, "setup");
+    wait("the release", || b.forces().is_empty());
+    let released = Instant::now();
+    wait("the force out of the window", || released.elapsed() > SHORT * 2);
+    assert_eq!(value(), json!(true), "setup: no read has come");
+    stood_in(
+        &for_a_skipper(&b, &s, &map, 100),
+        "released, the force out of the window, not read since",
+    );
+    // A reload that leaves the point as it was carries its value over and
+    // starts the recording again.
+    let more = format!("{map}in  spare bool sim\n");
+    let r = put_file(b.addr, &s, "p", "io.map", &more, None);
+    assert_eq!(r.status, 200, "setup: {r}");
+    let r = b.deploy(&s, "p");
+    assert_eq!(r.status, 200, "setup: the reload: {r}");
+    let reloaded = Instant::now();
+    wait("a window since the reload", || reloaded.elapsed() > SHORT * 2);
+    if value() == json!(true) {
+        stood_in(
+            &for_a_skipper(&b, &s, &more, 100),
+            "after a reload that carried it, not read since",
+        );
+    } else {
+        // The reload read it again: the reading is the device's.
+        assert_eq!(value(), json!(false), "the person's value or the device's");
+    }
+}
+
+/// The other half: polled often, the next reading after the release is
+/// the device's, and it counts once it fills the window.
+#[test]
+fn after_a_released_force_the_devices_next_readings_count() {
+    let unit = unit_on();
+    let map = on_the_unit(&unit, "");
+    let (b, s) = box_on(FOLLOWS_EXTRA, &map, &[]);
+    let r = force(b.addr, &s, &json!({ "signal": "extra", "value": false }));
+    assert_eq!(r.status, 201, "setup: {r}");
+    wait("the force", || b.cmd("lamp") == Some(Value::Bool(false)));
+    assert_eq!(release(b.addr, &s, "/api/forces").status, 200, "setup");
+    wait("the device's reading", || {
+        b.cmd("lamp") == Some(Value::Bool(true))
+    });
+    wait("it counts", || counted(&b, &s, &map) == Ok(true));
 }
