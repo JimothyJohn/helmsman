@@ -1110,6 +1110,7 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   est: 3h
   difficulty: med
   id: node-scan-no-burst
+  notes: 2026-11-30 this is a safety problem, not only performance, so it is part of the stop fix now (U12 in its brief). embassy-time 0.5.1's Ticker does not yield while it is behind (read in the source both boards lock). While the loop catches up, or for good when every scan takes over 10 ms, no request, Stop or device I/O runs. The ESP32 loop has the same wait. Not tried on hardware.
   asked: 2026-11-29
   by: strategist node-capacity
 - [ ] **Skipper: sixteen devices at sixteen addresses run as they do at one** — Measured 2026-11-29: with an address a device the 16-device rung has half its scans late, one 74 s wait between scans, every device down in half the samples and 5 729 loops lost; the same devices on ports of one address lose none; ten devices at ten addresses fail the same way (a 107 s stop) and six at six run clean. The node keeps 8 neighbours (smoltcp's default; the build raises nothing) and 16 devices plus a programmer are 17. First prove the cause with a bench build that keeps 32, then find why a full table stalls the scan at all, which it must not.
