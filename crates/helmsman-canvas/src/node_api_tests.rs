@@ -426,7 +426,14 @@ fn a_refused_module_keeps_the_edits_and_says_why() {
     let Deploy::Failed(why) = &p.deploy else {
         panic!("{:?}", p.deploy)
     };
-    assert!(why.contains("old version keeps running"), "{why}");
+    // K2: the Skipper drops what it runs before it compiles, then starts
+    // that again from its first values, or is left faulted.
+    assert!(!why.contains("keeps running"), "{why}");
+    let low = why.to_lowercase();
+    assert!(
+        low.contains("refused") && low.contains("may have restarted") && low.contains("faulted"),
+        "what may have become of the old one: {why}"
+    );
     assert!(why.contains("2:9: expected an expression"), "{why}");
     let m = p.module.as_ref().unwrap();
     assert!(m.dirty(), "the edits stay");
@@ -999,4 +1006,34 @@ fn a_replay_refused_for_a_port_without_a_signal_says_so_plainly() {
     );
     p.tick(100.0);
     assert_eq!(p.poll().len(), 0);
+}
+
+/// A 202 with `kept` false: the program runs and is not on flash, so the
+/// next restart runs the older one. That is never "deployed" (K2).
+#[test]
+fn a_module_that_runs_but_is_not_kept_is_never_called_deployed() {
+    use crate::box_projects::{BoxProjects, Deploy};
+    let mut p = BoxProjects::default();
+    p.available = Some(false);
+    p.track_module("drive", OLD);
+    p.module.as_mut().unwrap().text = NEW.into();
+    p.deploy_module();
+    let call = p.poll().remove(0).call;
+    let r = helmsman_nodecore::router::deployed_not_kept("drive", "no flash store");
+    assert_eq!(r.status, 202, "setup");
+    p.answer(call, &answer(202, &serde_json::from_slice(&r.body).unwrap()));
+    assert!(!matches!(p.deploy, Deploy::Done(_)), "{:?}", p.deploy);
+    assert!(
+        p.flash.as_ref().is_none_or(|f| f.word != "Deployed"),
+        "{:?}",
+        p.flash
+    );
+    let Deploy::Failed(why) = &p.deploy else {
+        panic!("it says why: {:?}", p.deploy)
+    };
+    let low = why.to_lowercase();
+    assert!(
+        low.contains("runs now") && low.contains("restart") && low.contains("older"),
+        "it runs now, and a restart runs the older one: {why}"
+    );
 }

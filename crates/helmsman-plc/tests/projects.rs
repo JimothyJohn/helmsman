@@ -4823,7 +4823,9 @@ fn an_input_with_no_value_at_the_start_of_the_window_is_a_stand_in_throughout() 
     let map = on_the_unit(&unit, "");
     let (b, s) = extra_bench_on(&map);
     wait("the unit's reading", || b.cmd("lamp") == Some(Value::Bool(true)));
-    stood_in(&for_a_skipper(&b, &s, &map, 100), "its first reading came later");
+    let j = for_a_skipper(&b, &s, &map, 100);
+    stood_in(&j, "its first reading came later");
+    partial(&b, &j, &["extra"], "a value for part of the window");
 }
 
 /// The readings fill the window, then the unit goes away: none for the
@@ -4838,10 +4840,14 @@ fn an_input_lost_during_the_window_is_a_stand_in_throughout() {
     wait("the input is missing", || {
         get(b.addr, "/api/signals/extra").json()["value"].is_null()
     });
-    stood_in(&for_a_skipper(&b, &s, &map, 100), "lost at the end of the window");
+    let j = for_a_skipper(&b, &s, &map, 100);
+    stood_in(&j, "lost at the end of the window");
+    partial(&b, &j, &["extra"], "lost at the end");
     let lost = Instant::now();
     wait("a window without it", || lost.elapsed() > SHORT * 2);
-    stood_in(&for_a_skipper(&b, &s, &map, 100), "lost for all of it");
+    let j = for_a_skipper(&b, &s, &map, 100);
+    stood_in(&j, "lost for all of it");
+    partial(&b, &j, &[], "never a value in it");
 }
 
 /// A unit read every 60 s, read once (off), forced on and released: what
@@ -4902,4 +4908,25 @@ fn after_a_released_force_the_devices_next_readings_count() {
         b.cmd("lamp") == Some(Value::Bool(true))
     });
     wait("it counts", || counted(&b, &s, &map) == Ok(true));
+}
+
+/// L1: `partial_inputs`, sorted, are the stand-ins that had a value for
+/// part of the window and not all of it. The kept replay has them too.
+#[track_caller]
+fn partial(b: &Bench, j: &Json, want: &[&str], what: &str) {
+    assert_eq!(j["partial_inputs"], json!(want), "{what}");
+    let kept = get(b.addr, &format!("/api/replays/{}", j["replay"])).json();
+    assert_eq!(kept["partial_inputs"], json!(want), "{what}: kept");
+}
+
+/// None that was never recorded, and none whose readings fill the window.
+#[test]
+fn an_input_recorded_for_none_or_all_of_the_window_is_not_partial() {
+    let unit = unit_on();
+    let map = on_the_unit(&unit, "");
+    let (b, s) = box_on(FOLLOWS_EXTRA, &map, &[]);
+    assert_eq!(counted(&b, &s, &map), Ok(true), "setup: readings fill it");
+    partial(&b, &for_a_skipper(&b, &s, &map, 100), &[], "all of it");
+    let (b, s) = extra_bench("sim");
+    partial(&b, &for_the_skipper(&b, &s, 50), &[], "never recorded");
 }
