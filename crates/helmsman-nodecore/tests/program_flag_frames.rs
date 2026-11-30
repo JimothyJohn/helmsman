@@ -1,11 +1,13 @@
 //! The stored program's `stopped` byte (offset 47), on raw frames (card
-//! `map-save-restart`: a machine an engineer stopped started again when
-//! the node restarted itself). 0 is running, 1 is stopped, and any other
+//! `map-save-restart`: a machine an engineer stopped started again after
+//! a restart). 0 is running, 1 is stopped, and any other
 //! value is read as stopped, because an unknown state must not start a
 //! machine. Frames on flash today hold 0 there and read as running.
 //!
 //! Everything here goes through `choose`, whose signature the change keeps,
 //! so this file says what a node of any build makes of the bytes.
+//! `choose` only finds the newest valid frame; whether a boot may trust it
+//! is `select` (`program_select.rs`).
 //!
 //! The fixtures are records written by the real encoders, up to the end of
 //! the record (a slot is erased to 0xFF past it): `program_v1.bin` by

@@ -128,17 +128,43 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   not run yet. Deploy it to see it here." is said only when the Skipper
   runs nothing (Nick's recording, 2026-11-29). Tests:
   `box_projects_tests::skipper_running_tests`.
-- **A stopped Skipper stays stopped when it restarts on purpose.** Stop the
-  program, then save the I/O list or the settings, or update the
-  firmware: the Skipper comes back with the program stopped, and stays
-  so through power cuts, until Run, Restart or an accepted deploy. If it
-  cannot write that down it does not restart. A power cut after a Stop
-  with no such restart in between starts the program, as before. `GET
-  /api/node` says whether a Skipper does this (`keeps_stop`; a Skipper
-  without the field does not). A crash and an update that falls back to
-  older firmware are not covered. Tests: helmsman-nodecore
-  `tests/runstate.rs`, `tests/stop_record.rs`,
-  `tests/program_flag_frames.rs`, `tests/keeps_stop.rs`.
+- **A stopped Skipper stays stopped.** After any restart (a save, an
+  update, a crash it recovers from, a power cut) the Skipper starts its
+  stored program only if its record says the program was running. Stop, a
+  fault, a stored program that does not compile and a deploy that ran but
+  did not fit in flash are recorded as stopped. Run, Restart and a
+  deploy that is kept are recorded as running before the program starts,
+  and are refused, with the program left stopped, when that fails. A
+  record in doubt starts nothing: after a power cut in the middle of a
+  save the Skipper can come back stopped.
+  - Stop turns the outputs off first, gives every device a short time to
+    be sent that, and then saves the stop. The answer says whether it is
+    `saved` (if not, the program is stopped now and a restart could start
+    it) and, under `outputs`, what is known for each device: `answered`,
+    `sent` (nothing says it arrived), `not_sent`, `link_down` or
+    `no_outputs`. None of these says that a machine has stopped moving.
+  - A Stop is always taken, also while the Skipper saves or is about to
+    restart, and calls off a start that has not happened yet. During a
+    restart Run, Restart and Deploy are refused (503). Starts that write
+    to flash, repeated too fast, are refused (429); a Stop never is.
+  - `GET /api/node` says whether a Skipper does this (`keeps_stop`). The
+    page takes a Skipper without the field, or with `false`, as one that
+    does not.
+  - Not covered. A crash or a power cut after Stop and before the answer
+    says `saved` can still start the program. Firmware from before this,
+    also after an update falls back to it, starts a stopped program, and
+    clears the stop when it saves a program or an I/O list; the first
+    update to this firmware is made by such firmware. A drive that keeps
+    turning when its controller goes quiet (the MDrive does) is not
+    stopped by a restart, a crash or a power cut of the Skipper: it needs
+    a stop of its own. An ESP32 board is expected to stay silent after a
+    crash until someone resets it (from its source, not tried on a board);
+    its devices may keep their last outputs all that time, and nothing on
+    flash changes that.
+  - Tests: helmsman-nodecore `tests/sequence.rs`, `tests/runstate.rs`,
+    `tests/program_select.rs`, `tests/zeros.rs`, `tests/stop_reply.rs`,
+    `tests/stop_record.rs`, `tests/program_flag_frames.rs`,
+    `tests/keeps_stop.rs`, and the canvas's `node_api_tests`.
 - **Run on a mismatch asks first.** With that line up, Run on the toolbar
   and its key (Space) send nothing: a question (`skipper run ask`) names
   the project and the Skipper's program and offers Deploy (`skipper run

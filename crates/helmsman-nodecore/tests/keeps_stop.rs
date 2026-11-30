@@ -1,5 +1,5 @@
-//! `GET /api/node` says whether the node keeps a stop when it restarts
-//! itself (card `map-save-restart`): `"keeps_stop"`, true or false. A page
+//! `GET /api/node` says whether the node keeps a stop over any restart
+//! (card `map-save-restart`): `"keeps_stop"`, true or false. A page
 //! that finds no such field is talking to older firmware and takes it as
 //! no. Read through the router a node runs.
 

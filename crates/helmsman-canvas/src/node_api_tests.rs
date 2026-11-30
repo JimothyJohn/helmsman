@@ -891,3 +891,48 @@ fn a_replay_refused_for_a_port_without_a_signal_says_so_plainly() {
     p.tick(100.0);
     assert_eq!(p.poll().len(), 0);
 }
+
+/// Whether a Skipper keeps a stop over a restart is what its `GET
+/// /api/node` says, and no unless that is `true`: older firmware has no
+/// such field, and another Skipper may answer at the same address next.
+#[test]
+fn a_skipper_keeps_a_stop_only_if_it_says_so() {
+    use crate::box_projects::Answer;
+    use crate::skipper_clock::SkipperClock;
+
+    let says = |clock: &mut SkipperClock, body: String| {
+        let a = Answer {
+            status: 200,
+            retry_after: None,
+            body,
+        };
+        clock.node_info(&a, 0.0, 1_795_701_807_000, false);
+        clock.keeps_stop()
+    };
+    let node = |keeps_stop| {
+        let v = NodeView { keeps_stop, ..view() };
+        api::node(&v, &Settings::default())
+    };
+    let mut clock = SkipperClock::default();
+    assert!(!clock.keeps_stop(), "not read yet");
+    assert!(says(&mut clock, node(true).to_string()));
+    assert!(!says(&mut clock, node(false).to_string()));
+
+    let mut older = node(true);
+    older.as_object_mut().unwrap().remove("keeps_stop");
+    let mut others = vec![older.to_string(), "{}".to_string()];
+    for odd in ["null", "1", "\"true\"", "[true]", "{\"keeps_stop\": true}"] {
+        let mut j = node(true);
+        j["keeps_stop"] = serde_json::from_str(odd).unwrap();
+        others.push(j.to_string());
+    }
+    for body in others {
+        assert!(says(&mut clock, node(true).to_string()));
+        assert!(!says(&mut clock, body.clone()), "{body}");
+    }
+
+    // The page stops watching: what the last Skipper said is gone.
+    assert!(says(&mut clock, node(true).to_string()));
+    let _ = clock.step(1.0, false);
+    assert!(!clock.keeps_stop());
+}
