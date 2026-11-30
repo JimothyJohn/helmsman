@@ -135,10 +135,11 @@ impl Timeline {
     pub fn every_module_ran(&self) -> bool {
         !self.modules.is_empty()
             && self.ticks > 0
-            && self
-                .modules
-                .iter()
-                .all(|m| m.spans.iter().any(|s| matches!(s.status, Status::Running | Status::Faulted(_))))
+            && self.modules.iter().all(|m| {
+                m.spans
+                    .iter()
+                    .any(|s| matches!(s.status, Status::Running | Status::Faulted(_)))
+            })
     }
 
     #[must_use]
@@ -245,6 +246,10 @@ impl Coverage {
     }
 }
 
+/// Where a recorded channel feeds the table: its index and kind, `None` when
+/// it feeds nothing.
+type Slot = Option<(usize, Kind)>;
+
 /// Each recorded channel's table index and kind (`None`: not in the map
 /// any more, ignored), or the channels whose type or role changed.
 fn channel_slots(table: &SignalTable, rec: &Recording) -> Result<Vec<Option<(usize, Kind)>>, ReplayError> {
@@ -344,7 +349,7 @@ pub fn replay(
     rec: &Recording,
 ) -> Result<Timeline, ReplayError> {
     let slots = channel_slots(table, rec)?;
-    run(table, i_len, q_len, modules, rec, &slots, &[], None)
+    run(table, i_len, q_len, modules, rec, (&slots, &[]), None)
 }
 
 /// [`replay`] against `table` built from another I/O map or calendar than
@@ -366,7 +371,15 @@ pub fn replay_onto(
 ) -> Result<(Timeline, Coverage), ReplayError> {
     let (slots, changed) = channel_slots_lenient(table, rec);
     let mut unrecorded = Vec::new();
-    let tl = run(table, i_len, q_len, modules, rec, &slots, &[], Some(&mut unrecorded))?;
+    let tl = run(
+        table,
+        i_len,
+        q_len,
+        modules,
+        rec,
+        (&slots, &[]),
+        Some(&mut unrecorded),
+    )?;
     unrecorded.sort();
     unrecorded.dedup();
     Ok((tl, Coverage { changed, unrecorded }))
@@ -415,10 +428,13 @@ pub fn replay_standing_in(
             continue;
         }
         let answered = rec.base.get(k).copied().flatten().is_some()
-            || rec.events.iter().any(|e| e.channel as usize == k && e.value.is_some());
-        let real = running
-            .index(&c.name)
-            .is_some_and(|j| kind_of(running, j) == Some(Kind::Input) && running.signal(j).map(|(_, ty)| ty) == Some(c.ty));
+            || rec
+                .events
+                .iter()
+                .any(|e| e.channel as usize == k && e.value.is_some());
+        let real = running.index(&c.name).is_some_and(|j| {
+            kind_of(running, j) == Some(Kind::Input) && running.signal(j).map(|(_, ty)| ty) == Some(c.ty)
+        });
         if !(answered && real) || forced.get(k).copied().unwrap_or(false) {
             slots[k] = None;
         }
@@ -447,11 +463,22 @@ pub fn replay_standing_in(
     fed.sort_unstable();
     fed.dedup();
     let mut unrecorded = Vec::new();
-    let tl = run(table, i_len, q_len, modules, rec, &slots, &stand_ins, Some(&mut unrecorded))?;
+    let tl = run(
+        table,
+        i_len,
+        q_len,
+        modules,
+        rec,
+        (&slots, &stand_ins),
+        Some(&mut unrecorded),
+    )?;
     unrecorded.sort();
     unrecorded.dedup();
     let names = |v: &[usize]| {
-        let mut n: Vec<String> = v.iter().filter_map(|&i| table.name(i).map(str::to_string)).collect();
+        let mut n: Vec<String> = v
+            .iter()
+            .filter_map(|&i| table.name(i).map(str::to_string))
+            .collect();
         n.sort();
         n
     };
@@ -468,8 +495,7 @@ fn run(
     q_len: usize,
     mut modules: Vec<Module>,
     rec: &Recording,
-    slots: &[Option<(usize, Kind)>],
-    standing: &[usize],
+    (slots, standing): (&[Slot], &[usize]),
     unrecorded: Option<&mut Vec<(String, String)>>,
 ) -> Result<Timeline, ReplayError> {
     let drives = check_modules(table, &mut modules, slots, rec, standing, unrecorded)?;

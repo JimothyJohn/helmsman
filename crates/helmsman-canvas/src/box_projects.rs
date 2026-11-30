@@ -757,7 +757,8 @@ const MAP_POLLS: u32 = 60;
 /// from.
 const LIST_CHANGED: &str = "Not deployed: the Skipper's I/O list changed while the deploy was under way. Nothing was sent. Deploy again to build the map from its list as it is now.";
 /// Said when a step finds nothing fixed to send.
-const NOTHING_FIXED: &str = "Not deployed: there is no program fixed to send. Nothing was sent; deploy again.";
+const NOTHING_FIXED: &str =
+    "Not deployed: there is no program fixed to send. Nothing was sent; deploy again.";
 /// What the Skipper's firmware scans at, ms (crates/helmsman-node-p4 and
 /// crates/helmsman-node, `SCAN`).
 pub const SKIPPER_SCAN_MS: u64 = 10;
@@ -1055,16 +1056,16 @@ impl BoxProjects {
                 .as_str()
                 .or_else(|| first["fault"]["kind"].as_str())
                 .unwrap_or("a fault");
-            let mut why = format!("Not deployed: in the replay {module} faulted: {what}.");
-            if !stand_ins.is_empty() {
-                why.push_str(&format!(
+            let tail = if stand_ins.is_empty() {
+                " Nothing was sent to the Skipper.".to_string()
+            } else {
+                format!(
                     " The box has no recording of {}: the replay simulated {} at 0 or FALSE, so the fault may come from those values. Nothing was sent to the Skipper.",
                     stand_ins.join(", "),
                     if stand_ins.len() == 1 { "it" } else { "them" }
-                ));
-            } else {
-                why.push_str(" Nothing was sent to the Skipper.");
-            }
+                )
+            };
+            let why = format!("Not deployed: in the replay {module} faulted: {what}.{tail}");
             return Err(why);
         }
         if !ran {
@@ -1076,8 +1077,12 @@ impl BoxProjects {
     /// The Skipper's scan time and the replay's, when they differ (ms).
     fn scans(&self) -> Option<(u64, u64)> {
         let f = self.frozen.as_ref()?;
-        let replay = settings_scan_ms(f.settings.as_deref(), &f.module)
-            .or_else(|| self.open.as_ref()?.runs.map(|r| u64::try_from(r.period.as_millis()).unwrap_or(u64::MAX)))?;
+        let replay = settings_scan_ms(f.settings.as_deref(), &f.module).or_else(|| {
+            self.open
+                .as_ref()?
+                .runs
+                .map(|r| u64::try_from(r.period.as_millis()).unwrap_or(u64::MAX))
+        })?;
         (replay != SKIPPER_SCAN_MS).then_some((SKIPPER_SCAN_MS, replay))
     }
 
@@ -1121,7 +1126,11 @@ impl BoxProjects {
     /// replayed is the one that goes.
     fn interrupt(&mut self, what: &str) {
         if self.node_active() && self.frozen.as_ref().is_some_and(|f| !f.committed) {
-            let project = self.frozen.as_ref().map(|f| f.project.clone()).unwrap_or_default();
+            let project = self
+                .frozen
+                .as_ref()
+                .map(|f| f.project.clone())
+                .unwrap_or_default();
             self.end_node(format!(
                 "Not deployed: {project} changed while the deploy was under way ({what}). Nothing was sent to the Skipper. Deploy again to send the project as it is now."
             ));
@@ -1150,7 +1159,11 @@ impl BoxProjects {
             self.interrupt("edited");
             return;
         }
-        if self.node_map.as_deref().is_some_and(|n| n.trim() != f.base.trim()) {
+        if self
+            .node_map
+            .as_deref()
+            .is_some_and(|n| n.trim() != f.base.trim())
+        {
             self.end_node(LIST_CHANGED);
         }
     }
@@ -1161,7 +1174,11 @@ impl BoxProjects {
     /// Only what the deploy fixed is sent; with nothing fixed, nothing.
     fn send_to_node(&mut self) {
         if !self.base_holds() {
-            self.end_node(if self.frozen.is_some() { LIST_CHANGED } else { NOTHING_FIXED });
+            self.end_node(if self.frozen.is_some() {
+                LIST_CHANGED
+            } else {
+                NOTHING_FIXED
+            });
             return;
         }
         let Some(f) = &self.frozen else { return };
@@ -2204,7 +2221,11 @@ impl BoxProjects {
             // What is sent is what is fixed now: the program as the project
             // holds it, the map made for the Skipper's list as it is now.
             let Some(o) = self.open.as_ref() else { return };
-            if let Some(f) = o.bufs.iter().find_map(|(n, b)| (needs_reading(n) && !b.loaded).then_some(n)) {
+            if let Some(f) = o
+                .bufs
+                .iter()
+                .find_map(|(n, b)| (needs_reading(n) && !b.loaded).then_some(n))
+            {
                 self.deploy = Deploy::Failed(format!(
                     "Not deployed: {f} has not been read from the box yet. Wait a moment, then deploy again."
                 ));
@@ -3194,7 +3215,10 @@ impl BoxProjects {
                     let skipper = self.run_to_node;
                     let verdict = if skipper { self.replay_verdict(&j) } else { Ok(()) };
                     let scan = skipper.then(|| self.scans()).flatten();
-                    let list_changes = self.frozen.as_ref().is_some_and(|f| f.base.trim() != f.map.trim());
+                    let list_changes = self
+                        .frozen
+                        .as_ref()
+                        .is_some_and(|f| f.base.trim() != f.map.trim());
                     if let Some(sh) = &mut self.sheet {
                         sh.replay = if skipper {
                             crate::deploy_sheet::Replay::skipper(&j)

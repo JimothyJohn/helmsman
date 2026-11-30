@@ -179,7 +179,9 @@ impl Replay {
             .and_then(|s| s.split_once(" s"))
             .map_or("0", |(n, _)| n);
         let mut out = if recorded.is_empty() {
-            format!("Replayed {secs} s on the box, which recorded none of the inputs the program reads: {rest}")
+            format!(
+                "Replayed {secs} s on the box, which recorded none of the inputs the program reads: {rest}"
+            )
         } else {
             format!("Replayed {secs} s of values recorded on the box: {rest}")
         };
@@ -195,7 +197,11 @@ impl Replay {
                 out,
                 " The box has no recording of {}: {} simulated at 0 or FALSE, so conditions that need {} at another value may not have run.",
                 stand_ins.join(", "),
-                if stand_ins.len() == 1 { "it was" } else { "they were" },
+                if stand_ins.len() == 1 {
+                    "it was"
+                } else {
+                    "they were"
+                },
                 if stand_ins.len() == 1 { "it" } else { "them" },
             );
         }

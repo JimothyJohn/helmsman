@@ -553,11 +553,19 @@ pub(super) fn replay(req: &Request, ctx: &Ctx, target_ref: Target<'_>) -> Respon
     let mut fed = None;
     let replayed = if standing {
         let target_table = layout.as_ref().map_or(&shape.table, |l| &l.table);
-        replay::propose_standing_in(&shape.table, cur, target_table, new, (plant.i_len, plant.q_len), &rec, &forced)
-            .map(|(p, cov, f)| {
-                fed = Some(f);
-                (p.current, p.proposed, Some(cov))
-            })
+        replay::propose_standing_in(
+            &shape.table,
+            cur,
+            target_table,
+            new,
+            (plant.i_len, plant.q_len),
+            &rec,
+            &forced,
+        )
+        .map(|(p, cov, f)| {
+            fed = Some(f);
+            (p.current, p.proposed, Some(cov))
+        })
     } else if let Some(l) = &layout {
         // What runs, against what runs, and the target against its own
         // map and calendar: a signal the recording lacks is missing there.
@@ -655,11 +663,12 @@ pub(super) fn replay(req: &Request, ctx: &Ctx, target_ref: Target<'_>) -> Respon
     if matches!(target_ref, Target::Project(_)) {
         // The exact map text replayed: the one given, else the project's
         // stored io.map (null: it has none).
-        json["io_map_sha256"] = json!(
-            map_sha256
-                .clone()
-                .or_else(|| target.io_map.as_deref().map(|m| crate::driver_dir::sha256(m.as_bytes())))
-        );
+        json["io_map_sha256"] = json!(map_sha256.clone().or_else(|| {
+            target
+                .io_map
+                .as_deref()
+                .map(|m| crate::driver_dir::sha256(m.as_bytes()))
+        }));
     }
     if let Some(f) = &fed {
         json["stand_ins"] = json!(f.stand_ins);

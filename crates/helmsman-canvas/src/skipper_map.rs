@@ -653,10 +653,9 @@ fn place(
             };
             // The one the project did not name goes, so the map never binds
             // the name to a channel the project did not give it.
-            names.dropped.insert((
-                other.device.to_ascii_lowercase(),
-                other.name.to_ascii_lowercase(),
-            ));
+            names
+                .dropped
+                .insert((other.device.to_ascii_lowercase(), other.name.to_ascii_lowercase()));
             out.refused.push(taken_words(&renamed_one.s, other));
         } else {
             taken.insert(fin, k);
@@ -707,7 +706,7 @@ fn place(
                 && v.channels.is_some()
             {
                 // The channel did not resolve either: say so in the same line.
-                why.push_str(&format!(" ({} is not a channel of {})", s.point, v.driver));
+                why = format!("{why} ({} is not a channel of {})", s.point, v.driver);
             }
             out.refused.push(why);
             continue;
