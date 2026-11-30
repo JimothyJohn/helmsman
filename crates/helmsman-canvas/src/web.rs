@@ -1299,7 +1299,7 @@ border:1px solid var(--rule);border-radius:4px;cursor:pointer}\
 title=\"Your user name on this box.\" aria-label=\"user\" autocapitalize=\"none\" spellcheck=\"false\">\
 <input type=\"password\" name=\"password\" autocomplete=\"current-password\" placeholder=\"password\" \
 title=\"Your password. Enter signs in. Your browser can remember it.\" aria-label=\"password\">\
-<button type=\"submit\" title=\"Signs in to this box. Sessions end after 12 hours, or 12 hours unused.\">Sign in</button>\
+<button type=\"submit\" title=\"Signs in to this box. A sign-in with a name and password lasts 12 hours; a PIN's lasts an hour, or 15 minutes unused.\">Sign in</button>\
 <button type=\"button\" class=\"cancel\" title=\"Closes this without signing in (Esc).\">Cancel</button>\
 <p class=\"problem\" role=\"alert\"></p>\
 </form>",

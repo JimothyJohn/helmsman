@@ -538,7 +538,7 @@ pub fn show<R>(
                 }
                 if row.simulate {
                     let b = ui
-                        .button(RichText::new("Simulate…").size(SUBTEXT))
+                        .button(RichText::new("Simulate…").size(BODY))
                         .tip("Simulates this input as a device: a sensor that follows an output, a fault, a missing signal.");
                     chrome.hit(format!("io simulate {name}"), b.rect);
                     asked.simulate = b.clicked();

@@ -8,8 +8,9 @@
 //! ```
 //!
 //! A force belongs to the session that made it: it ends when that session
-//! logs out, expires, or is revoked (the API sweeps for those every
-//! second), and every force ends when a project is deployed. Making,
+//! logs out, expires, is revoked, or has made no request for
+//! [`FORCE_IDLE`], whatever its own limits (the API sweeps for those
+//! every second; the session itself stays signed in), and every force ends when a project is deployed. Making,
 //! replacing and releasing are each audited, an automatic release too
 //! (`by the box`). Reads mark what is forced: `forced: true` on a forced
 //! signal (`/api/signals`, the values stream), and a `forces` list on the
@@ -271,8 +272,11 @@ fn parse(req: &Request, ctx: &Ctx) -> Result<(Point, helmsman_io::Value), (u16, 
     }
 }
 
+/// How long a session may go without a request before its forces end.
+pub const FORCE_IDLE: std::time::Duration = std::time::Duration::from_mins(15);
+
 /// Ends the forces of sessions that are gone (logged out, expired,
-/// revoked), each audited as the box's. Called by the API about once a
+/// revoked) or unused for [`FORCE_IDLE`], each audited as the box's. Called by the API about once a
 /// second, and at logout.
 pub(super) fn sweep(ctx: &Ctx) {
     let (Some(forces), Some(logins)) = (&ctx.forces, super::logins(ctx)) else {
@@ -281,7 +285,7 @@ pub(super) fn sweep(ctx: &Ctx) {
     let dead: Vec<[u8; 32]> = forces
         .sessions()
         .into_iter()
-        .filter(|k| !logins.live(k))
+        .filter(|k| !logins.used_within(k, FORCE_IDLE))
         .collect();
     if dead.is_empty() {
         return;

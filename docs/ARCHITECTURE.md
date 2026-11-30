@@ -2387,8 +2387,11 @@ module's unit tests.
   engineer session (the box token and lesser roles are 403). A force
   belongs to the session that made it (kept as the session token's
   SHA-256): it ends at that session's logout, and the API sweeps once a
-  second for sessions that expired or were revoked (`Logins::live`, which
-  never restarts a session's idle time). Every force ends when a project
+  second for sessions that expired or were revoked, and for sessions
+  with no request for 15 minutes (`forces::FORCE_IDLE`, checked by
+  `Logins::used_within` against the session's last request, which it
+  never restarts): the force is released and the session stays signed
+  in, so an account's 12 h session does not hold a force for 12 h. Every force ends when a project
   is deployed. Making, replacing and releasing are audited with the
   person; an automatic release is audited as the box's, with why.
 - **Seen.** `GET /api/forces` lists them; `/api/signals` (and each

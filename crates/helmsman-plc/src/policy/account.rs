@@ -40,7 +40,8 @@
 //! **Role-PIN sessions** ([`Logins::issue_role`]): on a box without an
 //! accounts file, a role's PIN (checked by the caller through the PIN
 //! gate and its lockout) opens a session for that role, in the same
-//! table under the same limits, with no person ([`Proof::Pin`]); it ends
+//! table under its own limits ([`PIN_SESSION_TTL`], [`PIN_SESSION_IDLE`]),
+//! with no person ([`Proof::Pin`]); it ends
 //! at its next use once an accounts file appears.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
@@ -718,7 +719,7 @@ impl Logins {
 
     /// Opens a session for `role` once its PIN was checked: by the
     /// caller, through [`super::pin::Gate::check`] and its lockout; this
-    /// checks no PIN. It lasts as an account's session does, counts toward
+    /// checks no PIN. It lasts [`PIN_SESSION_TTL`], or [`PIN_SESSION_IDLE`] unused, counts toward
     /// the same caps (the per-person one per role), and ends at its next
     /// use once the box has an accounts file.
     ///
@@ -837,6 +838,19 @@ impl Logins {
             _ => None,
         };
         current.is_some_and(|c| ct_eq(&c, &s.stamp))
+    }
+
+    /// Whether the session whose token hashes to `key` has made a request
+    /// within `idle`: [`Self::live`], and used that recently.
+    #[must_use]
+    pub fn used_within(&self, key: &[u8; 32], idle: Duration) -> bool {
+        if !self.live(key) {
+            return false;
+        }
+        let now = (self.clock)();
+        lock(&self.sessions)
+            .get(key)
+            .is_some_and(|s| now.saturating_duration_since(s.last) < idle)
     }
 
     /// Ends `token`'s session; who it was, if it was one.
