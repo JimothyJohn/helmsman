@@ -103,8 +103,58 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   apply`, `changes discard`), and beside the banner's Apply the same
   warning as the tab's for an output the instruction does not name
   (`changes warning`), inside the banner. The simulation or the box runs
-  the current program the whole time. Tests: `ui_tests::show_changes`,
-  `box_projects_tests::on_a_box_the_banner_shows_the_warning_beside_its_apply`.
+  the current program the whole time. The diagram outlines as new, and
+  draws as gone, only the blocks of the lines the change touches: a
+  block of an unchanged line that reads the same variable is not marked.
+  With another project open than the one the change is held for (a
+  project is told by its name, and on a box no project open counts as
+  another), Show Changes does not draw it as that project's file or
+  diagram: its control is off, with a tip naming the project to open,
+  inside the panel's default width, and a click does nothing; Apply is off
+  the same way and writes nothing, by click or by key; Discard drops the
+  change and writes nothing. Back in its own project it is held as it was,
+  with the same size and cap, and works again. A change held for a project
+  that was renamed or deleted is for a name nobody has open and is off the
+  same way. A project is known by its name, which another project can
+  take (renamed to it, uploaded under it, made after a delete). The page
+  counts, for each name, the times it asked the box to rename (both names),
+  delete or replace (a Replace upload) the project, and the replies to
+  those, whatever their status. A change made for an older count, or while
+  such a request has no reply yet, is off for good: it is not drawn, not
+  applied, not written, not sent along with an instruction, and it can only
+  be discarded. The tip says what the page asked for, not that it happened.
+  An instruction running for that name ends at its answer or at the
+  request's reply, whichever comes first, with nothing held or written, its
+  retries, question card, check and fallback included; one sent while such a
+  request waits ends the same way. Once the reply is in and the new project
+  is open, a new instruction in it works as usual. A request the page
+  refuses itself before it asks (a name that is taken), and a plain zip
+  upload that gets a 409 because the name exists, change nothing: the held
+  change still works. Acts on another project, a file imported into the open
+  one and going back in History leave a held change alone.
+  Not shown to be safe (limits, not covered by a test): the box carries out
+  a rename, delete or Replace only after the page was told 0 or 504 and a
+  new instruction was sent in between; an Apply already sent when a delete
+  or a Replace is asked, which the box then does in the other order (the
+  page refuses a rename while a save is on its way, not those two); a
+  request that never gets a reply keeps its name blocked (how long is not
+  known). An answer that arrives with another project open is never held
+  against the open project's files; with the same name after a Replace, or a
+  delete and an upload, it could be (card `held-summary-wrong-project`,
+  real when a different project ends up with the same name). Tests:
+  `ui_tests::show_changes`, `ui_tests::held_change`, `ask_tests::page`,
+  `box_projects_tests::on_a_box_the_banner_shows_the_warning_beside_its_apply`,
+  `box_projects_tests::on_a_box_a_*`,
+  `box_projects_tests::on_a_box_an_*`,
+  `box_projects_tests::on_a_box_show_changes_is_off_*`,
+  `box_projects_tests::on_a_box_with_no_project_open_*`,
+  `box_projects_tests::on_a_box_replace_*`,
+  `box_projects_tests::on_a_box_after_discard_*`,
+  `box_projects_tests::on_a_box_acts_*`. A reconnect while a request waits
+  and a request that never gets a reply are each covered by one box test
+  (`on_a_box_a_reconnect_*`, `on_a_box_a_request_that_never_*`); the
+  reconnect is simulated by failing and opening the values stream, not a
+  real dropped connection.
 - **What changes on the machine.** On a box, the Code header's deploy
   arrow, File › Deploy, a file's right-click Deploy and Ctrl/⌘ Shift Enter
   open the sheet (`deploy sheet`) and deploy nothing. It shows each file's
