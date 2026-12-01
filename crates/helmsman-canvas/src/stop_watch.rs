@@ -66,6 +66,9 @@ impl Track {
 pub struct StopWatch {
     tracks: BTreeMap<String, Track>,
     last_press: Option<f64>,
+    /// Stops pressed this page session, all modules: the number of the
+    /// latest, never reset, so no reply can match a later track.
+    press_seq: u64,
     read_wanted: bool,
     next_read: Option<f64>,
     /// An alarm read was sent and its answer (or give-up) is not in yet.
@@ -138,24 +141,28 @@ impl StopWatch {
         t.pressed = now;
         t.confirmed = false;
         t.seen = None;
-        t.presses += 1;
         t.after = None;
         t.gone = false;
+        self.press_seq += 1;
+        t.presses = self.press_seq;
         t.presses
     }
 
     /// The reply to Stop number `press` of `module`, when the page had sent
     /// `sent` list reads. `Some(true)`: the machine says it stopped. `None`:
-    /// the reply is to an earlier Stop than the latest, and settles nothing.
-    pub fn replied(&mut self, module: &str, press: u64, a: &Answer, now: f64, sent: u64) -> Option<bool> {
+    /// the reply settles nothing: not the latest Stop of the module, or a
+    /// failure after a read confirmed it.
+    pub fn replied(&mut self, module: &str, press: u64, a: &Answer, _now: f64, sent: u64) -> Option<bool> {
         let stopped = state_of(a).as_deref() == Some("stopped");
         let node = self.node;
-        let t = self
-            .tracks
-            .entry(module.to_string())
-            .or_insert_with(|| Track::new(now));
-        if press < t.presses {
-            // A later Stop was pressed: this answer neither confirms nor blocks.
+        let t = self.tracks.get_mut(module)?;
+        if press != t.presses {
+            // Not the latest Stop of this module (or its track is gone):
+            // this answer neither confirms nor blocks.
+            return None;
+        }
+        if !stopped && t.confirmed {
+            // A read already confirmed this Stop: a late failure says nothing.
             return None;
         }
         t.after = Some(sent);
@@ -308,7 +315,7 @@ impl StopWatch {
             "Stop is NOT confirmed on {who}. Use the machine's own stop."
         )];
         if up().any(|(_, t)| !t.gone) {
-            out.push("Run stays off for every program until a read shows it stopped.".to_string());
+            out.push("Run stays off for every program until a read shows each of these stopped.".to_string());
         }
         for (n, t) in up() {
             if t.gone {

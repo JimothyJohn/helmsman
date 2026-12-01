@@ -71,18 +71,20 @@ pub const STOP_TIP_NODE: &str = "Stop on the Skipper: always sends Stop to every
 /// The Stop and Run faces' hover text (`node`: a Skipper's page): the
 /// Stop's own and the Run/Stop button's when it shows Stop or Run.
 #[must_use]
-pub const fn face_tips(node: bool) -> (&'static str, &'static str, &'static str) {
+pub const fn face_tips(node: bool) -> (&'static str, &'static str, &'static str, &'static str) {
     if node {
         (
             STOP_TIP_NODE,
             "Stop on the Skipper: the program stops scanning until you run it again. The page says it worked only on the machine's own word, in its reply or a fresh read.",
             "Run on the Skipper: the program scans again from where it was.",
+            "Reset the simulated inputs, each back to off or 0. The program keeps running and the real I/O is not touched.",
         )
     } else {
         (
             STOP_TIP,
             "Stop on the box: the program stops scanning until you run it again. The page says it worked only on the machine's own word, in its reply or a fresh read (an engineer's; audited).",
             "Run on the box: the program scans again from where it was (an engineer's; audited).",
+            "Restart on the box: every variable back to its initial value, then run (an engineer's; audited).",
         )
     }
 }
@@ -1106,7 +1108,7 @@ impl Monitor {
     /// alike on either screen. A box has no step.
     fn transport(&mut self, ui: &mut egui::Ui, t: Transport, chrome: &mut Chrome) {
         if t.on_box {
-            let (stop_tip, stop_face, run_face) = face_tips(self.node);
+            let (stop_tip, stop_face, run_face, restart_tip) = face_tips(self.node);
             let (icon, tip) = if t.state == crate::playground::RunState::Running {
                 (glyphs::Icon::Stop, stop_face)
             } else {
@@ -1119,7 +1121,7 @@ impl Monitor {
                     "restart",
                     glyphs::Icon::Restart,
                     t.built,
-                    "Restart on the box: every variable back to its initial value, then run (an engineer's; audited).",
+                    restart_tip,
                     Action::Restart,
                 ),
             ];

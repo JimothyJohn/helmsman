@@ -169,6 +169,7 @@ impl Driver {
                     // A slow, old answer must not overwrite a newer one.
                     if !gets.borrow_mut().accept(&what, n) {
                         inbox.borrow_mut().push(Msg::Stale(what));
+                        ctx.request_repaint();
                         return;
                     }
                     let mut inbox = inbox.borrow_mut();

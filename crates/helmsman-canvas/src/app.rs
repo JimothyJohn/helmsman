@@ -1988,7 +1988,7 @@ impl App {
                                 ui.separator();
                             }
                             if let Some((any, _)) = on_box {
-                                let (stop_tip, stop_tip_face, run_tip_face) =
+                                let (stop_tip, stop_tip_face, run_tip_face, restart_tip_face) =
                                     crate::monitor::face_tips(skipper_sims.is_some());
                                 let (icon, tip) = if stop_face {
                                     (glyphs::Icon::Stop, stop_tip_face)
@@ -2008,14 +2008,8 @@ impl App {
                                 // Nick 2026-11-25: on a real device the reset
                                 // is for the simulated I/O only.
                                 let (enabled, tip) = match skipper_sims {
-                                    Some(n) => (
-                                        n > 0,
-                                        "Reset the simulated inputs, each back to off or 0. The program keeps running and the real I/O is not touched.",
-                                    ),
-                                    None => (
-                                        any,
-                                        "Restart on the box: every variable back to its initial value, then run (an engineer's; audited).",
-                                    ),
+                                    Some(n) => (n > 0, restart_tip_face),
+                                    None => (any, restart_tip_face),
                                 };
                                 g(ui, "restart", glyphs::Icon::Restart, enabled, false, tip, Action::Restart);
                                 ui.separator();
