@@ -535,6 +535,8 @@ pub struct BoxProjects {
     map_send: Option<MapSend>,
     /// Page time as of the last [`Self::tick`].
     now: f64,
+    /// The Stops sent and what the machines said to them.
+    pub stops: crate::stop_watch::StopWatch,
     /// Deploy sends the checked project to the watched node (a page a box
     /// served, watching a Skipper with `?box=`) instead of running it on
     /// the box.
@@ -1995,6 +1997,13 @@ impl BoxProjects {
         ));
     }
 
+    /// Sends a Stop to `module` at page time `now`. Always sent: the page
+    /// never holds one back for another.
+    pub fn stop(&mut self, module: &str, now: f64) {
+        self.stops.pressed(module, now);
+        self.control(module, "stop");
+    }
+
     /// Reads the source the watched node runs as `module`, for the Run
     /// check ([`PCall::NodeSource`]); `seq` names the press that asks.
     pub fn read_node_source(&mut self, module: &str, seq: u64) {
@@ -2085,6 +2094,10 @@ impl BoxProjects {
     pub fn answer_for(&mut self, call: PCall, a: &Answer, signed_in: bool) {
         let ok = (200..300).contains(&a.status);
         let j: Json = serde_json::from_str(&a.body).unwrap_or(Json::Null);
+        if let PCall::Control(module, op) = &call {
+            self.control_answer(module, op, a);
+            return;
+        }
         if a.status == 401 && call.on_node() {
             // The watched node refused its token: the box's session is fine.
             if let Some(m) = &mut self.module {
@@ -2775,18 +2788,6 @@ impl BoxProjects {
                         .map(|a| a.iter().filter_map(ForceRow::parse).collect());
                 }
             }
-            PCall::Control(module, op) => {
-                if ok {
-                    let did = match op {
-                        "stop" => "stopped: its outputs are at their safe values",
-                        "restart" => "restarted from its initial values",
-                        _ => "running again",
-                    };
-                    self.note(format!("{module} {did}."), false);
-                } else {
-                    self.note(format!("{module} was not changed: {}", error_of(a)), true);
-                }
-            }
             PCall::SetSim(name) => {
                 if !ok {
                     self.note(format!("{name} was not set: {}", error_of(a)), true);
@@ -2821,6 +2822,7 @@ impl BoxProjects {
             | PCall::NodeMap(_)
             | PCall::NodeInfo
             | PCall::NodeSource(..)
+            | PCall::Control(..)
             | PCall::SetTime
             | PCall::Desk
             | PCall::SaveDesk => {}
@@ -2838,6 +2840,43 @@ impl BoxProjects {
                 }
             }
             PCall::SaveLayout(p) => self.layout_answer(&p, a, &j),
+        }
+    }
+
+    /// What a Stop, Run or Restart came to, said only as far as the
+    /// machine's own reply goes: its `status.state` is `stopped` after a
+    /// Stop, `running` after the others. Anything else is not confirmed,
+    /// and a Run or Restart that failed may still happen.
+    fn control_answer(&mut self, module: &str, op: &str, a: &Answer) {
+        use crate::stop_watch::{says_running, why_of};
+        if op == "stop" {
+            if self.stops.replied(module, a, self.now) {
+                self.note(format!("{module} stopped."), false);
+            } else {
+                self.note(
+                    format!(
+                        "Stop on {module} is not confirmed: {}. Use the machine's own stop.",
+                        why_of(a)
+                    ),
+                    true,
+                );
+            }
+        } else if says_running(a) {
+            let did = if op == "restart" {
+                "restarted from its initial values"
+            } else {
+                "running again"
+            };
+            self.note(format!("{module} {did}."), false);
+        } else {
+            let what = if op == "restart" { "Restart" } else { "Run" };
+            self.note(
+                format!(
+                    "{what} on {module} is not confirmed: {}. It may still happen: look at the machine.",
+                    why_of(a)
+                ),
+                true,
+            );
         }
     }
 

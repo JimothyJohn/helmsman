@@ -821,6 +821,10 @@ pub fn segment(name: &str) -> String {
 #[derive(Debug)]
 pub struct BoxState {
     pub modules: Vec<ModuleRow>,
+    /// How many times `modules` was replaced by what the box sent (a list
+    /// read or the values stream): a Stop is only confirmed by a list that
+    /// came after it was pressed.
+    pub modules_seq: u64,
     pub selected: Option<String>,
     /// The selected module's source, once fetched.
     source: Option<String>,
@@ -919,6 +923,7 @@ impl BoxState {
     pub fn new() -> Self {
         Self {
             modules: Vec::new(),
+            modules_seq: 0,
             selected: None,
             source: None,
             lowered: None,
@@ -1326,6 +1331,7 @@ impl BoxState {
                         // streams do (all its slots may be taken).
                         self.ever_connected = true;
                         self.modules = list;
+                        self.modules_seq += 1;
                         self.prune();
                         self.reselect();
                     }
@@ -1474,6 +1480,7 @@ impl BoxState {
                     }
                     if let Some(m) = rows(&j["modules"], ModuleRow::parse) {
                         self.modules = m;
+                        self.modules_seq += 1;
                         self.prune();
                         self.reselect();
                     }

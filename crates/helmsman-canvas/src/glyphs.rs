@@ -220,6 +220,19 @@ pub fn button(ui: &mut egui::Ui, icon: Icon, enabled: bool, on: bool, tip: &str)
     button_sized(ui, icon, SIZE, enabled, on, tip)
 }
 
+/// Whether a box's Run/Stop control was pressed this frame: the pointer
+/// went down on it (a Stop leaves as the press goes down, not on the
+/// click), or the control was used from the keyboard. Read from the raw
+/// pointer, so a dialog drawn over the control does not hide the press.
+#[must_use]
+pub fn pressed(ui: &egui::Ui, r: &Response) -> bool {
+    let down = ui.input(|i| {
+        i.pointer.primary_pressed() && i.pointer.interact_pos().is_some_and(|p| r.rect.contains(p))
+    });
+    let by_key = r.clicked() && !ui.input(|i| i.pointer.primary_released());
+    down || by_key
+}
+
 /// [`button`] for a control whose shortcut is not its glyph's usual one:
 /// `key` is the action Help › Show hotkeys writes on it, or none.
 pub fn button_keyed(
