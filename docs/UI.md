@@ -824,7 +824,8 @@ Each menu item prints its key. Reserved, not built (TODO card
   and Restart is held. While a Stop is not confirmed a red alarm
   (`stop alarm`) under the strip says so, names the programs and the box
   or Skipper, says to use the machine's own stop and why, and that Run
-  stays off for those programs. It is drawn whatever the page shows,
+  stays off for every program until a read shows it stopped. Its tooltips
+  on a Skipper page say Skipper, not "the box", and claim no audit. It is drawn whatever the page shows,
   the simulation too; it covers no run control, and no program in it is
   called STOPPED anywhere on the page. A program gone from the list
   keeps its line, with the one button there is ("Checked at the

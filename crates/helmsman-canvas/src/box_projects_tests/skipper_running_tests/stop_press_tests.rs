@@ -127,6 +127,8 @@ struct Rig {
     sent: Vec<Sent>,
     /// When the page last read the modules' state, by asking.
     asked_state: Vec<f64>,
+    /// When it asked for the list of programs itself.
+    list_times: Vec<f64>,
     /// When the page was last told that every module is stopped.
     heard_stopped: Option<f64>,
     /// Reads of the modules' state are kept unanswered, with when each was
@@ -169,6 +171,7 @@ impl Rig {
             fates: BTreeMap::new(),
             sent: Vec::new(),
             asked_state: Vec::new(),
+            list_times: Vec::new(),
             heard_stopped: None,
             hold_reads: false,
             reads: Vec::new(),
@@ -364,6 +367,9 @@ impl Rig {
                     if state {
                         self.asked_state.push(self.h.time);
                     }
+                    if what == Fetch::Modules {
+                        self.list_times.push(self.h.time);
+                    }
                     if state && self.hold_reads && !self.dark {
                         self.reads.push((self.h.time, HeldRead::Live(what)));
                         continue;
@@ -398,6 +404,9 @@ impl Rig {
                 let state = q.method == "GET" && q.url.starts_with("/api/modules");
                 if state {
                     self.asked_state.push(self.h.time);
+                }
+                if q.method == "GET" && q.url == "/api/modules" {
+                    self.list_times.push(self.h.time);
                 }
                 if state && self.hold_reads && !self.dark {
                     self.reads.push((self.h.time, HeldRead::Call(q)));
@@ -463,6 +472,47 @@ impl Rig {
         self.set("main", now_state);
         let (ctx, now) = (self.h.ctx.clone(), self.h.time);
         self.h.bv().step_all(&ctx, msgs, answers, now);
+    }
+
+    /// The held reads that are the list of programs, by index.
+    fn held_lists(&self) -> Vec<usize> {
+        self.reads
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, r))| match r {
+                HeldRead::Live(what) => *what == Fetch::Modules,
+                HeldRead::Call(q) => q.method == "GET" && q.url == "/api/modules",
+            })
+            .map(|(k, _)| k)
+            .collect()
+    }
+
+    /// Answers the `k`th held list as it would read with `main` in
+    /// `list_main`, and in the SAME message batch, after it, a values
+    /// frame built with `main` in `frame_main` (a Skipper's frames carry
+    /// its modules). The machine itself is left as it was.
+    fn list_and_frame(&mut self, k: usize, list_main: State, frame_main: State) {
+        let (_, read) = self.reads.remove(k);
+        let now_state = self.state_of("main");
+        self.set("main", frame_main);
+        let frame = self.sk.values();
+        self.set("main", list_main);
+        let list = self.sk.get(&Fetch::Modules);
+        self.set("main", now_state);
+        let HeldRead::Live(what) = read else {
+            panic!("setup: the page reads its list as a request, not a fetch: the batch cannot be built");
+        };
+        let msgs = vec![
+            Msg::Got(what, list),
+            Msg::Event(Stream::Values, "values".into(), frame),
+        ];
+        let (ctx, now) = (self.h.ctx.clone(), self.h.time);
+        self.h.bv().step_all(&ctx, msgs, Vec::new(), now);
+    }
+
+    /// The page's list reads (a fetch or a request) since `from`.
+    fn lists_asked(&self, from: f64) -> usize {
+        self.list_times.iter().filter(|t| **t >= from).count()
     }
 
     /// Gives the page the `k`th answer kept for it.
@@ -2969,4 +3019,449 @@ fn a_press_on_something_lying_over_the_stop_control_sends_no_stop() {
         "box, Monitor: a press on View over Stop"
     );
     assert_eq!(b.json("/api/modules/conveyor")["status"]["state"], "running");
+}
+
+// ---- round 3 (second review, of fd52ed99): X1 to X5 ----
+
+/// X1. A values frame after the list answer, in the same message batch,
+/// must not decide what the list answer says. The list says running (the
+/// machine runs; the Stop was lost) and the frame says stopped: the Stop is
+/// not confirmed, whatever the frame's rows were.
+#[test]
+fn a_frame_after_a_list_that_says_running_in_one_batch_confirms_nothing() {
+    for monitor in [false, true] {
+        let case = format!("{}: list running, frame stopped", place(monitor));
+        let mut r = Rig::new(State::Running).on(monitor);
+        r.silent = true;
+        r.hold_reads = true;
+        r.fate = says(503, NOT_TAKEN);
+        r.click(STOP);
+        let t0 = r.h.time;
+        while r.h.time < t0 + CONFIRM_S + 4.0 {
+            r.tick(vec![]);
+            while let Some(&k) = r.held_lists().first() {
+                r.list_and_frame(k, State::Running, State::Stopped);
+            }
+            r.tick(vec![]);
+            if r.h.time > t0 + CONFIRM_S + 0.5 {
+                r.alarmed(&format!("{case}: at {:.1} s", r.h.time - t0));
+            }
+        }
+        assert_eq!(r.ops(0), ["stop"], "{case}: nothing is sent again");
+    }
+}
+
+/// X1, the other way round, pinned as: the list answer's own rows decide.
+/// The list says stopped (read after the Stop failed) and a frame later in
+/// the same batch says running: the Stop is confirmed, and the frame after
+/// it raises nothing. (A frame never confirms; it does not take a
+/// confirmation away either.)
+#[test]
+fn a_list_that_says_stopped_confirms_though_a_frame_in_one_batch_says_running() {
+    for monitor in [false, true] {
+        let case = format!("{}: list stopped, frame running", place(monitor));
+        let mut r = Rig::new(State::Running).on(monitor);
+        r.silent = true;
+        r.hold_reads = true;
+        r.fate = says(503, NOT_TAKEN);
+        r.click(STOP);
+        let t0 = r.h.time;
+        while r.alarm().is_some() || r.h.time < t0 + CONFIRM_S + 0.5 {
+            assert!(
+                r.h.time < t0 + CONFIRM_S + 5.0,
+                "{case}: a list that says stopped, read after the Stop failed, did not confirm it; on screen {:?}",
+                r.texts()
+            );
+            r.tick(vec![]);
+            while let Some(&k) = r.held_lists().first() {
+                r.list_and_frame(k, State::Stopped, State::Running);
+            }
+            r.tick(vec![]);
+        }
+        let end = r.h.time + 3.0;
+        while r.h.time < end {
+            r.tick(vec![]);
+            while let Some(&k) = r.held_lists().first() {
+                r.list_and_frame(k, State::Stopped, State::Running);
+            }
+            assert_eq!(
+                r.alarm(),
+                None,
+                "{case}: a frame after the confirmation raises nothing"
+            );
+        }
+        assert_eq!(r.ops(0), ["stop"], "{case}");
+    }
+}
+
+/// X2. Stop #1 is never answered; the alarm comes up at 3 s; Stop is
+/// pressed again. Whatever Stop #2 does (its reply says stopped; or it
+/// fails or is never answered, and the machine is then stopped by someone
+/// else), the page reads the machine after it and the alarm goes, and Run
+/// comes back, without Stop #1 ever answering.
+#[test]
+fn a_second_stop_ends_the_alarm_though_the_first_never_answers() {
+    for monitor in [false, true] {
+        for (name, second, stopped_elsewhere) in [
+            ("its reply says stopped", Fate::Taken, false),
+            ("503, then stopped elsewhere", says(503, NOT_TAKEN), true),
+            ("no answer, then stopped elsewhere", Fate::Unanswered, true),
+        ] {
+            let case = format!("{}: Stop #2 {name}", place(monitor));
+            let mut r = Rig::new(State::Running).on(monitor);
+            r.silent = true;
+            r.fate = Fate::Unanswered;
+            r.click(STOP);
+            r.until(&format!("{case}: the alarm for Stop #1"), CONFIRM_S + 0.5, |r| {
+                r.alarm().is_some()
+            });
+            r.go(1.0);
+            r.fate = second;
+            let n = r.sent.len();
+            r.click(STOP);
+            assert_eq!(r.ops(n), ["stop"], "{case}: Stop #2 is sent");
+            if stopped_elsewhere {
+                r.set("main", State::Stopped);
+            }
+            let end = r.h.time + CONFIRM_S + 4.0;
+            while r.alarm().is_some() {
+                assert!(
+                    r.h.time < end,
+                    "{case}: the alarm is still up {} s after Stop #2, with Stop #1 never answered; notice {:?}; on screen {:?}",
+                    CONFIRM_S + 4.0,
+                    r.notice(),
+                    r.texts()
+                );
+                r.tick(vec![]);
+            }
+            r.fate = Fate::Taken;
+            r.until(&format!("{case}: Run is back"), QUIET_S + 2.0, |r| {
+                shows(&r.h) == Some(Face::Run)
+            });
+            let n = r.sent.len();
+            r.click("run");
+            r.go(0.5);
+            assert_eq!(r.ops(n), ["run"], "{case}: one press, one Run");
+            assert_eq!(r.alarm(), None, "{case}");
+        }
+    }
+}
+
+/// X2. A reply to an EARLIER Stop, 200 "stopped", arrives while a later one
+/// is out and unanswered. It does not confirm the later one (the machine
+/// runs; reads say so), and the Log does not say stopped under the alarm;
+/// and it does not stop the page from reading: when the machine is stopped
+/// by someone else, the alarm goes.
+#[test]
+fn a_reply_to_an_earlier_stop_neither_confirms_nor_blocks() {
+    for monitor in [false, true] {
+        let case = place(monitor);
+        let mut r = Rig::new(State::Running).on(monitor);
+        r.silent = true;
+        r.keep_answers = true;
+        // Stop #1's answer is kept, and says stopped; the machine runs on.
+        r.fate = says(
+            200,
+            &String::from_utf8_lossy(&router::controlled("main", router::Control::Stop, "stopped").body),
+        );
+        r.click(STOP);
+        assert_eq!(r.ready.len(), 1, "{case}: setup: Stop #1's answer is kept");
+        r.go(1.0);
+        r.fate = Fate::Unanswered;
+        r.click(STOP);
+        r.until(&format!("{case}: the alarm"), CONFIRM_S + 0.5, |r| {
+            r.alarm().is_some()
+        });
+        r.go(0.5);
+        // The earlier reply comes now.
+        r.give(0);
+        let end = r.h.time + 4.0;
+        while r.h.time < end {
+            r.tick(vec![]);
+            let a = r.alarm().unwrap_or_else(|| {
+                panic!(
+                    "{case}: the alarm is gone {:.1} s after an earlier Stop's reply (200 stopped) came, the machine running; on screen {:?}",
+                    r.h.time - (end - 4.0),
+                    r.texts()
+                )
+            });
+            assert!(has_word(&a, "main"), "{case}: {a:?}");
+            assert!(
+                alarm_is_red(&r.h),
+                "{case}: the alarm is not red: {a:?} at {:.2}",
+                r.h.time - (end - 4.0)
+            );
+        }
+        // Someone stops it; the page reads that.
+        r.set("main", State::Stopped);
+        r.until(
+            &format!("{case}: the earlier reply blocks the page's reads"),
+            3.0,
+            |r| r.alarm().is_none(),
+        );
+        assert_eq!(r.ops(0), ["stop", "stop"], "{case}: nothing is sent by itself");
+    }
+}
+
+/// X2. The Log (the notice) never says "stopped" for a program whose alarm
+/// line is up: Stop #1 is never answered, Stop #2's reply says stopped.
+#[test]
+fn the_log_never_says_stopped_under_the_alarm() {
+    for monitor in [false, true] {
+        let case = place(monitor);
+        let mut r = Rig::new(State::Running).on(monitor);
+        r.silent = true;
+        r.fate = Fate::Unanswered;
+        r.click(STOP);
+        r.until(&format!("{case}: the alarm"), CONFIRM_S + 0.5, |r| {
+            r.alarm().is_some()
+        });
+        r.fate = Fate::Taken;
+        r.click(STOP);
+        let end = r.h.time + CONFIRM_S + 4.0;
+        while r.h.time < end {
+            r.tick(vec![]);
+            if r.alarm().is_some_and(|a| has_word(&a, "main")) {
+                let notice = r.notice();
+                assert!(
+                    !claims_stopped(&notice),
+                    "{case}: the Log says stopped under the alarm: {notice:?}"
+                );
+            }
+        }
+    }
+}
+
+/// X3. Reads are not answered. At most one alarm read is out at any time
+/// (a browser gives a GET up at 15 s: the test does as it does), over 20 s
+/// of page time, and few are sent; a Stop pressed meanwhile is sent at
+/// once and leaves connections free.
+#[test]
+fn at_most_one_alarm_read_is_out_while_reads_are_not_answered() {
+    for monitor in [false, true] {
+        let case = place(monitor);
+        let mut r = Rig::new(State::Running).on(monitor);
+        r.silent = true;
+        r.hold_reads = true;
+        r.fate = says(503, NOT_TAKEN);
+        r.click(STOP);
+        let t0 = r.h.time;
+        let (mut most, mut pressed) = (0, false);
+        while r.h.time < t0 + 20.0 {
+            // The browser's own give-up, at 15 s.
+            while let Some(k) = r
+                .held_lists()
+                .into_iter()
+                .find(|k| r.h.time - r.reads[*k].0 >= 15.0)
+            {
+                let (_, read) = r.reads.remove(k);
+                let (ctx, now) = (r.h.ctx.clone(), r.h.time);
+                let (msgs, answers) = match read {
+                    HeldRead::Live(what) => (vec![Msg::Got(what, Err("no answer".into()))], Vec::new()),
+                    HeldRead::Call(q) => (
+                        Vec::new(),
+                        vec![(
+                            q.call,
+                            Answer {
+                                status: 0,
+                                retry_after: None,
+                                body: "no answer".into(),
+                            },
+                        )],
+                    ),
+                };
+                r.h.bv().step_all(&ctx, msgs, answers, now);
+            }
+            r.tick(vec![]);
+            let out = r.held_lists().len();
+            most = most.max(out);
+            assert!(
+                out <= 1,
+                "{case}: {out} list reads are out at {:.1} s: {:?}",
+                r.h.time - t0,
+                r.reads
+                    .iter()
+                    .map(|(t, h)| (
+                        *t,
+                        match h {
+                            HeldRead::Live(f) => format!("{f:?}"),
+                            HeldRead::Call(q) => q.url.clone(),
+                        }
+                    ))
+                    .collect::<Vec<_>>()
+            );
+            if !pressed && r.h.time > t0 + 8.0 {
+                pressed = true;
+                let (n, at) = (r.sent.len(), r.h.time);
+                r.click(STOP);
+                assert_eq!(r.ops(n), ["stop"], "{case}: a Stop pressed with reads unanswered");
+                assert!(
+                    r.sent[n].at - at < 0.2,
+                    "{case}: the Stop went {:.2} s after the press",
+                    r.sent[n].at - at
+                );
+            }
+        }
+        let asked = r.lists_asked(t0);
+        assert!(
+            (1..=3).contains(&asked),
+            "{case}: {asked} reads in 20 s ({most} out at most), unanswered"
+        );
+    }
+}
+
+/// X3. Reads are answered (and say running): the next goes about a second
+/// after the last was answered.
+#[test]
+fn answered_alarm_reads_go_about_a_second_apart() {
+    for monitor in [false, true] {
+        let case = place(monitor);
+        let mut r = Rig::new(State::Running).on(monitor);
+        r.silent = true;
+        r.fate = says(503, NOT_TAKEN);
+        r.click(STOP);
+        r.until(&format!("{case}: the alarm"), CONFIRM_S + 0.5, |r| {
+            r.alarm().is_some()
+        });
+        let from = r.h.time;
+        r.go(10.0);
+        let times: Vec<f64> = r.list_times.iter().copied().filter(|t| *t >= from).collect();
+        assert!(times.len() >= 5, "{case}: {times:?}");
+        for w in times.windows(2) {
+            assert!(
+                (0.8..=1.6).contains(&(w[1] - w[0])),
+                "{case}: reads {:.2} s apart: {times:?}",
+                w[1] - w[0]
+            );
+        }
+    }
+}
+
+/// X3. Only "no longer on the list" lines are left: nothing to confirm, no
+/// reads.
+#[test]
+fn only_gone_lines_left_make_no_reads() {
+    for monitor in [false, true] {
+        let case = place(monitor);
+        let mut r = Rig::with(
+            State::Running,
+            &[("pump", State::Running), ("fan", State::Running)],
+        )
+        .on(monitor);
+        r.fates.insert("pump".into(), says(503, NOT_TAKEN));
+        r.click(STOP);
+        r.go(0.5);
+        r.sk.extra.retain(|m| m.name != "pump");
+        r.until(&format!("{case}: pump's line says it is gone"), 6.0, |r| {
+            r.alarm().is_some_and(|a| a.contains(GONE_PUMP))
+        });
+        r.go(2.0);
+        let from = r.h.time;
+        r.go(10.0);
+        assert_eq!(
+            r.lists_asked(from),
+            0,
+            "{case}: reads while only a gone line is up; {:?}",
+            r.alarm()
+        );
+        assert!(r.alarm().is_some_and(|a| a.contains(GONE_PUMP)), "{case}");
+    }
+}
+
+/// X4. Run is held for every program while any Stop is unconfirmed, and the
+/// alarm says so in those words, not "for a program".
+#[test]
+fn run_is_held_for_every_program_while_any_stop_is_unconfirmed_and_it_says_so() {
+    for monitor in [false, true] {
+        let case = place(monitor);
+        let mut r = Rig::with(
+            State::Running,
+            &[("pump", State::Running), ("fan", State::Running)],
+        )
+        .on(monitor);
+        r.fates.insert("pump".into(), says(503, NOT_TAKEN));
+        r.click(STOP);
+        let end = r.h.time + 8.0;
+        while r.h.time < end {
+            r.tick(vec![]);
+            assert_ne!(
+                shows(&r.h),
+                Some(Face::Run),
+                "{case}: Run is offered at {:.1} s with pump's Stop not confirmed",
+                r.h.time
+            );
+        }
+        let a = alarm_up(&r.h, case);
+        assert!(has_word(&a, "pump"), "{case}: {a:?}");
+        assert!(a.contains("run stays off"), "{case}: {a:?}");
+        assert!(
+            a.contains("every program") || a.contains("all programs"),
+            "{case}: the alarm does not say Run is off for every program: {a:?}"
+        );
+        assert!(!a.contains("for a program"), "{case}: {a:?}");
+        assert!(r.sent.iter().all(|s| s.op == "stop"), "{case}: {:?}", r.sent);
+    }
+}
+
+/// X4. The box's 401 line is a sentence, not a chain of colons: after the
+/// program's name and its colon, no other. It still says what it said.
+#[test]
+fn the_401_line_on_a_box_is_not_a_chain_of_colons() {
+    for on_monitor in [false, true] {
+        let case = format!("box, {}", place(on_monitor));
+        let b = Bench::new();
+        let jar = Jar::default();
+        let mut h = box_page(&b, &jar, on_monitor);
+        let head =
+            "POST /api/logout HTTP/1.1\r\nHost: box\r\nX-Helmsman-Request: 1\r\nOrigin: http://box\r\n";
+        let c = jar.get().unwrap();
+        let _ = b.raw(&format!("{head}Cookie: helmsman_session={c}\r\n\r\n"), b"");
+        h.press("run");
+        let reqs: Vec<PReq> = h.sent().into_iter().filter(|q| q.method == "POST").collect();
+        assert_eq!(posts(&reqs), ["/api/modules/conveyor/stop"], "{case}");
+        for q in reqs {
+            let a = b.send(&jar, &q);
+            assert_eq!(a.status, 401, "{case}: setup: {a:?}");
+            h.bv().projects.answer(q.call, &a);
+        }
+        h.wait(0.5);
+        let a = alarm_up(&h, &case);
+        for want in ["conveyor", "session", "sign in", "top right"] {
+            assert!(a.contains(want), "{case}: {want:?} in {a:?}");
+        }
+        assert!(
+            a.matches(':').count() <= 1,
+            "{case}: {} colons in {a:?}",
+            a.matches(':').count()
+        );
+    }
+}
+
+/// X5. On a Skipper page the Stop tooltips name the Skipper, never "the
+/// box", and claim no audit (a Skipper keeps none).
+#[test]
+fn the_stop_tooltips_on_a_skipper_page_say_the_skipper_and_claim_no_audit() {
+    for monitor in [false, true] {
+        let mut r = Rig::new(State::Running).on(monitor);
+        for key in ["run", STOP] {
+            let case = format!("{}: {key} (the Stop face)", place(monitor));
+            let at = r.rect(key).center();
+            r.tick(vec![Event::PointerMoved(Pos2::new(700.0, 900.0))]);
+            r.go(0.5);
+            let before = r.texts();
+            r.tick(vec![Event::PointerMoved(at)]);
+            r.go(1.5);
+            let tip = plain(
+                &r.texts()
+                    .into_iter()
+                    .filter(|t| !before.contains(t))
+                    .collect::<Vec<_>>()
+                    .join(" "),
+            );
+            assert!(tip.contains("stop"), "{case}: no tooltip reached: {tip:?}");
+            assert!(has_word(&tip, "skipper"), "{case}: {tip:?}");
+            assert!(!tip.contains("the box"), "{case}: {tip:?}");
+            assert!(!tip.contains("audit"), "{case}: {tip:?}");
+        }
+    }
 }
