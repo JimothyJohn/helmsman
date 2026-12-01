@@ -129,6 +129,10 @@ struct Rig {
     asked_state: Vec<f64>,
     /// When the page was last told that every module is stopped.
     heard_stopped: Option<f64>,
+    /// Reads of the modules' state are kept unanswered, with when each was
+    /// sent, for [`Rig::read_back`] (a slow network).
+    hold_reads: bool,
+    reads: Vec<(f64, HeldRead)>,
 }
 
 impl Rig {
@@ -166,6 +170,8 @@ impl Rig {
             sent: Vec::new(),
             asked_state: Vec::new(),
             heard_stopped: None,
+            hold_reads: false,
+            reads: Vec::new(),
         };
         rig.go(0.5);
         assert!(rig.h.app.chrome.rect("run").is_some(), "setup: Run/Stop is drawn");
@@ -358,6 +364,10 @@ impl Rig {
                     if state {
                         self.asked_state.push(self.h.time);
                     }
+                    if state && self.hold_reads && !self.dark {
+                        self.reads.push((self.h.time, HeldRead::Live(what)));
+                        continue;
+                    }
                     let got = if self.dark {
                         Err("no answer".to_string())
                     } else {
@@ -388,6 +398,10 @@ impl Rig {
                 let state = q.method == "GET" && q.url.starts_with("/api/modules");
                 if state {
                     self.asked_state.push(self.h.time);
+                }
+                if state && self.hold_reads && !self.dark {
+                    self.reads.push((self.h.time, HeldRead::Call(q)));
+                    continue;
                 }
                 let a = if self.dark {
                     Answer {
@@ -426,6 +440,29 @@ impl Rig {
         if a.status == 200 && j["status"]["state"] == "stopped" {
             self.heard_stopped = Some(self.h.time);
         }
+    }
+
+    /// Answers the `k`th read [`Rig::hold_reads`] kept, with what the
+    /// Skipper would have said had `main` been `main_was` (when it built
+    /// the answer), and gives it to the page now.
+    fn read_back(&mut self, k: usize, main_was: State) {
+        let (_, read) = self.reads.remove(k);
+        let now_state = self.state_of("main");
+        self.set("main", main_was);
+        let (mut msgs, mut answers) = (Vec::new(), Vec::new());
+        match read {
+            HeldRead::Live(what) => {
+                let got = self.sk.get(&what);
+                msgs.push(Msg::Got(what, got));
+            }
+            HeldRead::Call(q) => {
+                let a = self.sk.answer(&q);
+                answers.push((q.call, a));
+            }
+        }
+        self.set("main", now_state);
+        let (ctx, now) = (self.h.ctx.clone(), self.h.time);
+        self.h.bv().step_all(&ctx, msgs, answers, now);
     }
 
     /// Gives the page the `k`th answer kept for it.
@@ -570,11 +607,19 @@ fn plain(text: &str) -> String {
         .join(" ")
 }
 
-/// Says that something is stopped ("not confirmed stopped" does not).
+/// Says that something is stopped. These do not: "not confirmed
+/// stopped", and the two the round-2 brief asks for (V6: "its reply did
+/// not say stopped"; V3: Run stays off "until a read shows it stopped").
 fn claims_stopped(text: &str) -> bool {
-    plain(text)
-        .replace("not confirmed stopped", "")
-        .contains("stopped")
+    let mut t = plain(text);
+    for not_a_claim in [
+        "not confirmed stopped",
+        "did not say stopped",
+        "until a read shows it stopped",
+    ] {
+        t = t.replace(not_a_claim, "");
+    }
+    t.contains("stopped")
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2242,4 +2287,686 @@ fn whatever_happens_stop_is_sent_run_is_pressed_and_stopped_is_told() {
     // It must have had both to say anything.
     assert!(runs.get() >= 5, "only {} Runs", runs.get());
     assert!(stops.get() >= 100, "only {} Stops", stops.get());
+}
+
+// ---- round 2 (review of d874442d, 2026-11-30): V1 to V7 ----
+
+/// The line a program gone from the list keeps (V3, the brief's words).
+const GONE_PUMP: &str = "pump is no longer on the list. its stop was not confirmed: look at the machine.";
+/// The button on that line, and only on it.
+const CHECKED_PUMP: &str = "stop alarm checked pump";
+
+/// The alarm is up and says, in red, what an alarm must, and nothing that
+/// claims a stop; its words. Nothing else on the page is looked at (the
+/// simulation's own program has a state of its own).
+#[track_caller]
+fn alarm_up(h: &Harness, case: &str) -> String {
+    assert!(
+        h.app.chrome.rect(ALARM).is_some(),
+        "{case}: no {ALARM}; on screen {:?}",
+        texts_in(h, Rect::from_min_size(Pos2::ZERO, Vec2::new(1400.0, 1180.0)))
+    );
+    let a = alarm_words(h);
+    for want in ["not confirmed", "machine's own stop"] {
+        assert!(a.contains(want), "{case}: {want:?} in {a:?}");
+    }
+    assert!(!claims_stopped(&a) && !a.contains("safe"), "{case}: {a:?}");
+    assert!(alarm_is_red(h), "{case}: the alarm is not red");
+    a
+}
+
+/// Whether `word` is in `text` as a whole word.
+fn has_word(text: &str, word: &str) -> bool {
+    text.split(|c: char| !c.is_alphanumeric() && c != '_')
+        .any(|w| w == word)
+}
+
+/// The hit ids of the alarm's "Checked at the machine" buttons.
+fn checked_buttons(h: &Harness) -> Vec<String> {
+    h.app
+        .chrome
+        .hits
+        .iter()
+        .map(|(k, _)| k.clone())
+        .filter(|k| k.starts_with("stop alarm checked"))
+        .collect()
+}
+
+/// The texts drawn inside the `sign in` control, plain.
+fn sign_in_words(h: &Harness) -> String {
+    let r = h.rect("sign in");
+    plain(&texts_in(h, r).join(" "))
+}
+
+/// The box goes away for good: its stream fails, is retried and fails,
+/// until it is unreachable (as `ui_tests` has it).
+fn lose_the_box(h: &mut Harness) {
+    let t = h.time;
+    let b = h.bv();
+    b.state.apply(Msg::Failed(Stream::Values), t);
+    b.state.apply(Msg::Failed(Stream::Values), t);
+    for k in 1..3 {
+        b.state.apply(Msg::Failed(Stream::Values), t + f64::from(k));
+    }
+    h.wait(0.3);
+}
+
+/// Presses `route` to the simulation, through View when it is View's
+/// item. False when the page does not offer it here.
+fn simulate_by(h: &mut Harness, route: &str) -> bool {
+    if route == "view sim" {
+        h.press("bar view");
+        h.frame(vec![]);
+    }
+    if h.app.chrome.rect(route).is_none() {
+        return false;
+    }
+    h.press(route);
+    h.wait(0.5);
+    assert_eq!(h.app.source, crate::app::Source::Sim, "{route}: the simulation");
+    true
+}
+
+/// V1. A Stop on a Skipper got no answer and the Skipper is lost. The
+/// person picks the simulation (the toolbar, the lost-Skipper window, or
+/// View): the alarm stays on both screens, and says which machine it is
+/// about.
+#[test]
+fn the_alarm_stays_on_the_simulation_and_names_the_skipper() {
+    for monitor in [false, true] {
+        let mut taken = Vec::new();
+        for route in ["simulate", "popup simulate", "view sim"] {
+            let case = format!("{}: {route}", place(monitor));
+            let mut r = Rig::new(State::Running).on(monitor);
+            r.silent = true;
+            r.fate = Fate::Unanswered;
+            r.click(STOP);
+            r.dark = true;
+            r.sk.values_open = false;
+            lose_the_box(&mut r.h);
+            r.until("the Skipper is lost", 30.0, |r| {
+                r.has("simulate") || r.has("popup simulate")
+            });
+            r.go(CONFIRM_S);
+            r.alarmed(&format!("{case}: setup"));
+            if !simulate_by(&mut r.h, route) {
+                continue;
+            }
+            taken.push(route);
+            for (k, when) in ["at once", "the other screen", "8 s on"].into_iter().enumerate() {
+                match k {
+                    1 => r.show(!monitor),
+                    2 => r.go(8.0),
+                    _ => r.go(0.3),
+                }
+                let case = format!("{case}, simulating, {when}");
+                let a = alarm_up(&r.h, &case);
+                assert!(has_word(&a, "main"), "{case}: names the program: {a:?}");
+                assert!(has_word(&a, "skipper"), "{case}: names the Skipper: {a:?}");
+                assert!(!a.contains("the box"), "{case}: {a:?}");
+            }
+            assert_eq!(r.ops(0), ["stop"], "{case}: the simulation sends nothing");
+        }
+        assert!(
+            taken.contains(&"popup simulate"),
+            "{}: setup: the lost-Skipper window offers the simulation ({taken:?})",
+            place(monitor)
+        );
+    }
+}
+
+/// V1 on a box page: the same, with the box named.
+#[test]
+fn the_alarm_stays_on_the_simulation_and_names_the_box() {
+    let b = Bench::new();
+    let jar = Jar::default();
+    for on_monitor in [false, true] {
+        let mut taken = Vec::new();
+        for route in ["simulate", "popup simulate", "view sim"] {
+            let case = format!("box, {}: {route}", place(on_monitor));
+            let mut h = box_page(&b, &jar, on_monitor);
+            h.press("run");
+            let pressed = h.time;
+            assert_eq!(posts(&h.sent()), ["/api/modules/conveyor/stop"], "{case}");
+            // No reply, ever.
+            while h.app.chrome.rect(ALARM).is_none() {
+                assert!(h.time - pressed <= CONFIRM_S + 0.5, "{case}: setup: no {ALARM}");
+                h.frame(vec![]);
+            }
+            lose_the_box(&mut h);
+            if !simulate_by(&mut h, route) {
+                continue;
+            }
+            taken.push(route);
+            for (k, when) in ["at once", "the other screen", "8 s on"].into_iter().enumerate() {
+                match k {
+                    1 if on_monitor => {
+                        h.app.screen = crate::app::Screen::Editor;
+                        h.wait(0.4);
+                    }
+                    1 => {
+                        h.app.open_monitor();
+                        h.wait(0.4);
+                    }
+                    2 => h.wait(8.0),
+                    _ => h.wait(0.3),
+                }
+                let case = format!("{case}, simulating, {when}");
+                let a = alarm_up(&h, &case);
+                assert!(has_word(&a, "conveyor"), "{case}: names the program: {a:?}");
+                assert!(has_word(&a, "box"), "{case}: names the box: {a:?}");
+            }
+        }
+        assert!(
+            taken.contains(&"popup simulate"),
+            "box, {}: setup: the lost-box window offers the simulation ({taken:?})",
+            place(on_monitor)
+        );
+    }
+    assert_eq!(b.json("/api/modules/conveyor")["status"]["state"], "running");
+}
+
+/// V2. Old news confirms nothing. Someone at the machine stopped it while
+/// a first Stop failed, and the page's read of that is slow. The machine
+/// is started again, Stop is pressed and fails, and the slow read arrives
+/// saying stopped: it was sent before this Stop, so this Stop is still not
+/// confirmed. A read sent after this Stop's reply that says stopped does
+/// confirm it, and after that a read saying running alarms nobody.
+#[test]
+fn a_read_sent_before_a_failed_stop_never_confirms_it() {
+    for monitor in [false, true] {
+        for (name, fate) in [
+            ("503", says(503, NOT_TAKEN)),
+            ("no reply", says(0, JS_ERROR)),
+            ("no answer", Fate::Unanswered),
+        ] {
+            let case = format!("{}: {name}", place(monitor));
+            let mut r = Rig::new(State::Running).on(monitor);
+            r.silent = true;
+            r.hold_reads = true;
+            r.fate = says(503, NOT_TAKEN);
+            r.click(STOP);
+            r.until("setup: a read of the state", CONFIRM_S + 0.5, |r| {
+                !r.reads.is_empty()
+            });
+            // This Stop, which fails as well.
+            r.fate = fate.clone();
+            let n = r.sent.len();
+            r.click(STOP);
+            assert_eq!(r.ops(n), ["stop"], "{case}");
+            let replied = r.sent[n].at;
+            r.go(CONFIRM_S + 0.5);
+            // Every read sent before that Stop arrives now, saying stopped.
+            while let Some(k) = r.reads.iter().position(|(at, _)| *at < replied) {
+                r.read_back(k, State::Stopped);
+                r.tick(vec![]);
+            }
+            r.go(1.0);
+            let a = r.alarmed(&format!(
+                "{case}: a read sent before this Stop arrives after it saying stopped"
+            ));
+            assert!(has_word(&a, "main"), "{case}: {a:?}");
+            if fate == Fate::Unanswered {
+                continue;
+            }
+            // A read sent after this Stop's reply, saying stopped, confirms it.
+            r.set("main", State::Stopped);
+            assert!(
+                r.reads.iter().any(|(at, _)| *at > replied),
+                "{case}: the page read nothing after the Stop failed"
+            );
+            while let Some(k) = r.reads.iter().position(|(at, _)| *at > replied) {
+                r.read_back(k, State::Stopped);
+            }
+            r.until("a read sent after the reply confirms it", 1.0, |r| {
+                r.alarm().is_none()
+            });
+            // Then someone runs it: news, no alarm.
+            r.hold_reads = false;
+            r.silent = false;
+            r.set("main", State::Running);
+            let end = r.h.time + 5.0;
+            while r.h.time < end {
+                r.tick(vec![]);
+                assert_eq!(r.alarm(), None, "{case}: a run after a confirmed Stop");
+            }
+            assert_eq!(r.ops(0), ["stop", "stop"], "{case}: nothing sent by itself");
+        }
+    }
+}
+
+/// V2, the stream: a frame the Skipper built while the machine was
+/// stopped, delivered after this Stop failed, cannot be tied to after the
+/// Stop: it confirms nothing.
+#[test]
+fn a_stream_frame_from_before_a_failed_stop_never_confirms_it() {
+    for monitor in [false, true] {
+        for (name, fate) in [("503", says(503, NOT_TAKEN)), ("no reply", says(0, JS_ERROR))] {
+            let case = format!("{}: {name}", place(monitor));
+            let mut r = Rig::new(State::Running).on(monitor);
+            r.silent = true;
+            r.hold_reads = true;
+            // Stopped at the machine: a frame that says so is slow to come.
+            r.set("main", State::Stopped);
+            let old = r.sk.values();
+            // Started again.
+            r.set("main", State::Running);
+            r.fate = fate;
+            r.click(STOP);
+            r.go(0.3);
+            let (ctx, now) = (r.h.ctx.clone(), r.h.time);
+            let frame = Msg::Event(Stream::Values, "values".into(), old);
+            r.h.bv().step_all(&ctx, vec![frame], Vec::new(), now);
+            r.go(1.0);
+            let a = r.alarmed(&format!("{case}: an old frame saying stopped"));
+            assert!(has_word(&a, "main"), "{case}: {a:?}");
+            assert_eq!(r.ops(0), ["stop"], "{case}");
+        }
+    }
+}
+
+/// V3. Pump's Stop is not confirmed (and fan's, the second time), and a
+/// deploy takes pump off the Skipper. Pump holds Run no longer: Run comes
+/// back for what is there. Pump's line stays, in the brief's words, with
+/// the one button that puts it away; no other line has one.
+#[test]
+fn a_program_gone_from_the_list_holds_no_run_and_only_its_line_can_be_put_away() {
+    for monitor in [false, true] {
+        for fan_too in [false, true] {
+            let case = format!("{}: fan not confirmed too {fan_too}", place(monitor));
+            let mut r = Rig::with(
+                State::Running,
+                &[("pump", State::Running), ("fan", State::Running)],
+            )
+            .on(monitor);
+            r.fates.insert("pump".into(), says(503, NOT_TAKEN));
+            if fan_too {
+                r.fates.insert("fan".into(), says(503, NOT_TAKEN));
+            }
+            r.click(STOP);
+            r.go(0.5);
+            let first = alarm_up(&r.h, &case);
+            assert!(has_word(&first, "pump"), "{case}: {first:?}");
+            assert_eq!(
+                checked_buttons(&r.h),
+                Vec::<String>::new(),
+                "{case}: no line can be put away while its program is listed"
+            );
+            // A deploy takes pump off the Skipper.
+            r.sk.extra.retain(|m| m.name != "pump");
+            r.until("pump's line says it is gone", 5.0, |r| {
+                r.alarm().is_some_and(|a| a.contains(GONE_PUMP))
+            });
+            if !fan_too {
+                r.until("Run is back for main and fan", QUIET_S + 3.0, |r| {
+                    shows(&r.h) == Some(Face::Run)
+                });
+                let n = r.sent.len();
+                r.click("run");
+                r.go(1.0);
+                let runs: BTreeSet<(&str, &str)> = r.sent[n..]
+                    .iter()
+                    .map(|s| (s.module.as_str(), s.op.as_str()))
+                    .collect();
+                assert_eq!(
+                    (r.sent.len() - n, runs),
+                    (2, BTreeSet::from([("fan", "run"), ("main", "run")])),
+                    "{case}: one Run each for what is there"
+                );
+            }
+            r.go(8.0);
+            let n = r.notice();
+            assert!(
+                !(has_word(&n, "pump") && claims_stopped(&n)),
+                "{case}: the notice {n:?}"
+            );
+            let a = alarm_up(&r.h, &format!("{case}: 8 s on"));
+            assert!(a.contains(GONE_PUMP), "{case}: {a:?}");
+            assert_eq!(has_word(&a, "fan"), fan_too, "{case}: {a:?}");
+            assert_eq!(
+                checked_buttons(&r.h),
+                [CHECKED_PUMP],
+                "{case}: one button, on pump's line"
+            );
+            let label = alarm_texts(&r.h)
+                .iter()
+                .filter(|(t, _)| plain(t).contains("checked at the machine"))
+                .count();
+            assert_eq!(label, 1, "{case}: \"Checked at the machine\" once: {a:?}");
+            assert!(
+                r.rect(ALARM).expand(2.0).contains_rect(r.rect(CHECKED_PUMP)),
+                "{case}: the button is in the alarm"
+            );
+            let n = r.sent.len();
+            r.click(CHECKED_PUMP);
+            r.go(0.5);
+            assert_eq!(r.ops(n), [""; 0], "{case}: the button sends nothing");
+            if fan_too {
+                let a = alarm_up(&r.h, &format!("{case}: pump put away"));
+                assert!(has_word(&a, "fan") && !has_word(&a, "pump"), "{case}: {a:?}");
+                assert_eq!(checked_buttons(&r.h), Vec::<String>::new(), "{case}");
+            } else {
+                assert_eq!(r.alarm(), None, "{case}: its only line was put away");
+            }
+            assert!(
+                first.contains("run stays off"),
+                "{case}: the alarm while pump was listed does not say Run stays off: {first:?}"
+            );
+        }
+    }
+}
+
+/// Presses `restart` if the page offers it; what it sent.
+fn restart_posts(h: &mut Harness) -> Vec<String> {
+    if h.app.chrome.rect("restart").is_some() {
+        h.press("restart");
+    }
+    posts(&h.sent()).into_iter().map(String::from).collect()
+}
+
+/// A frame, and nothing the page queued for the box is a Restart (a held
+/// press is dropped, not sent later).
+#[track_caller]
+fn no_restart_queued(h: &mut Harness, case: &str) {
+    h.frame(vec![]);
+    let queued = posts(&h.bv().psent).join(" ");
+    assert!(
+        !queued.contains("/restart"),
+        "{case}: a Restart went out by itself: {queued}"
+    );
+}
+
+/// V4. Restart is held like Run: none within two seconds of a Stop press,
+/// none while that Stop is not confirmed; one after.
+#[test]
+fn restart_is_held_like_run_after_a_stop_on_a_box() {
+    let restart = ["/api/modules/conveyor/restart".to_string()];
+    for on_monitor in [false, true] {
+        let case = format!("box, {}", place(on_monitor));
+        let b = Bench::new();
+        let jar = Jar::default();
+        let mut h = box_page(&b, &jar, on_monitor);
+        let pressed = h.time;
+        h.press("run");
+        let reqs = h.sent();
+        assert_eq!(posts(&reqs), ["/api/modules/conveyor/stop"], "{case}");
+        for q in reqs {
+            let a = b.send(&jar, &q);
+            h.bv().projects.answer(q.call, &a);
+        }
+        while h.time - pressed < QUIET_S - 0.3 {
+            let at = h.time - pressed;
+            assert_eq!(
+                restart_posts(&mut h),
+                Vec::<String>::new(),
+                "{case}: Restart {at:.2} s after a Stop press"
+            );
+            h.wait(0.3);
+        }
+        while h.time - pressed < QUIET_S + 0.3 {
+            no_restart_queued(&mut h, &case);
+            monitor_pump(&b, &jar, &mut h);
+        }
+        assert_eq!(restart_posts(&mut h), restart, "{case}: once the Stop settled");
+
+        // A Stop with no reply: Restart stays held until a read shows stopped.
+        let b = Bench::new();
+        let jar = Jar::default();
+        let mut h = box_page(&b, &jar, on_monitor);
+        h.press("run");
+        let pressed = h.time;
+        let stops: Vec<PReq> = h.sent().into_iter().filter(|q| q.method == "POST").collect();
+        while h.app.chrome.rect(ALARM).is_none() {
+            assert!(h.time - pressed <= CONFIRM_S + 0.5, "{case}: setup: no {ALARM}");
+            h.frame(vec![]);
+        }
+        for k in 0..3 {
+            h.wait(1.0);
+            assert_eq!(
+                restart_posts(&mut h),
+                Vec::<String>::new(),
+                "{case}: Restart {k} while the Stop is not confirmed"
+            );
+        }
+        // Another client's Stop; its reply is not the page's.
+        let _ = b.send(&jar, &stops[0]);
+        let until = h.time + 1.0;
+        while h.app.chrome.rect(ALARM).is_some() {
+            assert!(
+                h.time < until,
+                "{case}: setup: the alarm stays after a read shows stopped"
+            );
+            no_restart_queued(&mut h, &case);
+            monitor_pump(&b, &jar, &mut h);
+        }
+        h.wait(0.2);
+        assert_eq!(
+            restart_posts(&mut h),
+            restart,
+            "{case}: once a read showed it stopped"
+        );
+    }
+}
+
+/// V5. The box ended the session (signed out elsewhere) and a Stop is
+/// answered 401: the header signs out and offers Sign in, the alarm says
+/// the session ended and how to sign in, and still that Stop is not
+/// confirmed. Sign in stays reachable, uncovered.
+#[test]
+fn a_401_on_a_box_page_signs_the_header_out_and_says_how_to_sign_in() {
+    for on_monitor in [false, true] {
+        let case = format!("box, {}", place(on_monitor));
+        let b = Bench::new();
+        let jar = Jar::default();
+        let mut h = box_page(&b, &jar, on_monitor);
+        assert!(h.app.session().is_some(), "{case}: setup: signed in");
+        let head =
+            "POST /api/logout HTTP/1.1\r\nHost: box\r\nX-Helmsman-Request: 1\r\nOrigin: http://box\r\n";
+        let c = jar.get().unwrap();
+        let _ = b.raw(&format!("{head}Cookie: helmsman_session={c}\r\n\r\n"), b"");
+        h.press("run");
+        let reqs: Vec<PReq> = h.sent().into_iter().filter(|q| q.method == "POST").collect();
+        assert_eq!(posts(&reqs), ["/api/modules/conveyor/stop"], "{case}");
+        for q in reqs {
+            let a = b.send(&jar, &q);
+            assert_eq!(a.status, 401, "{case}: setup: {a:?}");
+            h.bv().projects.answer(q.call, &a);
+        }
+        for secs in [0.5, 8.0] {
+            h.wait(secs);
+            let case = format!("{case}, {secs} s after the 401");
+            let a = alarm_up(&h, &case);
+            let missing: Vec<&str> = ["conveyor", "session", "sign in", "top right"]
+                .into_iter()
+                .filter(|w| !a.contains(w))
+                .collect();
+            let header = sign_in_words(&h);
+            assert!(
+                missing.is_empty() && h.app.session().is_none() && header.contains("sign in"),
+                "{case}: the alarm lacks {missing:?}: {a:?}; signed in {:?}; the header's Sign in says {header:?}",
+                h.app.session().map(|s| s.user)
+            );
+            let s = h.rect("sign in");
+            let window = Rect::from_min_size(Pos2::ZERO, Vec2::new(1400.0, 1180.0));
+            assert!(window.contains_rect(s), "{case}: Sign in {s:?}");
+            assert!(
+                !s.shrink(0.5).intersects(h.rect(ALARM)),
+                "{case}: the alarm covers Sign in"
+            );
+        }
+        assert_eq!(b.json("/api/modules/conveyor")["status"]["state"], "running");
+    }
+}
+
+/// V5 on a Skipper page: a 401 means its token; the alarm says to enter it
+/// under Sign in (top right), as the deploy message does, and nothing says
+/// "the box".
+#[test]
+fn a_401_on_a_skipper_page_says_to_enter_its_token_and_never_the_box() {
+    for monitor in [false, true] {
+        let case = place(monitor);
+        let mut r = Rig::new(State::Running).on(monitor);
+        r.silent = true;
+        r.fate = says(401, r#"{"error":"a session is needed"}"#);
+        r.click(STOP);
+        r.go(0.3);
+        let a = r.alarmed(case);
+        for want in ["token", "sign in (top right)"] {
+            assert!(a.contains(want), "{case}: {want:?} in {a:?}");
+        }
+        for t in r.texts().iter().map(|t| plain(t)).chain([r.notice()]) {
+            assert!(!t.contains("the box"), "{case}: {t:?}");
+        }
+    }
+}
+
+/// V6. A 200 whose state is not stopped: the alarm says the reply did not
+/// say stopped, not that it did not confirm it.
+#[test]
+fn a_reply_that_does_not_say_stopped_is_said_in_those_words() {
+    let circular = "did not confirm it";
+    let plainly = "its reply did not say stopped";
+    for monitor in [false, true] {
+        let case = place(monitor);
+        let mut r = Rig::new(State::Running).on(monitor);
+        r.silent = true;
+        r.fate = says(
+            200,
+            r#"{"module":"main","action":"stop","status":{"state":"running"}}"#,
+        );
+        r.click(STOP);
+        r.go(0.3);
+        let a = r.alarmed(case);
+        assert!(a.contains(plainly) && !a.contains(circular), "{case}: {a:?}");
+    }
+    let b = Bench::new();
+    let jar = Jar::default();
+    for on_monitor in [false, true] {
+        let case = format!("box, {}", place(on_monitor));
+        let mut h = box_page(&b, &jar, on_monitor);
+        h.press("run");
+        let stops: Vec<PReq> = h.sent().into_iter().filter(|q| q.method == "POST").collect();
+        assert_eq!(posts(&stops), ["/api/modules/conveyor/stop"], "{case}");
+        let body = r#"{"module":"conveyor","action":"stop","status":{"state":"running"}}"#;
+        answer_all(&mut h, stops, 200, body);
+        h.wait(0.3);
+        let a = alarm_up(&h, &case);
+        assert!(a.contains(plainly) && !a.contains(circular), "{case}: {a:?}");
+    }
+}
+
+/// V6. A box's Run answered 200 with the module held: the page says held,
+/// not that it may still happen.
+#[test]
+fn a_box_run_that_ends_held_says_held() {
+    let b = Bench::new();
+    let jar = Jar::default();
+    let mut h = box_page(&b, &jar, true);
+    h.press("run");
+    for q in h.sent() {
+        let a = b.send(&jar, &q);
+        h.bv().projects.answer(q.call, &a);
+    }
+    wait("setup: the box reports it stopped", || {
+        b.json("/api/modules/conveyor")["status"]["state"] == "stopped"
+    });
+    for on_monitor in [false, true] {
+        let case = format!("box, {}", place(on_monitor));
+        let mut h = box_page(&b, &jar, on_monitor);
+        h.press("run");
+        let runs: Vec<PReq> = h.sent().into_iter().filter(|q| q.method == "POST").collect();
+        assert_eq!(posts(&runs), ["/api/modules/conveyor/run"], "{case}: setup");
+        let body = r#"{"module":"conveyor","action":"run","status":{"state":"held"}}"#;
+        answer_all(&mut h, runs, 200, body);
+        h.wait(0.5);
+        let n = h
+            .bv()
+            .projects
+            .notice
+            .clone()
+            .map(|n| plain(&n.0))
+            .unwrap_or_default();
+        assert!(has_word(&n, "held"), "{case}: the notice {n:?}");
+        for t in page_texts(&h) {
+            for never in ["may still happen", "running again", "not changed"] {
+                assert!(!t.contains(never), "{case}: {never:?} in {t:?}");
+            }
+        }
+    }
+}
+
+/// V7. Something lies over the control that is always Stop: the open
+/// menu's View item on the Monitor, the Skipper's token window on the
+/// Editor. A press there is that thing's, and sends no Stop. Closed, a
+/// press on the control itself sends Stop as it goes down.
+#[test]
+fn a_press_on_something_lying_over_the_stop_control_sends_no_stop() {
+    for (monitor, opener) in [(true, "bar menu"), (false, "sign in")] {
+        let case = format!("{}, {opener} open", place(monitor));
+        let mut r = Rig::new(State::Running).on(monitor);
+        let at = r.rect(STOP).center();
+        let bare = r.h.ctx.layer_id_at(at);
+        let o = r.rect(opener).center();
+        r.tick(vec![Event::PointerMoved(o)]);
+        r.tick(vec![button(o, true)]);
+        r.tick(vec![button(o, false)]);
+        r.go(0.3);
+        assert_ne!(
+            r.h.ctx.layer_id_at(at),
+            bare,
+            "{case}: setup: nothing lies over Stop"
+        );
+        if monitor {
+            assert!(
+                r.has("bar view") && r.rect("bar view").contains(at),
+                "{case}: setup: View lies over Stop"
+            );
+        }
+        r.tick(vec![Event::PointerMoved(at)]);
+        r.tick(vec![button(at, true)]);
+        r.tick(vec![]);
+        assert_eq!(
+            r.ops(0),
+            [""; 0],
+            "{case}: a press on what lies over Stop, going down"
+        );
+        r.tick(vec![button(at, false)]);
+        r.go(0.5);
+        assert_eq!(r.ops(0), [""; 0], "{case}: and let go");
+        // Closed: the control itself.
+        r.key(egui::Key::Escape);
+        if r.h.ctx.layer_id_at(at) != bare {
+            r.tick(vec![Event::PointerMoved(o)]);
+            r.tick(vec![button(o, true)]);
+            r.tick(vec![button(o, false)]);
+        }
+        r.go(0.5);
+        assert_eq!(r.h.ctx.layer_id_at(at), bare, "{case}: setup: closed");
+        r.down(STOP);
+        r.tick(vec![]);
+        assert_eq!(r.ops(0), ["stop"], "{case}: a press on Stop itself");
+        r.tick(vec![button(at, false)]);
+    }
+    // A box page's Monitor: the same menu.
+    let b = Bench::new();
+    let jar = Jar::default();
+    let mut h = box_page(&b, &jar, true);
+    let at = h.rect(STOP).center();
+    let o = h.rect("bar menu").center();
+    h.click(o);
+    h.wait(0.3);
+    assert!(
+        h.app.chrome.rect("bar view").is_some_and(|v| v.contains(at)),
+        "box: setup"
+    );
+    h.frame(vec![Event::PointerMoved(at)]);
+    h.frame(vec![button(at, true)]);
+    h.frame(vec![]);
+    h.frame(vec![button(at, false)]);
+    assert_eq!(
+        posts(&h.sent()),
+        [""; 0],
+        "box, Monitor: a press on View over Stop"
+    );
+    assert_eq!(b.json("/api/modules/conveyor")["status"]["state"], "running");
 }

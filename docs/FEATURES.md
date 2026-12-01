@@ -160,13 +160,40 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   of the outputs. Any other reply, no reply, or no fresh "stopped" three
   seconds after the press puts up a red alarm (`stop alarm`) on the
   Editor and the Monitor: Stop is NOT confirmed, for each program by
-  name, use the machine's own stop, and why (a 401: sign in). The page
-  reads the state again and says what it found, and sends nothing again
-  by itself. The alarm stays, across screens, projects, a reconnect and
-  a lost session, until a fresh read shows stopped or the user runs the
-  machine; until then nothing on the page says stopped. Run and Restart
-  are as honest: no "not changed" for one that may still happen, and no
-  browser error text. Tests: `stop_press_tests` (P1, P4 to P6).
+  name, use the machine's own stop, and why. The page reads the state
+  again and says what it found, and sends nothing again by itself. The
+  alarm stays, across screens, projects, a reconnect, a lost session and
+  a switch to the simulation (from the toolbar, the lost-box window or
+  View), until a fresh read shows stopped; until then nothing on the
+  page says stopped. It names the box or Skipper it is about, and says
+  that Run stays off for a program until a read shows it stopped. A
+  fresh read is one the page sent after the Stop's own reply or failure:
+  a read already on its way, or a stream frame that cannot be tied to
+  after the Stop, confirms nothing. After a confirmed Stop, a read that
+  shows the program running is news, not an alarm. A reply that is not
+  "stopped" is said as "its reply did not say stopped". Run and Restart
+  are as honest: no "not changed" for one that may still happen, a box
+  Run answered held says held, and no browser error text. Tests:
+  `stop_press_tests` (P1, P4 to P6, V1, V2, V6).
+- **Run and Restart wait for the Stop's own programs only.** No Run and
+  no Restart goes out within two seconds of a Stop press, or for a
+  program whose Stop is not confirmed (Restart on a box). A program a
+  fresh full list no longer has holds nothing: its alarm line stays and
+  reads "<name> is no longer on the list. Its Stop was not confirmed:
+  look at the machine.", with a "Checked at the machine" button on that
+  line alone (`stop alarm checked <name>`) that removes it. No other
+  line can be put away. Tests: `stop_press_tests` (V3, V4).
+- **A Stop that meets a lost session says how to sign in.** A 401 to a
+  Stop on a box page signs the header out (Sign in, top right, shown and
+  uncovered) and the alarm says the session ended and to sign in (top
+  right); on a Skipper page it says to enter its token under Sign in
+  (top right), as the deploy message does, and never "the box". Either
+  way the Stop is still not confirmed. Tests: `stop_press_tests` (V5).
+- **Only a press on the Stop control itself is a Stop.** A press on a
+  menu item, a window or a dialog button lying over `stop` (the open
+  menu's View on the Monitor, the Skipper's token window on the Editor)
+  is that thing's and sends nothing; on the control itself Stop goes as
+  the press goes down. Tests: `stop_press_tests` (V7).
 - **A refused deploy stays in front.** While the open project's last
   deploy is refused, the canvas keeps the reason by the mismatch line
   (`deploy refused`) with a sentence on what to do now and one button
