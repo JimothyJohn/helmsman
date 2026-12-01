@@ -377,7 +377,7 @@ fn wires(map: &str) -> Vec<(Vec<String>, Wire)> {
 
 /// Whether `text` has `word` (or one of them, with `|` between): whole, in
 /// any case; a channel or an address (it has a `:` or a `.`) anywhere.
-fn has_word(text: &str, word: &str) -> bool {
+pub(crate) fn has_word(text: &str, word: &str) -> bool {
     if word.contains('|') {
         return word.split('|').any(|w| has_word(text, w));
     }
@@ -1415,4 +1415,131 @@ fn any_merge_not_refused_has_each_project_point_where_the_project_put_it() {
         right.get(),
         shared.get()
     );
+}
+
+// ---- settled after the first tests (2026-11-30) ----
+
+/// press-5's own list, read 2026-11-30 (the bench).
+pub(crate) const PRESS5: &str = "device drive enip-io 192.168.33.1 config=1 o2t=112:36 t2o=100:16 rpi_ms=20\nin  enabled  bool drive in:0.0\nin  moving   bool drive in:0.1\nin  position int  drive in:4:i32\nin  fault    int  drive in:8:i32\nout vmax     int  drive out:8:u32\nout enable   int  drive out:17:u8\nout current  int  drive out:18:u8\nout slew     int  drive out:20:i32\ndevice iologik_e1213 enip-io 192.168.33.60 profile=moxa-e1213 rpi_ms=100\nin  iologik_e1213_di_00 bool iologik_e1213 di:0\n";
+
+/// [`PRESS5`] with its two placeholders, under the page's header or not.
+/// They are `sim` on the Skipper too, so no real point has their names.
+fn press5(header: bool) -> String {
+    let h = if header {
+        format!("{}\n", crate::placeholders::HEADER)
+    } else {
+        String::new()
+    };
+    format!("{PRESS5}{h}out lamp bool sim\nin  iologik_e1213_di_01 bool sim\n")
+}
+
+/// The bench as it is: a project with exactly its list, with and without
+/// the placeholder lines, and with the drive named `motor` as one
+/// project's history has it (the same connection: the same device, its
+/// points the same channels). Not refused, no other name offered, the map
+/// it sent on 2026-11-30.
+#[test]
+fn the_bench_list_of_2026_11_30_merges_as_it_did() {
+    let motor = PRESS5
+        .replace("device drive", "device motor")
+        .replace(" drive ", " motor ");
+    let mut wrong = Vec::new();
+    for header in [true, false] {
+        let node = press5(header);
+        let rows = [
+            ("its own list", node.clone(), node.clone()),
+            (
+                "without the placeholder lines",
+                PRESS5.to_string(),
+                PRESS5.to_string(),
+            ),
+            ("the drive named motor", motor.clone(), PRESS5.to_string()),
+            (
+                "the drive named motor, with the placeholders",
+                format!("{motor}{}", &node[PRESS5.len()..]),
+                node.clone(),
+            ),
+        ];
+        for (what, project, want) in rows {
+            let m = for_skipper(Some(&project), &node, &profiles, &nothing);
+            if !m.refused.is_empty() || !m.same.is_empty() || m.map != want {
+                wrong.push(format!(
+                    "## {what} (header: {header}): refused {:?}, same {:?}, sent:\n{}-- want:\n{want}",
+                    m.refused, m.same, m.map
+                ));
+            } else {
+                both_take(&m.map);
+            }
+        }
+    }
+    all_rows(&wrong, 8);
+}
+
+/// W5 at the merge, which does not see the program (the page decides,
+/// `wrong_device_tests`): a point on one of the Skipper's devices, on a
+/// channel the Skipper has no point on, is never sent, real or `sim`, nor
+/// offered under another name. Left out, a note names it; refused, the
+/// refusal names it and its channel and says to add it to the Skipper's
+/// I/O list.
+#[test]
+fn a_point_where_the_skippers_device_has_none_is_never_sent_and_always_named() {
+    let bench = format!("{NODE}{SKIPPER_E1213}");
+    let rows: [(&str, String, &str, &str); 4] = [
+        (
+            U1,
+            "device rio modbus-tcp 192.168.33.60 unit=1\nout extra bool rio coil:5\n".into(),
+            "extra",
+            "coil:5",
+        ),
+        (
+            NODE,
+            format!("{DRIVE_LINE}out brake bool drive out:0.3\n"),
+            "brake",
+            "out:0.3",
+        ),
+        (
+            &bench,
+            format!("{E1213_LINE}out horn bool IO ch:DO-03\n"),
+            "horn",
+            "do:3|DO-03",
+        ),
+        (
+            U1,
+            "device line modbus-tcp 192.168.33.60:502 unit=1\nin  seen bool line di:6\n".into(),
+            "seen",
+            "di:6",
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (node, project, name, at) in &rows {
+        let m = for_skipper(Some(project), node, &profiles, &nothing);
+        let said = format!("{:?} {:?}", m.refused, m.notes);
+        if let Some(w) = rewires(&said) {
+            wrong.push(format!("## {name}: it says {w:?}: {said}"));
+        }
+        if m.same.iter().any(|s| s.0.eq_ignore_ascii_case(name)) {
+            wrong.push(format!("## {name}: offered another name: {:?}", m.same));
+        }
+        if m.refused.is_empty() {
+            if point_lines(&m.map)
+                .iter()
+                .any(|w| w[1].eq_ignore_ascii_case(name))
+            {
+                wrong.push(format!("## {name}: sent:\n{}", m.map));
+            }
+            if !m.notes.iter().any(|n| has_word(n, name)) {
+                wrong.push(format!("## {name}: left out without a word: {:?}", m.notes));
+            }
+        } else if !m
+            .refused
+            .iter()
+            .any(|r| has_word(r, name) && has_word(r, at) && r.to_lowercase().contains("i/o list"))
+        {
+            wrong.push(format!(
+                "## {name}: no refusal names it, {at} and the I/O list: {:?}",
+                m.refused
+            ));
+        }
+    }
+    all_rows(&wrong, rows.len());
 }

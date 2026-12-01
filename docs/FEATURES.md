@@ -140,12 +140,32 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
     one. So is a name io.map gives two points.
   - A program port with no line in io.map binds to the Skipper's point of
     its name, and the placeholders the page adds are not refused.
+  - A point on one of the Skipper's own devices, on a channel the Skipper
+    has no point on: when the program uses it, refused, naming the point,
+    its device and channel, and saying to add that line to the Skipper's
+    own I/O list first (which restarts the Skipper). Not used: left out
+    with a note, its line kept in io.map as it was. The page never turns a
+    project's real line into a `sim` line (Deploy or a Describe Apply).
+  - A program with a located address (`%QX0.0`, `%IX0.0`, with or without
+    AT; not in a comment or a string) is refused, naming the address, when
+    the list to send lays out the project's points otherwise than its own
+    list. With no io.map, or io.map the Skipper's own list, as before.
+  - Deploy before the page has read the Skipper's I/O list is refused ("the
+    Skipper's I/O list has not been read yet") and sends nothing, not even
+    the check; the list arriving deploys nothing until Deploy is pressed
+    again. A Describe Apply then rewrites no io.map.
+  - The Skipper's list is read again before each write (the check, the
+    list, the program); if it changed since the comparison, the deploy
+    stops there.
   - Refused: nothing is sent to the Skipper, io.map is not rewritten on the
     page or the box, and neither the page nor what Describe gives the model
     says to use the other point or that Describe can make the change; the
     model is told of the clash. An Apply on Describe keeps to this too. A
     program that does not build changes none of it, and while the page has
     not read io.map nothing goes to the Skipper.
+  - The bench (press-5's list of 2026-11-30, with or without its two
+    placeholder lines, and with the drive named `motor` at its address)
+    deploys as it did.
   Tests: `skipper_map_tests` (the merge, and the property
   `any_merge_not_refused_*`),
   `box_projects_tests::skipper_running_tests::wrong_device_tests` (the page).
