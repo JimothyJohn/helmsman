@@ -1635,3 +1635,23 @@ Demo: on the bench, "flash the light when CompactLogix tag X is high for 5 s". T
   notes: 2026-11-10: the controller side is built (`profinet-controller`), and with it a simulated device (`helmsman_profinet::device`: DCP, one AR, cyclic data, alarms) that is most of this card's protocol work. Still parked as a product: LLDP, the port and interface submodules, record reads and certification are not started.
   status: blocked
   audit: 2026-11-25 waits for a PROFINET controller and a customer.
+
+## From Wayfinder research (2026-12-01)
+
+- [ ] **Put a "do not rely on this for safety" warning where a first user sees it: README, playground first screen** — Free controllers' licence disclaimers (GPLv3 sections 15-16, Apache-2.0 sections 7-8) bind whoever takes the licence, not a person hurt by a machine who never accepted one. LinuxCNC's README leads with a safety warning: "It is EXTREMELY unwise to rely on software alone for safety" and "All machinery must be designed to comply with local and national safety codes". Texas Civ. Prac. & Rem. Code 82.001 defines a "seller" as anyone distributing a product "for any commercial purpose", and no Texas text found says software is or is not a product, so the warning helps but is no shield. Not legal advice; confidence: low. Nick backed this move on 2026-11-25 (helmsman memo, move 2). Findings: `2026-11-24-free-runtime-disclaimers-vs-product-liability`. Source: https://raw.githubusercontent.com/LinuxCNC/linuxcnc/master/README.md
+  result: the README and the playground's first-run screen carry the licence disclaimer plus a short warning in plain words (no reliance on this software for safety; compliance with safety codes is the machine builder's job); a test or a docs/FEATURES.md journey covers the screen text; the Texas lawyer check stays in the risk register
+  model: sonnet
+  est: 2h
+  difficulty: low
+  id: safety-warning-first-screen
+  asked: 2026-12-01
+  by: wayfinder
+
+- [ ] **Give machine builders the software evidence the EU Machinery Regulation asks for: installed-software list with hashes, signed loads, a five-year change log** — The Regulation (EU) 2023/1230 applies from 20 January 2027 and puts the duty on the machine builder: safety-critical software must be identified, listable "at all times in an easily accessible form", and a tracing log of uploaded versions kept five years (Annex III 1.1.9 and 1.2.1(f)). No certificate is asked of a non-safety runtime; third-party assessment attaches to logic units for safety functions. So a runtime that cannot say what it runs and who changed it is the one a builder will replace. Confidence: medium; the Official Journal text says 14 January 2027, the Commission page says 20 January (clerical corrigendum). Nick backed this move on 2026-11-25 (helmsman memo, move 1). Findings: `2026-11-23-machinery-reg-what-a-plc-runtime-must-show`, `2026-11-23-machine-builder-supplier-minimum-62443-sl1`. Source: https://single-market-economy.ec.europa.eu/sectors/mechanical-engineering/machinery_en
+  result: first slice only, as one pull request: a short trust page in docs/ listing what the box already records (program hashes, who loaded what, when) against those two Annex III clauses, and what is not built yet; the exportable list and the five-year log become their own cards from its gaps
+  model: sonnet
+  est: 3h
+  difficulty: med
+  id: machinery-reg-evidence
+  asked: 2026-12-01
+  by: wayfinder
