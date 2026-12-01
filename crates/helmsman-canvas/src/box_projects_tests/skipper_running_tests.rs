@@ -104,6 +104,21 @@ struct Skipper {
     /// Another screen changes its I/O list to `.1` right after it answers
     /// the call `.0` ("METHOD /url"), once.
     change_after: Option<(String, String)>,
+    /// Its `GET /api/io_map` calls answered otherwise than by its router
+    /// (round 2, R1): see [`BadReads`].
+    bad_reads: Option<BadReads>,
+}
+
+/// From the call `after` ("METHOD /url"; `None`: at once) on, the next
+/// `times` calls of `GET /api/io_map` are answered `status` with `body`:
+/// an error, no answer at all (status 0), a body that does not parse, or
+/// another list. `answered` counts them.
+struct BadReads {
+    after: Option<String>,
+    status: u16,
+    body: String,
+    times: usize,
+    answered: usize,
 }
 
 /// A source read the Skipper has not answered yet.
@@ -148,6 +163,7 @@ impl Skipper {
             hold_io_map: false,
             held_maps: Vec::new(),
             change_after: None,
+            bad_reads: None,
         }
     }
 
@@ -202,7 +218,28 @@ impl Skipper {
     /// `q` through the Skipper's router; a run, stop or deploy changes
     /// what it runs, as the firmware does. Then [`Self::change_after`].
     fn answer(&mut self, q: &PReq) -> Answer {
+        if let Some(r) = self.bad_reads.as_mut()
+            && r.after.is_none()
+            && r.times > 0
+            && q.method == "GET"
+            && q.url == "/api/io_map"
+        {
+            r.times -= 1;
+            r.answered += 1;
+            let a = Answer {
+                status: r.status,
+                retry_after: None,
+                body: r.body.clone(),
+            };
+            self.calls.push(q.clone());
+            return a;
+        }
         let a = self.answer_now(q);
+        if let Some(r) = self.bad_reads.as_mut()
+            && r.after.as_deref() == Some(format!("{} {}", q.method, q.url).as_str())
+        {
+            r.after = None;
+        }
         if let Some((call, list)) = self.change_after.take() {
             if call == format!("{} {}", q.method, q.url) {
                 self.view.io_map = list;
@@ -1799,12 +1836,15 @@ fn refused_on_the_skipper(map: &str) -> (Harness, bool) {
     const MAP_NOW: &str = "device drive enip-io 192.168.33.1 config=1\nin  di_00 bool drive in:0.0\n";
     let b = Bench::new();
     let jar = Jar::default();
+    // PROJ with its lamp no port: a placeholder for it would make SAME a
+    // list to send (round 2 moved this onto Deploy, which adds them).
+    let main = PROJ.replace("VAR_OUTPUT\n  lamp", "VAR\n  lamp");
     let mut sk = Skipper::new(Some(("main", OLD, State::Running)), MAP_NOW);
     let mut h = skipper_page(
         &b,
         &jar,
         &mut sk,
-        &Made::With(&[("main.st", PROJ), ("io.map", map)]),
+        &Made::With(&[("main.st", &main), ("io.map", map)]),
     );
     let ans = |status: u16, body: &Json| Answer {
         status,
@@ -1816,7 +1856,10 @@ fn refused_on_the_skipper(map: &str) -> (Harness, bool) {
     p.node_map = Some(MAP_NOW.into());
     p.tick(t0);
     let _ = p.poll();
-    p.deploy = Deploy::Checking;
+    // Deploy pressed (round 2: a Skipper write follows only a comparison
+    // this deploy made), its check on the box answered by hand.
+    p.deploy();
+    let _ = p.poll();
     p.answer(
         PCall::Check("first_time".into()),
         &ans(
@@ -1826,21 +1869,35 @@ fn refused_on_the_skipper(map: &str) -> (Harness, bool) {
         ),
     );
     let mut map_saved = false;
+    // The list last checked and the list saved, as the Skipper has them.
+    let mut checked = String::new();
+    let mut saved: Option<String> = None;
     let mut t = t0;
     for _ in 0..40 {
         t += 0.6;
         p.tick(t);
         for q in p.poll() {
             let a = match (q.method, q.url.as_str()) {
-                ("POST", "/api/io_map/check") => ans(202, &serde_json::json!({"checking": true})),
+                ("POST", "/api/io_map/check") => {
+                    checked = Skipper::list_in(&q);
+                    ans(202, &serde_json::json!({"checking": true}))
+                }
                 ("GET", "/api/io_map/check") => ans(
                     200,
-                    &serde_json::json!({"state": "done", "may_save": true, "passed": true, "text": map,
+                    &serde_json::json!({"state": "done", "may_save": true, "passed": true, "text": checked,
                         "devices": []}),
                 ),
                 ("PUT", "/api/io_map") => {
                     map_saved = true;
+                    saved = Some(Skipper::list_in(&q));
                     ans(200, &serde_json::json!({"saved": true, "restarting": true}))
+                }
+                // The Skipper's list, read again before each write: the
+                // list it had, then the one saved.
+                ("GET", "/api/io_map") => {
+                    let mut v = crate::node_api_tests::view();
+                    v.io_map = saved.clone().unwrap_or_else(|| MAP_NOW.into());
+                    ans(200, &node::io_map(&v))
                 }
                 ("PUT", "/api/modules/main") => {
                     let no = router::deploy_refused(&["5:9: expected an expression".into()]);

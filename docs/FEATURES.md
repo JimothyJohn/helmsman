@@ -156,7 +156,31 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
     again. A Describe Apply then rewrites no io.map.
   - The Skipper's list is read again before each write (the check, the
     list, the program); if it changed since the comparison, the deploy
-    stops there.
+    stops there. A write goes only when that read answered 2xx with the
+    list this deploy compared (or, before the program, the list it just
+    saved): an error, no answer, a body that does not parse or another
+    list stops the deploy, says so, and sends nothing more. The one
+    exception: no answer right after this deploy's own list save (the
+    Skipper restarting) is read again. A later deploy compares for
+    itself and never goes on an earlier one's comparison.
+  - A point left out and kept in io.map keeps its device line with it:
+    the io.map saved still loads, means the same devices, and deploying
+    it again goes as the first time did.
+  - The program sent is the program checked: an edit in the editor or a
+    Describe Apply while the deploy is under way is never sent unchecked
+    (the deploy sends the program it checked, or stops and says the
+    program changed).
+  - A program that does not build counts as using every point left out
+    for its channel: refused as above, nothing sent or written.
+  - Channels are compared as the Skipper reads them (`coil:05` is
+    `coil:5`; on the E1213 by its EtherNet/IP profile `in:0.0` is `di:0`).
+    Refusals say "input" and "output"; a located refusal names the point
+    at the address in the project's list and in the list to send; a
+    profile the page could not read, at a Skipper device's host, is said
+    to be that. A line `in x bool SIM` is a sim, as `sim` is.
+  - Deploy on the Run question (Run on a program the Skipper does not
+    run) goes to the Skipper through every check above, as the Code
+    header's Deploy does.
   - Refused: nothing is sent to the Skipper, io.map is not rewritten on the
     page or the box, and neither the page nor what Describe gives the model
     says to use the other point or that Describe can make the change; the
@@ -168,7 +192,8 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
     deploys as it did.
   Tests: `skipper_map_tests` (the merge, and the property
   `any_merge_not_refused_*`),
-  `box_projects_tests::skipper_running_tests::wrong_device_tests` (the page).
+  `box_projects_tests::skipper_running_tests::wrong_device_tests` (the page;
+  round 2 in its `what_was_checked_tests`).
 - **What the Skipper runs.** A box-served page watching a Skipper, a
   project open: the canvas draws the program the Skipper runs. When its
   source differs from the open project's program (leading and trailing

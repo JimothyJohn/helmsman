@@ -1543,3 +1543,295 @@ fn a_point_where_the_skippers_device_has_none_is_never_sent_and_always_named() {
     }
     all_rows(&wrong, rows.len());
 }
+
+// ---- Round 2 (review of 242af031, 2026-11-30): the nits that change
+// what a user sees or what is refused ----
+
+/// A channel the Skipper's own parser reads as the same place is the same
+/// channel, however it is written: a point under the Skipper point's name
+/// there is the Skipper's (not refused), and one under another name gets
+/// the same-channel words, as `coil:0` does. On the E1213 by its
+/// EtherNet/IP profile, `in:0.0` is `di:0` to the Skipper's parser, so it
+/// is the same channel too. Another number is still another channel.
+#[test]
+fn a_channel_written_another_way_is_the_same_channel() {
+    // Setup: the Skipper's parser reads each pair as one place.
+    let place = |device: &str, point: &str| {
+        let m = node_parse(&format!("{device}\n{point}\n")).unwrap_or_else(|e| panic!("setup: {e:?}"));
+        (m.points[0].dir, m.points[0].addr)
+    };
+    let rio = "device rio modbus-tcp 192.168.33.60 unit=1";
+    let io = "device IO enip-io 192.168.33.60 profile=moxa-e1213 rpi_ms=100";
+    for (device, a, b) in [
+        (rio, "out p bool rio coil:00", "out p bool rio coil:0"),
+        (rio, "in  p bool rio di:000", "in  p bool rio di:0"),
+        (io, "in  p bool IO in:0.0", "in  p bool IO di:0"),
+    ] {
+        assert_eq!(place(device, a), place(device, b), "setup: {a} is {b}");
+    }
+    let rows: [(&str, &str, String); 4] = [
+        ("coil:00 for coil:0", U1, format!("{rio}\nout valve bool rio coil:00\n")),
+        ("di:000 for di:0", U1, format!("{rio}\nin  part bool rio di:000\n")),
+        ("both, with the unit written 01", U1,
+            "device rio modbus-tcp 192.168.33.60 unit=01\nout valve bool rio coil:00\nin  part bool rio di:000\n".into()),
+        ("in:0.0 for the E1213's di:0", SKIPPER_E1213, format!("{io}\nin  iologik_e1213_di_00 bool IO in:0.0\n")),
+    ];
+    let mut wrong = Vec::new();
+    for (what, node, project) in &rows {
+        let m = for_skipper(Some(project), node, &profiles, &nothing);
+        if !m.refused.is_empty() || m.map != *node || !m.same.is_empty() {
+            wrong.push(format!(
+                "## {what}: refused {:?}, same {:?}, sent:\n{}-- want the Skipper's list",
+                m.refused, m.same, m.map
+            ));
+        }
+    }
+    // Under another name: the same channel, with its words.
+    let m = for_skipper(
+        Some(&format!("{rio}\nout clamp bool rio coil:00\n")),
+        U1,
+        &profiles,
+        &nothing,
+    );
+    if m.same != [("clamp".to_string(), "valve".to_string())] {
+        wrong.push(format!(
+            "## clamp on coil:00: not the Skipper's valve: same {:?}, refused {:?}, notes {:?}",
+            m.same, m.refused, m.notes
+        ));
+    }
+    // Another number is another channel.
+    let m = for_skipper(
+        Some(&format!("{rio}\nout valve bool rio coil:50\n")),
+        U1,
+        &profiles,
+        &nothing,
+    );
+    if let Err(e) = refuses(&m, &["valve", "rio", "coil:50"], &[], false) {
+        wrong.push(format!("## coil:50 is not coil:5 or coil:0: {e}"));
+    }
+    all_rows(&wrong, rows.len() + 2);
+}
+
+/// Whether `text` says "an in" or "an out" (a direction as a noun).
+fn an_in_or_out(text: &str) -> Option<&'static str> {
+    let low = format!(" {} ", text.to_lowercase());
+    [
+        " an in ", " an out ", " an in,", " an out,", " an in.", " an out.",
+    ]
+    .into_iter()
+    .find(|w| low.contains(w))
+}
+
+/// A direction in words is "input" or "output", never "an in" or "an out".
+#[test]
+fn a_refusal_says_input_and_output() {
+    let rows: [(&str, &str, String, &[&str]); 3] = [
+        (
+            "the other direction",
+            U1,
+            "device rio modbus-tcp 192.168.33.60 unit=1\nin  valve bool rio coil:0\n".into(),
+            &["input", "output"],
+        ),
+        (
+            "another channel, an output",
+            U1,
+            "device rio modbus-tcp 192.168.33.60 unit=1\nout valve bool rio coil:1\n".into(),
+            &["output"],
+        ),
+        (
+            "another channel, an input",
+            U1,
+            "device rio modbus-tcp 192.168.33.60 unit=1\nin  part bool rio di:1\n".into(),
+            &["input"],
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (what, node, project, words) in &rows {
+        let m = for_skipper(Some(project), node, &profiles, &nothing);
+        let said = m.refused.join("\n");
+        if m.refused.is_empty() {
+            wrong.push(format!("## {what}: setup: not refused"));
+        } else if let Some(w) = an_in_or_out(&said) {
+            wrong.push(format!("## {what}: it says {:?}: {said}", w.trim()));
+        } else if let Some(w) = words.iter().find(|w| !has_word(&said, w)) {
+            wrong.push(format!("## {what}: no {w:?}: {said}"));
+        }
+    }
+    all_rows(&wrong, rows.len());
+}
+
+/// A profile the project does not have, at a Skipper device's host: the
+/// refusal says the profile could not be read (naming it), not that the
+/// two differ in transport, which is not known.
+#[test]
+fn a_profile_that_could_not_be_read_at_a_skippers_host_is_said_as_such() {
+    let rows = [
+        (
+            U1,
+            "device line device:acme-widget 192.168.33.60\nout clamp bool line ch:DO-00\n",
+        ),
+        (
+            SKIPPER_E1213,
+            "device line device:acme-widget 192.168.33.60\nin  seen bool line ch:DI-00\n",
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (node, project) in rows {
+        let m = for_skipper(Some(project), node, &profiles, &nothing);
+        let Some(r) = m.refused.iter().find(|r| has_word(r, "line")) else {
+            wrong.push(format!(
+                "## {project:?}: not refused naming line: {:?}",
+                m.refused
+            ));
+            continue;
+        };
+        if !(has_word(r, "acme-widget") && has_word(r, "profile") && has_word(r, "read")) {
+            wrong.push(format!(
+                "## {project:?}: does not say the profile acme-widget could not be read: {r}"
+            ));
+        } else if r.to_lowercase().contains("transport") {
+            wrong.push(format!(
+                "## {project:?}: says the transport differs, which is not known: {r}"
+            ));
+        }
+    }
+    all_rows(&wrong, rows.len());
+}
+
+/// What each point of `project`'s own list is at, by the Skipper's parser,
+/// in the list `list` (`None`: not in it), and the point at `address`.
+fn places(project: &str, list: &str, address: &str) -> (Vec<(String, Option<String>)>, Option<String>) {
+    let layout: Vec<(String, String)> = node_parse(list)
+        .unwrap_or_else(|e| panic!("setup: {e:?}\n{list}"))
+        .layout()
+        .into_iter()
+        .map(|(n, _, at)| (n.to_lowercase(), at))
+        .collect();
+    let own = point_lines(project)
+        .into_iter()
+        .map(|w| {
+            let n = w[1].to_lowercase();
+            let at = layout.iter().find(|(x, _)| *x == n).map(|(_, a)| a.clone());
+            (n, at)
+        })
+        .collect();
+    let at = layout.iter().find(|(_, a)| a == address).map(|(n, _)| n.clone());
+    (own, at)
+}
+
+/// A 4-token `SIM` line is a sim to the Skipper (`in x bool SIM`), laid
+/// out where the Skipper lays a `sim`: a located program is refused
+/// exactly when one of the project's own points (that sim among them), or
+/// the point at its address, is elsewhere in the list sent, by the
+/// Skipper's own layout, whether the line says `sim` or `SIM`.
+#[test]
+fn a_located_program_beside_a_sim_in_capitals_is_laid_out_as_the_skipper_lays_it() {
+    let program = "PROGRAM main\nVAR_OUTPUT\n  clamp : BOOL;\nEND_VAR\nclamp := %IX0.0;\nEND_PROGRAM\n";
+    let press = "device press modbus-tcp 192.168.33.70 unit=1\nout clamp bool press coil:0\nin  part bool press di:0\n";
+    let mut wrong = Vec::new();
+    let mut moved = 0;
+    for sim in ["sim", "SIM"] {
+        let x = format!("in  x bool {sim}\n");
+        let rows = [
+            (
+                "last, a placeholder after it",
+                format!("{press}{x}"),
+                format!("{press}{x}in  y bool sim\n"),
+            ),
+            ("first, moved last", format!("{x}{press}"), format!("{press}{x}")),
+            (
+                "last, a placeholder before it",
+                format!("{press}{x}"),
+                format!("{press}in  y bool sim\n{x}"),
+            ),
+            (
+                "two, their order swapped",
+                format!("{press}{x}in  z bool sim\n"),
+                format!("{press}in  z bool sim\n{x}"),
+            ),
+        ];
+        for (what, project, sent) in rows {
+            let (own, at) = places(&project, &project, "%IX0.0");
+            let (own_sent, at_sent) = places(&project, &sent, "%IX0.0");
+            let differs = own != own_sent || at != at_sent;
+            moved += usize::from(differs);
+            let refused = crate::skipper_map::located_refusal(program, &project, &sent);
+            if differs != refused.is_some() {
+                wrong.push(format!(
+                    "## {sim}, {what}: the Skipper lays the project's points out {own:?} alone and {own_sent:?} in the list sent; refused: {refused:?}"
+                ));
+            }
+        }
+    }
+    assert!(
+        moved > 0 && moved < 8,
+        "setup: some rows move a point, some do not: {moved}"
+    );
+    all_rows(&wrong, 8);
+}
+
+/// A located refusal names the point the address is in the project's own
+/// list and the one it would be in the list sent.
+#[test]
+fn a_located_refusal_names_the_point_at_the_address_in_both_lists() {
+    let program = "PROGRAM main\nVAR_OUTPUT\n  clamp : BOOL;\nEND_VAR\nclamp := %IX0.0;\nEND_PROGRAM\n";
+    let press = "device press modbus-tcp 192.168.33.70 unit=1\nout clamp bool press coil:0\nin  part bool press di:0\n";
+    let sent = format!("{NODE}{SKIPPER_E1213}{press}");
+    let (_, own) = places(press, press, "%IX0.0");
+    let (_, there) = places(press, &sent, "%IX0.0");
+    let (Some(own), Some(there)) = (own, there) else {
+        panic!("setup: %IX0.0 is a point in both lists")
+    };
+    let r = crate::skipper_map::located_refusal(program, press, &sent).expect("refused: %IX0.0 moves");
+    for name in [&own, &there] {
+        assert!(
+            has_word(&r, name),
+            "the refusal does not name {name} (at %IX0.0): {r}"
+        );
+    }
+}
+
+/// Differential: the program's direct addresses are the ones the language's
+/// own tokens have (`helmsman_iec::ast::direct_addresses`), none in a
+/// comment, a string or a pragma. With the project's own list and the list
+/// sent laying `%IX0.0` and `%QX0.0` out differently, a program is refused
+/// exactly when its tokens use one.
+#[test]
+fn a_located_refusal_reads_the_programs_addresses_as_the_language_does() {
+    let press = "device press modbus-tcp 192.168.33.70 unit=1\nout clamp bool press coil:0\nin  part bool press di:0\n";
+    let sent = format!("{NODE}{SKIPPER_E1213}{press}");
+    let bodies = [
+        "clamp := %IX0.0;",
+        "(* %QX0.0 *) clamp := TRUE;",
+        "// %QX0.0\nclamp := TRUE;",
+        "s := '%QX0.0'; clamp := TRUE;",
+        "w := \"%QX0.0\"; clamp := TRUE;",
+        "s := 'it$'s %QX0.0'; clamp := TRUE;",
+        "s := '(*'; %QX0.0 := TRUE; t := '*)'; clamp := TRUE;",
+        "s := '//'; %QX0.0 := TRUE; clamp := TRUE;",
+        "(* (* nested *) %QX0.0 *) clamp := TRUE;",
+        "(* a *) %QX0.0 := TRUE; (* b *) clamp := TRUE;",
+        "clamp:=%IX0.0;",
+        "clamp := %ix0.0;",
+        "{attribute 'x' := '%QX0.0'} clamp := TRUE;",
+        "(* a comment that never ends %QX0.0",
+        "clamp := part_%IX0;",
+    ];
+    let mut wrong = Vec::new();
+    for body in bodies {
+        let program = format!(
+            "PROGRAM main\nVAR_OUTPUT\n  clamp : BOOL;\nEND_VAR\nVAR\n  s : STRING;\n  t : STRING;\n  w : WSTRING;\nEND_VAR\n{body}\nEND_PROGRAM\n"
+        );
+        let tokens = helmsman_iec::ast::direct_addresses(&program);
+        let uses = tokens
+            .iter()
+            .any(|a| a.eq_ignore_ascii_case("IX0.0") || a.eq_ignore_ascii_case("QX0.0"));
+        let refused = crate::skipper_map::located_refusal(&program, press, &sent);
+        if uses != refused.is_some() {
+            wrong.push(format!(
+                "## {body:?}: the language's tokens {tokens:?}; refused: {refused:?}"
+            ));
+        }
+    }
+    all_rows(&wrong, bodies.len());
+}

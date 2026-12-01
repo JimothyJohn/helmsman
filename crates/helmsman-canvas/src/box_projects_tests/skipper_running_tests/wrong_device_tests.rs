@@ -1219,3 +1219,5 @@ fn the_bench_list_of_2026_11_30_deploys_as_it_did() {
     }
     none_wrong(&wrong, 8);
 }
+
+mod what_was_checked_tests;
