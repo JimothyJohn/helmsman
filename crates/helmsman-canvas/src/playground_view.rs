@@ -1240,9 +1240,26 @@ impl PlaygroundView {
         self.shown_change = None;
     }
 
+    /// The pending change is for a project other than the open one.
+    fn held_for_other(&self) -> bool {
+        self.instruct
+            .pending
+            .as_ref()
+            .is_some_and(|p| p.apply.project != self.proj.open)
+    }
+
     /// Builds or drops what Show Changes draws, to match the Agent tab's
-    /// pending change.
+    /// pending change. A change held for another project is not drawn: its
+    /// text is that project's file, not this one's, and Show Changes goes
+    /// off.
     fn sync_shown(&mut self) {
+        if self.held_for_other() {
+            self.shown_change = None;
+            if let Some(p) = &mut self.instruct.pending {
+                p.showing = false;
+            }
+            return;
+        }
         let Some(p) = self.instruct.pending.as_mut().filter(|p| p.showing) else {
             self.shown_change = None;
             return;
@@ -1250,7 +1267,7 @@ impl PlaygroundView {
         if self
             .shown_change
             .as_ref()
-            .is_some_and(|s| s.text == p.apply.text && s.file == p.apply.file)
+            .is_some_and(|s| s.text == p.apply.text && s.file == p.apply.file && s.project == p.apply.project)
         {
             return;
         }
@@ -1266,7 +1283,11 @@ impl PlaygroundView {
     /// A click on one of the pending change's buttons.
     fn change_act(&mut self, act: crate::instruct::Act) {
         use crate::instruct::Act as A;
+        // What the page says is open, not what the Agent tab last drew.
+        self.instruct.here = Some(self.proj.open.clone());
+        let other = self.held_for_other();
         match act {
+            A::ShowChanges | A::ApplyChange if other => {}
             A::ShowChanges => {
                 if let Some(p) = &mut self.instruct.pending {
                     p.showing = !p.showing;

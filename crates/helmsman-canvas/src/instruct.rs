@@ -3412,12 +3412,12 @@ fn answer_area(
         // A change held beside the request: Apply waits, Discard does not.
         if let Some(p) = &s.pending {
             ui.add_space(8.0);
-            act = pending_ui(ui, chrome, p, s.apply_off().as_deref()).or(act);
+            act = pending_ui(ui, chrome, p, s.apply_off().as_deref(), s.held_elsewhere()).or(act);
         }
         return act;
     }
     if let Some(p) = &s.pending {
-        act = pending_ui(ui, chrome, p, s.apply_off().as_deref()).or(act);
+        act = pending_ui(ui, chrome, p, s.apply_off().as_deref(), s.held_elsewhere()).or(act);
         // The answer to a later instruction, while the change stays held.
         if let Some(o) = &s.outcome {
             ui.add_space(8.0);
@@ -3477,6 +3477,7 @@ fn pending_ui(
     chrome: &mut crate::editor::Chrome,
     p: &Pending,
     off: Option<&str>,
+    elsewhere: Option<&str>,
 ) -> Option<Act> {
     use egui::RichText;
 
@@ -3535,13 +3536,16 @@ fn pending_ui(
     let wide = ((ui.available_width() - 2.0 * ui.spacing().item_spacing.x) / 3.0)
         .clamp(30.0, crate::glyphs::ACTION_W);
     ui.horizontal(|ui| {
-        let r = crate::glyphs::action_wide(ui, crate::glyphs::Icon::Find, true, p.showing, wide).tip(if p.showing {
-            "Show current: puts the running program back on screen."
+        let shown = p.showing && elsewhere.is_none();
+        let r = crate::glyphs::action_wide(ui, crate::glyphs::Icon::Find, elsewhere.is_none(), shown, wide).tip(if let Some(a) = elsewhere {
+            format!("This change is for {a}: open {a} to show it.")
+        } else if p.showing {
+            "Show current: puts the running program back on screen.".to_string()
         } else {
-            "Show Changes: draws the proposed program, marked, not running. The machine runs the current one."
+            "Show Changes: draws the proposed program, marked, not running. The machine runs the current one.".to_string()
         });
         chrome.hit("agent show changes", r.rect);
-        if r.clicked() {
+        if r.clicked() && elsewhere.is_none() {
             act = Some(Act::ShowChanges);
         }
         let on = refusal.is_none() && off.is_none();
