@@ -414,14 +414,20 @@ fn a_placeholder_whose_point_became_real_is_refused_until_its_line_is_gone() {
 }
 
 /// A device under a Skipper device's name at another host, none of its
-/// points used by the program: as before, with no advice.
+/// points used by the program: refused before anything is written, with
+/// no advice, and io.map keeps its lines (round 3, Q3, 2026-11-30: until
+/// then the deploy went and io.map was rewritten without them). More in
+/// `round_three_tests`.
 #[test]
-fn a_same_named_device_elsewhere_that_the_program_does_not_use_goes_as_before() {
+fn a_same_named_device_elsewhere_that_the_program_does_not_use_is_refused_and_io_map_kept() {
     let main = "PROGRAM main\nVAR_OUTPUT\n  valve : BOOL;\nEND_VAR\nvalve := TRUE;\nEND_PROGRAM\n";
     let map = "device rio modbus-tcp 192.168.33.61 unit=1\nout pump bool rio coil:5\n";
     let (deploy, sent) = placed(U1, map, main);
-    assert!(deploy.busy(), "{deploy:?}");
-    assert_eq!(sent, U1);
+    assert!(
+        matches!(&deploy, Deploy::Failed(w) if rewires(w).is_none()),
+        "not refused at Deploy: {deploy:?}"
+    );
+    assert_eq!(sent, map, "io.map rewritten");
 }
 
 /// The bench's project and one new device at a host of its own: the same
@@ -1220,4 +1226,5 @@ fn the_bench_list_of_2026_11_30_deploys_as_it_did() {
     none_wrong(&wrong, 8);
 }
 
+mod round_three_tests;
 mod what_was_checked_tests;

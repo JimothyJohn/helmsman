@@ -128,10 +128,19 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   - An exact match is looked for first: that device merges as before, and
     "(the same channel): use X, not Y" names a point of that very device.
     A device with no exact match, at the host of a Skipper's device, or
-    under its name (when the program uses one of its points, or its
-    address is not known), is refused. The refusal names both, says what
-    differs and says "do not use" the other's points. One named by an
-    identity is scanned for first.
+    under its name (whenever it has lines in the project, used by the
+    program or not, or its address is not known), is refused before
+    anything is sent or written. The refusal names both, says what
+    differs and says "do not use" the other's points; under a Skipper
+    device's name at another address it says the device is not the
+    Skipper's of that name and to give the project's device another name.
+    One named by an identity is scanned for first.
+  - A project device that is one of the Skipper's under another name,
+    beside a different Skipper device of the project's name, is refused;
+    the refusal names both as they are written (the project's name, the
+    Skipper's name for the device it is), says the Skipper has a different
+    device of the project's name, and to give the project's device
+    another name.
   - A point under the name of a real Skipper point, in any case, is
     refused unless it is that point (device, direction, channel and
     format); the refusal names both with their devices and channels. A
@@ -161,8 +170,11 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
     saved): an error, no answer, a body that does not parse or another
     list stops the deploy, says so, and sends nothing more. The one
     exception: no answer right after this deploy's own list save (the
-    Skipper restarting) is read again. A later deploy compares for
-    itself and never goes on an earlier one's comparison.
+    Skipper restarting) is read again. When the Skipper then never
+    answers, the deploy ends and says the new I/O list was saved and the
+    new program was not sent, so the Skipper's stored program runs on the
+    new list. A later deploy compares for itself and never goes on an
+    earlier one's comparison.
   - A point left out and kept in io.map keeps its device line with it:
     the io.map saved still loads, means the same devices, and deploying
     it again goes as the first time did.
@@ -193,7 +205,8 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   Tests: `skipper_map_tests` (the merge, and the property
   `any_merge_not_refused_*`),
   `box_projects_tests::skipper_running_tests::wrong_device_tests` (the page;
-  round 2 in its `what_was_checked_tests`).
+  round 2 in its `what_was_checked_tests`, round 3 in its
+  `round_three_tests`).
 - **What the Skipper runs.** A box-served page watching a Skipper, a
   project open: the canvas draws the program the Skipper runs. When its
   source differs from the open project's program (leading and trailing
