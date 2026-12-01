@@ -5904,8 +5904,9 @@ mod boxed {
 
     /// The Editor's Run and Stop act on what the Monitor's do (the program
     /// shown), not on every module: a module left stopped on purpose is not
-    /// started by a click meant for another, and a second click before the
-    /// box's list shows the first one's effect does not send again.
+    /// started by a click meant for another, and a second Run before the
+    /// box's list shows the first one's effect is not sent. A Stop always
+    /// is: nothing holds it back (card stop-press-page, 2026-11-30).
     #[test]
     fn the_editors_run_glyph_acts_on_the_program_shown_and_only_once() {
         use crate::remote::ModuleRow;
@@ -5959,8 +5960,14 @@ mod boxed {
         // Once the list shows it, the next click decides afresh.
         h.app.boxv.as_mut().unwrap().state.modules = vec![row("a", "running"), row("b", "running")];
         h.wait(0.2);
-        h.press("run");
-        assert_eq!(urls(&mut h), ["/api/modules/b/stop"]);
+        for press in 1..=3 {
+            h.press("run");
+            assert_eq!(
+                urls(&mut h),
+                ["/api/modules/b/stop"],
+                "Stop press {press}, the list unchanged: b alone, and sent"
+            );
+        }
     }
 
     /// Card build-match: a box that answers as another build gets the
@@ -8204,6 +8211,7 @@ mod shell;
 mod show_changes;
 mod sim_points;
 mod sim_popup;
+mod skipper_clock;
 mod start_state;
 mod tank_example;
 mod vendor;

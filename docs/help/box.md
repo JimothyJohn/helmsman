@@ -119,10 +119,24 @@ otherwise. An overrun in the last minute shows in yellow for everyone.
 
 Signed in as an engineer, the Monitor's header also has **Stop** and
 **Restart** for the program on the box: the one shown, or every program
-from the top level. Stop holds the program: it stops scanning and its
-outputs go to their safe values, and the header says STOPPED, with who
-stopped it in its tooltip. The same button then reads **Run** and starts it again where
-it left off. Restart starts it again from its initial values. A deploy
+from the top level. Stop is always sent, on every press, to every
+program shown, also one the list shows as stopped, and a second press never
+becomes a Run. The page says a program stopped only when the machine's own reply or a later
+read says so; the header then says STOPPED, with who stopped it in its
+tooltip, and the program stops scanning. Stop is no emergency stop and
+says nothing about what the outputs are: if the machine must stop now, use its own stop.
+If a Stop fails or is not confirmed, a red alarm names the program and
+why, on the Editor and the Monitor, and stays until a read shows it stopped; the page reads
+the list again about once a second meanwhile, and sends nothing
+again by itself. Run and Restart stay off for every program until then. A
+program that a deploy took off the list keeps its own line in the alarm,
+"is no longer on the list", with a **Checked at the machine** button on
+that line alone: press it once you have looked at the machine, and the
+line goes. If the alarm says the session ended (a 401), sign in again
+from Sign in, top right; the Stop is still not confirmed. On a Skipper's
+page, enter its token there instead. At least two
+seconds after the last Stop, once the program is confirmed stopped, the button reads
+**Run**: a new press starts it again where it left off. Restart starts it again from its initial values. A deploy
 leaves a stopped program stopped; a box that restarts starts everything.
 The box records each one in its audit log, and anyone not signed in as
 an engineer sees neither button. The Editor has the same two buttons

@@ -2,7 +2,7 @@
 # Each target is a thin wrapper over a script in ./scripts/ so CI and humans run
 # the same thing.
 
-.PHONY: help staging ship install-dev lint fmt test-unit test-integration test-all live-state live-smoke compat help-site help-site-check help-shots test-interop opener-up opener-down opener-logs rusty-image test-oracle test-plcopen-corpus canvas canvas-web canvas-smoke canvas-serve playground playground-serve node-build node-clippy reclaim
+.PHONY: help staging ship install-dev lint fmt test-unit test-integration test-all live-state live-smoke compat help-site help-site-check help-shots test-interop opener-up opener-down opener-logs rusty-image test-oracle test-plcopen-corpus canvas canvas-web canvas-smoke canvas-serve playground playground-serve node-build node-clippy node-bench node-bench-check reclaim
 
 help:  ## Show this help.
 	@awk 'BEGIN{FS=":.*##"} /^[a-zA-Z_-]+:.*##/ { printf "  \033[1m%-18s\033[0m %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
@@ -106,6 +106,12 @@ node-build:  ## Build the edge node's firmware: ESP32-POE2 (esp toolchain) or NO
 
 node-clippy:  ## Clippy the edge node's firmware with warnings denied.
 	./scripts/node-build.sh clippy
+
+node-bench:  ## The Skipper capacity ladder on the bench: loop times, scan times and heap from 2 to 16 devices (PERFORMANCE.md; NODE_TOKEN=..., ARGS="sim16 hammer", SECONDS_PER_RUNG=600). It switches the E1213's DO-00.
+	./scripts/node-capacity-ladder.sh $(ARGS)
+
+node-bench-check:  ## The same ladder held to its pass lines (scripts/node-capacity-baseline.json): exits 1 when a rung is worse than the baseline allows. Run it before a Skipper firmware release.
+	BASELINE=scripts/node-capacity-baseline.json SECONDS_PER_RUNG=1800 ./scripts/node-capacity-ladder.sh $(ARGS)
 
 reclaim:  ## Delete target/ in idle or merged worktrees (DRY_RUN=1 lists; HOURS=12; --install runs it daily).
 	./scripts/reclaim-targets.sh

@@ -1690,11 +1690,11 @@ and MCP (`POST /mcp`, below) (`api/`; contract in `tests/api.rs`). Endpoints are
   `X-Helmsman-Request: 1` and a same-origin proof (below) is the
   canvas's: the session comes back only as `Set-Cookie:
   helmsman_session=<64 hex>; HttpOnly; SameSite=Strict; Path=/api;
-  Max-Age=3600`, never in the body, so no script on the page can read
+  Max-Age=43200` (3600 for a role-PIN session), never in the body, so no script on the page can read
   it; a login over a live cookie ends that session first (rotation).
   Without the header the session comes back as `token` in the body, for
   `Authorization: Bearer`, as before. The server keeps only the token's
-  SHA-256, in the accounts session table (1 h, 15 min idle, 8 per
+  SHA-256, in the accounts session table (an account's: 12 h, 12 h idle; a role PIN's: 1 h, 15 min idle; 8 per
   account or per role, 256 per box); a role-PIN session is the role's
   (audited with the role and no person; history says `ROLE (PIN)`) and
   ends at its next use once an accounts file appears. Over the box's
@@ -1841,8 +1841,8 @@ and `api/approve.rs` (the apply path); contracts in `tests/policy.rs` and
   a restart; a file that will not load stops the box at startup, and one
   that breaks while it runs refuses every login, session and PIN (503).
   `POST /api/login {user, password}` (no token) answers a session token:
-  32 random bytes, kept server-side only as their SHA-256, ending 1 h
-  after login, after 15 min unused, on `POST /api/logout`, or when the
+  32 random bytes, kept server-side only as their SHA-256, ending 12 h
+  after login, after 12 h unused (a role-PIN session: 1 h and 15 min), on `POST /api/logout`, or when the
   account changes; at most 8 per account (a further login ends the
   oldest) and 256 per box. A wrong password counts toward a lockout of
   that account (the policy's `lockout`, doubling to 1 h) and toward a
@@ -2387,9 +2387,17 @@ module's unit tests.
   engineer session (the box token and lesser roles are 403). A force
   belongs to the session that made it (kept as the session token's
   SHA-256): it ends at that session's logout, and the API sweeps once a
-  second for sessions that expired or were revoked (`Logins::live`, which
-  never restarts a session's idle time). Every force ends when a project
-  is deployed. Making, replacing and releasing are audited with the
+  second for sessions that expired or were revoked, and for sessions
+  with no request for 15 minutes (`forces::FORCE_IDLE`, checked by
+  `Logins::used_within` against the session's last request, which it
+  never restarts), and for forces made an hour ago (`forces::FORCE_TTL`,
+  from the time the force was made on the sessions' clock; forcing the
+  input again is a new force and a new hour): the force is released and
+  the session stays signed in, so neither a closed laptop nor a page
+  left open holds a force past those limits, whatever the session's own
+  12 h. The audit says which: "its session ended", "its session made no
+  request for 15 minutes" or "it was forced an hour ago". Every force
+  ends when a project is deployed. Making, replacing and releasing are audited with the
   person; an automatic release is audited as the box's, with why.
 - **Seen.** `GET /api/forces` lists them; `/api/signals` (and each
   signal) carries `forced`; the values stream carries `forced` per

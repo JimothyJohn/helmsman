@@ -147,6 +147,7 @@ mod sim_popup_tests;
 mod sim_projects;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod sim_projects_tests;
+mod skipper_clock;
 mod skipper_map;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod skipper_map_tests;
@@ -163,6 +164,7 @@ mod start_state_tests;
 mod steps;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod steps_tests;
+mod stop_watch;
 #[cfg(test)]
 mod test_programs;
 mod theme;

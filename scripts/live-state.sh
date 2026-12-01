@@ -65,13 +65,19 @@ promotion "helmsman" "$repo" master "$at_helmsman"
 
 # The page the site serves, against the one built on dev: each build has
 # its own file name.
-built() { grep -o 'helmsman-canvas-[0-9a-f]\{16\}' | head -1; }
+# The name's hash is a 64-bit number in hex with no leading zeros, so it
+# is not always 16 digits: 168251256647742 (15) read as "did not answer"
+# and held a finished ship for 20 minutes (2026-11-29).
+built() { grep -oE 'helmsman-canvas-[0-9a-f]+\.js' | head -1 | sed 's/\.js$//'; }
 git fetch -q origin dev 2>/dev/null
 page_ref=origin/dev; [ "$at_helmsman" = dev ] || page_ref=$at_helmsman
 on_dev="$(git show "$page_ref:docs/playground/index.html" 2>/dev/null | built)"
-on_site="$(curl -fsS --max-time 20 "$site/playground/" 2>/dev/null | built)"
-if [ -z "$on_site" ]; then
+page="$(curl -fsS --max-time 20 "$site/playground/" 2>/dev/null)"
+on_site="$(printf '%s' "$page" | built)"
+if [ -z "$page" ]; then
   unknown "playground" "$site/playground/ did not answer"
+elif [ -z "$on_site" ]; then
+  unknown "playground" "$site/playground/ answered, but its page names no helmsman-canvas build"
 elif [ "$on_site" = "$on_dev" ]; then
   live "playground" "the site serves $(name "$at_helmsman")'s build (${on_site#helmsman-canvas-})"
 else

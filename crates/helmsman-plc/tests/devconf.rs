@@ -544,8 +544,9 @@ fn every_route_checks_who_asks() {
     assert!(!b.state.join("devconf").exists());
     // An engineer can.
     assert_eq!(b.post(&alice, "set", &writes[2].2).status, 200);
-    // A session past its hour is 401 again, on a read and on a write.
-    b.clock.fetch_add(2 * 3600, Ordering::SeqCst);
+    // A session past its life (an account's is 12 h since 2026-11-29) is
+    // 401 again, on a read and on a write.
+    b.clock.fetch_add(12 * 3600 + 1, Ordering::SeqCst);
     assert_eq!(b.cfg(&alice).status, 401);
     assert_eq!(b.post(&alice, "restart", &json!({})).status, 401);
     assert_eq!(b.sim.reboots(), 0);

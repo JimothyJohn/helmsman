@@ -505,7 +505,7 @@ pub(super) fn whoami(req: &Request, ctx: &Ctx) -> Response {
                 "role": who.role.as_str(),
                 "credential": credential_name(&who),
                 "via": if cookie { "cookie" } else { "bearer" },
-                "idle_s": l.limits().idle.as_secs(),
+                "idle_s": l.limits_for(who.proof).idle.as_secs(),
             }),
         ),
         Err(e) => refused(refused_why(e)),

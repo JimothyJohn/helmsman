@@ -881,3 +881,303 @@ fn an_inputs_bool_is_green_when_on_and_grey_when_off() {
         colours_in(&h, card)
     );
 }
+
+// ---- the details' grey lines at 16 pt (Nick, 2026-11-29) ---------------------
+//
+// The muted lines under a card (what it affects or what drives it, what
+// is wired to it, where it is, how often the code names it, and a tile's
+// device and channel) are drawn at 16 pt, the floor for readable text
+// (theme::MIN_TEXT); the card's name and value keep their sizes (the name
+// at theme::BODY, a number at theme::MONO), and so does the Simulate…
+// button (theme::BODY, the buttons' size).
+
+/// The smaller size of the details' grey lines.
+const SUBTEXT_PT: f32 = 16.0;
+
+/// Every section of text the last frame drew starting inside `area`: its
+/// text, its size and its colour.
+fn sections_in(h: &Harness, area: eframe::egui::Rect) -> Vec<(String, f32, eframe::egui::Color32)> {
+    use eframe::egui::Shape;
+    fn walk(s: &Shape, area: eframe::egui::Rect, out: &mut Vec<(String, f32, eframe::egui::Color32)>) {
+        match s {
+            Shape::Vec(v) => v.iter().for_each(|s| walk(s, area, out)),
+            Shape::Text(t) if area.contains(t.pos) => {
+                let job = &t.galley.job;
+                for sec in &job.sections {
+                    let text = job
+                        .text
+                        .get(sec.byte_range.start.0..sec.byte_range.end.0)
+                        .unwrap_or("")
+                        .trim();
+                    if !text.is_empty() {
+                        out.push((text.to_string(), sec.format.font_id.size, sec.format.color));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    for c in &h.shapes {
+        walk(&c.shape, area, &mut out);
+    }
+    out
+}
+
+/// The sizes of the text on card `name` that contains `needle`; fails if
+/// the card draws none.
+fn sizes_on(h: &Harness, name: &str, needle: &str) -> Vec<f32> {
+    let card = h.rect(&format!("io card {name}"));
+    let sizes: Vec<f32> = sections_in(h, card.expand(1.0))
+        .into_iter()
+        .filter(|(t, ..)| t.contains(needle))
+        .map(|(_, size, _)| size)
+        .collect();
+    assert!(
+        !sizes.is_empty(),
+        "{name}: no {needle:?} on the card; it drew {:?}",
+        sections_in(h, card.expand(1.0))
+    );
+    sizes
+}
+
+fn all_at(sizes: &[f32], pt: f32) -> bool {
+    sizes.iter().all(|s| (s - pt).abs() < 0.01)
+}
+
+/// Every grey section on open card `name` but its own name (an off BOOL's
+/// name is grey too) and the SIM badge (not one of the lines this
+/// changes): (text, size) of each not at [`SUBTEXT_PT`].
+fn grey_not_subtext(h: &Harness, name: &str) -> Vec<(String, f32)> {
+    let muted = crate::theme::Theme::dark().muted;
+    let card = h.rect(&format!("io card {name}"));
+    sections_in(h, card.expand(1.0))
+        .into_iter()
+        .filter(|(t, _, c)| *c == muted && t != name && t != "SIM")
+        .filter(|(_, size, _)| (size - SUBTEXT_PT).abs() >= 0.01)
+        .map(|(t, size, _)| (t, size))
+        .collect()
+}
+
+#[test]
+fn an_open_cards_grey_lines_are_16_pt_and_its_name_keeps_its_size() {
+    let mut h = sim_with(MIXER);
+    // An output's: what drives it, that it is kept.
+    click_card(&mut h, "io card motor");
+    for needle in ["driven by", "kept", "times in the code"] {
+        let sizes = sizes_on(&h, "motor", needle);
+        assert!(
+            all_at(&sizes, SUBTEXT_PT),
+            "motor: {needle:?} at {sizes:?} pt, want {SUBTEXT_PT}"
+        );
+    }
+    let bad = grey_not_subtext(&h, "motor");
+    assert!(
+        bad.is_empty(),
+        "motor: grey lines not at {SUBTEXT_PT} pt: {bad:?}"
+    );
+    let name = sizes_on(&h, "motor", "motor");
+    assert!(
+        name.iter().any(|s| (s - crate::theme::BODY).abs() < 0.01),
+        "the name stays at {} pt: {name:?}",
+        crate::theme::BODY
+    );
+    click_card(&mut h, "io card motor");
+    // An output nothing sets.
+    click_card(&mut h, "io card spare");
+    let sizes = sizes_on(&h, "spare", "nothing sets it");
+    assert!(all_at(&sizes, SUBTEXT_PT), "spare: {sizes:?}");
+    assert!(
+        grey_not_subtext(&h, "spare").is_empty(),
+        "{:?}",
+        grey_not_subtext(&h, "spare")
+    );
+    // Closed again (a click low on an open input's card would land on its
+    // Simulate… button, so the input comes last and stays open).
+    click_card(&mut h, "io card spare");
+    // An input's details: what it affects, where it is, how often it is named.
+    click_card(&mut h, "io card start");
+    for needle in ["affects", "named 5 times in the code"] {
+        let sizes = sizes_on(&h, "start", needle);
+        assert!(
+            all_at(&sizes, SUBTEXT_PT),
+            "start: {needle:?} at {sizes:?} pt, want {SUBTEXT_PT}"
+        );
+    }
+    let bad = grey_not_subtext(&h, "start");
+    assert!(
+        bad.is_empty(),
+        "start: grey lines not at {SUBTEXT_PT} pt: {bad:?}"
+    );
+    let name = sizes_on(&h, "start", "start");
+    assert!(
+        name.iter().any(|s| (s - crate::theme::BODY).abs() < 0.01),
+        "the name stays at {} pt: {name:?}",
+        crate::theme::BODY
+    );
+    // Nothing anywhere drops under the floor.
+    assert_eq!(h.small_text(), Vec::<(f32, String)>::new(), "nothing below 16 pt");
+}
+
+/// Simulate… is a button, not grey subtext: it keeps the buttons' size
+/// (`theme::BODY`) while the grey lines beside it are 16 pt (Nick,
+/// 2026-11-29, the reviewer's read of PR #682).
+#[test]
+fn an_inputs_simulate_button_keeps_the_button_size_beside_16_pt_lines() {
+    let mut h = sim_with(MIXER);
+    click_card(&mut h, "io card start");
+    assert!(
+        h.has("io simulate start"),
+        "an input's details offer to simulate it"
+    );
+    // The button's own label, inside the button: "Simulate" alone would
+    // also match the grey place line "Simulated: not assigned…".
+    let sizes: Vec<f32> = sections_in(&h, h.rect("io simulate start").expand(1.0))
+        .into_iter()
+        .filter(|(t, ..)| t == "Simulate…")
+        .map(|(_, size, _)| size)
+        .collect();
+    assert_eq!(sizes.len(), 1, "the button draws its label once: {sizes:?}");
+    assert!(
+        all_at(&sizes, crate::theme::BODY),
+        "Simulate… at {sizes:?} pt, want the buttons' {} pt",
+        crate::theme::BODY
+    );
+    let beside = sizes_on(&h, "start", "named 5 times in the code");
+    assert!(
+        all_at(&beside, SUBTEXT_PT),
+        "the grey line beside it at {beside:?} pt, want {SUBTEXT_PT}"
+    );
+    h.press("io simulate start");
+    h.frame(vec![]);
+    assert!(h.app.sim.as_ref().unwrap().sim_popup.is_some());
+}
+
+#[test]
+fn a_numbers_value_and_name_keep_their_sizes_open_or_not() {
+    let mut h = sim_with(MIXER);
+    for open in [false, true] {
+        if open {
+            click_card(&mut h, "io card level");
+        }
+        let card = h.rect("io card level");
+        let secs = sections_in(&h, card.expand(1.0));
+        let size_of = |t: &str| secs.iter().find(|(s, ..)| s == t).map(|(_, size, _)| *size);
+        assert_eq!(
+            size_of("level"),
+            Some(crate::theme::BODY),
+            "open {open}: {secs:?}"
+        );
+        assert_eq!(
+            size_of("0"),
+            Some(crate::theme::MONO),
+            "the value, open {open}: {secs:?}"
+        );
+    }
+}
+
+/// A box page whose open project wires `part` to the E1213's di:0, with
+/// what the library says is wired there, the I/O tab on the right.
+fn box_with_a_wired_point() -> Harness {
+    let bench = crate::box_tests::Bench::new();
+    let (state, _) = crate::box_tests::watch(&bench);
+    let mut h = Harness::new(App::boxed());
+    h.app.chrome.dock(Pane::Io, true);
+    let v = h.app.boxv.as_mut().unwrap();
+    v.state = state;
+    v.projects.available = Some(true);
+    v.state.signals.push(crate::remote::SignalRow {
+        name: "part".into(),
+        dir: "in".into(),
+        unit: None,
+        value: Some(helmsman_iec::Value::Bool(false)),
+        quality: "good".into(),
+        point_error: None,
+        forced: false,
+        sim: false,
+    });
+    let text = "device iologik_e1213 enip 192.168.33.60\nin part bool iologik_e1213 di:0 wired=ifm/if6123\n";
+    let mut o = crate::box_projects::OpenProject {
+        name: "demo".into(),
+        ..Default::default()
+    };
+    o.bufs.insert(
+        "io.map".into(),
+        crate::box_projects::Buf {
+            text: text.into(),
+            base: text.into(),
+            loaded: true,
+            ..Default::default()
+        },
+    );
+    v.projects.open = Some(o);
+    v.devices_ui.wired.insert(
+        "ifm/if6123".into(),
+        crate::devices::Wired::Known(crate::devices::WiredBrief {
+            vendor: "ifm electronic gmbh".into(),
+            model: "IF6123".into(),
+            kind: "sensor".into(),
+            draft: true,
+            signals: vec![],
+            settings: vec![],
+            carries: None,
+        }),
+    );
+    h.frame(vec![]);
+    h.press("tab io");
+    h.wait(0.3);
+    h
+}
+
+#[test]
+fn a_box_cards_wiring_and_place_lines_are_16_pt() {
+    let mut h = box_with_a_wired_point();
+    click_card(&mut h, "io card part");
+    let wired = h.rect("wired part");
+    let on_it = sections_in(&h, wired.expand(1.0));
+    assert!(!on_it.is_empty(), "the wiring line draws text");
+    for (t, size, _) in &on_it {
+        assert!(
+            (size - SUBTEXT_PT).abs() < 0.01,
+            "the wiring line {t:?} at {size} pt, want {SUBTEXT_PT}"
+        );
+    }
+    let sizes = sizes_on(&h, "part", "named in the code");
+    assert!(all_at(&sizes, SUBTEXT_PT), "{sizes:?}");
+    let bad = grey_not_subtext(&h, "part");
+    assert!(bad.is_empty(), "part: grey lines not at {SUBTEXT_PT} pt: {bad:?}");
+    let name = sizes_on(&h, "part", "part");
+    assert!(
+        name.iter().any(|s| (s - crate::theme::BODY).abs() < 0.01),
+        "the name stays at {} pt: {name:?}",
+        crate::theme::BODY
+    );
+    assert_eq!(h.small_text(), Vec::<(f32, String)>::new(), "nothing below 16 pt");
+}
+
+#[test]
+fn a_tiles_device_and_channel_line_is_16_pt_and_its_name_keeps_its_size() {
+    let mut h = box_with_a_wired_point();
+    h.press("io grid");
+    h.wait(0.3);
+    assert!(h.app.chrome.io_grid);
+    let line = h.rect("io phys part");
+    let on_it = sections_in(&h, line.expand(1.0));
+    assert!(
+        on_it.iter().any(|(t, ..)| t.contains("iologik_e1213")),
+        "the tile names the device: {on_it:?}"
+    );
+    for (t, size, _) in &on_it {
+        assert!(
+            (size - SUBTEXT_PT).abs() < 0.01,
+            "the tile's line {t:?} at {size} pt, want {SUBTEXT_PT}"
+        );
+    }
+    let name = sizes_on(&h, "part", "part");
+    assert!(
+        name.iter().any(|s| (s - crate::theme::BODY).abs() < 0.01),
+        "the tile's name stays at {} pt: {name:?}",
+        crate::theme::BODY
+    );
+    assert_eq!(h.small_text(), Vec::<(f32, String)>::new(), "nothing below 16 pt");
+}

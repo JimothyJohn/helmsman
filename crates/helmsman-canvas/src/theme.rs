@@ -177,6 +177,9 @@ pub fn theme(ui: &egui::Ui) -> Theme {
 pub const MIN_TEXT: f32 = 16.0;
 /// Body text, buttons and fields.
 pub const BODY: f32 = 18.0;
+/// The grey lines under an I/O card's name (what it affects, where it is
+/// wired, how often it is named): the smallest text there is.
+pub const SUBTEXT: f32 = MIN_TEXT;
 /// Code (the ST pane, values) and headings.
 pub const MONO: f32 = 17.0;
 pub const HEADING: f32 = 22.0;

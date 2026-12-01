@@ -577,29 +577,65 @@ staged and slowly implemented specs.
   nothing is written, saved, run or deployed. The Agent tab shows its
   reason, its size ("3 blocks, 12 lines") and every output whose logic it
   changes by name ("switches MOTOR, LAMP"), then Show Changes, Apply and
-  Discard. Send is off while a change is pending ("Apply or Discard the
-  change first"). A pending change lives in the page; a reload drops it.
+  Discard. Send stays on while a change is pending, and its tip says that
+  a new change will replace it (Nick, 2026-11-29: "add on top", not
+  "throwing it all away"): the new instruction goes with what the pending
+  change was (its instruction, that it was proposed and not applied, and
+  every line of its warning and refusal) so the next answer can build on
+  it. The pending change stays, and Apply still writes it, until an answer
+  brings a new change to hold; after Stop, a failed request, a refused
+  answer or a reply that is only words, it is still pending and the reply
+  is shown. A pending change lives in the page; a reload drops it.
 - **Show Changes** puts the proposed version on screen without running it:
   the Code tab shows the proposed file read-only with its lines marked as a
   diff draws (`+` green tint, `−` red tint), and the canvas shows the
   proposed diagram with blocks marked as Proposals marks them (added,
   changed, removed), with no live values, since it is not running. A
   banner over the canvas says "Proposed change, not applied: the machine
-  runs the current program", with Show current, Apply and Discard. The
-  machine (the simulation or the box) keeps running the current program
-  the whole time.
+  runs the current program", with Show current, Apply and Discard, and
+  beside its Apply the warning for an output the instruction does not
+  name, as the Agent tab shows it. The machine (the simulation or the
+  box) keeps running the current program the whole time.
 - **One step is small.** The Agent is told to make the smallest change that
   does the one thing asked. A change can't be applied when it adds,
-  changes or removes more than 8 blocks or 30 lines, or when it changes
-  the logic of an output the instruction does not name (by its name, any
-  case, `_` or space, or by the block in focus). Apply is off and the tab
-  says why: "Too big for one step: 12 blocks, 48 lines (one step is at most
-  8 blocks or 30 lines). Ask for part of it." or "It changes VALVE, which
-  the instruction does not name. Name it, or ask for less."
+  changes or removes more than 8 blocks or 30 lines: Apply is off and the
+  tab says why, "Too big for one step: 12 blocks, 48 lines (one step is at
+  most 8 blocks or 30 lines). Ask for part of it." A change of the logic
+  of an output the instruction does not name is shown with a warning that
+  names the output, and Apply stays on (Nick, 2026-11-29). The
+  instruction names an output by its name (any case, `_` or space), by a
+  plural or -ed/-ing form of it ("enabled" names ENABLE), by the name of
+  the device the output belongs to in the project's io.map or, on a
+  Skipper's page, the Skipper's I/O list ("turn on the motor" names the
+  motor's ENABLE), or by the block in focus. A longer identifier is
+  another name: `motor_speed_limit` does not name MOTOR_SPEED, nor
+  `motor_2` the device `motor`. io.map's reserved words (box, screen, sim,
+  module) are not devices and name nothing ("when the box starts" names
+  no output on `box`), and neither does a device token that is no device
+  name. Only -s, -es, -ed, -d and -ing count as forms of a name: "runner",
+  "faster", "stopped" are other words.
 - **Apply** writes it as before: in the simulation one revision that runs
   at once; on a box the project's file (a PUT), which runs only once
   deployed. Apply refuses if the file changed since Send. Discard drops it
-  and changes nothing. Undo after Apply stays as it is.
+  and changes nothing. Undo after Apply stays as it is. While an
+  instruction sent over a pending change is waiting for its answer, Apply
+  is off in the Agent tab and on the banner, and its tip says it waits
+  for the answer (Nick's review, 2026-11-29: an Apply then threw the
+  answer away); Discard stays on and leaves the request alone. Once the
+  answer comes or Stop is pressed, Apply is on again for whatever is
+  pending. Discard, or Apply refused for a moved file, puts the pending
+  change's own instruction back in the empty box. A pending change goes
+  only with instructions in its own project. With another project open,
+  Apply for it is off in the tab and on the banner, and its tip names the
+  project to open; Send in the other project is refused with a reason
+  that names the pending change's project, since the page holds one
+  pending change and a new one would replace it unseen; Discard still
+  discards it and leaves the open project's box as it is (Nick's review,
+  2026-11-29).
+- **Build waits for a pending change.** With a change pending, Build on a
+  kept design is off on both pages, and its tip says to apply or discard
+  the pending change first, so a build never drops it; with nothing
+  pending Build is as before.
 - **Deploy on a box opens "What changes on the machine"** and never deploys
   straight from the button or Ctrl Shift Enter. The sheet compares the
   project with the program the box runs now: each file's diff, the
@@ -769,9 +805,32 @@ Each menu item prints its key. Reserved, not built (TODO card
   they act on the program shown, or on every program at the top level,
   through the box's audited routes (card `monitor-box-run-stop`, Nick
   2026-11-06). A stopped program's header says STOPPED, and its tooltip
-  "outputs at safe values" and who stopped it. For anyone else the Monitor writes
+  "not scanning" and who stopped it (it said "outputs at safe values"
+  until 2026-11-30: a reply does not say what the outputs are, card
+  `stop-press-page`). For anyone else the Monitor writes
   nothing. The Editor's glyph strip carries the same Stop or Run and
-  Restart for every program the box runs; no key does it on a box.
+  Restart for what the Monitor's act on. Space asks first on a box
+  (Nick, 2026-11-26); no other key does it.
+- **Stop (card `stop-press-page`, 2026-11-30).** Beside Run/Stop, on both
+  screens, is a control that is always Stop and never moves: what the
+  page knows of a machine can be old, and a person at the machine can
+  see that it runs. It is neutral like the rest (red is a state). Stop
+  is sent as the press begins, not on a click (which egui drops after
+  0.8 s or 6 pt), and only when the control is the top thing under the
+  pointer: a menu or window lying over it has the press. On the Editor
+  it sits in the glyph strip between Run/Stop and Restart; on the
+  Monitor, in the header row after the crumb. For two seconds after the
+  last Stop press, and until the Stop has settled, Run/Stop shows Stop
+  and Restart is held. While a Stop is not confirmed a red alarm
+  (`stop alarm`) under the strip says so, names the programs and the box
+  or Skipper, says to use the machine's own stop and why, and that Run
+  stays off for every program until a read shows each of these stopped.
+  Its tooltips (the Monitor's Restart too) on a Skipper page say Skipper,
+  not "the box", and claim no audit. It is drawn whatever the page shows,
+  the simulation too; it covers no run control, and no program in it is
+  called STOPPED anywhere on the page. A program gone from the list
+  keeps its line, with the one button there is ("Checked at the
+  machine"). docs/FEATURES.md has the rules.
 
 As built (step 3): a group per PROGRAM (a module on a box), its status
 in the header (RUNNING, FAULTED with the fault, HELD, STOPPED; the scan

@@ -490,7 +490,7 @@ pub fn refusal(a: &Answer, now: f64) -> Refusal {
         ),
         401 => (
             Why::SignIn,
-            "The box no longer knows this page's session (signed out, expired after an hour or 15 minutes unused, or the box restarted). Sign in again (left panel); nothing was changed.".into(),
+            "The box no longer knows this page's session (signed out, expired after 12 hours, or an hour or 15 minutes unused for a PIN, or the box restarted). Sign in again (left panel); nothing was changed.".into(),
         ),
         403 if error == "wrong PIN" => (
             Why::Pin,

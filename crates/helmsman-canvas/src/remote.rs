@@ -175,6 +175,10 @@ pub enum Msg {
     /// An event's name and data.
     Event(Stream, String, String),
     Failed(Stream),
+    /// A fetch's answer that came too late and was dropped, because a newer
+    /// one of its kind was applied: counted so the reads sent and answered
+    /// agree.
+    Stale(Fetch),
     /// The box's build stamp, as a reply's [`crate::stamp::HEADER`] said.
     Build(String),
 }
@@ -821,6 +825,19 @@ pub fn segment(name: &str) -> String {
 #[derive(Debug)]
 pub struct BoxState {
     pub modules: Vec<ModuleRow>,
+    /// How many times `modules` was replaced by what the box sent (a list
+    /// read or the values stream): a Stop is only confirmed by a list that
+    /// came after it was pressed.
+    pub modules_seq: u64,
+    /// List reads (`GET /api/modules`) the page has sent, and answered
+    /// (a failure too), and the number of the read whose answer `modules`
+    /// last took. The Stops count only an answer to a read sent after them.
+    pub modules_sent: u64,
+    modules_answered: u64,
+    pub list_read: u64,
+    /// The rows of that list answer itself, as (name, state): the only
+    /// rows that can confirm a Stop (a values frame replaces `modules`).
+    pub list_rows: Vec<(String, String)>,
     pub selected: Option<String>,
     /// The selected module's source, once fetched.
     source: Option<String>,
@@ -902,6 +919,12 @@ impl Default for BoxState {
 }
 
 impl BoxState {
+    /// The selected module's source, as the Skipper returned it, once read.
+    #[must_use]
+    pub fn source_text(&self) -> Option<&str> {
+        self.source.as_deref()
+    }
+
     /// The selected module's source, once fetched.
     #[must_use]
     pub fn source(&self) -> Option<&str> {
@@ -913,6 +936,11 @@ impl BoxState {
     pub fn new() -> Self {
         Self {
             modules: Vec::new(),
+            modules_seq: 0,
+            modules_sent: 0,
+            modules_answered: 0,
+            list_read: 0,
+            list_rows: Vec::new(),
             selected: None,
             source: None,
             lowered: None,
@@ -960,6 +988,15 @@ impl BoxState {
 
     /// What to do now: queued commands and retries that are due.
     pub fn poll(&mut self, now: f64) -> Vec<Cmd> {
+        let cmds = self.poll_cmds(now);
+        self.modules_sent += cmds
+            .iter()
+            .filter(|c| matches!(c, Cmd::Get(Fetch::Modules, _)))
+            .count() as u64;
+        cmds
+    }
+
+    fn poll_cmds(&mut self, now: f64) -> Vec<Cmd> {
         if self.paused
             && let Probe::Due(at) = self.probe
             && now >= at
@@ -1198,6 +1235,11 @@ impl BoxState {
         self.programs.retain(|n, _| names.contains(&n.as_str()));
     }
 
+    /// Reads the module list again, and nothing else.
+    pub fn reread_modules(&mut self) {
+        self.queue.push(Cmd::Get(Fetch::Modules, "/api/modules".into()));
+    }
+
     /// Reads the module list again, and the sources shown (after a deploy
     /// changed them): a literal or a threshold edited in place leaves the
     /// statements as they were, and nothing else would say the source moved.
@@ -1285,8 +1327,24 @@ impl BoxState {
         self.probe
     }
 
+    /// List reads sent and neither answered nor given up, and one the
+    /// link's own retry has due (it reads the list as soon as it is time).
+    #[must_use]
+    pub fn modules_out(&self) -> u64 {
+        self.modules_sent.saturating_sub(self.modules_answered) + u64::from(self.list.at.is_some())
+    }
+
     /// Takes in what the transport saw at page time `now` (seconds).
     pub fn apply(&mut self, msg: Msg, now: f64) {
+        if let Msg::Stale(what) = &msg {
+            if *what == Fetch::Modules {
+                self.modules_answered += 1;
+            }
+            return;
+        }
+        if matches!(&msg, Msg::Got(Fetch::Modules, _)) {
+            self.modules_answered += 1;
+        }
         if self.probe == Probe::Asked
             && let Msg::Got(Fetch::Modules, r) = &msg
         {
@@ -1319,7 +1377,10 @@ impl BoxState {
                         // The box answered: it is a box, whatever its
                         // streams do (all its slots may be taken).
                         self.ever_connected = true;
+                        self.list_rows = list.iter().map(|m| (m.name.clone(), m.state.clone())).collect();
                         self.modules = list;
+                        self.modules_seq += 1;
+                        self.list_read = self.modules_answered;
                         self.prune();
                         self.reselect();
                     }
@@ -1468,6 +1529,7 @@ impl BoxState {
                     }
                     if let Some(m) = rows(&j["modules"], ModuleRow::parse) {
                         self.modules = m;
+                        self.modules_seq += 1;
                         self.prune();
                         self.reselect();
                     }
@@ -1501,7 +1563,7 @@ impl BoxState {
                 self.generation = generation;
             }
             // Any other stream's events are not this view's.
-            Msg::Event(..) => {}
+            Msg::Event(..) | Msg::Stale(_) => {}
             Msg::Build(b) => self.build = Some(b),
         }
     }
