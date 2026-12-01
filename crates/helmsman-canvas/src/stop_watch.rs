@@ -8,6 +8,7 @@
 //! page never sends a Stop again by itself.
 
 use std::collections::BTreeMap;
+use std::fmt::Write;
 
 use crate::box_projects::Answer;
 
@@ -191,7 +192,7 @@ impl StopWatch {
                     t.why.as_deref().unwrap_or("no answer from the machine in time")
                 );
                 if let Some(seen) = &t.seen {
-                    s.push_str(&format!(". The last read says {seen}"));
+                    let _ = write!(s, ". The last read says {seen}");
                 }
                 s
             })

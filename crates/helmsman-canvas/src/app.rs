@@ -797,7 +797,7 @@ impl App {
         self.shown_stop = self.source != Source::Box
             || self.boxv.as_ref().is_none_or(|b| {
                 let targets = self.monitor.targets(&b.state.modules);
-                self.stop_face(b, &targets, now)
+                Self::stop_face(b, &targets, now)
             });
     }
 
@@ -878,7 +878,7 @@ impl App {
             self.space_stops = self.shown_stop
                 || self.boxv.as_ref().is_some_and(|b| {
                     let targets = self.monitor.targets(&b.state.modules);
-                    self.stop_face(b, &targets, now)
+                    Self::stop_face(b, &targets, now)
                 });
         }
         if down && let Some(panned) = &mut self.space {
@@ -1288,7 +1288,7 @@ impl App {
     /// `targets` is listed as not stopped, a Stop was pressed less than
     /// two seconds ago, or a Stop has not been confirmed by the machine.
     /// Only after all of that, and a new press, is it a Run.
-    fn stop_face(&self, b: &BoxView, targets: &[String], now: f64) -> bool {
+    fn stop_face(b: &BoxView, targets: &[String], now: f64) -> bool {
         b.state
             .modules
             .iter()
@@ -1354,7 +1354,7 @@ impl App {
         let Some(b) = self.boxv.as_ref() else {
             return;
         };
-        let stop_face = self.stop_face(b, targets, now);
+        let stop_face = Self::stop_face(b, targets, now);
         // What the person saw when the press began: the face at the end of
         // the last frame, not one the news of this frame has changed.
         let seen_stop = self.shown_stop;
