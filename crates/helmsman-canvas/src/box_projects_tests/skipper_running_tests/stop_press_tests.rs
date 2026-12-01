@@ -475,6 +475,10 @@ impl Rig {
     }
 
     fn rect(&self, key: &str) -> Rect {
+        assert!(
+            key != STOP || self.has(STOP),
+            "no {STOP:?} control: nothing on the page is always Stop (P2)"
+        );
         self.h.rect(key)
     }
 
@@ -778,11 +782,9 @@ fn every_stop_press_is_sent_whatever_became_of_the_ones_before() {
                 for (k, gap) in [0.0, 0.05, 0.3, 0.7, 1.5, 1.8].into_iter().enumerate() {
                     r.go(gap);
                     let case = format!("{}: {key}, press {k}, after {name}", place(monitor));
-                    r.down(key);
-                    r.tick(vec![]);
+                    // A whole click: when within it is the next test's.
+                    r.click(key);
                     assert_eq!(r.ops(0), vec!["stop"; k + 1], "{case}");
-                    let at = r.rect(key).center();
-                    r.tick(vec![button(at, false)]);
                 }
             }
         }
@@ -916,8 +918,7 @@ fn stop_goes_to_every_module_also_those_listed_as_stopped() {
                 &[("pump", State::Stopped), ("fan", State::Running)],
             )
             .on(monitor);
-            r.down(key);
-            r.tick(vec![]);
+            r.click(key);
             let to: BTreeSet<&str> = r.sent.iter().map(|s| s.module.as_str()).collect();
             assert_eq!(
                 (r.ops(0), to),
@@ -966,6 +967,23 @@ fn stop_while_run_is_checked_or_asked_about_is_sent_and_nothing_runs_later() {
                 assert!(!asking(&h), "{case}: asked again");
             }
             assert_eq!(sk.controls(), stop, "{case}: nothing ran later");
+            // A new Run press, once Run is back, starts afresh: on another
+            // program it asks again, on the same one it runs, once. Nothing
+            // left from before the Stop answers for it.
+            let deadline = h.time + QUESTION_BY;
+            while shows(&h) != Some(Face::Run) {
+                assert!(h.time < deadline, "{case}: Run never came back");
+                step(&b, &jar, &mut sk, &mut h);
+            }
+            press_run(&b, &jar, &mut sk, &mut h);
+            steps(&b, &jar, &mut sk, &mut h, 30);
+            if question {
+                assert!(asking(&h), "{case}: a new Run on another program asks");
+                assert_eq!(sk.controls(), stop, "{case}: and sends nothing yet");
+            } else {
+                let run = ("main".to_string(), "run".to_string());
+                assert_eq!(sk.controls(), [stop[0].clone(), run], "{case}: one Run");
+            }
         }
     }
 }
@@ -1184,13 +1202,20 @@ fn a_held_press_on_stop_ends_the_start_question() {
 
 #[test]
 fn every_failed_stop_shows_at_once_in_red_on_both_screens_and_says_why() {
-    for monitor in [false, true] {
+    for (monitor, space) in [(false, false), (true, false), (false, true), (true, true)] {
         for (name, fate, why) in failures() {
-            let case = format!("{}: {name}", place(monitor));
+            let how = if space { "Space, Enter" } else { "a click" };
+            let case = format!("{}: {name}, by {how}", place(monitor));
             let mut r = Rig::new(State::Running).on(monitor);
             r.silent = true;
             r.fate = fate;
-            r.click("run");
+            if space {
+                r.key(egui::Key::Space);
+                assert!(r.h.drew("Stop the machine?"), "{case}: setup");
+                r.key(egui::Key::Enter);
+            } else {
+                r.click("run");
+            }
             r.go(0.1);
             let a = r.alarmed(&case);
             assert!(a.contains(why), "{case}: says why ({why:?}): {a:?}");
@@ -1213,12 +1238,15 @@ fn three_seconds_without_a_fresh_stopped_is_not_confirmed_with_no_input() {
     for monitor in [false, true] {
         for listed in [State::Running, State::Stopped] {
             let case = format!("{}: listed {listed:?}", place(monitor));
+            // Run/Stop shows Stop for a list that says running; an old
+            // list that says stopped leaves the control that is always Stop.
+            let key = if listed == State::Running { "run" } else { STOP };
             let mut r = Rig::new(listed).on(monitor);
             r.silent = true;
             r.dark = true;
             r.set("main", State::Running);
             r.fate = Fate::Unanswered;
-            r.click(STOP);
+            r.click(key);
             let pressed = r.h.time;
             loop {
                 let delay = idle_frame(&mut r.h);
@@ -1251,15 +1279,21 @@ fn three_seconds_without_a_fresh_stopped_is_not_confirmed_with_no_input() {
 
 #[test]
 fn the_alarm_stays_until_a_fresh_read_shows_stopped() {
-    for monitor in [false, true] {
-        let case = place(monitor);
-        // The list says stopped, and is old.
-        let mut r = Rig::new(State::Stopped).on(monitor);
+    for (monitor, listed) in [
+        (false, State::Running),
+        (true, State::Running),
+        (false, State::Stopped),
+        (true, State::Stopped),
+    ] {
+        let case = format!("{}, listed {listed:?}", place(monitor));
+        // The list is old: it says running, or stopped, and the machine runs.
+        let key = if listed == State::Running { "run" } else { STOP };
+        let mut r = Rig::new(listed).on(monitor);
         r.silent = true;
         r.dark = true;
         r.set("main", State::Running);
         r.fate = says(0, JS_ERROR);
-        r.click(STOP);
+        r.click(key);
         r.go(6.0);
         r.alarmed(&format!("{case}: an old list"));
         // Back, and it runs.
@@ -1371,20 +1405,20 @@ fn a_box_that_ended_the_session_says_sign_in_and_that_stop_is_not_confirmed() {
 /// The same press on a real box: Stop, and a quick second press.
 #[test]
 fn a_quick_second_press_on_a_box_stops_again() {
-    for key in ["run", STOP] {
+    for (on_monitor, key) in [(true, "run"), (false, "run"), (true, STOP), (false, STOP)] {
         let b = Bench::new();
         let jar = Jar::default();
-        let mut h = monitor(&b, &jar, Some(("alice", ALICE)));
+        let mut h = box_page(&b, &jar, on_monitor);
         for gap in [0.0, 0.5, 1.0] {
             h.wait(gap);
             h.press(key);
             let reqs = h.sent();
-            let urls: Vec<&str> = reqs
-                .iter()
-                .filter(|q| q.method == "POST")
-                .map(|q| q.url.as_str())
-                .collect();
-            assert_eq!(urls, ["/api/modules/conveyor/stop"], "{key}, {gap} s later");
+            assert_eq!(
+                posts(&reqs),
+                ["/api/modules/conveyor/stop"],
+                "{}: {key}, {gap} s later",
+                place(on_monitor)
+            );
             for q in reqs {
                 let a = b.send(&jar, &q);
                 h.bv().projects.answer(q.call, &a);
@@ -1394,6 +1428,259 @@ fn a_quick_second_press_on_a_box_stops_again() {
                 values(&b, h.bv(), now);
                 run_of(&h) == crate::monitor::Run::Stopped(Some("alice (engineer)".into()))
             });
+        }
+    }
+}
+
+/// Alice's page on a real box, the conveyor in its header, on the Monitor
+/// or the Editor.
+fn box_page(b: &Bench, jar: &Jar, on_monitor: bool) -> Harness {
+    let mut h = monitor(b, jar, Some(("alice", ALICE)));
+    if !on_monitor {
+        h.app.screen = crate::app::Screen::Editor;
+        h.wait(0.3);
+    }
+    let _ = h.sent();
+    h
+}
+
+/// The URLs of the controls among `reqs`.
+fn posts(reqs: &[PReq]) -> Vec<&str> {
+    reqs.iter()
+        .filter(|q| q.method == "POST" && q.url.starts_with("/api/modules/"))
+        .map(|q| q.url.as_str())
+        .collect()
+}
+
+/// Every text the last frame drew, and the notice, plain.
+fn page_texts(h: &Harness) -> Vec<String> {
+    let notice = h.app.boxv.as_ref().unwrap().projects.notice.as_ref();
+    texts_in(h, Rect::from_min_size(Pos2::ZERO, Vec2::new(1400.0, 1180.0)))
+        .iter()
+        .map(|t| plain(t))
+        .chain(notice.map(|n| plain(&n.0)))
+        .collect()
+}
+
+/// A box page answers `reqs` with `status` and `body`, whatever the box
+/// would have said.
+fn answer_all(h: &mut Harness, reqs: Vec<PReq>, status: u16, body: &str) {
+    let answers = reqs
+        .into_iter()
+        .map(|q| {
+            let a = Answer {
+                status,
+                retry_after: None,
+                body: body.into(),
+            };
+            (q.call, a)
+        })
+        .collect();
+    let (ctx, now) = (h.ctx.clone(), h.time);
+    h.bv().step_all(&ctx, Vec::new(), answers, now);
+}
+
+/// A box page, both screens: every way a Stop fails, and a 200 that does
+/// not say stopped, is not confirmed, in red, names the program and says
+/// why; nothing calls it stopped and nothing is sent again. The box never
+/// had these Stops: it runs on.
+#[test]
+fn a_stop_on_a_box_that_is_not_confirmed_says_so_on_both_screens() {
+    let mut cases: Vec<(&str, u16, String, &str)> = failures()
+        .into_iter()
+        .filter_map(|(name, fate, why)| match fate {
+            Fate::Says(status, body) => Some((name, status, body, why)),
+            _ => None,
+        })
+        .collect();
+    for body in [
+        r#"{"module":"conveyor","action":"stop","status":{"state":"running"}}"#,
+        r#"{"module":"conveyor","action":"stop"}"#,
+        "<html>stopped</html>",
+    ] {
+        cases.push(("200", 200, body.into(), ""));
+    }
+    let b = Bench::new();
+    let jar = Jar::default();
+    for on_monitor in [false, true] {
+        for (name, status, body, why) in &cases {
+            let case = format!("box, {}: {name} {body:?}", place(on_monitor));
+            let mut h = box_page(&b, &jar, on_monitor);
+            h.press("run");
+            let reqs = h.sent();
+            assert_eq!(posts(&reqs), ["/api/modules/conveyor/stop"], "{case}");
+            let stops = reqs.into_iter().filter(|q| q.method == "POST").collect();
+            answer_all(&mut h, stops, *status, body);
+            for secs in [0.2, 8.0] {
+                h.wait(secs);
+                assert!(
+                    h.app.chrome.rect(ALARM).is_some(),
+                    "{case}: no {ALARM} {secs} s after the reply; on screen {:?}",
+                    page_texts(&h)
+                );
+                let a = alarm_words(&h);
+                for want in ["not confirmed", "machine's own stop", why, "conveyor"] {
+                    assert!(a.contains(want), "{case}: {want:?} in {a:?}");
+                }
+                assert!(!a.contains("safe"), "{case}: {a:?}");
+                assert!(alarm_is_red(&h), "{case}: the alarm is not red");
+                for t in page_texts(&h) {
+                    for never in ["not changed", "typeerror", "failed to fetch", "jsvalue", "safe"] {
+                        assert!(!t.contains(never), "{case}: {never:?} in {t:?}");
+                    }
+                    assert!(!claims_stopped(&t), "{case}: says stopped: {t:?}");
+                }
+                assert_eq!(posts(&h.sent()), [""; 0], "{case}: nothing is sent again");
+            }
+        }
+    }
+    assert_eq!(b.json("/api/modules/conveyor")["status"]["state"], "running");
+}
+
+/// A box page, both screens: a Stop with no reply is not confirmed by
+/// three seconds after the press, says what a read finds, and is not sent
+/// again. Another client then stops the box: the alarm goes once a read
+/// shows it stopped.
+#[test]
+fn a_stop_on_a_box_with_no_reply_is_not_confirmed_until_a_read_shows_stopped() {
+    for on_monitor in [false, true] {
+        let case = format!("box, {}", place(on_monitor));
+        let b = Bench::new();
+        let jar = Jar::default();
+        let mut h = box_page(&b, &jar, on_monitor);
+        h.press("run");
+        let pressed = h.time;
+        let stops: Vec<PReq> = h.sent().into_iter().filter(|q| q.method == "POST").collect();
+        assert_eq!(posts(&stops), ["/api/modules/conveyor/stop"], "{case}");
+        // No reply; nothing the page asks is answered.
+        while h.app.chrome.rect(ALARM).is_none() {
+            let after = h.time - pressed;
+            assert!(after <= CONFIRM_S + 0.5, "{case}: no {ALARM} by {after:.1} s");
+            h.frame(vec![]);
+        }
+        h.wait(FADE_S);
+        let a = alarm_words(&h);
+        for want in ["not confirmed", "machine's own stop", "conveyor"] {
+            assert!(a.contains(want), "{case}: {want:?} in {a:?}");
+        }
+        assert_eq!(posts(&h.sent()), [""; 0], "{case}: nothing is sent again");
+        // The box answers reads again, and runs.
+        let until = h.time + 2.0;
+        while !alarm_words(&h).contains("running") {
+            assert!(
+                h.time < until,
+                "{case}: what the page found: {:?}",
+                alarm_words(&h)
+            );
+            monitor_pump(&b, &jar, &mut h);
+        }
+        assert_eq!(b.json("/api/modules/conveyor")["status"]["state"], "running");
+        // Another client's Stop; its reply is not the page's.
+        let _ = b.send(&jar, &stops[0]);
+        let until = h.time + 1.0;
+        while h.app.chrome.rect(ALARM).is_some() {
+            assert!(
+                h.time < until,
+                "{case}: the alarm stays after a read shows stopped"
+            );
+            monitor_pump(&b, &jar, &mut h);
+        }
+    }
+}
+
+/// A box page whose list says stopped, and is old: the box runs. The
+/// control that is always Stop sends Stop, each press, on both screens.
+#[test]
+fn the_stop_control_on_a_box_sends_stop_when_its_list_is_old() {
+    let b = Bench::new();
+    let jar = Jar::default();
+    for on_monitor in [false, true] {
+        let mut h = box_page(&b, &jar, on_monitor);
+        for m in &mut h.bv().state.modules {
+            m.state = "stopped".into();
+        }
+        h.wait(0.3);
+        for k in 1..=3 {
+            h.press(STOP);
+            assert_eq!(
+                posts(&h.sent()),
+                ["/api/modules/conveyor/stop"],
+                "{}: press {k}",
+                place(on_monitor)
+            );
+        }
+    }
+}
+
+/// A box page, both screens: Space soon after a Stop asks about Stop and
+/// its answer stops; it never asks to start the machine.
+#[test]
+fn space_soon_after_a_stop_on_a_box_never_asks_to_start() {
+    for on_monitor in [false, true] {
+        let case = format!("box, {}", place(on_monitor));
+        let b = Bench::new();
+        let jar = Jar::default();
+        let mut h = box_page(&b, &jar, on_monitor);
+        let mut sent = Vec::new();
+        for k in 0..5 {
+            space(&mut h);
+            assert!(!h.drew("Start the machine?"), "{case}: Space {k}");
+            if k == 0 {
+                assert!(h.drew("Stop the machine?"), "{case}: setup: Space asks first");
+            }
+            if h.drew("Stop the machine?") {
+                h.key(egui::Key::Enter);
+            }
+            let reqs = h.sent();
+            sent.extend(posts(&reqs).into_iter().map(String::from));
+            for q in reqs {
+                let a = b.send(&jar, &q);
+                h.bv().projects.answer(q.call, &a);
+            }
+            let now = h.time;
+            values(&b, h.bv(), now);
+        }
+        assert!(
+            !sent.is_empty() && sent.iter().all(|u| u == "/api/modules/conveyor/stop"),
+            "{case}: {sent:?}"
+        );
+    }
+}
+
+/// A box page, both screens: a Run that fails does not say that nothing
+/// changed, nor show the browser's error, and is not sent again.
+#[test]
+fn a_failed_run_on_a_box_does_not_say_that_nothing_changed() {
+    let b = Bench::new();
+    let jar = Jar::default();
+    let mut h = box_page(&b, &jar, true);
+    h.press("run");
+    for q in h.sent() {
+        let a = b.send(&jar, &q);
+        h.bv().projects.answer(q.call, &a);
+    }
+    wait("the box reports it stopped", || {
+        b.json("/api/modules/conveyor")["status"]["state"] == "stopped"
+    });
+    for on_monitor in [false, true] {
+        for (name, fate, _) in failures() {
+            let Fate::Says(status, body) = fate else {
+                continue;
+            };
+            let case = format!("box, {}: {name}", place(on_monitor));
+            let mut h = box_page(&b, &jar, on_monitor);
+            h.press("run");
+            let reqs = h.sent();
+            assert_eq!(posts(&reqs), ["/api/modules/conveyor/run"], "{case}: setup");
+            let runs = reqs.into_iter().filter(|q| q.method == "POST").collect();
+            answer_all(&mut h, runs, status, &body);
+            h.wait(1.0);
+            for t in page_texts(&h) {
+                for never in ["not changed", "typeerror", "failed to fetch", "running again"] {
+                    assert!(!t.contains(never), "{case}: {never:?} in {t:?}");
+                }
+            }
+            assert_eq!(posts(&h.sent()), [""; 0], "{case}: nothing is sent again");
         }
     }
 }
@@ -1475,15 +1762,24 @@ fn each_module_that_is_not_confirmed_is_named_whatever_the_order() {
                     .on(monitor);
                     r.fates.insert(bad.into(), fate.clone());
                     r.keep_answers = true;
-                    r.click(STOP);
+                    // Run/Stop shows Stop: all three run. Either control.
+                    r.click(if backwards { STOP } else { "run" });
                     r.go(0.2);
                     assert_eq!(r.ready.len(), 3, "setup: {case}");
-                    while !r.ready.is_empty() {
-                        let k = if backwards { r.ready.len() - 1 } else { 0 };
+                    // These three answers and no more: a page that sends
+                    // again by itself is caught below, not waited on.
+                    let mut first = std::mem::take(&mut r.ready);
+                    if backwards {
+                        first.reverse();
+                    }
+                    for qa in first {
+                        r.ready.push(qa);
+                        let k = r.ready.len() - 1;
                         r.give(k);
                         r.tick(vec![]);
                     }
                     r.go(0.5);
+                    assert_eq!(r.ops(0), ["stop"; 3], "{case}: nothing is sent again by itself");
                     assert!(r.has(ALARM), "{case}: notice {:?}", r.notice());
                     let a = alarm_words(&r.h);
                     assert!(a.contains("not confirmed"), "{case}: {a:?}");
@@ -1912,6 +2208,8 @@ fn whatever_happens_stop_is_sent_run_is_pressed_and_stopped_is_told() {
         PropConfig {
             cases: 64,
             max_shrink_iters: 200,
+            // A failure is reported, shrunk or not, within two minutes.
+            max_shrink_time: 120_000,
             failure_persistence: None,
             ..PropConfig::default()
         },
