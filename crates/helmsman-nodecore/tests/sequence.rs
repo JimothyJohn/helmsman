@@ -21,7 +21,18 @@
 //!   does not change which program is stored. After a deploy's frame it is
 //!   false.
 //! - `Reset` is done in the hold of the lock of the `poll` that gave it,
-//!   with what `planned::Memory` needs (rule T0).
+//!   and only once the record says "stopped": a restart the node plans
+//!   never starts the program (T0, decided 2026-11-30), nor does a power
+//!   cut right after it.
+//! - No boot starts the program (the owner, A1, 2026-11-30): after any boot
+//!   it is loaded and stopped until Run. The record's flag is still kept
+//!   honest, for autostart later (card `skipper-autostart`): at every boot,
+//!   a record that says running is never one after a Stop that was said to
+//!   be saved, nor after a crash that was written down, and its program is
+//!   the one that ran or was being started.
+//! - `Ask::DeployMap` is a deploy on a new I/O list (J0): the program and
+//!   the list in one frame, recorded as stopped, then a restart. It comes
+//!   back with both loaded and stopped until Run.
 //! - A boot finds its cause, reads the record and the map, and does what
 //!   `before_compile` says before it compiles anything. It then reads the
 //!   record again for `Sequence::boot`. What `poll` still gives then (that
@@ -43,7 +54,7 @@
 use std::collections::BTreeMap;
 
 use helmsman_nodecore::program::{self, Found, SLOT_LEN, choose, encode, select};
-use helmsman_nodecore::restart::{Cause, Reason};
+use helmsman_nodecore::restart::{Cause, Reason, cause};
 use helmsman_nodecore::runstate::{Boot, OnFlash, RunState, Why, before_compile};
 use helmsman_nodecore::sequence::{
     Answer, Ask, Compiled, Done, Refused, START_BURST, START_EVERY_MS, Save, Sequence, Step, Ticket, What,
@@ -51,8 +62,6 @@ use helmsman_nodecore::sequence::{
 use helmsman_nodecore::settings::Slot;
 use proptest::prelude::*;
 use proptest::sample::Index;
-
-mod planned;
 
 const SECTOR: usize = 4096;
 
@@ -126,13 +135,11 @@ const PANIC: Up = Up {
     ..POWER
 };
 
-/// What happens just before a planned reset, with its memory set (T0).
+/// How a planned reset ends: as planned, or in a watchdog or a power cut
+/// at that moment. A panic there is a software reset, as planned.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AtReset {
     Resets,
-    /// The panic handler clears the memory, and resets as a plan does.
-    Panics,
-    /// The memory is still set at the boot.
     Watchdog,
     PowerCut,
 }
@@ -146,13 +153,13 @@ struct Node {
     loaded: Option<String>,
     before: Option<String>,
     texts: BTreeMap<Ticket, String>,
+    /// The I/O list a deploy on a new list brings.
+    maps: BTreeMap<Ticket, String>,
     open: BTreeMap<Ticket, (Ask, usize)>,
     under_way: Option<Step>,
     /// A download runs; an update was taken up and has not ended.
     fetching: bool,
     updating: bool,
-    /// Memory that outlives a reset.
-    memory: planned::Memory,
     at_reset: AtReset,
     /// The stored map can be run: a planned restart finds it as it was,
     /// unless it saved another.
@@ -185,13 +192,29 @@ fn source(name: usize) -> String {
 
 impl Node {
     /// Record 2 says this; record 1 is another program's, and running.
+    /// `Some(false)` is a node left running: no boot starts it, so it is
+    /// booted and Run is pressed, and then flash is as it was, records 1
+    /// and 2, which is what such a node holds. Nothing it did is counted.
     fn new(record: Option<bool>) -> Self {
-        let mut slots = [vec![0xFF; SLOT_LEN], vec![0xFF; SLOT_LEN]];
-        if let Some(stopped) = record {
-            encode("old", OLD, "# old\n", false, 1, &mut slots[0]).unwrap();
-            encode("p", &source(0), "# map\n", stopped, 2, &mut slots[1]).unwrap();
+        let slots = || {
+            let mut slots = [vec![0xFF; SLOT_LEN], vec![0xFF; SLOT_LEN]];
+            if let Some(stopped) = record {
+                encode("old", OLD, "# old\n", false, 1, &mut slots[0]).unwrap();
+                encode("p", &source(0), "# map\n", stopped, 2, &mut slots[1]).unwrap();
+            }
+            slots
+        };
+        let mut n = Self::of(slots(), record);
+        if record == Some(false) {
+            assert!(!n.seq.scans(), "a boot started it");
+            assert_eq!(n.ask_now(Ask::Run), Answer::Running { kept: true });
+            n.slots = slots();
+            assert_eq!(n.found().recorded(), Some(false));
+            n.answers.clear();
+            (n.writes, n.starts_asked) = (0, 0);
+            n.landed_start = None;
         }
-        Self::of(slots, record)
+        n
     }
 
     /// A node whose one record today's firmware wrote.
@@ -217,11 +240,11 @@ impl Node {
             loaded: None,
             before: None,
             texts: BTreeMap::new(),
+            maps: BTreeMap::new(),
             open: BTreeMap::new(),
             under_way: None,
             fetching: false,
             updating: false,
-            memory: planned::Memory::new(),
             map_ok: true,
             new_map: false,
             at_reset: AtReset::Resets,
@@ -263,9 +286,10 @@ impl Node {
         self.at_reset = AtReset::Resets;
         let mut compiles = up.compiles.into_iter().flatten();
         let boot = loop {
-            let cause = self.memory.cause(up.reason);
+            let cause = cause(up.reason);
             self.crashed |= cause == Cause::Other;
             let found = self.found();
+            self.honest(&found);
             let early = before_compile(&found, cause, up.map_ok);
             if early.write {
                 assert!(
@@ -282,7 +306,6 @@ impl Node {
             self.saved();
             if let Some(reason) = compiles.next() {
                 // A panic, or the power goes, in the compile.
-                self.memory.panic();
                 up.reason = reason;
                 continue;
             }
@@ -301,33 +324,28 @@ impl Node {
         self.texts.clear();
         self.open.clear();
         (self.driven, self.quiet) = (false, true);
-        if self.seq.scans() {
-            assert!(
-                matches!(&found, Found::Good(s) if !s.stopped),
-                "a doubt started it: {found:?}"
-            );
-            assert!(up.loads, "a program that does not compile was started");
-            assert!(up.map_ok, "a program was started on another map");
-            assert_ne!(cause, Cause::Other, "started by a crash");
-            // The one way a crash is forgotten: "stopped" never got to
-            // flash, and then the power was cut.
-            assert!(!self.crash_saved, "a crash written down did not hold");
-            assert!(
-                !self.crashed || cause == Cause::PowerOn,
-                "{cause:?} after a crash"
-            );
-            self.crashed = false;
-            assert!(!self.stop_saved, "a stop acknowledged as saved did not hold");
-            assert!(
-                self.loaded == self.last_ran || self.loaded == self.landed_start,
-                "{:?} was started; {:?} ran, and {:?} was being started",
-                self.loaded,
-                self.last_ran,
-                self.landed_start
-            );
-        }
+        assert!(!self.seq.scans(), "a boot started it: {cause:?}, {found:?}");
         self.look();
         self.scan();
+    }
+
+    /// A record a boot finds that says running is one autostart could
+    /// start (A2, later): never after a saved Stop or a crash written down,
+    /// and only with what ran or was being started.
+    fn honest(&self, found: &Found) {
+        let Found::Good(s) = found else { return };
+        if s.stopped || s.source.is_empty() {
+            return;
+        }
+        assert!(!self.stop_saved, "a stop acknowledged as saved did not hold");
+        assert!(!self.crash_saved, "a crash written down did not hold");
+        let stored = Some(&s.source);
+        assert!(
+            stored == self.last_ran.as_ref() || stored == self.landed_start.as_ref(),
+            "{stored:?} says running; {:?} ran, and {:?} was being started",
+            self.last_ran,
+            self.landed_start
+        );
     }
 
     /// Flash says "stopped", which a crash waits for.
@@ -393,14 +411,17 @@ impl Node {
                     assert!(!self.seq.scans(), "an update of a running machine");
                     self.updating = true;
                 }
-                Ask::Save(_) => {}
+                Ask::Save(_) | Ask::DeployMap => {}
             }
             self.names += 1;
-            let text = if matches!(ask, Ask::Deploy) {
+            let text = if matches!(ask, Ask::Deploy | Ask::DeployMap) {
                 source(self.names)
             } else {
                 format!("# map {}\n", self.names)
             };
+            if matches!(ask, Ask::DeployMap) {
+                self.maps.insert(ticket, format!("# list {}\n", self.names));
+            }
             self.texts.insert(ticket, text);
             let fresh = self.open.insert(ticket, (ask, self.starts_asked));
             assert!(fresh.is_none(), "ticket {ticket} was given out twice");
@@ -446,8 +467,12 @@ impl Node {
                     assert!(self.seq.scans(), "answered as running and it is not");
                     assert_eq!(kept, self.loaded == self.stored());
                 }
+                // U13: it faulted before its answer was given.
+                (Ask::Run | Ask::Restart | Ask::Deploy, Answer::Faulted) => {
+                    assert!(!self.seq.scans(), "answered as faulted and it runs");
+                }
                 (
-                    Ask::Run | Ask::Restart | Ask::Deploy | Ask::Save(_) | Ask::Update,
+                    Ask::Run | Ask::Restart | Ask::Deploy | Ask::DeployMap | Ask::Save(_) | Ask::Update,
                     Answer::NotSaved { stopped_saved },
                 ) => {
                     self.updating &= !matches!(ask, Ask::Update);
@@ -457,9 +482,9 @@ impl Node {
                         assert_eq!(self.found().recorded(), Some(true));
                     }
                 }
-                (Ask::Run | Ask::Restart | Ask::Deploy, Answer::Cancelled)
-                | (Ask::Deploy, Answer::DeployRefused)
-                | (Ask::Save(_) | Ask::Update, Answer::Restarting) => {}
+                (Ask::Run | Ask::Restart | Ask::Deploy | Ask::DeployMap, Answer::Cancelled)
+                | (Ask::Deploy | Ask::DeployMap, Answer::DeployRefused)
+                | (Ask::Save(_) | Ask::Update | Ask::DeployMap, Answer::Restarting) => {}
                 (Ask::Update, Answer::UpdateFailed) => {
                     self.updating = false;
                     let since = starts != self.starts_asked;
@@ -482,6 +507,10 @@ impl Node {
             What::Stored => {}
             What::Deploy(t) => src.clone_from(&self.texts[&t]),
             What::Map(t) => map.clone_from(&self.texts[&t]),
+            What::DeployMap(t) => {
+                src.clone_from(&self.texts[&t]);
+                map.clone_from(&self.maps[&t]);
+            }
         }
         let mut frame = vec![0xFF; SLOT_LEN];
         let len = encode("p", &src, &map, stopped, seq, &mut frame).unwrap();
@@ -495,7 +524,7 @@ impl Node {
         };
         old[..until].copy_from_slice(&frame[..until]);
         if landed {
-            self.new_map |= matches!(what, What::Map(_));
+            self.new_map |= matches!(what, What::Map(_) | What::DeployMap(_));
             if !stopped && !src.is_empty() {
                 self.landed_start = Some(src);
             }
@@ -513,15 +542,14 @@ impl Node {
         assert!(!self.seq.scans(), "{step:?} while the program scans");
     }
 
-    /// A restart now would start nothing, or only what was running.
+    /// Flash says "stopped" before a planned reset, and before a new
+    /// image's slot is selected: the record never says running after a
+    /// restart the node made itself.
     fn must_be_recorded(&self, step: Step) {
         let s = self.state();
         let says = self.found().recorded();
         assert_eq!(says, s.recorded, "{step:?} on a record it does not know");
-        assert!(
-            says == Some(true) || (planned::RESUMES && says == Some(false) && !s.stopped && s.kept),
-            "{step:?}: a restart would start what was not running: {s:?}"
-        );
+        assert_eq!(says, Some(true), "{step:?}: flash does not say stopped: {s:?}");
     }
 
     /// One step, or the end of the one under way. False: nothing to do.
@@ -567,17 +595,9 @@ impl Node {
                 );
                 assert!(!self.fetching, "reset during the download");
                 self.resets += 1;
-                let updated = self.updating;
-                // An unkept program's record says stopped.
-                let resumes = planned::RESUMES && !self.state().stopped && self.state().kept;
-                let (runs, at) = (resumes, self.at_reset);
-                self.memory.plan();
+                let at = self.at_reset;
                 let reason = match at {
                     AtReset::Resets => Reason::CoreSw,
-                    AtReset::Panics => {
-                        self.memory.panic();
-                        Reason::CoreSw
-                    }
                     AtReset::Watchdog => Reason::Watchdog,
                     AtReset::PowerCut => Reason::PowerOn,
                 };
@@ -587,19 +607,33 @@ impl Node {
                     map_ok,
                     ..POWER
                 });
-                let crashed = matches!(at, AtReset::Panics | AtReset::Watchdog);
-                assert_eq!(self.seq.scans(), runs && !crashed, "{at:?}");
-                assert!(!updated || !self.seq.scans(), "an update started it");
-                assert!(self.memory.is_clear());
+                assert!(!self.seq.scans(), "a planned restart started it: {at:?}");
             }
             Step::Fetch(_) => {
                 self.must_be_quiet(step);
                 assert!(self.updating && !self.fetching);
                 self.fetching = true;
             }
-            Step::Write { stopped, .. } => {
+            Step::Write { stopped, what } => {
                 let unanswered = self.open.values().any(|(ask, _)| matches!(ask, Ask::Stop));
                 assert!(stopped || !unanswered, "{step:?} with a Stop not answered");
+                // A deploy on a new list is one frame, program and list,
+                // never one of them alone, and never "running".
+                let asked = |t: &Ticket| self.open.get(t).map(|(ask, _)| *ask);
+                match what {
+                    What::Map(t) | What::Deploy(t) => {
+                        assert_ne!(asked(&t), Some(Ask::DeployMap), "{step:?}: half of it");
+                    }
+                    What::DeployMap(t) => {
+                        assert!(stopped, "{step:?}: a new list recorded as running");
+                        let ask = asked(&t);
+                        assert!(
+                            ask.is_none() || ask == Some(Ask::DeployMap),
+                            "{step:?} for {ask:?}"
+                        );
+                    }
+                    What::Stored => {}
+                }
                 self.must_be_quiet(step);
                 self.under_way = Some(step);
             }
@@ -685,17 +719,8 @@ impl Node {
         }
     }
 
-    fn reboot(&mut self, up: Up, damaged: bool) {
-        let cut_off = up.compiles.iter().any(Option::is_some);
-        let usable = up.loads && up.map_ok && !damaged && !cut_off;
-        let steady = self.seq.scans() && self.under_way.is_none() && usable;
-        let (kept, ran) = (self.state().kept, self.loaded.clone());
+    fn reboot(&mut self, up: Up) {
         self.boot(up);
-        if steady {
-            let power = up.reason == Reason::PowerOn;
-            assert_eq!(self.seq.scans(), kept && power, "a running machine, {up:?}");
-            assert!(!kept || self.loaded == ran);
-        }
     }
 
     fn op(&mut self, op: Op) {
@@ -703,7 +728,7 @@ impl Node {
             Op::Ask(ask) => _ = self.ask(ask),
             Op::Fault => self.fault(),
             Op::Go(flash, choice) => _ = self.go(flash, choice),
-            Op::Reboot(up) => self.reboot(up, false),
+            Op::Reboot(up) => self.reboot(up),
             Op::Fetched(ok) => self.fetched(ok),
             Op::NextReset(at) => self.at_reset = at,
             Op::Damage { b, at, up } => {
@@ -711,7 +736,7 @@ impl Node {
                 let end = slot.iter().rposition(|x| *x != 0xFF).map_or(SLOT_LEN, |k| k + 1);
                 slot[at.index(end)] ^= 0x04;
                 let found = self.found();
-                self.reboot(up, true);
+                self.reboot(up);
                 let doubt = matches!(found, Found::Doubt(_) | Found::Bad);
                 assert!(!doubt || !self.seq.scans(), "{found:?} was started");
             }
@@ -785,21 +810,16 @@ fn a_stop_is_zeros_then_their_wait_then_the_flag_then_the_answer() {
     assert_eq!(n.writes, 1);
 }
 
+/// T0, decided: a running program's record says stopped before the reset,
+/// in a list save's own frame, or by one more write before new settings.
 #[test]
 fn a_planned_restart_is_zeros_wait_flag_change_replies_then_reset() {
-    // With T0 "never", a running program's record says stopped first.
-    let other = if planned::RESUMES {
-        "Zero AwaitZeros Change Flush Reset"
-    } else {
-        "Zero AwaitZeros Write Change Flush Reset"
-    };
     for (save, running, want) in [
         (Save::Map, true, "Zero AwaitZeros Write Flush Reset"),
         (Save::Map, false, "Zero AwaitZeros Write Flush Reset"),
-        (Save::Other, true, other),
+        (Save::Other, true, "Zero AwaitZeros Write Change Flush Reset"),
         (Save::Other, false, "Zero AwaitZeros Change Flush Reset"),
     ] {
-        let resumes = running && planned::RESUMES;
         let mut n = Node::new(Some(!running));
         let t = n.ask(Ask::Save(save)).unwrap();
         let mut names = Vec::new();
@@ -812,7 +832,7 @@ fn a_planned_restart_is_zeros_wait_flag_change_replies_then_reset() {
                 } else {
                     What::Stored
                 };
-                assert_eq!((what, stopped), (want, !resumes));
+                assert_eq!((what, stopped), (want, true));
             }
             n.begin(step);
             if let Some(step) = n.under_way.take() {
@@ -820,7 +840,7 @@ fn a_planned_restart_is_zeros_wait_flag_change_replies_then_reset() {
             }
         }
         assert_eq!(names.join(" "), want, "{save:?}, running {running}");
-        assert_eq!(n.seq.scans(), resumes, "{save:?}");
+        assert!(!n.seq.scans(), "{save:?}");
     }
 }
 
@@ -852,7 +872,7 @@ fn a_stop_overtakes_whatever_is_under_way() {
                         assert_eq!(n.loaded, ran, "{what}: the program before is back");
                     }
                 }
-                n.reboot(POWER, false);
+                n.reboot(POWER);
                 assert!(!n.seq.scans(), "{what}, then a power cut");
             }
         }
@@ -863,7 +883,7 @@ fn a_stop_overtakes_whatever_is_under_way() {
 fn a_waiting_request_is_never_overwritten() {
     let mut n = Node::new(Some(true));
     n.ask(Ask::Run).unwrap();
-    for ask in STARTS.into_iter().chain(SAVES) {
+    for ask in STARTS.into_iter().chain(SAVES).chain([Ask::DeployMap]) {
         assert_eq!(n.ask(ask), Err(Refused::Busy), "{ask:?}");
     }
     let first = n.ask(Ask::Stop).unwrap();
@@ -894,7 +914,7 @@ fn a_stop_during_a_planned_restart_holds_after_it() {
                 break;
             }
             if steps > 0 {
-                for ask in STARTS.into_iter().chain(SAVES) {
+                for ask in STARTS.into_iter().chain(SAVES).chain([Ask::DeployMap]) {
                     assert_eq!(n.ask(ask), Err(Refused::Restarting), "{ask:?}");
                 }
             }
@@ -1043,7 +1063,7 @@ fn an_unkept_program_never_lets_the_stored_one_start() {
     }
     assert!(n.seq.scans());
     assert_eq!((n.found().recorded(), n.writes), (Some(true), 1));
-    n.reboot(POWER, false);
+    n.reboot(POWER);
     assert!(!n.seq.scans());
 }
 
@@ -1073,20 +1093,17 @@ fn a_fault_and_a_program_that_does_not_compile_are_recorded_as_stops() {
     let mut n = Node::new(Some(false));
     n.fault();
     n.drain();
-    n.reboot(POWER, false);
+    n.reboot(POWER);
     assert_eq!((n.seq.scans(), n.writes), (false, 1));
 
     let mut n = Node::new(Some(false));
-    n.reboot(
-        Up {
-            loads: false,
-            ..POWER
-        },
-        false,
-    );
+    n.reboot(Up {
+        loads: false,
+        ..POWER
+    });
     n.drain();
     assert_eq!((n.found().recorded(), n.writes), (Some(true), 1));
-    n.reboot(POWER, false);
+    n.reboot(POWER);
     assert!(!n.seq.scans(), "it compiles again, and nobody pressed Run");
 }
 
@@ -1099,7 +1116,7 @@ fn a_doubt_at_boot_becomes_a_stop_and_bad_slots_are_not_written_over() {
     n.ask_now(Ask::Run);
     let good = n.slots.clone();
     n.slots[0][60] ^= 1;
-    n.reboot(POWER, true);
+    n.reboot(POWER);
     assert!(!n.seq.scans());
     n.drain();
     assert_eq!((n.found().recorded(), n.writes), (Some(true), 2));
@@ -1107,16 +1124,18 @@ fn a_doubt_at_boot_becomes_a_stop_and_bad_slots_are_not_written_over() {
     n.slots = good;
     n.slots.iter_mut().for_each(|s| s[60] ^= 1);
     let bad = n.slots.clone();
-    n.reboot(POWER, true);
+    n.reboot(POWER);
     n.drain();
     assert_eq!((n.slots == bad, n.writes), (true, 2));
     assert_eq!(n.ask(Ask::Run), Err(Refused::NoProgram));
 }
 
 /// A first save is written twice, whatever it is, and then counts. What a
-/// node has saved before costs one.
+/// node has saved before costs one. A power-on then finds a good record
+/// that says running, and starts nothing (A1).
 #[test]
 fn a_node_with_no_record_saves_restarts_and_takes_its_first_program() {
+    let good_running = |n: &Node| matches!(n.found(), Found::Good(ref s) if !s.stopped);
     let mut n = Node::new(None);
     assert_eq!(n.ask(Ask::Run), Err(Refused::NoProgram));
     n.ask_now(Ask::Save(Save::Other));
@@ -1125,14 +1144,17 @@ fn a_node_with_no_record_saves_restarts_and_takes_its_first_program() {
     assert_eq!((n.resets, n.writes, n.seq.scans()), (2, 2, false));
     assert_eq!(n.ask_now(Ask::Deploy), Answer::Running { kept: true });
     assert_eq!(n.writes, 3);
-    n.reboot(POWER, false);
-    assert!(n.seq.scans());
+    assert!(good_running(&n));
+    n.reboot(POWER);
+    assert!(!n.seq.scans());
+    assert_eq!(says(&n), (Why::UnexpectedRestart, true));
 
     let mut n = Node::new(None);
     assert_eq!(n.ask_now(Ask::Deploy), Answer::Running { kept: true });
     assert_eq!((n.writes, n.found().recorded()), (2, Some(false)));
-    n.reboot(POWER, false);
-    assert!(n.seq.scans(), "from its first save on");
+    assert!(good_running(&n), "from its first save on");
+    n.reboot(POWER);
+    assert!(!n.seq.scans());
 }
 
 /// A power cut at every step of a node's first deploy, and a Stop: it
@@ -1147,8 +1169,10 @@ fn a_first_deploy_cut_or_stopped_at_any_step_never_starts_by_half() {
             n.go(Flash::Lands, 3);
         }
         let (writes, under_way) = (n.writes, n.under_way);
-        n.reboot(POWER, false);
-        assert_eq!(n.seq.scans(), writes == 2, "{steps} steps, at {under_way:?}");
+        n.reboot(POWER);
+        assert!(!n.seq.scans(), "{steps} steps, at {under_way:?}");
+        let whole = matches!(n.found(), Found::Good(ref s) if s.source == source(1));
+        assert_eq!(whole, writes == 2, "{steps} steps, at {under_way:?}");
         if writes < 2 {
             assert_eq!(n.ask_now(Ask::Deploy), Answer::Running { kept: true });
         }
@@ -1162,7 +1186,9 @@ fn a_first_deploy_cut_or_stopped_at_any_step_never_starts_by_half() {
                 n.go(if k == nth { cut } else { Flash::Lands }, 3);
             }
             let whole = nth == 2 && matches!(cut, Flash::CutAfter);
-            assert_eq!(n.seq.scans(), whole, "{cut:?} in write {nth}");
+            assert!(!n.seq.scans(), "{cut:?} in write {nth}");
+            let counts = matches!(n.found(), Found::Good(_));
+            assert_eq!(counts, whole, "{cut:?} in write {nth}");
         }
     }
     // During the first write, and between the two.
@@ -1184,7 +1210,7 @@ fn a_first_deploy_cut_or_stopped_at_any_step_never_starts_by_half() {
         n.drain();
         assert!(n.answers.contains(&(Ask::Deploy, Answer::Cancelled)));
         assert_eq!((n.seq.scans(), n.state().recorded), (false, Some(true)));
-        n.reboot(POWER, false);
+        n.reboot(POWER);
         assert!(!n.seq.scans(), "between: {between}");
     }
 }
@@ -1229,11 +1255,11 @@ fn a_node_with_one_record_comes_up_stopped_once() {
         assert!(!n.seq.scans());
         assert!(n.loaded.is_some());
         assert_eq!((says(&n), n.writes), ((Why::Doubt, true), 1));
-        n.reboot(POWER, false);
+        n.reboot(POWER);
         assert_eq!((says(&n), n.writes), ((Why::Recorded, true), 1));
         assert_eq!(n.ask_now(Ask::Run), Answer::Running { kept: true });
-        n.reboot(POWER, false);
-        assert_eq!((n.seq.scans(), n.writes), (true, 2));
+        assert!(matches!(n.found(), Found::Good(ref s) if !s.stopped));
+        assert_eq!(n.writes, 2);
     }
 }
 
@@ -1264,11 +1290,11 @@ fn a_cut_after_the_recovery_erased_its_slot_starts_nothing() {
             if again {
                 n.slots[1].fill(0xFF);
             }
-            n.reboot(recovery_cut, true);
+            n.reboot(recovery_cut);
             assert!(!n.seq.scans(), "record 2 bad: {a}, it said stopped: {stopped}");
         }
         n.drain();
-        n.reboot(POWER, false);
+        n.reboot(POWER);
         assert!(!n.seq.scans() && n.state().recorded == Some(true));
     }
 }
@@ -1374,7 +1400,11 @@ fn an_update_holds_every_start_off_until_it_ends() {
         n.ask(Ask::Update).unwrap();
         let mut fetched = false;
         while n.resets == 0 {
-            for ask in STARTS.into_iter().chain(SAVES).chain([Ask::Update]) {
+            for ask in STARTS
+                .into_iter()
+                .chain(SAVES)
+                .chain([Ask::Update, Ask::DeployMap])
+            {
                 assert_eq!(n.ask(ask), Err(Refused::Updating), "{ask:?}");
             }
             if !n.go(Flash::Lands, 3) {
@@ -1397,7 +1427,7 @@ fn an_update_fetches_then_zeros_waits_selects_and_resets_into_a_stop() {
     n.fetched(true);
     assert_eq!(names_to_reset(&mut n), "Zero AwaitZeros Change Flush Reset");
     assert!(!n.seq.scans());
-    n.reboot(POWER, false);
+    n.reboot(POWER);
     assert!(!n.seq.scans());
 }
 
@@ -1513,34 +1543,38 @@ fn after_a_crash_it_stays_stopped_until_someone_starts_it() {
     for crash in CRASHES {
         let mut n = Node::new(Some(false));
         assert!(n.seq.scans());
-        n.reboot(crash, false);
+        n.reboot(crash);
         assert!(!n.seq.scans(), "{crash:?}");
         assert!(n.loaded.is_some() && n.state().kept, "it is loaded, and shown");
         // Written before the compile: there is nothing left to do.
         assert_eq!((says(&n), n.writes), ((Why::UnexpectedRestart, true), 1));
         assert_eq!(n.seq.poll(), None);
         for up in [POWER, crash, POWER] {
-            n.reboot(up, false);
+            n.reboot(up);
             n.drain();
             assert_eq!((says(&n), n.writes), ((Why::Recorded, true), 1), "{up:?}");
         }
+        // A crash, and a power cut: neither starts it, and the record says
+        // so for each.
         for ask in STARTS {
             assert_eq!(n.ask_now(ask), Answer::Running { kept: true });
             assert_eq!(n.seq.stopped(), None);
-            n.reboot(POWER, false);
-            assert!(n.seq.scans(), "a running machine, and a power cut");
-            n.reboot(crash, false);
+            n.reboot(crash);
             n.drain();
-            assert!(!n.seq.scans());
+            assert!(!n.seq.scans(), "{crash:?}, {ask:?}");
+            assert_eq!(says(&n), (Why::UnexpectedRestart, true));
+            assert_eq!(n.ask_now(ask), Answer::Running { kept: true });
+            n.reboot(POWER);
+            assert!(!n.seq.scans(), "a running machine, and a power cut");
+            assert_eq!(says(&n), (Why::UnexpectedRestart, true));
         }
     }
 }
 
-/// The one way a crash is forgotten: no write of "stopped" so much as
-/// touched flash, and then the power was cut. Until one lands the node
-/// says it is not saved.
+/// After a crash "stopped" is written. Until one lands the node says it is
+/// not saved; the next boot writes it, and nothing starts meanwhile.
 #[test]
-fn a_crash_is_forgotten_only_if_stopped_never_reached_flash_and_the_power_went() {
+fn a_crash_is_written_down_and_says_so_until_it_is() {
     let untouched = Up {
         early: Flash::Untouched,
         ..PANIC
@@ -1548,7 +1582,7 @@ fn a_crash_is_forgotten_only_if_stopped_never_reached_flash_and_the_power_went()
     for crashes in 1..4 {
         let mut n = Node::new(Some(false));
         for _ in 0..crashes {
-            n.reboot(untouched, false);
+            n.reboot(untouched);
         }
         assert_eq!(says(&n), (Why::UnexpectedRestart, false));
         // It is tried again, before anything else.
@@ -1556,10 +1590,12 @@ fn a_crash_is_forgotten_only_if_stopped_never_reached_flash_and_the_power_went()
         n.go(Flash::Untouched, 3);
         n.drain();
         assert_eq!(says(&n), (Why::UnexpectedRestart, false));
-        n.reboot(POWER, false);
-        assert!(n.seq.scans(), "{crashes} crashes");
+        n.reboot(POWER);
+        assert!(!n.seq.scans(), "{crashes} crashes");
+        assert_eq!(says(&n), (Why::UnexpectedRestart, true), "written at this boot");
     }
-    // Not if the write got as far as the erase, wherever it stopped.
+    // Once the write got as far as the erase, wherever it stopped, the
+    // record never says running again.
     for early in [
         Flash::CutErased,
         Flash::CutAfter,
@@ -1568,8 +1604,9 @@ fn a_crash_is_forgotten_only_if_stopped_never_reached_flash_and_the_power_went()
         Flash::Unread(false),
     ] {
         let mut n = Node::new(Some(false));
-        n.reboot(Up { early, ..PANIC }, false);
-        n.reboot(POWER, false);
+        n.reboot(Up { early, ..PANIC });
+        assert_ne!(n.found().recorded(), Some(false), "{early:?}");
+        n.reboot(POWER);
         assert!(!n.seq.scans(), "{early:?}");
     }
     let mut frame = vec![0xFF; SLOT_LEN];
@@ -1578,21 +1615,21 @@ fn a_crash_is_forgotten_only_if_stopped_never_reached_flash_and_the_power_went()
         let mut n = Node::new(Some(false));
         n.slots[0].fill(0xFF);
         n.slots[0][..part].copy_from_slice(&frame[..part]);
+        assert_ne!(n.found().recorded(), Some(false), "{part} of {len} bytes");
         n.boot(POWER);
         assert!(!n.seq.scans(), "{part} of {len} bytes");
     }
-    // Nor without the power cut: a planned restart writes it first.
+    // A planned restart writes it first.
     for save in SAVES.into_iter().chain([Ask::Update]) {
         let mut n = Node::new(Some(false));
-        n.reboot(untouched, false);
+        n.reboot(untouched);
         n.until(is_write);
         n.go(Flash::Untouched, 3);
         n.drain();
         n.ask(save).unwrap();
         n.drain();
         assert_eq!((n.resets, n.seq.scans()), (1, false), "{save:?}");
-        n.reboot(POWER, false);
-        assert!(!n.seq.scans(), "{save:?}");
+        assert_eq!(n.found().recorded(), Some(true), "{save:?}");
     }
 }
 
@@ -1611,18 +1648,19 @@ fn a_crash_in_every_compile_is_written_down_before_the_next_one() {
         [panic, power, power],
     ] {
         let mut n = Node::new(Some(false));
-        n.reboot(Up { compiles, ..POWER }, false);
+        n.reboot(Up { compiles, ..POWER });
         assert!(!n.seq.scans(), "{compiles:?}");
         assert_eq!((n.state().recorded, n.writes), (Some(true), 1), "{compiles:?}");
         assert!(says(&n).1);
-        n.reboot(POWER, false);
+        n.reboot(POWER);
         assert!(!n.seq.scans(), "{compiles:?}");
     }
-    // A power cut in a compile that did not crash is a power cut.
+    // Power cuts in the compile, and no crash: a boot that starts nothing,
+    // written once.
     let mut n = Node::new(Some(false));
     let compiles = [power, power, power];
-    n.reboot(Up { compiles, ..POWER }, false);
-    assert_eq!((n.seq.scans(), n.writes), (true, 0));
+    n.reboot(Up { compiles, ..POWER });
+    assert_eq!((n.seq.scans(), n.writes), (false, 1));
 }
 
 /// A Run right after a crash waits for "stopped" to be tried first, when
@@ -1631,7 +1669,7 @@ fn a_crash_in_every_compile_is_written_down_before_the_next_one() {
 fn the_crash_is_written_down_before_anything_starts() {
     let mut n = Node::new(Some(false));
     let early = Flash::Untouched;
-    n.reboot(Up { early, ..PANIC }, false);
+    n.reboot(Up { early, ..PANIC });
     n.ask(Ask::Run).unwrap();
     let mut flags = Vec::new();
     while !n.seq.scans() {
@@ -1653,7 +1691,7 @@ fn nothing_starts_on_an_unusable_map_until_another_is_saved() {
     };
     for record in [Some(false), Some(true), None] {
         let mut n = Node::new(record);
-        n.reboot(bad, false);
+        n.reboot(bad);
         n.drain();
         let writes = n.writes;
         for ask in STARTS {
@@ -1672,28 +1710,37 @@ fn nothing_starts_on_an_unusable_map_until_another_is_saved() {
         n.ask_now(Ask::Save(Save::Map));
         assert!(!n.seq.scans(), "a new map starts nothing by itself");
         assert_eq!(n.ask_now(Ask::Deploy), Answer::Running { kept: true });
+
+        // A deploy that brings its own list is taken on an unusable one,
+        // and leaves the node stopped on it.
+        let mut n = Node::new(record);
+        n.reboot(bad);
+        n.drain();
+        assert_eq!(n.ask_now(Ask::DeployMap), Answer::Restarting, "{record:?}");
+        assert!(!n.seq.scans());
+        assert_eq!(n.ask_now(Ask::Run), Answer::Running { kept: true });
     }
 }
 
-/// What tells a planned restart from a crash counts once (T0). Without it,
-/// no planned restart starts the program.
+/// T0, decided 2026-11-30: a restart the node plans never starts the
+/// program, however the reset goes, and leaves "stopped" on flash, so that
+/// the record never says running after it. Run starts it again.
 #[test]
-fn a_planned_restart_is_told_from_a_crash_once() {
+fn a_planned_restart_never_starts_the_program() {
     for save in SAVES {
-        for (at, runs) in [
-            (AtReset::Resets, true),
-            (AtReset::PowerCut, true),
-            (AtReset::Panics, false),
-            (AtReset::Watchdog, false),
-        ] {
+        for at in [AtReset::Resets, AtReset::PowerCut, AtReset::Watchdog] {
             let mut n = Node::new(Some(false));
             n.at_reset = at;
             n.ask(save).unwrap();
             names_to_reset(&mut n);
-            assert_eq!(n.seq.scans(), runs && planned::RESUMES, "{save:?}, {at:?}");
-            assert!(n.memory.is_clear(), "used or not, the boot clears it");
-            n.reboot(PANIC, false);
-            assert!(!n.seq.scans(), "{save:?}, {at:?}: it counted twice");
+            assert!(!n.seq.scans(), "{save:?}, {at:?}");
+            assert_eq!(says(&n), (Why::Recorded, true), "{save:?}, {at:?}");
+            assert_eq!(n.found().recorded(), Some(true), "{save:?}, {at:?}");
+            for up in [POWER, PANIC, POWER] {
+                n.reboot(up);
+                assert!(!n.seq.scans(), "{save:?}, {at:?}, then {up:?}");
+            }
+            assert_eq!(n.ask_now(Ask::Run), Answer::Running { kept: true });
         }
     }
 }
@@ -1713,7 +1760,7 @@ fn the_node_says_why_it_is_stopped() {
 
     // A Stop after a crash is someone's, from then on.
     let mut n = Node::new(Some(false));
-    n.reboot(PANIC, false);
+    n.reboot(PANIC);
     n.ask_now(Ask::Stop);
     assert_eq!(says(&n), (Why::Asked, true));
 
@@ -1735,20 +1782,245 @@ fn the_node_says_why_it_is_stopped() {
     };
     for (up, why) in [(no_map, Why::Map), (no_load, Why::NotLoaded)] {
         let mut n = Node::new(Some(false));
-        n.reboot(up, false);
+        n.reboot(up);
         n.drain();
         assert_eq!(says(&n), (why, true), "it is written down");
-        n.reboot(POWER, false);
+        n.reboot(POWER);
         assert!(!n.seq.scans(), "it is right again, and nobody pressed Run");
     }
+    // It was running, and the power went: nothing starts it at the boot.
+    let mut n = Node::new(Some(false));
+    n.reboot(POWER);
+    assert_eq!(says(&n), (Why::UnexpectedRestart, true));
     assert_eq!(says(&Node::new(None)), (Why::NoProgram, true));
     let mut n = Node::new(Some(false));
     n.slots[1][0] ^= 0xFF;
     for up in [POWER, PANIC] {
-        n.reboot(up, true);
+        n.reboot(up);
         n.drain();
         assert_eq!(says(&n), (Why::Doubt, true), "{up:?}: written down");
         n.slots[1][0] ^= 0xFF;
+    }
+}
+
+/// Some place in a frame, for a write torn there.
+fn some_index() -> Index {
+    use proptest::strategy::ValueTree;
+    use proptest::test_runner::TestRunner;
+    any::<Index>()
+        .new_tree(&mut TestRunner::deterministic())
+        .unwrap()
+        .current()
+}
+
+/// The program and the I/O list that are stored now.
+fn pair(n: &Node) -> Option<(String, String)> {
+    choose(&n.slots[0], &n.slots[1]).map(|s| (s.source, s.map))
+}
+
+/// J0 (decided 2026-11-30): a deploy on a new I/O list is one request.
+/// The program is compiled first; then the outputs are zeroed and waited
+/// for, program and list go to flash in one frame recorded as stopped, the
+/// answer goes out, and the node restarts. It comes back with both loaded
+/// and stopped until Run, whatever ran before.
+#[test]
+fn a_deploy_on_a_new_list_is_one_frame_and_comes_back_stopped() {
+    for record in [Some(false), Some(true)] {
+        let mut n = Node::new(record);
+        let t = n.ask(Ask::DeployMap).unwrap();
+        let mut names = Vec::new();
+        let mut writes = Vec::new();
+        while n.resets == 0 {
+            let step = n.seq.poll().expect("a reset ends it");
+            names.push(format!("{step:?}").split([' ', '(']).next().unwrap().to_string());
+            if let Step::Write { what, stopped } = step {
+                writes.push((what, stopped));
+            }
+            n.begin(step);
+            if let Some(step) = n.under_way.take() {
+                n.end(step, Flash::Lands, 3);
+            }
+            n.collect();
+            assert!(names.len() < 40, "{names:?}");
+        }
+        let what = format!("{record:?}");
+        let compiled = names.iter().position(|s| s == "Compile");
+        let zeroed = names.iter().position(|s| s == "Zero");
+        assert!(
+            compiled.is_some() && compiled < zeroed,
+            "{what}: compiled first: {names:?}"
+        );
+        assert_eq!(writes, [(What::DeployMap(t), true)], "{what}: one frame");
+        assert_eq!(names.last().map(String::as_str), Some("Reset"), "{what}");
+        assert_eq!(n.answers, [(Ask::DeployMap, Answer::Restarting)], "{what}");
+        let want = (source(n.names), format!("# list {}\n", n.names));
+        assert_eq!(pair(&n), Some(want.clone()), "{what}");
+        assert_eq!(n.loaded.as_ref(), Some(&want.0), "{what}: loaded");
+        assert!(!n.seq.scans(), "{what}");
+        assert_eq!(says(&n), (Why::Recorded, true), "{what}");
+        for up in [POWER, PANIC, POWER] {
+            n.reboot(up);
+            assert!(!n.seq.scans(), "{what}, then {up:?}");
+        }
+        assert_eq!(n.ask_now(Ask::Run), Answer::Running { kept: true }, "{what}");
+        assert_eq!(n.loaded.as_ref(), Some(&want.0));
+    }
+    // A node's first record is written twice (T1), and both are the frame.
+    let mut n = Node::new(None);
+    assert_eq!(n.ask_now(Ask::DeployMap), Answer::Restarting);
+    assert_eq!((n.writes, n.resets, n.seq.scans()), (2, 1, false));
+    assert!(matches!(n.found(), Found::Good(ref s) if s.stopped && s.map == "# list 1\n"));
+}
+
+/// A program that does not compile, or does not fit one frame with its
+/// list, changes nothing: nothing is written, the node does not restart,
+/// and the list and the program before it are still the stored ones.
+#[test]
+fn a_refused_program_on_a_new_list_changes_nothing() {
+    for record in [Some(false), Some(true), None] {
+        // Refused and put back; too big; refused, and what ran before
+        // could not be loaded again (recorded as a stop, as for any
+        // deploy: that write keeps the stored program and list).
+        for choice in [1u8, 0, 202] {
+            let mut n = Node::new(record);
+            let (before, ran) = (pair(&n), n.loaded.clone());
+            n.ask(Ask::DeployMap).unwrap();
+            n.until(|s| matches!(s, Step::Compile(_)));
+            n.go(Flash::Lands, choice);
+            n.drain();
+            let what = format!("{record:?}, compile {choice}");
+            assert_eq!(n.resets, 0, "{what}");
+            if choice != 202 {
+                assert_eq!(n.writes, 0, "{what}");
+            }
+            assert_eq!(pair(&n), before, "{what}: the stored pair");
+            let answer = n
+                .answers
+                .iter()
+                .find(|(ask, _)| *ask == Ask::DeployMap)
+                .map(|(_, a)| *a);
+            let refused = matches!(answer, Some(Answer::DeployRefused | Answer::NotSaved { .. }));
+            assert!(refused, "{what}: {answer:?}");
+            if choice != 202 {
+                assert_eq!(n.loaded, ran, "{what}: the program before is back");
+            }
+            n.reboot(POWER);
+            assert_eq!(pair(&n), before, "{what}");
+        }
+    }
+}
+
+/// A Stop, a crash or a power cut at any step of a deploy on a new list, or
+/// a frame that does not land whole: the node holds the old program with
+/// the old list, or the new one with the new list, never one with the
+/// other's, and never runs the new one before someone presses Run.
+#[test]
+fn a_deploy_on_a_new_list_cut_off_anywhere_leaves_one_whole_pair() {
+    #[derive(Debug, Clone, Copy)]
+    enum Cut {
+        Stop,
+        Reboot(Up),
+        Write(Flash),
+    }
+    let cuts = [
+        Cut::Stop,
+        Cut::Reboot(POWER),
+        Cut::Reboot(PANIC),
+        Cut::Write(Flash::CutErased),
+        Cut::Write(Flash::CutAfter),
+        Cut::Write(Flash::Torn(some_index())),
+        Cut::Write(Flash::FailsButLands),
+        Cut::Write(Flash::Untouched),
+        Cut::Write(Flash::Unread(true)),
+        Cut::Write(Flash::Unread(false)),
+    ];
+    for record in [Some(false), Some(true)] {
+        for cut in cuts {
+            for steps in 0..10 {
+                let mut n = Node::new(record);
+                let old = pair(&n).expect("a stored pair");
+                let t = n.ask(Ask::DeployMap).unwrap();
+                let new = (n.texts[&t].clone(), n.maps[&t].clone());
+                for _ in 0..steps {
+                    if n.resets > 0 || n.under_way.is_some_and(is_write) {
+                        break;
+                    }
+                    n.go(Flash::Lands, 3);
+                }
+                if n.resets > 0 {
+                    break;
+                }
+                let what = format!("{record:?}, {cut:?} after {steps} steps");
+                match cut {
+                    Cut::Stop => _ = n.ask(Ask::Stop).unwrap(),
+                    Cut::Reboot(up) => n.reboot(up),
+                    Cut::Write(flash) => {
+                        if !n.under_way.is_some_and(is_write) {
+                            continue;
+                        }
+                        // Reported as failed and on flash whole: whether it
+                        // goes on is not pinned.
+                        let ok = matches!(flash, Flash::CutAfter | Flash::FailsButLands);
+                        n.go(flash, 3);
+                        if !ok && !flash.cuts() {
+                            n.drain();
+                            assert_eq!(n.resets, 0, "{what}: restarted on a failed write");
+                            assert!(!n.seq.scans(), "{what}");
+                        }
+                    }
+                }
+                n.drain();
+                if matches!(cut, Cut::Stop) {
+                    assert!(n.answers.contains(&(Ask::Stop, STOPPED)), "{what}");
+                    assert!(!n.seq.scans(), "{what}");
+                }
+                let now = pair(&n);
+                assert!(
+                    now == Some(old.clone()) || now == Some(new.clone()),
+                    "{what}: {now:?}"
+                );
+                n.reboot(POWER);
+                let ran_new = n.seq.scans() && n.loaded.as_ref() == Some(&new.0);
+                assert!(!ran_new, "{what}: the new program started at a boot");
+                if pair(&n) == Some(new.clone()) {
+                    assert!(!n.seq.scans(), "{what}");
+                }
+            }
+        }
+    }
+}
+
+/// U13: a program that faults before its start is answered is never
+/// answered as running. Its fault is recorded as a stop; a deployed one
+/// stays the stored program.
+#[test]
+fn a_start_that_faults_before_its_answer_is_not_answered_as_running() {
+    for ask in STARTS {
+        let mut n = Node::new(Some(true));
+        n.ask(ask).unwrap();
+        // Step without reading answers, until it scans: its first scan.
+        for _ in 0..40 {
+            if n.seq.scans() {
+                break;
+            }
+            let step = n.seq.poll().expect("it starts");
+            n.begin(step);
+            if let Some(step) = n.under_way.take() {
+                n.end(step, Flash::Lands, 3);
+            }
+        }
+        assert!(n.seq.scans(), "{ask:?} started");
+        n.fault();
+        n.drain();
+        let answer = n.answers.iter().find(|(a, _)| *a == ask).map(|(_, a)| *a);
+        assert_eq!(answer, Some(Answer::Faulted), "{ask:?}");
+        assert_eq!(says(&n), (Why::Fault, true), "{ask:?}");
+        assert_eq!(n.found().recorded(), Some(true), "{ask:?}");
+        if ask == Ask::Deploy {
+            assert_eq!(n.stored(), n.loaded, "the deployed program is kept");
+        }
+        n.reboot(POWER);
+        assert!(!n.seq.scans(), "{ask:?}");
     }
 }
 
@@ -1771,6 +2043,7 @@ fn op() -> impl Strategy<Value = Op> {
         3 => Just(Ask::Run),
         1 => Just(Ask::Restart),
         2 => Just(Ask::Deploy),
+        1 => Just(Ask::DeployMap),
         1 => Just(Ask::Save(Save::Map)),
         1 => Just(Ask::Save(Save::Other)),
         2 => Just(Ask::Update),
@@ -1800,7 +2073,6 @@ fn op() -> impl Strategy<Value = Op> {
     };
     let at_reset = prop_oneof![
         Just(AtReset::Resets),
-        Just(AtReset::Panics),
         Just(AtReset::Watchdog),
         Just(AtReset::PowerCut),
     ];
@@ -1820,13 +2092,12 @@ proptest! {
 
     /// Requests, faults, crashes, power cuts, damage and every kind of
     /// failed write, between any two steps. `Node` holds the invariants:
-    /// a stop said to be saved holds (a); nothing starts but what was
-    /// running or had just been recorded as starting (b); a doubt starts
-    /// nothing (c); a Stop zeroes at once, and nothing is written or reset
-    /// before the zeros were waited for (d); a running machine with a good
-    /// record comes back running (e). After a crash nothing starts until
-    /// someone asks for a start, but for one case: "stopped" never got to
-    /// flash, which the node says, and then the power was cut. Nothing
+    /// no boot starts anything (A1); a record a boot finds that says
+    /// running is never one after a stop said to be saved or a crash
+    /// written down, and holds only what ran or was being started; a Stop
+    /// zeroes at once, and nothing is written or reset before the zeros
+    /// were waited for; a restart the node plans has "stopped" on flash
+    /// first; a deploy on a new list is one frame, never "running". Nothing
     /// scans during an update. Then it comes to rest, with every request
     /// answered.
     #[test]
@@ -1839,7 +2110,7 @@ proptest! {
             n.op(op);
         }
         n.drain();
-        n.reboot(POWER, false);
+        n.reboot(POWER);
     }
 
     /// From any history a Stop is answered as saved, once writes work, and
@@ -1856,7 +2127,7 @@ proptest! {
         n.drain();
         let loaded = n.loaded.is_some();
         prop_assert!(!loaded || n.ask_now(Ask::Stop) == STOPPED);
-        n.reboot(POWER, false);
+        n.reboot(POWER);
         prop_assert!(!loaded || !n.seq.scans());
     }
 }

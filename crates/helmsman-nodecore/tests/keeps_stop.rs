@@ -86,10 +86,14 @@ fn nothing_else_in_the_answer_depends_on_it() {
 ///
 /// - `asked`: Stop was pressed.
 /// - `fault`: the program faulted.
-/// - `unexpected_restart`: it was running, and the node restarted other
-///   than by a power-on or as planned: a crash, a watchdog, a dip in the
+/// - `unexpected_restart`: it was running, and the node restarted without
+///   having planned to: a power cut, a crash, a watchdog, a dip in the
 ///   supply, an update that fell back, or the first start of this firmware.
+///   No boot starts a program (A1, 2026-11-30), so this is the reason a
+///   machine that was running is found stopped after one.
 /// - `recorded`: it was stopped before the restart, for whichever reason.
+///   A restart the node plans (a save, an update) stops it first, so it
+///   says this after one.
 /// - `doubt`: which program was running is in doubt.
 /// - `map`: the stored I/O list does not read or is not for this board.
 /// - `not_loaded`: the stored program does not compile, or the one before

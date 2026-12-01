@@ -12,7 +12,7 @@
 
 use helmsman_nodecore::iomap::MAX_TEXT;
 use helmsman_nodecore::program::{
-    MAX_SOURCE, SLOT_LEN, Stored, TooBig, VERSION, choose, decode, encode, next,
+    Found, MAX_SOURCE, SLOT_LEN, Stored, TooBig, VERSION, choose, decode, encode, next, select,
 };
 use helmsman_nodecore::settings::Slot;
 use proptest::prelude::*;
@@ -220,6 +220,26 @@ proptest! {
         prop_assert_eq!(got, Some(want));
         prop_assert_eq!(old_reader(&slot), Some(source.clone()), "older firmware, after a rollback");
         prop_assert_eq!(decode(&slot), Some((seq, name, source, map, stopped)));
+    }
+
+    /// What follows a record in its slot is not part of it. Room left there
+    /// for later records (two autostart copies, card `skipper-autostart`)
+    /// changes nothing this firmware reads, after a rollback too, and a
+    /// pair of such records is still two in a row.
+    #[test]
+    fn bytes_after_the_record_change_nothing(
+        source in text(200), stopped in any::<[bool; 2]>(), seq in 1..u32::MAX,
+        after in proptest::collection::vec(any::<u8>(), 1..64),
+    ) {
+        let (older, _) = written("p", &source, MAP, stopped[0], seq - 1);
+        let (plain, n) = written("p", &source, MAP, stopped[1], seq);
+        let mut tailed = plain.clone();
+        tailed[n..n + after.len()].copy_from_slice(&after);
+        prop_assert_eq!(decode(&tailed), decode(&plain));
+        prop_assert_eq!(choose(&erased(), &tailed), choose(&erased(), &plain));
+        prop_assert_eq!(old_reader(&tailed), old_reader(&plain));
+        prop_assert_eq!(select(&older, &tailed), select(&older, &plain));
+        prop_assert!(matches!(select(&older, &tailed), Found::Good(_)));
     }
 
     /// Running: the bytes are what they always were. Stopped: they differ

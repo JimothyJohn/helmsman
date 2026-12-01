@@ -53,7 +53,7 @@ impl Node {
     fn fault(&mut self, bits: u8) {
         let scan = self.out.begin(&mut self.q, &mut self.m);
         self.q.iter_mut().for_each(|b| *b |= bits);
-        drop(scan);
+        let _ = scan; // the scan is abandoned
         self.out.zero();
         assert_eq!(self.out.get(), [0; SENT]);
     }

@@ -128,29 +128,53 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   not run yet. Deploy it to see it here." is said only when the Skipper
   runs nothing (Nick's recording, 2026-11-29). Tests:
   `box_projects_tests::skipper_running_tests`.
-- **A stopped Skipper stays stopped, and so does one that crashed.** The
-  Skipper starts its stored program by itself only after a power-on or a
-  restart it planned (a save), and only if its record says the program was
-  running. Stop, a fault, a stored program that does not compile and a
-  deploy that ran but did not fit in flash are recorded as stopped. Run,
-  Restart and a deploy that is kept are recorded as running before the
-  program starts, and are refused, with the program left stopped, when
-  that fails. A record in doubt starts nothing: after a power cut in the
-  middle of a save the Skipper can come back stopped. The newest record
-  counts only with the one before it whole beside it, so a first save is
-  written twice, and a Skipper that only ever had one record (saved once,
-  by earlier firmware) comes up stopped, once.
-  - After any other restart (a crash, a watchdog, a dip in the supply, an
-    update that fell back) the program is loaded, shown as stopped, and
-    recorded as stopped, so that a later power cut does not start it. That
-    is written before the program is compiled and before the Skipper
-    waits for its network: a program that crashes it at every start
-    does not run again after a power cut.
-    `GET /api/node` says why a program is stopped and whether that is
+- **A Skipper never starts its program by itself.** After any restart (a
+  power-on, a save or an update that restarts it, a crash, a watchdog, a
+  dip in the supply, the reset button) the stored program is loaded and
+  shown as stopped until someone presses Run (Nick, 2026-11-30). So a
+  Stop holds over every restart. Its record still says whether the
+  program was left running: Stop, a fault, a stored program that does
+  not compile and a deploy that ran but did not fit in flash are recorded
+  as stopped; Run, Restart and a deploy that is kept are recorded as
+  running before the program starts, and are refused, with the program
+  left stopped, when that fails. A restart the Skipper plans itself
+  records "stopped" first, and any boot that finds "running" writes
+  "stopped" before it compiles the program. The newest record counts only
+  with the one before it whole beside it, so a first save is written
+  twice; a record in doubt is rewritten as stopped. A program that starts
+  by itself when the power comes back (autostart, approved by an engineer)
+  is card `skipper-autostart`, not built.
+  - `GET /api/node` says why a program is stopped and whether that is
     `saved` (`stopped`: `why` is `asked`, `fault`, `unexpected_restart`,
     `recorded`, `doubt`, `map`, `not_loaded`, `save_failed` or
-    `no_program`; `null` while it is not). After the next restart the
-    reason is `recorded`: the record holds no reason.
+    `no_program`; `null` while it is not). `unexpected_restart`: it was
+    running and the Skipper restarted without planning to (a power cut or
+    a crash). After a save or an update it is `recorded`. After the next
+    restart the reason is `recorded`: the record holds no reason.
+  - **One-step deploy with its I/O list** (`POST /api/deploy`, the token):
+    `name`, `source`, `io_map` and `base_io_map_sha256`, the SHA-256 of
+    the list the page last read (`GET /api/io_map` gives it as `sha256`).
+    If the Skipper's list has changed since, it is a 412 with the list's
+    `io_map_sha256` now, and nothing changes. With the same list it is
+    the deploy of `PUT /api/modules/{name}`. With another list, that list
+    is held to what `PUT /api/io_map` holds a list to (422, 409 for one
+    not checked), program and list must fit one record (413), and a
+    program that does not compile is the deploy's 422; each changes
+    nothing. Otherwise the answer is 202 (`restarting`, `status.state`
+    "stopped", the new `io_map_sha256`): the outputs are turned off,
+    program and list are saved in one record as stopped, and the Skipper
+    restarts with both loaded and stopped until Run. A Stop or a power
+    cut on the way leaves the old program with the old list, or the new
+    with the new, never one with the other's. 400 for anything but that
+    object.
+  - A program that faults before the answer to its Run, Restart or
+    deploy has gone is never answered as running, and its fault is
+    recorded as a stop.
+  - The scan loop gives way after every scan, at least 1 ms, also when a
+    scan takes longer than its period: a late scan skips the ticks it
+    missed (counted in `overruns`), so requests, a Stop and the devices
+    are never shut out. One scan is bounded by the interpreter's
+    instruction budget; a Stop waits for the scan under way.
   - Stop turns the outputs off first, gives every device a short time to
     be sent that, and then saves the stop. The answer says whether it is
     `saved` (if not, the program is stopped now and a restart could start
@@ -196,18 +220,14 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
     that does not.
   - Not covered:
     - A crash or a power cut after Stop and before the answer says
-      `saved`, and a power cut after a crash before `stopped.saved` is
-      true, can still start the program.
+      `saved` leaves "running" on flash. No boot starts it now; autostart,
+      when it is built, must not either.
     - Which program is loaded after the newest record was lost: it is the
       one before it, with its own I/O list, stopped. `why` is `doubt` only
       until the next restart, and then `recorded`. Run starts that older
       program, so compare it with the project first.
     - A Skipper that hangs. No watchdog runs, so it stays as it is, with
       its devices' outputs, until someone resets it or cuts its power.
-      That is a power-on, and starts a program recorded as running. So
-      can a panic that gets stuck, and a supply dip deep enough to count
-      as a power-on. Which of the reset button and the USB port count as
-      one is for the bench to show.
     - Firmware from before this, also after an update falls back to it,
       starts a stopped program, and clears the stop when it saves a
       program or an I/O list. It does the first update to this firmware,
@@ -218,10 +238,11 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
       drive that keeps turning when its controller goes quiet (the MDrive
       does) is not stopped by a restart, a crash or a power cut of the
       Skipper: it needs a stop of its own.
-    - What tells a planned restart from a crash is from the source of the
-      libraries. None of it has been tried on a board.
+    - How long one scan can hold up a Stop on a board (the instruction
+      budget's time there) has not been measured.
   - Tests: helmsman-nodecore `tests/sequence.rs`, `tests/runstate.rs`,
-    `tests/restart_cause.rs`, `tests/program_select.rs`,
+    `tests/restart_cause.rs`, `tests/deploy_with_list.rs`,
+    `tests/pace.rs`, `tests/program_select.rs`,
     `tests/boot_map.rs`, `tests/outputs.rs`, `tests/zeros.rs`,
     `tests/stop_reply.rs`, `tests/stop_and_update_routes.rs`,
     `tests/stop_record.rs`, `tests/program_flag_frames.rs`,
