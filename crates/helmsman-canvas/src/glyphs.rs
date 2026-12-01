@@ -223,11 +223,26 @@ pub fn button(ui: &mut egui::Ui, icon: Icon, enabled: bool, on: bool, tip: &str)
 /// Whether a box's Run/Stop control was pressed this frame: the pointer
 /// went down on it (a Stop leaves as the press goes down, not on the
 /// click), or the control was used from the keyboard. Read from the raw
-/// pointer, so a dialog drawn over the control does not hide the press.
+/// pointer, so a press counts only where the control itself is the top
+/// thing under it: a menu item or a dialog button drawn over it is not a
+/// press on it.
 #[must_use]
 pub fn pressed(ui: &egui::Ui, r: &Response) -> bool {
-    let down = ui.input(|i| {
-        i.pointer.primary_pressed() && i.pointer.interact_pos().is_some_and(|p| r.rect.contains(p))
+    let at = ui.input(|i| {
+        i.pointer
+            .primary_pressed()
+            .then(|| i.pointer.interact_pos())
+            .flatten()
+    });
+    let ctx = ui.ctx();
+    let down = at.is_some_and(|p| {
+        r.rect.contains(p)
+            && ctx.layer_id_at(p).is_none_or(|l| {
+                // A modal's backdrop answers for the whole screen but its
+                // area is the dialog alone: only a press inside the dialog
+                // is on what lies over the control.
+                l == r.layer_id || ctx.memory(|m| m.area_rect(l.id)).is_none_or(|a| !a.contains(p))
+            })
     });
     let by_key = r.clicked() && !ui.input(|i| i.pointer.primary_released());
     down || by_key

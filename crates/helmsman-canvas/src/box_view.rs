@@ -178,7 +178,7 @@ pub struct BoxView {
     run_read: Option<RunRead>,
     /// Counts the Runs' reads: an answer belongs to the press that asked.
     run_seq: u64,
-    /// `state.modules_seq` as the Stops last looked at it.
+    /// `state.list_read` as the Stops last looked at it.
     stops_seq: u64,
     /// The revision Back and Forward (the Agent tab, the Code tab) last
     /// showed; `None`: the newest.
@@ -511,6 +511,8 @@ impl BoxView {
             .map(crate::skipper_map::devices)
             .unwrap_or_default();
         self.projects.tick(now);
+        self.projects.stops.node = self.watches_node;
+        self.projects.sent_reads = self.state.modules_sent;
         for r in self.clock.step(now, self.watches_node) {
             self.projects.enqueue(r);
         }
@@ -578,21 +580,21 @@ impl BoxView {
             }
             self.state.forces = f;
         }
-        // A list that came after a Stop is the machine's word on it; a Stop
-        // with none in time, or one that failed, reads the state again.
-        if self.state.modules_seq != self.stops_seq {
-            self.stops_seq = self.state.modules_seq;
-            let rows: Vec<(String, String)> = self
-                .state
-                .modules
-                .iter()
-                .map(|m| (m.name.clone(), m.state.clone()))
-                .collect();
-            self.projects.stops.fresh(&rows, now);
+        // The answer to a list read sent after a Stop's reply is the
+        // machine's word on it; a values frame never is. A Stop with no
+        // word in time, or one that failed, reads the list again.
+        if self.state.list_read != self.stops_seq {
+            self.stops_seq = self.state.list_read;
+            self.projects
+                .stops
+                .fresh(&self.state.list_rows, self.state.list_read);
         }
-        let stop_due = self.projects.stops.tick(now);
-        if self.projects.stops.take_read() {
-            self.state.relist();
+        let stop_due = self
+            .projects
+            .stops
+            .tick(now, self.state.modules_sent, self.state.modules_out());
+        if self.state.modules_out() == 0 && self.projects.stops.take_read() {
+            self.state.reread_modules();
         }
         if let Some(d) = stop_due {
             ctx.request_repaint_after(std::time::Duration::from_secs_f64(d + 0.02));

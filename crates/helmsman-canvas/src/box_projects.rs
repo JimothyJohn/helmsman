@@ -136,8 +136,9 @@ pub enum PCall {
     /// `PUT /api/time` to the watched Skipper: the browser's time.
     SetTime,
     /// `POST /api/modules/{name}/stop|run|restart` (card
-    /// monitor-box-run-stop): the module and the control.
-    Control(String, &'static str),
+    /// monitor-box-run-stop): the module, the control and, for a Stop, the
+    /// number of the press it answers (0 for the others).
+    Control(String, &'static str, u64),
     /// `GET /api/modules/{name}` on the watched node: the source it runs
     /// now, read before a Run.
     NodeSource(String, u64),
@@ -551,6 +552,8 @@ pub struct BoxProjects {
     now: f64,
     /// The Stops sent and what the machines said to them.
     pub stops: crate::stop_watch::StopWatch,
+    /// The list reads the page had sent when the frame began (for the Stops).
+    pub sent_reads: u64,
     /// Deploy sends the checked project to the watched node (a page a box
     /// served, watching a Skipper with `?box=`) instead of running it on
     /// the box.
@@ -2197,8 +2200,12 @@ impl BoxProjects {
     /// Stops, runs or restarts `module` on the box (`op`: `stop`, `run` or
     /// `restart`); the box checks who may and audits it.
     pub fn control(&mut self, module: &str, op: &'static str) {
+        self.control_press(module, op, 0);
+    }
+
+    fn control_press(&mut self, module: &str, op: &'static str, press: u64) {
         self.queue.push(PReq::json(
-            PCall::Control(module.to_string(), op),
+            PCall::Control(module.to_string(), op, press),
             "POST",
             format!("/api/modules/{}/{op}", crate::remote::segment(module)),
             &json!({}),
@@ -2208,8 +2215,8 @@ impl BoxProjects {
     /// Sends a Stop to `module` at page time `now`. Always sent: the page
     /// never holds one back for another.
     pub fn stop(&mut self, module: &str, now: f64) {
-        self.stops.pressed(module, now);
-        self.control(module, "stop");
+        let press = self.stops.pressed(module, now);
+        self.control_press(module, "stop", press);
     }
 
     /// Reads the source the watched node runs as `module`, for the Run
@@ -2302,8 +2309,8 @@ impl BoxProjects {
     pub fn answer_for(&mut self, call: PCall, a: &Answer, signed_in: bool) {
         let ok = (200..300).contains(&a.status);
         let j: Json = serde_json::from_str(&a.body).unwrap_or(Json::Null);
-        if let PCall::Control(module, op) = &call {
-            self.control_answer(module, op, a);
+        if let PCall::Control(module, op, press) = &call {
+            self.control_answer(module, op, *press, a);
             return;
         }
         if a.status == 401 && call.on_node() {
@@ -3056,16 +3063,21 @@ impl BoxProjects {
     /// machine's own reply goes: its `status.state` is `stopped` after a
     /// Stop, `running` after the others. Anything else is not confirmed,
     /// and a Run or Restart that failed may still happen.
-    fn control_answer(&mut self, module: &str, op: &str, a: &Answer) {
-        use crate::stop_watch::{says_running, why_of};
+    fn control_answer(&mut self, module: &str, op: &str, press: u64, a: &Answer) {
+        use crate::stop_watch::{says_running, state_said, why_of};
+        // A page's own session: a 401 ends it. A Skipper's token is not it.
+        if a.status == 401 && !self.stops.node {
+            self.ended = true;
+        }
         if op == "stop" {
-            if self.stops.replied(module, a, self.now) {
+            let replied = self.stops.replied(module, press, a, self.now, self.sent_reads);
+            if replied == Some(true) {
                 self.note(format!("{module} stopped."), false);
-            } else {
+            } else if replied.is_some() {
                 self.note(
                     format!(
                         "Stop on {module} is not confirmed: {}. Use the machine's own stop.",
-                        why_of(a)
+                        why_of(a, self.stops.node, "stopped")
                     ),
                     true,
                 );
@@ -3079,13 +3091,18 @@ impl BoxProjects {
             self.note(format!("{module} {did}."), false);
         } else {
             let what = if op == "restart" { "Restart" } else { "Run" };
-            self.note(
+            let answered = (200..300).contains(&a.status);
+            let why = why_of(a, self.stops.node, "running");
+            let text = if answered && state_said(a).as_deref() == Some("held") {
+                format!("{what} on {module} is held: the machine did not start. Look at the machine.")
+            } else if answered {
+                format!("{what} on {module} is not confirmed: {why}. Look at the machine.")
+            } else {
                 format!(
-                    "{what} on {module} is not confirmed: {}. It may still happen: look at the machine.",
-                    why_of(a)
-                ),
-                true,
-            );
+                    "{what} on {module} is not confirmed: {why}. It may still happen: look at the machine."
+                )
+            };
+            self.note(text, true);
         }
     }
 

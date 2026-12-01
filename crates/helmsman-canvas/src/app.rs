@@ -681,12 +681,6 @@ impl App {
                     r.state.open(id);
                     self.screen = Screen::Proposals;
                 }
-                // A project call found the session gone: so is the header's.
-                if std::mem::take(&mut b.projects.ended)
-                    && let Some(r) = &mut self.review
-                {
-                    r.state.session_ended();
-                }
             }
             (Screen::Editor, Source::Sim) => {
                 let sim = self.sim.get_or_insert_with(PlaygroundView::new);
@@ -722,6 +716,8 @@ impl App {
                 });
                 let map = b.map_text().0;
                 self.monitor.alarm = b.projects.stops.alarm();
+                self.monitor.alarm_gone = b.projects.stops.gone();
+                self.monitor.node = b.watches_node;
                 // Indented like the Monitor's own text, which sits in a panel of its own.
                 let area = ctx.content_rect();
                 let k = (area.width() / 1100.0).min(area.height() / 650.0).clamp(1.0, 3.5);
@@ -733,7 +729,16 @@ impl App {
             (Screen::Monitor, Source::Sim) => {
                 let s = self.sim.get_or_insert_with(PlaygroundView::new);
                 s.tick(&ctx);
-                self.monitor.alarm.clear();
+                self.monitor.alarm = self
+                    .boxv
+                    .as_ref()
+                    .map(|b| b.projects.stops.alarm())
+                    .unwrap_or_default();
+                self.monitor.alarm_gone = self
+                    .boxv
+                    .as_ref()
+                    .map(|b| b.projects.stops.gone())
+                    .unwrap_or_default();
                 let t = Transport {
                     built: s.session.build.is_some(),
                     state: s.session.state(),
@@ -743,6 +748,20 @@ impl App {
                 self.monitor
                     .show(ui, &*s, &mut self.chrome, engineer, Some(t), "");
             }
+        }
+        // A project call or a control found the session gone: so is the header's.
+        if let Some(b) = &mut self.boxv
+            && self.source == Source::Box
+            && std::mem::take(&mut b.projects.ended)
+            && let Some(r) = &mut self.review
+        {
+            r.state.session_ended();
+        }
+        if let Some(n) = self.monitor.alarm_checked.take()
+            && is_engineer(self.session().as_ref()).is_ok()
+            && let Some(b) = &mut self.boxv
+        {
+            b.projects.stops.checked(&n);
         }
         let pressed = std::mem::take(&mut self.monitor.pressed);
         match self.monitor.wish.take() {
@@ -1263,6 +1282,10 @@ impl App {
             b.reset_sims();
             return;
         }
+        // Held like Run: a Restart is dropped, never sent later.
+        if b.projects.stops.holds_run(now) {
+            return;
+        }
         let states = Self::states_of(b, targets);
         if held(self.ctl.as_ref(), "restart", &states, now) {
             return;
@@ -1420,16 +1443,24 @@ impl App {
     /// until a read shows the machine stopped. It takes no click and sits
     /// under the controls and the Run check, so it hides none of them.
     fn stop_alarm_ui(&mut self, ctx: &egui::Context) {
-        // The Monitor draws it in its own column (`Monitor::alarm`).
-        if self.source != Source::Box || self.screen != Screen::Editor {
+        // The Monitor draws it in its own column (`Monitor::alarm`). It is
+        // drawn whatever the page shows (the box or the simulation).
+        if self.screen != Screen::Editor {
             return;
         }
-        let Some(lines) = self.boxv.as_ref().map(|b| b.projects.stops.alarm()) else {
+        let Some((lines, gone)) = self
+            .boxv
+            .as_ref()
+            .map(|b| (b.projects.stops.alarm(), b.projects.stops.gone()))
+        else {
             return;
         };
         if lines.is_empty() {
             return;
         }
+        let engineer = is_engineer(self.session().as_ref()).is_ok();
+        let mut checked = Vec::new();
+        let mut pressed = None;
         let keys = [
             "run",
             "stop",
@@ -1460,7 +1491,7 @@ impl App {
         };
         let r = egui::Area::new(egui::Id::unique("stop alarm"))
             .order(egui::Order::Foreground)
-            .interactable(false)
+            .interactable(engineer && !gone.is_empty())
             .pivot(egui::Align2::RIGHT_TOP)
             .fixed_pos(at)
             .show(ctx, |ui| {
@@ -1471,9 +1502,28 @@ impl App {
                         for (i, l) in lines.iter().enumerate() {
                             let t = RichText::new(l).size(16.0).color(egui::Color32::WHITE);
                             ui.add(egui::Label::new(if i == 0 { t.strong() } else { t }).wrap());
+                            if let Some(n) = gone.iter().find(|n| crate::stop_watch::gone_line(n) == *l)
+                                && engineer
+                            {
+                                let b = ui.button("Checked at the machine").tip(
+                                    "You looked at the machine and know how it stands. This line goes away; nothing is sent.",
+                                );
+                                checked.push((format!("stop alarm checked {n}"), b.rect));
+                                if b.clicked() {
+                                    pressed = Some(n.clone());
+                                }
+                            }
                         }
                     });
             });
+        for (id, rect) in checked {
+            self.chrome.hit(&id, rect);
+        }
+        if let Some(n) = pressed
+            && let Some(b) = &mut self.boxv
+        {
+            b.projects.stops.checked(&n);
+        }
         self.chrome.hit("stop alarm", r.response.rect);
     }
 
@@ -1938,16 +1988,12 @@ impl App {
                                 ui.separator();
                             }
                             if let Some((any, _)) = on_box {
+                                let (stop_tip, stop_tip_face, run_tip_face, restart_tip_face) =
+                                    crate::monitor::face_tips(skipper_sims.is_some());
                                 let (icon, tip) = if stop_face {
-                                    (
-                                        glyphs::Icon::Stop,
-                                        "Stop on the box: the program stops scanning until you run it again. The page says it worked only on the machine's own word, in its reply or a fresh read (an engineer's; audited).",
-                                    )
+                                    (glyphs::Icon::Stop, stop_tip_face)
                                 } else {
-                                    (
-                                        glyphs::Icon::Run,
-                                        "Run on the box: the program scans again from where it was (an engineer's; audited).",
-                                    )
+                                    (glyphs::Icon::Run, run_tip_face)
                                 };
                                 g(ui, "run", icon, any, false, tip, Action::RunStop);
                                 g(
@@ -1956,20 +2002,14 @@ impl App {
                                     glyphs::Icon::Stop,
                                     any,
                                     false,
-                                    crate::monitor::STOP_TIP,
+                                    stop_tip,
                                     Action::Stop,
                                 );
                                 // Nick 2026-11-25: on a real device the reset
                                 // is for the simulated I/O only.
                                 let (enabled, tip) = match skipper_sims {
-                                    Some(n) => (
-                                        n > 0,
-                                        "Reset the simulated inputs, each back to off or 0. The program keeps running and the real I/O is not touched.",
-                                    ),
-                                    None => (
-                                        any,
-                                        "Restart on the box: every variable back to its initial value, then run (an engineer's; audited).",
-                                    ),
+                                    Some(n) => (n > 0, restart_tip_face),
+                                    None => (any, restart_tip_face),
                                 };
                                 g(ui, "restart", glyphs::Icon::Restart, enabled, false, tip, Action::Restart);
                                 ui.separator();
@@ -2032,7 +2072,12 @@ impl App {
             .boxv
             .as_ref()
             .filter(|_| self.source == Source::Box)
-            .and_then(|b| b.projects.flash.as_ref())
+            .and_then(|b| {
+                b.projects
+                    .flash
+                    .as_ref()
+                    .filter(|_| b.projects.stops.alarm().is_empty())
+            })
         else {
             return;
         };
