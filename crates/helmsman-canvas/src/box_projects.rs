@@ -537,6 +537,8 @@ pub struct BoxProjects {
     now: f64,
     /// The Stops sent and what the machines said to them.
     pub stops: crate::stop_watch::StopWatch,
+    /// The list reads the page had sent when the frame began (for the Stops).
+    pub sent_reads: u64,
     /// Deploy sends the checked project to the watched node (a page a box
     /// served, watching a Skipper with `?box=`) instead of running it on
     /// the box.
@@ -2848,15 +2850,19 @@ impl BoxProjects {
     /// Stop, `running` after the others. Anything else is not confirmed,
     /// and a Run or Restart that failed may still happen.
     fn control_answer(&mut self, module: &str, op: &str, a: &Answer) {
-        use crate::stop_watch::{says_running, why_of};
+        use crate::stop_watch::{says_running, state_said, why_of};
+        // A page's own session: a 401 ends it. A Skipper's token is not it.
+        if a.status == 401 && !self.stops.node {
+            self.ended = true;
+        }
         if op == "stop" {
-            if self.stops.replied(module, a, self.now) {
+            if self.stops.replied(module, a, self.now, self.sent_reads) {
                 self.note(format!("{module} stopped."), false);
             } else {
                 self.note(
                     format!(
                         "Stop on {module} is not confirmed: {}. Use the machine's own stop.",
-                        why_of(a)
+                        why_of(a, self.stops.node, "stopped")
                     ),
                     true,
                 );
@@ -2870,13 +2876,18 @@ impl BoxProjects {
             self.note(format!("{module} {did}."), false);
         } else {
             let what = if op == "restart" { "Restart" } else { "Run" };
-            self.note(
+            let answered = (200..300).contains(&a.status);
+            let why = why_of(a, self.stops.node, "running");
+            let text = if answered && state_said(a).as_deref() == Some("held") {
+                format!("{what} on {module} is held: the machine did not start. Look at the machine.")
+            } else if answered {
+                format!("{what} on {module} is not confirmed: {why}. Look at the machine.")
+            } else {
                 format!(
-                    "{what} on {module} is not confirmed: {}. It may still happen: look at the machine.",
-                    why_of(a)
-                ),
-                true,
-            );
+                    "{what} on {module} is not confirmed: {why}. It may still happen: look at the machine."
+                )
+            };
+            self.note(text, true);
         }
     }
 

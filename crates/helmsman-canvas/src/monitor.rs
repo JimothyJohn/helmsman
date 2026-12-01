@@ -478,6 +478,11 @@ pub struct Monitor {
     /// While a Stop is not confirmed: the words, one line each, drawn in
     /// red under the transport, where they cover no tile.
     pub alarm: Vec<String>,
+    /// The programs of `alarm` a fresh list no longer has: their lines
+    /// carry a "Checked at the machine" button (an engineer's), and the
+    /// one pressed is in `alarm_checked` for the app to take.
+    pub alarm_gone: Vec<String>,
+    pub alarm_checked: Option<String>,
     /// Programs a Stop was sent to that the machine has not said it
     /// stopped: the header does not call them stopped, whatever the list says.
     pub unconfirmed: Vec<String>,
@@ -1028,6 +1033,7 @@ impl Monitor {
         }
         if !self.alarm.is_empty() {
             let size = (16.0 * k).max(crate::theme::MIN_TEXT);
+            let mut checked = Vec::new();
             let r = egui::Frame::new()
                 .fill(RED)
                 .corner_radius(egui::CornerRadius::same(6))
@@ -1037,8 +1043,22 @@ impl Monitor {
                     for (i, l) in self.alarm.iter().enumerate() {
                         let t = egui::RichText::new(l).size(size).color(WHITE);
                         ui.add(egui::Label::new(if i == 0 { t.strong() } else { t }).wrap());
+                        if let Some(n) = self.alarm_gone.iter().find(|n| crate::stop_watch::gone_line(n) == *l)
+                            && engineer
+                        {
+                            let b = ui.button("Checked at the machine").tip(
+                                "You looked at the machine and know how it stands. This line goes away; nothing is sent.",
+                            );
+                            checked.push((format!("stop alarm checked {n}"), b.rect));
+                            if b.clicked() {
+                                self.alarm_checked = Some(n.clone());
+                            }
+                        }
                     }
                 });
+            for (id, rect) in checked {
+                chrome.hit(&id, rect);
+            }
             chrome.hit("stop alarm", r.response.rect);
         }
     }

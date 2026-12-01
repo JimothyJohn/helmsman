@@ -825,6 +825,12 @@ pub struct BoxState {
     /// read or the values stream): a Stop is only confirmed by a list that
     /// came after it was pressed.
     pub modules_seq: u64,
+    /// List reads (`GET /api/modules`) the page has sent, and answered
+    /// (a failure too), and the number of the read whose answer `modules`
+    /// last took. The Stops count only an answer to a read sent after them.
+    pub modules_sent: u64,
+    modules_answered: u64,
+    pub list_read: u64,
     pub selected: Option<String>,
     /// The selected module's source, once fetched.
     source: Option<String>,
@@ -924,6 +930,9 @@ impl BoxState {
         Self {
             modules: Vec::new(),
             modules_seq: 0,
+            modules_sent: 0,
+            modules_answered: 0,
+            list_read: 0,
             selected: None,
             source: None,
             lowered: None,
@@ -971,6 +980,15 @@ impl BoxState {
 
     /// What to do now: queued commands and retries that are due.
     pub fn poll(&mut self, now: f64) -> Vec<Cmd> {
+        let cmds = self.poll_cmds(now);
+        self.modules_sent += cmds
+            .iter()
+            .filter(|c| matches!(c, Cmd::Get(Fetch::Modules, _)))
+            .count() as u64;
+        cmds
+    }
+
+    fn poll_cmds(&mut self, now: f64) -> Vec<Cmd> {
         if self.paused
             && let Probe::Due(at) = self.probe
             && now >= at
@@ -1209,6 +1227,11 @@ impl BoxState {
         self.programs.retain(|n, _| names.contains(&n.as_str()));
     }
 
+    /// Reads the module list again, and nothing else.
+    pub fn reread_modules(&mut self) {
+        self.queue.push(Cmd::Get(Fetch::Modules, "/api/modules".into()));
+    }
+
     /// Reads the module list again, and the sources shown (after a deploy
     /// changed them): a literal or a threshold edited in place leaves the
     /// statements as they were, and nothing else would say the source moved.
@@ -1298,6 +1321,9 @@ impl BoxState {
 
     /// Takes in what the transport saw at page time `now` (seconds).
     pub fn apply(&mut self, msg: Msg, now: f64) {
+        if matches!(&msg, Msg::Got(Fetch::Modules, _)) {
+            self.modules_answered += 1;
+        }
         if self.probe == Probe::Asked
             && let Msg::Got(Fetch::Modules, r) = &msg
         {
@@ -1332,6 +1358,7 @@ impl BoxState {
                         self.ever_connected = true;
                         self.modules = list;
                         self.modules_seq += 1;
+                        self.list_read = self.modules_answered;
                         self.prune();
                         self.reselect();
                     }
