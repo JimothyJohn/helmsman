@@ -336,9 +336,10 @@ pub struct ForSkipper {
     /// the project's `io.map` (lower-case names).
     pub kept: Vec<String>,
     /// Among the devices of those points, the project's own names for
-    /// the Skipper's devices (lower case): the project keeps their lines
-    /// with the points, for the points to load.
-    pub kept_devices: Vec<String>,
+    /// the Skipper's devices (lower case), with the Skipper's name for
+    /// each: the project keeps their lines with the points, for the
+    /// points to load.
+    pub kept_devices: Vec<(String, String)>,
 }
 
 impl ForSkipper {
@@ -844,7 +845,7 @@ fn point(
                 ));
                 out.kept.push(lname.clone());
                 if !s.device.eq_ignore_ascii_case(n) {
-                    out.kept_devices.push(s.device.to_ascii_lowercase());
+                    out.kept_devices.push((s.device.to_ascii_lowercase(), n.clone()));
                 }
                 out.held.push((
                     lname,
@@ -860,12 +861,9 @@ fn point(
             if let Some(q) = q {
                 out.refused.push(clash(s, None, q));
             } else {
-                out.notes.push(format!(
-                    "{name} is left out: its device {} is not the Skipper's.",
-                    s.device
-                ));
-                out.held
-                    .push((lname, format!("{name} is a point of {}: {why}", s.device)));
+                // Its lines cannot go to the Skipper and must not be
+                // dropped from the project's list: no deploy.
+                out.refused.push(format!("{name}: {why}"));
             }
         }
         Some(Via::New { driver, channels, .. }) => {
@@ -1180,13 +1178,13 @@ pub fn located_refusal(program: &str, project: &str, sent: &str) -> Option<Strin
         if touched(&own, a) != touched(&sends, a) {
             let of = |l: Vec<String>| {
                 if l.is_empty() {
-                    "no point".to_string()
+                    "has no point".to_string()
                 } else {
-                    l.join(" and ")
+                    format!("is {}", l.join(" and "))
                 }
             };
             why.push(format!(
-                "{t} is {} in the project's list and {} in the list to send",
+                "{t} {} in the project's list and {} in the list to send",
                 of(touched(&own, a)),
                 of(touched(&sends, a))
             ));

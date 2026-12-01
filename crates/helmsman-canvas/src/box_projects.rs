@@ -945,7 +945,12 @@ impl BoxProjects {
                 self.recheck = None;
             }
             None => self.map_failed(format!(
-                "Not deployed: the Skipper's I/O list could not be read again before the next step, so nothing more was sent: {}",
+                "{}: {}",
+                if self.map_saved {
+                    "Not completed: this deploy saved the Skipper's I/O list and the Skipper restarted with its stored program, which now runs on the new list; the new program was not sent, because the Skipper did not answer again"
+                } else {
+                    "Not deployed: the Skipper's I/O list could not be read again before the next step, so nothing more was sent"
+                },
                 error_of(a)
             )),
         }
@@ -1988,7 +1993,7 @@ impl BoxProjects {
         // Skipper's list could not take, as the user wrote them.
         let mut kept = map.trim_end().to_string();
         let mut points: Vec<&str> = Vec::new();
-        let mut devices: Vec<String> = Vec::new();
+        let mut devices: Vec<(String, String, String)> = Vec::new();
         for l in project.as_deref().unwrap_or("").lines() {
             let signal = helmsman_project::iomap::skim(l.split('#').next().unwrap_or("")).signals;
             if let Some(s) = signal
@@ -1997,14 +2002,16 @@ impl BoxProjects {
             {
                 points.push(l.trim_end());
                 let d = s.device.to_ascii_lowercase();
-                if made.kept_devices.contains(&d) && !devices.contains(&d) {
-                    devices.push(d);
+                if let Some((_, n)) = made.kept_devices.iter().find(|(k, _)| *k == d)
+                    && !devices.iter().any(|(k, ..)| *k == d)
+                {
+                    devices.push((d, s.device.clone(), n.clone()));
                 }
             }
         }
         // A kept point keeps its device's line, so the saved list loads
         // and the point means the device it did.
-        for d in &devices {
+        for (d, written, theirs) in &devices {
             let in_list = |text: &str| {
                 helmsman_project::iomap::skim(text)
                     .devices
@@ -2013,7 +2020,7 @@ impl BoxProjects {
             };
             if in_list(&kept) {
                 return Err(Unsent::Refused(format!(
-                    "Not deployed: the project's device {d} is the Skipper's own device under that name, and the Skipper has another device called {d}. Give the project's device another name, then deploy again."
+                    "Not deployed: {written} is the Skipper's {theirs} under another name, and the Skipper has a different device called {written}. Give the project's device another name, then deploy again."
                 )));
             }
             for l in project.as_deref().unwrap_or("").lines() {
