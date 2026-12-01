@@ -1289,8 +1289,11 @@ fn fails_closed(
         "{case}: Stop is sent at once"
     );
     assert!(!asking(h), "{case}: no question for a stop");
-    steps(b, jar, sk, h, 3);
-    h.wait(0.2);
+    // Run is back two seconds after the Stop press (card stop-press-page).
+    let end = h.time + 2.2;
+    while h.time < end {
+        step(b, jar, sk, h);
+    }
 }
 
 /// Run (or Space) was just pressed and the Skipper answers no read: no

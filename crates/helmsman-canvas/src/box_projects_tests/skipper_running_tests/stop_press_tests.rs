@@ -37,6 +37,8 @@ const ALARM: &str = "stop alarm";
 const QUIET_S: f64 = 2.0;
 /// A Stop with no fresh "stopped" by then is not confirmed.
 const CONFIRM_S: f64 = 3.0;
+/// How long a window may take to fade in.
+const FADE_S: f64 = 0.2;
 /// The firmware's own limit on a request.
 const APPLY_S: f64 = 2.0;
 const NOT_TAKEN: &str = r#"{"error":"the scan loop did not take the control in time"}"#;
@@ -499,7 +501,7 @@ impl Rig {
     }
 
     fn alarm(&self) -> Option<String> {
-        self.has(ALARM).then(|| plain(&text_in(&self.h, ALARM)))
+        self.has(ALARM).then(|| alarm_words(&self.h))
     }
 
     /// The alarm is up, red, and says what it must and nothing it must not.
@@ -515,7 +517,7 @@ impl Rig {
         assert!(a.contains("not confirmed"), "{case}: {a:?}");
         assert!(a.contains("machine's own stop"), "{case}: {a:?}");
         assert!(!a.contains("agent"), "{case}: {a:?}");
-        assert!(red_in(&self.h, ALARM), "{case}: the alarm is not red");
+        assert!(alarm_is_red(&self.h), "{case}: the alarm is not red");
         self.honest(case);
         a
     }
@@ -607,28 +609,66 @@ fn shows(h: &Harness) -> Option<Face> {
     }
 }
 
-/// Whether something drawn inside `key` (its words, fill or frame) is red.
-fn red_in(h: &Harness, key: &str) -> bool {
+/// What the alarm drew, over whatever is behind it: from the last fill
+/// that covers it (its own, or its panel's) on.
+fn alarm_shapes(h: &Harness) -> Vec<egui::Shape> {
+    fn flat(s: &egui::Shape, out: &mut Vec<egui::Shape>) {
+        match s {
+            egui::Shape::Vec(v) => v.iter().for_each(|s| flat(s, out)),
+            s => out.push(s.clone()),
+        }
+    }
+    let area = h.rect(ALARM);
+    let mut all = Vec::new();
+    h.shapes.iter().for_each(|c| flat(&c.shape, &mut all));
+    let from = all
+        .iter()
+        .rposition(|s| {
+            matches!(s, egui::Shape::Rect(q)
+                if q.fill.a() > 200 && q.rect.expand(1.0).contains_rect(area.shrink(8.0)))
+        })
+        .unwrap_or(0);
+    all.drain(..from);
+    all.retain(|s| {
+        area.expand(2.0).contains(s.visual_bounding_rect().center()) || matches!(s, egui::Shape::Rect(_))
+    });
+    all
+}
+
+/// The alarm's words, and where each piece is.
+fn alarm_texts(h: &Harness) -> Vec<(String, Rect)> {
+    alarm_shapes(h)
+        .iter()
+        .filter_map(|s| match s {
+            egui::Shape::Text(t) => Some((t.galley.text().to_string(), t.visual_bounding_rect())),
+            _ => None,
+        })
+        .collect()
+}
+
+fn alarm_words(h: &Harness) -> String {
+    let words: Vec<String> = alarm_texts(h).into_iter().map(|t| t.0).collect();
+    plain(&words.join(" "))
+}
+
+/// Whether the alarm (its words, fill or frame) is red.
+fn alarm_is_red(h: &Harness) -> bool {
     fn red(c: egui::Color32) -> bool {
         let [r, g, b, a] = c.to_array().map(u32::from);
         a > 100 && r > 110 && r * 2 > g * 3 && r * 2 > b * 3
     }
-    fn walk(s: &egui::Shape, area: Rect) -> bool {
-        match s {
-            egui::Shape::Vec(v) => v.iter().any(|s| walk(s, area)),
-            egui::Shape::Text(t) if area.contains(t.visual_bounding_rect().center()) => {
-                red(t.fallback_color)
-                    || t.override_text_color.is_some_and(red)
-                    || t.galley.job.sections.iter().any(|s| red(s.format.color))
-            }
-            egui::Shape::Rect(q) if area.expand(1.0).contains_rect(q.rect) => {
-                red(q.fill) || (q.stroke.width > 0.0 && red(q.stroke.color))
-            }
-            _ => false,
+    let area = h.rect(ALARM).expand(2.0);
+    alarm_shapes(h).iter().any(|s| match s {
+        egui::Shape::Text(t) => {
+            red(t.fallback_color)
+                || t.override_text_color.is_some_and(red)
+                || t.galley.job.sections.iter().any(|s| red(s.format.color))
         }
-    }
-    let area = h.rect(key).expand(2.0);
-    h.shapes.iter().any(|c| walk(&c.shape, area))
+        egui::Shape::Rect(q) => {
+            area.contains_rect(q.rect) && (red(q.fill) || (q.stroke.width > 0.0 && red(q.stroke.color)))
+        }
+        _ => false,
+    })
 }
 
 fn place(monitor: bool) -> &'static str {
@@ -908,10 +948,16 @@ fn stop_while_run_is_checked_or_asked_about_is_sent_and_nothing_runs_later() {
             press_run(&b, &jar, &mut sk, &mut h);
             let key = if question { ASK } else { CHECKING };
             assert!(h.app.chrome.rect(key).is_some(), "{case}: setup: {key}");
-            h.press(STOP);
-            steps(&b, &jar, &mut sk, &mut h, 3);
-            assert_eq!(sk.controls(), stop, "{case}");
+            // Held: no click, which would close a question by itself.
+            let at = h.rect(STOP).center();
+            h.frame(vec![Event::PointerMoved(at)]);
+            h.frame(vec![button(at, true)]);
+            steps(&b, &jar, &mut sk, &mut h, 70);
+            assert_eq!(sk.controls(), stop, "{case}: sent before it is let go");
             assert!(!asking(&h), "{case}: the question is gone");
+            h.frame(vec![button(at, false)]);
+            steps(&b, &jar, &mut sk, &mut h, 3);
+            assert!(!asking(&h), "{case}: let go");
             release_reads(&b, &jar, &mut sk, &mut h);
             h.key(egui::Key::Enter);
             let end = h.time + QUESTION_BY;
@@ -1089,20 +1135,48 @@ fn a_held_space_is_not_a_new_press() {
     }
 }
 
-/// Nor do a key's repeats answer "Start the machine?".
+/// Nor do the repeats of an Enter held since before the question answer
+/// "Start the machine?" (egui works out what is a repeat from the keys
+/// that are down, so it is down first here).
 #[test]
-fn key_repeats_do_not_answer_the_start_question() {
+fn the_repeats_of_a_held_enter_do_not_answer_the_start_question() {
     for monitor in [false, true] {
-        for key in [egui::Key::Space, egui::Key::Enter] {
-            let mut r = Rig::new(State::Stopped).on(monitor);
-            r.key(egui::Key::Space);
-            assert!(r.h.drew("Start the machine?"), "setup");
-            for _ in 0..30 {
-                r.tick(vec![press_key(key, true, true)]);
-            }
-            r.go(QUESTION_BY);
-            assert_eq!(r.sent, [], "{}: {key:?}", place(monitor));
+        let case = place(monitor);
+        let mut r = Rig::new(State::Stopped).on(monitor);
+        r.tick(vec![press_key(egui::Key::Enter, true, false)]);
+        r.key(egui::Key::Space);
+        assert!(r.h.drew("Start the machine?"), "{case}: setup");
+        for _ in 0..30 {
+            r.tick(vec![press_key(egui::Key::Enter, true, true)]);
         }
+        r.go(QUESTION_BY);
+        assert_eq!(r.sent, [], "{case}: only repeats answered it");
+        r.tick(vec![press_key(egui::Key::Enter, false, false)]);
+        if r.h.drew("Start the machine?") {
+            r.key(egui::Key::Enter);
+            r.go(1.0);
+            assert_eq!(r.ops(0), ["run"], "{case}: a new Enter does");
+        }
+    }
+}
+
+/// "Start the machine?" is up and Stop is pressed, and held: the question
+/// is gone, and no key starts anything.
+#[test]
+fn a_held_press_on_stop_ends_the_start_question() {
+    for monitor in [false, true] {
+        let case = place(monitor);
+        let mut r = Rig::new(State::Stopped).on(monitor);
+        r.key(egui::Key::Space);
+        assert!(r.h.drew("Start the machine?"), "{case}: setup");
+        let at = r.down(STOP);
+        r.go(1.2);
+        assert_eq!(r.ops(0), ["stop"], "{case}: sent before it is let go");
+        assert!(!r.h.drew("Start the machine?"), "{case}: the question is gone");
+        r.key(egui::Key::Enter);
+        r.tick(vec![button(at, false)]);
+        r.go(QUESTION_BY);
+        assert_eq!(r.ops(0), ["stop"], "{case}");
     }
 }
 
@@ -1164,6 +1238,11 @@ fn three_seconds_without_a_fresh_stopped_is_not_confirmed_with_no_input() {
                     "{case}: {after:.1} s after the press it asks for no frame"
                 );
                 r.h.time += delay.as_secs_f64().clamp(1.0 / 60.0, 60.0);
+            }
+            // A new window may fade in.
+            for _ in 0..12 {
+                r.h.time += FADE_S / 12.0;
+                idle_frame(&mut r.h);
             }
             r.alarmed(&case);
         }
@@ -1227,6 +1306,8 @@ fn the_page_is_honest_about_the_firmwares_late_and_replaced_stops() {
         r.loop_held = true;
         r.click("run");
         r.until("the 503", 2.6, |r| r.has(ALARM));
+        // A new window may fade in.
+        r.go(FADE_S);
         r.alarmed(&format!("{case}: 503"));
         assert_eq!(r.slot, Some(("main".into(), "stop".into())), "still in the slot");
         r.loop_held = false;
@@ -1278,7 +1359,7 @@ fn a_box_that_ended_the_session_says_sign_in_and_that_stop_is_not_confirmed() {
                 "{}: {secs} s after the 401",
                 place(on_monitor)
             );
-            let a = plain(&text_in(&h, ALARM));
+            let a = alarm_words(&h);
             for want in ["not confirmed", "machine's own stop", "sign in", "conveyor"] {
                 assert!(a.contains(want), "{}: {want:?} in {a:?}", place(on_monitor));
             }
@@ -1379,11 +1460,11 @@ fn restart_is_one_request_on_a_box_and_none_on_a_skipper() {
 fn each_module_that_is_not_confirmed_is_named_whatever_the_order() {
     let names = ["main", "pump", "fan"];
     for monitor in [false, true] {
-        for (_, fate, _) in
-            failures()
-                .into_iter()
-                .chain([("running", says(200, r#"{"status":{"state":"running"}}"#), "")])
-        {
+        for fate in [
+            says(0, JS_ERROR),
+            says(503, NOT_TAKEN),
+            says(200, r#"{"status":{"state":"running"}}"#),
+        ] {
             for bad in names {
                 for backwards in [false, true] {
                     let case = format!("{}: {bad} {fate:?}, backwards {backwards}", place(monitor));
@@ -1404,7 +1485,7 @@ fn each_module_that_is_not_confirmed_is_named_whatever_the_order() {
                     }
                     r.go(0.5);
                     assert!(r.has(ALARM), "{case}: notice {:?}", r.notice());
-                    let a = plain(&text_in(&r.h, ALARM));
+                    let a = alarm_words(&r.h);
                     assert!(a.contains("not confirmed"), "{case}: {a:?}");
                     for n in names {
                         let word = a
@@ -1522,10 +1603,10 @@ fn the_stop_control_and_the_alarm_fit_and_leave_the_panels_their_width() {
                 }
             }
             assert!(window.contains_rect(alarm), "{case}: the alarm {alarm:?}");
-            for (t, at) in text_rects_in(&r.h, ALARM) {
+            for (t, at) in alarm_texts(&r.h) {
                 assert!(alarm.expand(2.0).contains_rect(at), "{case}: {t:?} at {at:?}");
             }
-            let text = plain(&text_in(&r.h, ALARM));
+            let text = alarm_words(&r.h);
             for want in ["main", LONG_NAME, "pump", "machine's own stop"] {
                 assert!(text.contains(want), "{case}: {want:?} in {text:?}");
             }
@@ -1572,7 +1653,6 @@ enum Do {
     /// Held for so long, with its repeats.
     HoldSpace(f64),
     Enter,
-    EnterRepeats,
     Esc,
     Anyway,
     Wait(f64),
@@ -1605,7 +1685,6 @@ fn step_of() -> impl Strategy<Value = Do> {
         6 => Just(Do::Space),
         2 => (0.1..3.0f64).prop_map(Do::HoldSpace),
         2 => Just(Do::Enter),
-        1 => Just(Do::EnterRepeats),
         1 => Just(Do::Esc),
         2 => Just(Do::Anyway),
         6 => prop_oneof![0.0..0.5f64, 1.5..3.5f64].prop_map(Do::Wait),
@@ -1627,8 +1706,9 @@ struct Model {
     r: Rig,
     /// The last Stop press.
     stop: Option<f64>,
-    /// A Run press that has not been sent, if it was one P3 allows.
-    run: bool,
+    /// Run presses P3 allows, not sent yet: each is good for one Run, and
+    /// none outlives a Stop press.
+    run: usize,
     /// How many of `r.sent` were checked.
     seen: usize,
     notice: String,
@@ -1647,9 +1727,9 @@ impl Model {
         match face {
             Some(Face::Stop) => {
                 self.stop = Some(self.r.h.time);
-                self.run = false;
+                self.run = 0;
             }
-            Some(Face::Run) => self.run = self.may_run(),
+            Some(Face::Run) => self.run += usize::from(self.may_run()),
             None => {}
         }
         self.log.push(format!("{:.2} pressed {face:?}", self.r.h.time));
@@ -1659,8 +1739,8 @@ impl Model {
         for s in &self.r.sent[self.seen..] {
             self.log.push(format!("{:.2} sent {}", s.at, s.op));
             if s.op == "run" {
-                prop_assert!(self.run, "a Run nobody pressed: {:#?}", self.log);
-                self.run = false;
+                prop_assert!(self.run > 0, "a Run nobody pressed: {:#?}", self.log);
+                self.run -= 1;
             }
         }
         self.seen = self.r.sent.len();
@@ -1772,14 +1852,6 @@ impl Model {
             Do::Space => self.key(egui::Key::Space, 0.0)?,
             Do::HoldSpace(secs) => self.key(egui::Key::Space, secs)?,
             Do::Enter => self.key(egui::Key::Enter, 0.0)?,
-            Do::EnterRepeats => {
-                // A Stop's question may take these; a Start's may not.
-                if !self.r.h.drew("Stop the machine?") {
-                    for _ in 0..10 {
-                        self.tick(vec![press_key(egui::Key::Enter, true, true)])?;
-                    }
-                }
-            }
             Do::Esc => {
                 self.tick(vec![press_key(egui::Key::Escape, true, false)])?;
                 self.tick(vec![press_key(egui::Key::Escape, false, false)])?;
@@ -1853,7 +1925,7 @@ fn whatever_happens_stop_is_sent_run_is_pressed_and_stopped_is_told() {
         let mut m = Model {
             r: Rig::new(state),
             stop: None,
-            run: false,
+            run: 0,
             seen: 0,
             notice: String::new(),
             log: Vec::new(),

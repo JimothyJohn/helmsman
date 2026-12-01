@@ -807,7 +807,19 @@ Each menu item prints its key. Reserved, not built (TODO card
   2026-11-06). A stopped program's header says STOPPED, and its tooltip
   "outputs at safe values" and who stopped it. For anyone else the Monitor writes
   nothing. The Editor's glyph strip carries the same Stop or Run and
-  Restart for every program the box runs; no key does it on a box.
+  Restart for what the Monitor's act on. Space asks first on a box
+  (Nick, 2026-11-26); no other key does it.
+- **Stop (card `stop-press-page`, 2026-11-30).** Beside Run/Stop, on both
+  screens, is a control that is always Stop and never moves: what the
+  page knows of a machine can be old, and a person at the machine can
+  see that it runs. It is neutral like the rest (red is a state). Stop
+  is sent as the press begins, not on a click (which egui drops after
+  0.8 s or 6 pt). For two seconds after the last Stop press, and until
+  the Stop has settled, Run/Stop shows Stop. While a Stop is not
+  confirmed a red alarm says so, names the programs, says to use the
+  machine's own stop and why; it covers no run control, and no program
+  in it is called STOPPED anywhere on the page. docs/FEATURES.md has the
+  rules.
 
 As built (step 3): a group per PROGRAM (a module on a box), its status
 in the header (RUNNING, FAULTED with the fault, HELD, STOPPED; the scan

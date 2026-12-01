@@ -136,6 +136,37 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   ask cancel`, nothing sent). Enter there is not Run anyway. Stop is never
   asked; with the same program Run is sent at once. Tests:
   `box_projects_tests::skipper_running_tests`.
+- **Stop is always sent.** On a page watching a box or a Skipper, signed
+  in as whoever has Run/Stop (`run`), a second control is always Stop
+  (`stop`): on the Editor and the Monitor, in one place whatever the page
+  thinks the machine does, also while a read is out, a question is up or
+  the page has lost the machine. A press on it, or on `run` while that
+  shows Stop, sends one Stop to each program the control acts on (those
+  listed as stopped too) as the press begins, however long or unsteady
+  it is and whatever became of the ones before. It ends a Run's check
+  and its questions. Space still asks first ("Stop the machine?"); its
+  answer does what it asked, whatever the list says by then. Tests:
+  `stop_press_tests` (P2).
+- **A Stop press never becomes a Run.** After one, `run` shows Stop and
+  is Stop, and Space asks about Stop, until the Stop has settled (a reply
+  whose own state is stopped, or a read newer than the press) and two
+  seconds have passed since the last Stop press. Then it shows Run, and
+  a new press runs, once. A press is what the control showed as it
+  began; a double click, a held key and its repeats are no new press. A
+  Skipper's Restart button still only resets simulated inputs (Nick,
+  2026-11-25). Tests: `stop_press_tests` (P3, P5).
+- **A Stop that is not confirmed says so.** "Stopped" is said only when
+  the reply's own state, or a newer read, says so, and nothing is said
+  of the outputs. Any other reply, no reply, or no fresh "stopped" three
+  seconds after the press puts up a red alarm (`stop alarm`) on the
+  Editor and the Monitor: Stop is NOT confirmed, for each program by
+  name, use the machine's own stop, and why (a 401: sign in). The page
+  reads the state again and says what it found, and sends nothing again
+  by itself. The alarm stays, across screens, projects, a reconnect and
+  a lost session, until a fresh read shows stopped or the user runs the
+  machine; until then nothing on the page says stopped. Run and Restart
+  are as honest: no "not changed" for one that may still happen, and no
+  browser error text. Tests: `stop_press_tests` (P1, P4 to P6).
 - **A refused deploy stays in front.** While the open project's last
   deploy is refused, the canvas keeps the reason by the mismatch line
   (`deploy refused`) with a sentence on what to do now and one button
