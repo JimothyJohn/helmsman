@@ -872,10 +872,44 @@ impl BoxProjects {
 
     /// Reads the Skipper's list again before a write: the write goes on
     /// when the list is `expect`, as the deploy compared it.
+    /// Without a comparison made by this deploy there is nothing to hold
+    /// the write to, and it goes at once.
     fn read_again(&mut self, next: Next, expect: String) {
+        if self.compared.is_none() {
+            self.write(next);
+            return;
+        }
         self.recheck = Some(Recheck { next, expect });
         self.queue
             .push(PReq::get(PCall::NodeRecheck, "/api/io_map".into()));
+    }
+
+    /// The write a deploy makes next.
+    fn write(&mut self, next: Next) {
+        match next {
+            Next::Check => {
+                let text = self.map_send.as_ref().map(|m| m.text.clone()).unwrap_or_default();
+                self.queue.push(PReq::json(
+                    PCall::NodeMapSend(MapStep::Check),
+                    "POST",
+                    "/api/io_map/check".into(),
+                    &json!({ "text": text }),
+                ));
+            }
+            Next::Save => {
+                let text = self.map_send.as_ref().map(|m| m.text.clone()).unwrap_or_default();
+                self.queue.push(PReq::json(
+                    PCall::NodeMapSend(MapStep::Save),
+                    "PUT",
+                    "/api/io_map".into(),
+                    &json!({ "text": text }),
+                ));
+            }
+            Next::Program => {
+                self.deploy = Deploy::Idle;
+                self.deploy_module();
+            }
+        }
     }
 
     /// The Skipper's list read again.
@@ -884,30 +918,7 @@ impl BoxProjects {
         let ok = (200..300).contains(&a.status);
         let text = j["text"].as_str().filter(|_| ok);
         match text {
-            Some(t) if t.trim() == r.expect.trim() => match r.next {
-                Next::Check => {
-                    let text = self.map_send.as_ref().map(|m| m.text.clone()).unwrap_or_default();
-                    self.queue.push(PReq::json(
-                        PCall::NodeMapSend(MapStep::Check),
-                        "POST",
-                        "/api/io_map/check".into(),
-                        &json!({ "text": text }),
-                    ));
-                }
-                Next::Save => {
-                    let text = self.map_send.as_ref().map(|m| m.text.clone()).unwrap_or_default();
-                    self.queue.push(PReq::json(
-                        PCall::NodeMapSend(MapStep::Save),
-                        "PUT",
-                        "/api/io_map".into(),
-                        &json!({ "text": text }),
-                    ));
-                }
-                Next::Program => {
-                    self.deploy = Deploy::Idle;
-                    self.deploy_module();
-                }
-            },
+            Some(t) if t.trim() == r.expect.trim() => self.write(r.next),
             Some(_) => self.map_failed(
                 "Not deployed: the Skipper's I/O list changed while this deploy was under way, so nothing more was sent. Deploy again.".into(),
             ),
@@ -921,6 +932,9 @@ impl BoxProjects {
                 }
                 self.recheck = None;
             }
+            // The Skipper serves no list to compare with (an HTTP error,
+            // not silence): nothing to hold the write to.
+            None if a.status >= 400 => self.write(r.next),
             None => self.map_failed(format!(
                 "Not deployed: the Skipper's I/O list could not be read again before the next step, so nothing more was sent: {}",
                 error_of(a)
