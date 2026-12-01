@@ -255,14 +255,18 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   View), until a fresh read shows stopped; until then nothing on the
   page says stopped, the Log included. It names the box or Skipper it
   is about, and says that Run stays off for every program until a read
-  shows it stopped. A fresh read is one the page sent after the last
+  shows each of these stopped. A fresh read is one the page sent after the last
   Stop's own reply or failure (or its three-second deadline, which every
   Stop press sets again, so a second Stop ends an alarm whose first Stop
   never answered): a read already on its way, or a stream frame, even
   one that comes in the same batch as a list answer and after it,
   confirms nothing; the rows of the list answer itself decide. A reply
   to an earlier Stop arriving while a later one is out neither confirms
-  nor blocks. While an alarm has a program to confirm, the page reads
+  nor blocks, and one arriving when no Stop of that program is out (it
+  was settled, or put away with "Checked at the machine", and Run may
+  have followed) settles nothing: no confirmation, no alarm, no "stopped"
+  in the Log. A give-up that arrives after a read confirmed the Stop
+  writes no "not confirmed" note. While an alarm has a program to confirm, the page reads
   the list again about a second after the last read was answered or
   given up, and has at most one such read out (a Stop is never queued
   behind them); with only "no longer on the list" lines left it makes
@@ -272,7 +276,7 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   "stopped" is said as "its reply did not say stopped". Run and Restart
   are as honest: no "not changed" for one that may still happen, a box
   Run answered held says held, and no browser error text. Tests:
-  `stop_press_tests` (P1, P4 to P6, V1, V2, V6, X1 to X3).
+  `stop_press_tests` (P1, P4 to P6, V1, V2, V6, X1 to X3, Y1, Y2, Y4).
 - **Run and Restart wait while any Stop is unconfirmed.** No Run and
   no Restart goes out within two seconds of a Stop press, or for any
   program while a Stop (which goes to every program shown) is not
@@ -291,7 +295,9 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
 - **The Stop tooltips say what the machine is.** On a Skipper page the
   Stop tooltips (Run/Stop showing Stop, and `stop`, on the Editor and the
   Monitor) name the Skipper, never "the box", and claim no audit: a
-  Skipper keeps none. Tests: `stop_press_tests` (X5).
+  Skipper keeps none. The Monitor's Restart tooltip on a Skipper page
+  says what the press does there (resets the simulated inputs), not "the
+  box", and claims no audit. Tests: `stop_press_tests` (X5, Y5).
 - **Only a press on the Stop control itself is a Stop.** A press on a
   menu item, a window or a dialog button lying over `stop` (the open
   menu's View on the Monitor, the Skipper's token window on the Editor)

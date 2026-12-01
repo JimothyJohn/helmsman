@@ -666,6 +666,8 @@ fn claims_stopped(text: &str) -> bool {
         "not confirmed stopped",
         "did not say stopped",
         "until a read shows it stopped",
+        // Round 4, Y4: the alarm's own words for Run being held.
+        "until a read shows each of these stopped",
     ] {
         t = t.replace(not_a_claim, "");
     }
@@ -3463,5 +3465,354 @@ fn the_stop_tooltips_on_a_skipper_page_say_the_skipper_and_claim_no_audit() {
             assert!(!tip.contains("the box"), "{case}: {tip:?}");
             assert!(!tip.contains("audit"), "{case}: {tip:?}");
         }
+    }
+}
+
+// ---- round 4 (third review, of 77e9fb6f / d4986afb): Y1, Y2, Y4, Y5 ----
+
+/// The Skipper's own reply to a Stop of `module` that says stopped.
+fn stopped_reply(module: &str) -> String {
+    String::from_utf8_lossy(&router::controlled(module, router::Control::Stop, "stopped").body).into_owned()
+}
+
+/// The kept answer to the `op` sent to `module`, by index.
+fn kept(r: &Rig, module: &str, op: &str) -> Option<usize> {
+    r.ready
+        .iter()
+        .position(|(q, _)| q.url.ends_with(&format!("/{module}/{op}")))
+}
+
+/// The late replies Stop #1 may meet: what it says, and the page's own
+/// give-up (no answer at all, status 0).
+fn late_replies(module: &str) -> Vec<(&'static str, Fate)> {
+    vec![
+        ("a reply that says stopped", says(200, &stopped_reply(module))),
+        ("the give-up (status 0)", says(0, JS_ERROR)),
+    ]
+}
+
+/// Stop #1 of `main` is not answered until the test says: its alarm comes
+/// up, a read confirms stopped (someone stopped it elsewhere), the alarm
+/// goes, Run is pressed and the machine runs, Run's reply is given. Stop
+/// #1's own reply is still kept (and is the only one kept).
+fn stop_one_late_and_the_machine_running_again(monitor: bool, late: Fate, case: &str) -> Rig {
+    let mut r = Rig::new(State::Running).on(monitor);
+    r.silent = true;
+    r.keep_answers = true;
+    r.fate = late;
+    r.click(STOP);
+    assert_eq!(r.ready.len(), 1, "{case}: setup: Stop #1's answer is kept");
+    r.until(&format!("{case}: the alarm for Stop #1"), CONFIRM_S + 0.5, |r| {
+        r.alarm().is_some()
+    });
+    r.set("main", State::Stopped);
+    r.until(
+        &format!("{case}: a read confirms stopped"),
+        CONFIRM_S + 2.0,
+        |r| r.alarm().is_none(),
+    );
+    r.until(&format!("{case}: Run is offered"), QUIET_S + 2.0, |r| {
+        shows(&r.h) == Some(Face::Run)
+    });
+    r.fate = Fate::Taken;
+    r.click("run");
+    r.until(&format!("{case}: Run's answer is kept"), 1.0, |r| {
+        kept(r, "main", "run").is_some()
+    });
+    assert_eq!(
+        r.state_of("main"),
+        State::Running,
+        "{case}: setup: the machine runs"
+    );
+    let k = kept(&r, "main", "run").unwrap();
+    r.give(k);
+    r.go(0.5);
+    assert_eq!(r.ready.len(), 1, "{case}: setup: only Stop #1's answer is kept");
+    assert!(
+        !claims_stopped(&r.notice()),
+        "{case}: setup: the Log says stopped: {:?}",
+        r.notice()
+    );
+    r
+}
+
+/// Y1, case A. Stop #1's reply is late; a read confirmed stopped; Run; a
+/// new Stop is pressed and never answered. Stop #1's reply then comes.
+/// It is not the new Stop's: the Log never says stopped, and the alarm
+/// comes up for the Stop nobody answered.
+#[test]
+fn a_late_reply_to_an_earlier_stop_does_not_confirm_a_new_one() {
+    for monitor in [false, true] {
+        for (what, late) in late_replies("main") {
+            let case = format!("{}: Stop #1's {what}, after Run and a new Stop", place(monitor));
+            let mut r = stop_one_late_and_the_machine_running_again(monitor, late, &case);
+            r.fate = Fate::Unanswered;
+            let n = r.sent.len();
+            r.click(STOP);
+            assert_eq!(r.ops(n), ["stop"], "{case}: the new Stop is sent");
+            r.go(0.5);
+            let k = kept(&r, "main", "stop").expect("Stop #1's answer is still kept");
+            r.give(k);
+            let end = r.h.time + CONFIRM_S + 0.5;
+            loop {
+                r.tick(vec![]);
+                assert!(
+                    !claims_stopped(&r.notice()),
+                    "{case}: the Log says stopped for the new Stop at {:.1} s after it: {:?}",
+                    CONFIRM_S + 0.5 - (end - r.h.time),
+                    r.notice()
+                );
+                if r.alarm().is_some() {
+                    break;
+                }
+                assert!(
+                    r.h.time < end,
+                    "{case}: the new Stop got no answer for {} s and there is no alarm; notice {:?}; on screen {:?}",
+                    CONFIRM_S + 0.5,
+                    r.notice(),
+                    r.texts()
+                );
+            }
+            r.go(2.0);
+            let a = r.alarm().unwrap_or_else(|| {
+                panic!(
+                    "{case}: the alarm went with the machine running; on screen {:?}",
+                    r.texts()
+                )
+            });
+            assert!(has_word(&a, "main"), "{case}: {a:?}");
+            assert!(!claims_stopped(&r.notice()), "{case}: {:?}", r.notice());
+        }
+    }
+}
+
+/// Y1, case B. The same late reply, no new Stop: it settles nothing. No
+/// alarm, no Run held, no "stopped" in the Log.
+#[test]
+fn a_late_reply_to_an_earlier_stop_with_no_stop_out_settles_nothing() {
+    for monitor in [false, true] {
+        for (what, late) in late_replies("main") {
+            let case = format!("{}: Stop #1's {what}, after Run, no new Stop", place(monitor));
+            let mut r = stop_one_late_and_the_machine_running_again(monitor, late, &case);
+            let n = r.sent.len();
+            let k = kept(&r, "main", "stop").expect("Stop #1's answer is still kept");
+            r.give(k);
+            let end = r.h.time + 6.0;
+            while r.h.time < end {
+                r.tick(vec![]);
+                assert_eq!(
+                    r.alarm(),
+                    None,
+                    "{case}: an alarm for a Stop nobody is waiting on at {:.1} s",
+                    r.h.time - (end - 6.0)
+                );
+                assert!(
+                    !claims_stopped(&r.notice()),
+                    "{case}: the Log says stopped: {:?}",
+                    r.notice()
+                );
+            }
+            // It stops later, by someone else: Run comes back without delay.
+            r.set("main", State::Stopped);
+            r.until(
+                &format!("{case}: Run is held by a Stop nobody waits on"),
+                QUIET_S + 3.0,
+                |r| shows(&r.h) == Some(Face::Run),
+            );
+            assert_eq!(r.ops(n), [""; 0], "{case}: nothing was sent");
+        }
+    }
+}
+
+/// A box gives pump's Stop #1 no answer yet (its reply is kept), pump leaves
+/// the list, and its "no longer on the list" line is put away with
+/// "Checked at the machine": that deletes pump's track, the other place.
+fn pump_stop_one_kept_then_checked(
+    monitor: bool,
+    late: Fate,
+    case: &str,
+) -> (Rig, helmsman_nodecore::api::ModuleView) {
+    let mut r = Rig::with(State::Running, &[("pump", State::Running)]).on(monitor);
+    r.silent = true;
+    r.keep_answers = true;
+    r.fates.insert("pump".into(), late);
+    r.click(STOP);
+    let k = kept(&r, "main", "stop").expect("main's answer");
+    r.give(k);
+    assert!(
+        kept(&r, "pump", "stop").is_some(),
+        "{case}: setup: pump's answer is kept"
+    );
+    let pump = r.sk.extra.iter().find(|m| m.name == "pump").cloned().unwrap();
+    r.sk.extra.retain(|m| m.name != "pump");
+    r.until(&format!("{case}: pump's line says it is gone"), 8.0, |r| {
+        r.alarm().is_some_and(|a| a.contains(GONE_PUMP))
+    });
+    r.click(CHECKED_PUMP);
+    r.go(0.5);
+    assert_eq!(r.alarm(), None, "{case}: setup: pump's line was put away");
+    (r, pump)
+}
+
+/// Y1 after "Checked at the machine" (it deletes the track too), case B.
+#[test]
+fn a_late_stop_reply_after_checked_at_the_machine_settles_nothing() {
+    for monitor in [false, true] {
+        for (what, late) in late_replies("pump") {
+            let case = format!("{}: pump's Stop #1 {what}, after Checked", place(monitor));
+            let (mut r, _) = pump_stop_one_kept_then_checked(monitor, late, &case);
+            let k = kept(&r, "pump", "stop").unwrap();
+            r.give(k);
+            let end = r.h.time + 6.0;
+            while r.h.time < end {
+                r.tick(vec![]);
+                assert_eq!(r.alarm(), None, "{case}: an alarm for a Stop nobody waits on");
+                let n = r.notice();
+                assert!(
+                    !(has_word(&n, "pump") && claims_stopped(&n)),
+                    "{case}: the Log says pump stopped: {n:?}"
+                );
+            }
+            r.until(&format!("{case}: Run is offered"), QUIET_S + 3.0, |r| {
+                shows(&r.h) == Some(Face::Run)
+            });
+        }
+    }
+}
+
+/// Y1 after "Checked at the machine", case A: pump is back, a new Stop is
+/// never answered; Stop #1's late reply must not confirm it.
+#[test]
+fn a_late_stop_reply_after_checked_does_not_confirm_a_new_stop() {
+    for monitor in [false, true] {
+        for (what, late) in late_replies("pump") {
+            let case = format!(
+                "{}: pump's Stop #1 {what}, after Checked and a new Stop",
+                place(monitor)
+            );
+            let (mut r, pump) = pump_stop_one_kept_then_checked(monitor, late, &case);
+            let mut back = pump;
+            back.state = State::Running;
+            r.sk.extra.push(back);
+            r.fates.insert("pump".into(), Fate::Unanswered);
+            // The stream tells the page pump is back.
+            r.silent = false;
+            r.go(3.0);
+            let n = r.sent.len();
+            r.click(STOP);
+            assert!(
+                r.sent[n..].iter().any(|s| s.module == "pump" && s.op == "stop"),
+                "{case}: setup: the new Stop goes to pump: {:?}",
+                &r.sent[n..]
+            );
+            if let Some(k) = kept(&r, "main", "stop") {
+                r.give(k);
+            }
+            r.go(0.5);
+            let k = kept(&r, "pump", "stop").expect("Stop #1's answer is still kept");
+            r.give(k);
+            let end = r.h.time + CONFIRM_S + 0.5;
+            loop {
+                r.tick(vec![]);
+                let notice = r.notice();
+                assert!(
+                    !(has_word(&notice, "pump") && claims_stopped(&notice)),
+                    "{case}: the Log says pump stopped for the new Stop: {notice:?}"
+                );
+                if r.alarm().is_some_and(|a| has_word(&a, "pump")) {
+                    break;
+                }
+                assert!(
+                    r.h.time < end,
+                    "{case}: pump's new Stop got no answer and there is no alarm for pump; on screen {:?}",
+                    r.texts()
+                );
+            }
+        }
+    }
+}
+
+/// Y2. A Stop's give-up (no answer at all) arrives after a read already
+/// confirmed that Stop: the Log has no "not confirmed" note for it.
+#[test]
+fn a_give_up_after_a_read_confirmed_the_stop_writes_no_not_confirmed_note() {
+    for monitor in [false, true] {
+        let case = place(monitor);
+        let mut r = Rig::new(State::Running).on(monitor);
+        r.silent = true;
+        r.keep_answers = true;
+        r.fate = says(0, JS_ERROR);
+        r.click(STOP);
+        r.until(&format!("{case}: the alarm"), CONFIRM_S + 0.5, |r| {
+            r.alarm().is_some()
+        });
+        r.set("main", State::Stopped);
+        r.until(
+            &format!("{case}: a read confirms stopped"),
+            CONFIRM_S + 2.0,
+            |r| r.alarm().is_none(),
+        );
+        r.go(0.5);
+        let k = kept(&r, "main", "stop").expect("the give-up is kept");
+        r.give(k);
+        let end = r.h.time + 3.0;
+        while r.h.time < end {
+            r.tick(vec![]);
+            let n = r.notice();
+            assert!(
+                !n.contains("not confirmed"),
+                "{case}: a give-up after the read confirmed the Stop wrote {n:?}"
+            );
+        }
+        assert_eq!(r.alarm(), None, "{case}: the alarm came back");
+    }
+}
+
+/// Y4. The alarm says Run stays off for every program until a read shows
+/// each of these stopped ("it" had no referent).
+#[test]
+fn the_alarm_says_what_run_waits_for_in_words_that_have_a_referent() {
+    for monitor in [false, true] {
+        let case = place(monitor);
+        let mut r = Rig::with(
+            State::Running,
+            &[("pump", State::Running), ("fan", State::Running)],
+        )
+        .on(monitor);
+        r.fates.insert("pump".into(), says(503, NOT_TAKEN));
+        r.click(STOP);
+        r.go(0.5);
+        let a = alarm_up(&r.h, case);
+        assert!(has_word(&a, "pump"), "{case}: {a:?}");
+        assert!(a.contains("run stays off"), "{case}: {a:?}");
+        assert!(a.contains("every program"), "{case}: {a:?}");
+        assert!(a.contains("each of these stopped"), "{case}: {a:?}");
+        assert!(!a.contains("shows it stopped"), "{case}: {a:?}");
+    }
+}
+
+/// Y5. On a Skipper page the Restart control resets the simulated inputs
+/// and reaches no box: its tooltip says neither "the box" nor "audited".
+#[test]
+fn the_restart_tooltip_on_a_skipper_page_names_no_box_and_claims_no_audit() {
+    for monitor in [false, true] {
+        let mut r = Rig::new(State::Running).on(monitor);
+        let case = format!("{}: restart", place(monitor));
+        let at = r.rect("restart").center();
+        r.tick(vec![Event::PointerMoved(Pos2::new(700.0, 900.0))]);
+        r.go(0.5);
+        let before = r.texts();
+        r.tick(vec![Event::PointerMoved(at)]);
+        r.go(1.5);
+        let tip = plain(
+            &r.texts()
+                .into_iter()
+                .filter(|t| !before.contains(t))
+                .collect::<Vec<_>>()
+                .join(" "),
+        );
+        assert!(!tip.is_empty(), "{case}: no tooltip reached");
+        assert!(!tip.contains("the box"), "{case}: {tip:?}");
+        assert!(!tip.contains("audit"), "{case}: {tip:?}");
     }
 }
