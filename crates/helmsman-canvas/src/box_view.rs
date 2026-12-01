@@ -178,6 +178,8 @@ pub struct BoxView {
     run_read: Option<RunRead>,
     /// Counts the Runs' reads: an answer belongs to the press that asked.
     run_seq: u64,
+    /// `state.modules_seq` as the Stops last looked at it.
+    stops_seq: u64,
     /// The revision Back and Forward (the Agent tab, the Code tab) last
     /// showed; `None`: the newest.
     history_at: Option<u32>,
@@ -467,6 +469,7 @@ impl BoxView {
             fresh: None,
             run_read: None,
             run_seq: 0,
+            stops_seq: 0,
             history_at: None,
             code_at: None,
         }
@@ -574,6 +577,25 @@ impl BoxView {
                 s.forced = f.iter().any(|f| f.signal.as_deref() == Some(s.name.as_str()));
             }
             self.state.forces = f;
+        }
+        // A list that came after a Stop is the machine's word on it; a Stop
+        // with none in time, or one that failed, reads the state again.
+        if self.state.modules_seq != self.stops_seq {
+            self.stops_seq = self.state.modules_seq;
+            let rows: Vec<(String, String)> = self
+                .state
+                .modules
+                .iter()
+                .map(|m| (m.name.clone(), m.state.clone()))
+                .collect();
+            self.projects.stops.fresh(&rows, now);
+        }
+        let stop_due = self.projects.stops.tick(now);
+        if self.projects.stops.take_read() {
+            self.state.relist();
+        }
+        if let Some(d) = stop_due {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(d + 0.02));
         }
         let cmds = self.state.poll(now);
         self.run(ctx, cmds);

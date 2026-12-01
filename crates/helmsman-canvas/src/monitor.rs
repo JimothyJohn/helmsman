@@ -60,13 +60,18 @@ pub const NARROW: f32 = 600.0;
 pub const GREEN: Color32 = Color32::from_rgb(0x2E, 0xC4, 0x4A);
 pub const RED: Color32 = Color32::from_rgb(0xE5, 0x39, 0x35);
 
+/// What the box's `stop` control says on hover (the Editor's and the
+/// Monitor's): it always stops, so a list that is out of date cannot turn
+/// it into a Run.
+pub const STOP_TIP: &str = "Stop on the box: always sends Stop to every program shown, also one the list does not show running, and again on every press. Use it when the page may be out of date. It is no emergency stop: if the machine must stop now, use its own stop (an engineer's; audited).";
+
 /// Whether a program runs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Run {
     Starting,
     Running,
     /// Not scanning: the simulation stopped, or a box module an engineer
-    /// stopped (who, when the box says), its outputs at their safe values.
+    /// stopped (who, when the box says): not scanning.
     Stopped(Option<String>),
     Held,
     Faulted(String),
@@ -467,6 +472,15 @@ pub struct Monitor {
     shapes: HashMap<String, (String, Shape)>,
     /// What the last frame asked the app for.
     pub wish: Option<Wish>,
+    /// The box controls pressed this frame (`run`, `stop`), as they went
+    /// down: a Stop does not wait for the release.
+    pub pressed: Vec<&'static str>,
+    /// While a Stop is not confirmed: the words, one line each, drawn in
+    /// red under the transport, where they cover no tile.
+    pub alarm: Vec<String>,
+    /// Programs a Stop was sent to that the machine has not said it
+    /// stopped: the header does not call them stopped, whatever the list says.
+    pub unconfirmed: Vec<String>,
     /// The I/O picker (its own, apart from the Trend's pins).
     pub picker: crate::signal_picker::Picker,
     /// The I/O points picked to watch, in the order picked.
@@ -727,11 +741,13 @@ impl Monitor {
                 Run::Running => ("RUNNING", None),
                 Run::Faulted(f) => ("FAULTED", Some(f.clone())),
                 Run::Held => ("HELD", None),
-                Run::Stopped(by) => (
-                    "STOPPED",
-                    by.as_ref().map(|by| format!("outputs at safe values · by {by}")),
-                ),
+                Run::Stopped(by) => ("STOPPED", by.as_ref().map(|by| format!("not scanning · by {by}"))),
                 Run::Starting => ("STARTING", None),
+            };
+            let word = if matches!(run, Run::Stopped(_)) && self.unconfirmed.contains(&t.title) {
+                "STOP NOT CONFIRMED"
+            } else {
+                word
             };
             let mut tip = format!("{}: {word}", t.title);
             let lines = std::iter::once(extra.unwrap_or_default())
@@ -1010,6 +1026,21 @@ impl Monitor {
             );
             chrome.hit("monitor banner", r.rect);
         }
+        if !self.alarm.is_empty() {
+            let size = (16.0 * k).max(crate::theme::MIN_TEXT);
+            let r = egui::Frame::new()
+                .fill(RED)
+                .corner_radius(egui::CornerRadius::same(6))
+                .inner_margin(8.0)
+                .show(ui, |ui| {
+                    ui.set_max_width(ui.available_width());
+                    for (i, l) in self.alarm.iter().enumerate() {
+                        let t = egui::RichText::new(l).size(size).color(WHITE);
+                        ui.add(egui::Label::new(if i == 0 { t.strong() } else { t }).wrap());
+                    }
+                });
+            chrome.hit("stop alarm", r.response.rect);
+        }
     }
 
     /// The box modules the transport acts on: the program shown, or every
@@ -1034,16 +1065,17 @@ impl Monitor {
             let (icon, tip) = if t.state == crate::playground::RunState::Running {
                 (
                     glyphs::Icon::Stop,
-                    "Stop on the box: the program stops scanning and its outputs go to their safe values until you run it again (an engineer's; audited).",
+                    "Stop on the box: the program stops scanning until you run it again. The page says it worked only on the machine's own word, in its reply or a fresh read (an engineer's; audited).",
                 )
             } else {
                 (
                     glyphs::Icon::Run,
-                    "Run on the box: the program scans again from where it stopped (an engineer's; audited).",
+                    "Run on the box: the program scans again from where it was (an engineer's; audited).",
                 )
             };
             let items = [
                 ("run", icon, t.built, tip, Action::RunStop),
+                ("stop", glyphs::Icon::Stop, t.built, STOP_TIP, Action::Stop),
                 (
                     "restart",
                     glyphs::Icon::Restart,
@@ -1053,9 +1085,16 @@ impl Monitor {
                 ),
             ];
             for (key, icon, enabled, tip, act) in items {
-                let r = glyphs::button(ui, icon, enabled, false, tip);
+                let r = if key == "stop" {
+                    glyphs::button_keyed(ui, icon, enabled, false, tip, None)
+                } else {
+                    glyphs::button(ui, icon, enabled, false, tip)
+                };
                 chrome.hit(key, r.rect);
-                if r.clicked() {
+                if key != "restart" && enabled && glyphs::pressed(ui, &r) {
+                    self.pressed.push(key);
+                }
+                if r.clicked() && key != "stop" {
                     self.wish = Some(Wish::Act(act));
                 }
             }
@@ -1244,7 +1283,7 @@ pub fn layout_tile(ui: &egui::Ui, t: &Tile, k: f32, w: f32) -> Laid {
             let color = if stale { th.muted } else { color };
             l.wrapped(ui, word, (FontId::proportional(30.0 * k), color), 40.0 * k);
             if let Run::Stopped(Some(by)) = run {
-                let text = format!("outputs at safe values · by {by}");
+                let text = format!("not scanning · by {by}");
                 l.wrapped(ui, &text, (FontId::proportional(small), ink), 22.0 * k);
             }
             if let Run::Faulted(f) = run {

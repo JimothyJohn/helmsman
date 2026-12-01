@@ -164,6 +164,7 @@ mod start_state_tests;
 mod steps;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod steps_tests;
+mod stop_watch;
 #[cfg(test)]
 mod test_programs;
 mod theme;
