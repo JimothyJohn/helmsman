@@ -257,6 +257,94 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   asked: 2026-11-27
   by: session e16d1c3b
 
+- [x] **What must the replay before a Skipper deploy prove?** — Your rule (2026-11-24) is that a replay runs before every deploy to a Skipper. Review of #684 found that it often proves nothing, on dev today as well. The replay feeds the program from the box's own recording, and inputs wired to the Skipper are usually not in it. A program that reads one of those is held for the whole replay: none of its logic runs, and the replay still passes. In a direct run of the replay code, a program that divides by zero on its first scan passed this way; with that input simulated it faulted at once. A replay that does fault also passes, and the deploy sheet never says a program did not run. Simulated inputs sit at 0 or FALSE, so even then the replay shows that the program runs and does not fault, not that it does the right thing.
+  options: run it on stand-ins (recommended) — inputs with no recording are simulated at 0 or FALSE, so the program runs. A fault blocks the deploy, and the sheet lists the inputs that had no recording. A program that faults only while its inputs are still 0 is blocked too | say so and allow it — the program is still held, the sheet says it was not exercised, and you decide each time | refuse a held program — nothing goes to a Skipper that was not really replayed, which today stops most Skipper deploys
+  recommend: run it on stand-ins — it is the only choice where the program actually runs, and a real Skipper also starts with its inputs at 0 until the first device read
+  stakes: high
+  result: what "replayed" means on the deploy sheet, and whether a fault blocks a Skipper deploy; #684 waits for it
+  id: skipper-replay-proof
+  asked: 2026-11-29
+  by: session 538cea33
+  decided: 2026-11-30 Nick, in chat ("yes to all three"): run it on stand-ins
+
+- [x] **A point you marked simulated has the name of a real Skipper output: what should a deploy do?** — If your project says `out run bool sim` and the Skipper already has a real output called `run`, a deploy today uses the real one and says nothing. Something you simulated on purpose would drive the machine. This is older than #684 and was shown by running the code that builds the map sent to the Skipper. Both cannot be in that map: names are unique there. A placeholder that an earlier deploy added for you looks the same as one you wrote.
+  options: refuse and name both (recommended) — the deploy stops until you rename the simulated point, or delete its line to use the real one. You will also meet it when a placeholder's real point arrives later | ask on the deploy sheet — use the real one or cancel | keep using the real one — as today, with a line on the sheet
+  recommend: refuse and name both — a simulated point never drives real hardware unless you change the project
+  stakes: high
+  result: a simulated point cannot become a real output silently; #684 waits for it
+  id: sim-name-real-output
+  asked: 2026-11-29
+  by: session 538cea33
+  decided: 2026-11-30 Nick, in chat ("yes to all three"): refuse and name both
+
+- [x] **After a restart, when should the Skipper start its program by itself?** — Today it always does, after a power cut, a crash, a firmware update or a saved I/O list, even if you had pressed Stop or the program had faulted. The fix was going to remember a stop only across restarts the Skipper plans itself, and leave power cuts as they are. That misses crashes: a crash restarts the Skipper (seen on the bench board), and nothing can be saved reliably during one. Saving the state as soon as it changes covers crashes and power cuts, apart from one that happens before the save finishes. It also changes what happens when power comes back.
+  options: only if it was last saved as running (recommended) — Stop, a fault, or a program that will not compile keeps it stopped through power cuts and crashes until someone presses Run or Restart or deploys. If the saved state is damaged or unclear it comes back stopped, which includes a power cut in the middle of a deploy. A machine that was running still starts by itself when power returns | remember stops, except after a power cut — as above for crashes and planned restarts, but a power cut starts the program as today. It needs the reason for the restart to be reliable on both boards, which is not checked | only the restarts it plans itself — the first plan. A crash after Stop can still start the machine
+  recommend: only if it was last saved as running — one rule for every restart, and whenever the Skipper is unsure the machine stays still
+  stakes: high
+  result: the start rule for both Skipper firmwares; the firmware fix, and so the bench update and #684, waits for it
+  id: skipper-start-rule
+  asked: 2026-11-29
+  by: session 538cea33
+  decided: 2026-11-30 Nick, in chat: first "only if it was last saved as running", REPLACED later the same evening: no boot of any kind starts the program ("a boot should only start a program if that function has been specifically enabled inside of the program"). The exception is its own card, skipper-autostart
+
+- [x] **If the Skipper's program crashes the Skipper itself, should it start again after each crash?** — With the new start rule a crash does not start a stopped program. A program that was running when the P4 crashed still starts again after the restart, and if the program causes the crash this repeats without a limit, switching outputs on and off each time. The ESP32 should stay silent after a crash until someone resets it (from its settings and our docs, not tried), so nothing controls its devices. Restarting it and coming back stopped could let it send zeros and be reached again. Neither makes the MDrive safe: it keeps turning while its controller is silent. Not checked: whether either board can reliably tell a crash from a power cut or a restart it planned.
+  options: come back stopped after a crash (recommended) — someone looks and presses Run, and the ESP32 restarts instead of going silent. One crash stops production until then | allow a few restarts, then stay stopped — fewer stops, but the machine starts by itself after the first crashes | leave it as it is — the P4 starts again every time and the ESP32 stays silent
+  recommend: come back stopped after a crash — a crash means nobody knows what the machine was doing. First check that both boards can tell a crash apart
+  stakes: high
+  result: what both Skipper firmwares do after a crash. Now part of the stop fix (fix/stop-survives-restart)
+  id: skipper-crash-loop
+  asked: 2026-11-30
+  by: session 538cea33
+  decided: 2026-11-30 Nick, in chat ("Stay stopped after a crash"): come back stopped after a crash
+
+- [x] **Should the Skipper start its program again after a restart it plans itself?** — It plans three: saving settings, saving an I/O list, and a firmware update (which will need the program stopped anyway). The plan was a marker left just before such a restart, so a running program starts again and a crash does not. Its tests and review found several ways a leftover marker could make a crash look planned (memory caching on the P4, the bootloader, older firmware). None is proved to happen, and some only a bench test can rule out. Not starting again is simpler. After a new I/O list it is also safer: the old program would otherwise start on a list it was not deployed with.
+  options: never (recommended) — only a power-on with a good "running" record starts the program. After saving settings or an I/O list it stays stopped until Run, Restart or an accepted deploy. A deploy that changes the list starts the new program, and a refused one leaves the machine stopped | only after saving settings — needs the marker and its bench tests | after any planned restart — the old program also starts on a new I/O list until the new one arrives
+  recommend: never — the restart has already interrupted the machine, pressing Run is a small cost, and no leftover marker can start it. It also gives #684 most of its stop-first
+  stakes: high
+  result: the start rule for planned restarts on both boards. The stop fix's coder, the bench update and #684 wait for it
+  id: skipper-planned-restart
+  asked: 2026-11-30
+  by: session 538cea33
+  decided: 2026-11-30 Nick, in chat ("Do not start its stored program on every boot, especially if you had pressed Stop"): never
+
+- [x] **May a page with no box projects deploy straight to a Skipper, with no replay?** — Your rule is that a replay runs before every Skipper deploy. #684 makes that true for project deploys. A page connected straight to a Skipper (with its token and no box projects) also has an editor for the running program, and its Deploy sends the text to the Skipper, where it starts at once. There is no box, so nothing can replay it, and the "What changes on the machine" sheet does not open. This is older than #684. The bench page has projects, so it cannot use it. Saving a list in the Skipper map window has no replay either.
+  options: turn it off for Skippers (recommended) — that page still shows the program and has Run and Stop, but a deploy needs a project on a box. With no box you cannot change the program from the page | keep it, with a question first — it says nothing was replayed and the program starts at once | keep it as it is
+  recommend: turn it off for Skippers — it is the only way to deploy a program from the page with no replay, and the Skipper's own API still takes one for recovery
+  stakes: high
+  result: whether the replay rule covers every program deploy from the page. #684 does not wait for it
+  id: direct-skipper-deploy
+  asked: 2026-11-30
+  by: session 538cea33
+  decided: 2026-11-30 Nick, in chat ("Agreed with the recommendation to turn it off"): turn it off for Skippers
+
+- [x] **Should a deploy give the Skipper its program and its I/O list in one step?** — Today the page saves the new list, the Skipper restarts, and about 8 seconds later the page sends the program. Review of #684 found several ways that gap goes wrong. If the page is interrupted while the list is being saved, the Skipper can run the old program on the new list. A laptop that wakes up late can send an old program over a newer one. A sign-out partway can leave the page saying the wrong thing. #684 keeps adding rules around the gap. The Skipper already stores both in one record, and one request has room for both. A new request would send both, plus what the page last saw on the Skipper. The Skipper would refuse if that has changed or the program does not compile for the new list. Otherwise it would zero its outputs, save both together and restart.
+  options: one step, and a new list comes back stopped (recommended) — the Skipper has the old pair or the new pair, never a mix. After a list change the new program is loaded and waits for Run. If only the program changed it starts as today, with the same check first | one step, and the new program starts by itself — no Run to press, but a restart the Skipper planned starts the machine, so it needs the marker | keep two steps — the page keeps its rules for every way they can be interrupted, and a closed page can still leave the new list without its program
+  recommend: one step, and a new list comes back stopped — it removes the gap and replaces most of stop-first. The stop fix already changes the same firmware code
+  stakes: high
+  result: how #684 deploys to a Skipper. It is a new Skipper API request, in both firmwares and the simulator. Older Skippers need an update before a deploy can change their list. The stop fix's coder, the bench update and #684 wait for it
+  id: skipper-one-step-deploy
+  asked: 2026-11-30
+  by: session 538cea33
+  decided: 2026-11-30 Nick, in chat (taken as recommended): one step, and a new list comes back stopped
+
+- [ ] **Four changes have sat staged since 2026-11-25: may a session finish them?** — Workers wrote them, could not commit, and the session then asked for your yes before committing for them. Each is staged in its own worktree and was made from dev as it was on 2026-11-25: (1) a starter io.map a box can load (fix and 5 tests); (2) a project with kept files in the canvas, and the box's start line (2 tests); (3) warnings on a box in the two answers that leave them out (no tests yet); (4) the browser smoke run shows a device the library does not know. None has been through the full gate.
+  options: finish them (recommended) — each is brought up to dev, reviewed, tested where it has no tests, and opened as a draft PR | drop them — the worktrees are removed and the four cards go back to ready | leave them — the cards stay blocked
+  recommend: finish them — the code is written, and every week makes it harder to bring up to dev
+  stakes: low
+  result: the four cards (starter-io-map-loads, kept-files-in-canvas, warnings-box-gaps, smoke-unknown-device) move again
+  id: staged-changes-1125
+  asked: 2026-12-01
+  by: session 18df2551
+
+- [ ] **May the Skipper map window save an I/O list with no replay?** — You turned off deploying a program straight to a Skipper with no replay (2026-11-30). Edit > Edit map... > Download in the Skipper map window is the same kind of gap and that decision did not cover it: it saves a list to the Skipper with no replay, also on the bench page, and the Skipper restarts. Today the stored program then starts on the new list. Once the stop fix is in, the Skipper comes back stopped, but Run would still run the old program on a list it was not replayed with.
+  options: keep it, with a question first (recommended) — it says nothing was replayed and that the Skipper restarts. It is released only together with the stop fix, so the Skipper comes back stopped | turn it off when a program is stored — the window can only set up an empty Skipper, and any other list change is a project deploy | keep it as it is
+  recommend: keep it, with a question first — setting up a new Skipper and recovering one both need it, and after the stop fix nothing starts until someone presses Run
+  stakes: high
+  result: whether the replay rule covers I/O list saves as well as programs
+  id: map-window-no-replay
+  asked: 2026-12-01
+  by: session 18df2551
+
 ## Needs your hands
 
 - [ ] **Film the Skipper and the motor it controls for the benefits reel** — Why: reel v5 (~/Movies/helmsman-benefits-reel-v5.mp4, 34.5 s, PR #646, you said "Way better") shows one device at a time, so a viewer can't tell what controls what. Shots, landscape 1080p or higher, into ~/Movies/helmsman-benefits/footage/: (1) Skipper and motor in one frame, the cable going in, the LED turning green (replaces the H3 plug-in shot); (2) the motor playing the song with the Skipper in view, with sound (step 3, Control devices); (3) optional: an idle shot of both for step 2, Scan (otherwise the current scan take stays, per your answer). Files only, never committed.
@@ -515,8 +603,9 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   id: starter-io-map-loads
   asked: 2026-11-16
   by: claude-session
-  status: doing
+  status: blocked
   audit: 2026-11-25 low-hanging, in progress: worker on fix/starter-io-map-loads.
+  depends: staged-changes-1125
 
 - [ ] **helmsman-adapter: `output_comes_back_as_input` read zeros where it had waited for the pattern** — Why it matters: the test waits until the adapter echoes the 32 output bytes back as input and then asserts on what it got, so a failure there is either a wait that returns before the data matches or an adapter that answers a match and hands back another packet; one of the two is wrong, and a scanner relying on that wait would act on stale input. Seen once, on CI's `box (macos-latest)` for #614 (2026-11-24, run 45465568201, crates/helmsman-adapter/tests/bin.rs:60): `left` was 32 zeros, `right` the pattern 1..=32, in 3.06 s. #614 does not touch the adapter or helmsman-proto, the job is not a required check, and the PR merged. Not reproduced locally (the full gate passed on the same commit, twice).
   needs: nothing
@@ -794,8 +883,9 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   id: warnings-box-gaps
   asked: 2026-11-10
   by: claude-session
-  status: doing
+  status: blocked
   audit: 2026-11-25 low-hanging, in progress: worker on feat/warnings-box-gaps does (2), (3) and the pinning test. (1), a check on a typing pause, stays open.
+  depends: staged-changes-1125
 
 - [ ] **Look at a project with kept files in the canvas; fix the box's start line** — two small things seen during the 2026-11-10 run and checked by nobody. (1) #345 keeps a file this release has no use for (pump-curves.json, a newer release's file); the canvas code filters on Structured Text files wherever it was read, but the Files list of a box project that holds one was never looked at on screen: open one (`BOX=1 make canvas-smoke` with a kept file in the project, or a ui_test), and decide whether the file is listed, greyed with its "kept, not used" reason, or left out. `PUT` of a single file still refuses an unknown name, which is right while the canvas cannot edit one. (2) The box prints "API on http://...  (reads open; changes need the token)" at start; since read-lock (#323) every read needs a session, so the line is wrong.
   result: a kept file is shown the way that was chosen, with a test; the start line says reads need a sign-in
@@ -804,8 +894,9 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   id: kept-files-in-canvas
   asked: 2026-11-10
   by: claude-session
-  status: doing
+  status: blocked
   audit: 2026-11-25 low-hanging, in progress: worker on feat/kept-files-in-canvas (listed, greyed, with the reason; start line reworded).
+  depends: staged-changes-1125
 
 - [ ] **A Studio box with the device links off, beside the P4** — your answer to `try-box-keep-or-retire` (2026-11-13): the Studio is for app and interface work, the P4 for runtime and embedded work, and the two should not both be on the devices; but the Studio box should still be programmable with everything except device comms, so it can run while the P4 has them. Today a box opens every link its project's map names, and the only way off the E1213 is to stop the box. Build a box setting (`--links off`, and the same as a switch an engineer can flip): the program, the canvas, the agent, proposals, history and the Monitor all work; no link opens; each input reads as the simulation would give it (the same plant model the page's simulation runs) and outputs go nowhere; the Devices tab and the Monitor say "device links off on this box" so nobody reads simulated values as the plant's. Then the try box runs that way during P4 work, and CLAUDE.md's try box entry says so.
   needs: nothing
@@ -995,8 +1086,9 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   id: smoke-unknown-device
   asked: 2026-11-15
   by: claude-session (board run)
-  status: doing
+  status: blocked
   audit: 2026-11-25 low-hanging, in progress: worker on test/smoke-unknown-device.
+  depends: staged-changes-1125
 
 - [x] **Feature parity, dev against live, and `make ship`** — Nick, 2026-11-20: a vertical test layer beside `make compat` (which is horizontal: the four repositories against each other's contracts), so a promotion is one step and every feature that works on dev is shown to work live. Decided by interview that day: `make ship` is one command Nick runs (the dev→master merge stays his); "live" is the site's playground, the deployed relay and a fresh loopback box built from master (never the try box); journeys go through the box API and the relay, with a thin browser pass that reaches every tab; a features manifest lists every API route, canvas tab and default relay profile with its journey, and a test fails when a surface has none; device journeys run on simulators only (Moxa sim, OpENer), never the E1213; candidate runs use the stub model, live runs spend one short real turn per agent route (chat, design, help, explain, tests); a journey green on candidate and red live after a ship gets a report and a draft revert PR on master, never a reset. Milestones: (1) manifest + coverage test, (2) `helmsman-compat parity --target candidate|live` with target/parity/report.md, (3) browser pass over every manifest tab, (4) `make ship` (candidate parity + compat, promote, relay deploy, live-state, live parity, revert draft), (5) docs/PARITY.md. All PRs drafts (they reach prod).
   result: one command promotes all four repositories and reports, per feature, whether live matches dev
@@ -1043,6 +1135,7 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   est: 3h
   difficulty: med
   id: node-scan-no-burst
+  notes: 2026-11-30 this is a safety problem, not only performance, so it is part of the stop fix now (U12 in its brief). embassy-time 0.5.1's Ticker does not yield while it is behind (read in the source both boards lock). While the loop catches up, or for good when every scan takes over 10 ms, no request, Stop or device I/O runs. The ESP32 loop has the same wait. Not tried on hardware.
   asked: 2026-11-29
   by: strategist node-capacity
 - [ ] **Skipper: sixteen devices at sixteen addresses run as they do at one** — Measured 2026-11-29: with an address a device the 16-device rung has half its scans late, one 74 s wait between scans, every device down in half the samples and 5 729 loops lost; the same devices on ports of one address lose none; ten devices at ten addresses fail the same way (a 107 s stop) and six at six run clean. The node keeps 8 neighbours (smoltcp's default; the build raises nothing) and 16 devices plus a programmer are 17. First prove the cause with a bench build that keeps 32, then find why a full table stalls the scan at all, which it must not.
@@ -1109,7 +1202,7 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   by: session e16d1c3b
   status: done
 
-- [ ] **macOS CI flakes: box_tests.rs:285 and devconf moxa_sim.rs:356** — The `box (macos-latest)` job (not required) failed on 2026-11-27 with two different tests, each green on re-run. (1) `crates/helmsman-plc/tests/box_tests.rs:285`: all four failures are the in-process box refusing an events stream with `503 {"error":"too many event streams"}`: the box's event-stream limit, probably streams from earlier tests in the same process not yet released. (2) `crates/helmsman-devconf/tests/moxa_sim.rs:356` `a_dropped_connection_is_never_retried_on_a_write`: `left: Err(Io(InvalidInput)) right: Err(NoResponse)` (run 46078676783): a write to a dropped connection surfaced as EINVAL on macOS instead of no response. The Windows "PLC exited"/10013 flakes were a different cause, fixed in #673.
+- [ ] **macOS CI flakes: box_tests.rs:285 and devconf moxa_sim.rs:356** — The `box (macos-latest)` job (not required) failed on 2026-11-27 with two different tests, each green on re-run. (1) `crates/helmsman-plc/tests/box_tests.rs:285`: all four failures are the in-process box refusing an events stream with `503 {"error":"too many event streams"}`: the box's event-stream limit, probably streams from earlier tests in the same process not yet released. (2) `crates/helmsman-devconf/tests/moxa_sim.rs:356` `a_dropped_connection_is_never_retried_on_a_write`: `left: Err(Io(InvalidInput)) right: Err(NoResponse)` (run 46078676783): a write to a dropped connection surfaced as EINVAL on macOS instead of no response. Seen again on 2026-11-29 in a local full run on the Studio, same line and values; it then passed 6 of 6 alone, so it is not only CI. The Windows "PLC exited"/10013 flakes were a different cause, fixed in #673.
   result: each has a root cause and a fix, or is deleted by the tester with the reason written down
   est: 3h
   difficulty: high
@@ -1117,6 +1210,258 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   id: macos-ci-flakes
   asked: 2026-11-27
   by: session e16d1c3b
+
+- [ ] **A stand-in Skipper that runs on the Studio, for the browser runs** — `helmsman-nodecore`'s `router::handle` is a pure function over a `NodeView`, and the canvas tests wrap it in process, but nothing serves it on a socket, so no box can be pointed at a Skipper that is safe to click. #683's Run question, Cancel, the refused-deploy block and Ask Help, and #684's stop-first deploy, have never been clicked in a browser: the only Skipper is the live one on the bench. Wanted: a loopback-only server on nodecore's own http, router and renderers that keeps a program, an I/O map and a run state, applies what the router asks for (deploy, check, save with its restart, run, stop), and can be told to refuse a step or answer late. Nick, 2026-11-29: "1 makes sense".
+  needs: Nick's go (parked 2026-11-30, token spend): round 1 is built and round 2's tests are written, local on feat/node-sim; round 2's coder has not started
+  result: `make canvas-smoke` has a Skipper page it clicks through (Run on another program, each answer, a refused deploy, Ask Help, a stop-first deploy), with screenshots
+  est: 8h
+  difficulty: high
+  id: node-sim
+  asked: 2026-11-29
+  by: session 538cea33
+  status: blocked
+
+- [ ] **A stopped Skipper starts its program again after an I/O list save** — Found on 2026-11-29 reading #683, then confirmed in the firmware source (not yet on hardware). "Stopped" is a RAM variable (crates/helmsman-node-p4/src/bin/node.rs: `let mut stopped = false` before the scan loop), boot marks the stored program Running, nothing on flash records a stop, and a list save restarts the node (src/server.rs, `Effect::SaveIoMap`). So Stop, then a list save, starts the stored program on the NEW list with no question; a deploy that changes the list does the same until its program arrives about 8 s later, and for good if that program is refused. It also breaks the stop-first deploy Nick approved for #684: stop, check, save, program would run the old program on renamed points while the page said "stopped". A second stop after the restart leaves a window. Proposed: the list save also records that the program was stopped (the program record in nodecore program.rs has a reserved byte, zero in every frame written so far, so old frames still read as running); boot honours it; Run or an accepted deploy clears it, so a power cut does not leave a machine stopped for a reason nobody remembers. The node says over its API that it does this, and the page refuses a deploy that renames or removes a point the running program uses on a Skipper that does not say so. Check the ESP32 node too (crates/helmsman-node keeps the same variable). A firmware update of the bench Skipper asks Nick first: it restarts the unit and a motor is on it.
+  needs: Nick's go (parked 2026-11-30, token spend): the tests are written, local on fix/stop-survives-restart, and no firmware coder has started; then his go again to update the bench Skipper
+  result: a stopped Skipper stays stopped across a list save, shown on the stand-in and on the bench, and #684's stop-first deploy is true
+  depends: node-sim, skipper-start-rule, skipper-planned-restart
+  est: 16h
+  difficulty: high
+  id: map-save-restart
+  notes: 2026-11-29 the proposal above is superseded by design v2 (scratch/briefs/stop-survives-v2.md on the Studio): its tests showed a stop could still be lost. It also covers crashes, faults, one pending-command slot where a Run or Deploy can overwrite a Stop, and sending zeros to every device before any flash write or planned restart, because an MDrive keeps slewing when its controller goes silent.
+  asked: 2026-11-29
+  by: session 538cea33
+  status: blocked
+
+- [ ] **Approve a described change part by part** — Nick's recording, 2026-11-29: Describe should "just go for it" and break the change into lines "where they can be approved bit by bit". Today Apply takes the whole file or nothing; `edits::Edit` is already a list of separate edits that is merged before the change is held (instruct.rs `hold`). The unit (a line, a statement, a block), what happens when one part needs another, and where the size cap goes are design choices: start with a short interview.
+  needs: an interview with Nick
+  result: a held change is applied in parts the engineer picks, and what is left still compiles or says why not
+  est: 2d
+  difficulty: high
+  model: fable
+  id: approve-in-parts
+  asked: 2026-11-29
+  by: session 538cea33
+
+- [ ] **Show Changes marks the wrong row, and draws another project's change as the open one's** — Both seen in the browser look at #681 (2026-11-29, loopback box, scripted relay). (1) For a change to LAMP the diagram outlined the ENABLE row as new; it looks older than #681. (2) With a change held for project A and project B open, Show Changes draws A's file as if it were B's; Apply is off, so nothing wrong can be written. The screenshots were lost with the worktree, so reproduce both first.
+  result: the outlined rows are the changed ones, and with another project open the held change is not drawn as that project's
+  est: 4h
+  difficulty: med
+  id: show-changes-wrong-rows
+  asked: 2026-11-29
+  by: session 538cea33
+
+- [ ] **An answer that arrives after a project switch is measured against the wrong file** — Found by reading #681 (older than it, easier to reach since), not reproduced: the held change's size, cap and warning are worked out from the files of the project open when the answer arrives (box_view.rs `agent_hold`, the playground's `write_answered`), not the one it was asked in. Nothing wrong is written; the numbers, or a refusal, can be wrong.
+  result: the summary is made from the change's own project, or made again when that project is opened
+  est: 2h
+  difficulty: med
+  id: held-summary-wrong-project
+  asked: 2026-11-29
+  by: session 538cea33
+
+- [ ] **Small things seen in the browser on 2026-11-29** — (1) On a Skipper's page the breadcrumb says "This box › main" over the Skipper's program. (2) "Details in the Log" shows under a stopped Describe turn with nothing in the Log. (3) "Lost the box: reconnecting." came back every 20 to 70 s in the headless run: find out whether it is the headless machine or the page before changing anything.
+  result: (1) and (2) read true; (3) has a cause, or a note that it is the test machine
+  est: 2h
+  difficulty: med
+  id: browser-look-1129
+  asked: 2026-11-29
+  by: session 538cea33
+
+- [ ] **The bench page on an address that does not move** — The browser keeps the Skipper's token and the sign-in per page address, and the Studio's Wi-Fi address is a lease: 10.0.0.41 became 10.0.0.10 on 2026-11-29, the page's URL died and the token was asked for again. Serve it as nicholass-mac-studio.local (scratch/skipper-box/run.sh's `--node`). Check first that the relay path still works from that origin: the demo's origin list has 10.0.0.41 and not the .local name (handoff, 2026-11-23); a box's own relay token may not depend on it. Nick's answer on sign-in (2026-11-29) was that the browser remembers both, so this is what makes that hold.
+  needs: a restart of the bench box, which signs Nick out
+  result: the bench page's address, token and sign-in survive a new lease
+  est: 1h
+  difficulty: low
+  model: sonnet
+  id: bench-page-stable-name
+  asked: 2026-11-29
+  by: session 538cea33
+
+- [ ] **Three tests that fail when several suites run at once** — The suite must pass with six copies running (CLAUDE.md). On 2026-11-29 these each failed once in a full run and passed when run again; none is in code that day's branches changed. (1) helmsman-proto `tests/discover_loopback.rs:68` `discovers_a_loopback_adapter`: a `NotOurs` answer on 127.0.0.1 where none was expected. (2) helmsman-canvas `tests/node_capacity_bench.rs:1007` `a_simulator_told_its_port_puts_its_devices_there_and_on_the_ports_after`: broken pipe; a fixed port is a guess from its name. (3) helmsman-io `tests/harness.rs` (three tests, lines 56, 186 and 193): an extra "fault late reply"; that run had no other gate of the session beside it, so load is not established. The fourth, devconf moxa_sim.rs:356, is in `macos-ci-flakes`.
+  result: each has a cause and a fix, or is deleted by the tester with the reason written down
+  est: 4h
+  difficulty: high
+  id: load-flakes-1129
+  asked: 2026-11-29
+  by: session 538cea33
+
+- [ ] **A deploy to the Skipper can leave an output on that no program controls** — Read in the P4 firmware on 2026-11-29 (src/bin/node.rs, scan loop), not tried on hardware. A deploy swaps the program and its bindings but never clears the output image, and every running scan sends the whole image. An output the old program turned on and the new one does not write stays on until a stop, a restart or a fault. A fault zeroes what is sent but not that image, so a deploy after a fault can turn an output back on. Shared values (Modbus) that a deploy unbinds may keep their old value too. The ESP32 firmware does the same with its output image (crates/helmsman-node/src/bin/node.rs, read 2026-11-30).
+  result: nothing an earlier program set is sent after a deploy, a fault or a run. Outputs the new program does not drive are at their safe value, held by tests of logic both firmwares use
+  depends: node-sim
+  est: 6h
+  difficulty: high
+  id: skipper-stale-outputs
+  notes: 2026-11-30 being fixed on fix/stop-survives-restart with map-save-restart, because the stop fix is not safe without it. With the real compiler and the scan loop's image handling on the host (no firmware), Run after a fault sent the faulted program's output again.
+  asked: 2026-11-29
+  by: session 538cea33
+  needs: Nick's go (parked 2026-11-30, token spend): part of fix/stop-survives-restart
+  status: blocked
+
+- [ ] **After a Stop or a fault the Skipper's page can show old values as live** — Read in the P4 firmware on 2026-11-29: signals are rebuilt only by a running scan, but `seq` and the time still move on, with quality good. After a Stop a lamp can read TRUE while its output is 0, and an input does not follow the machine. Someone could trust that screen to see whether it is safe. The ESP32 firmware does the same (read 2026-11-30). Seen in the browser against the stand-in on 2026-11-30: the page said "its outputs are at their safe values" while the diagram showed LAMP TRUE, and said the Skipper "is running a different program" when that program was stopped (scratch/verify/2026-11-30/node-sim/skipper-03-after-stop-page.png). Both texts need fixing too. Fix it on both nodes: keep reading inputs, and show the outputs really sent.
+  result: while stopped or faulted the page shows live inputs and the outputs really sent, or marks the values old
+  depends: node-sim
+  est: 6h
+  difficulty: high
+  id: skipper-stopped-values
+  asked: 2026-11-29
+  by: session 538cea33
+
+- [ ] **A Stop must always get through to the Skipper** — Read in the P4 firmware on 2026-11-29. Four connections serve everything and each open values stream holds one, so four open pages can lock out everyone, including a Stop. The read timeout starts again on every read, so a slow client can hold a connection for a long time. Deploys and controls share one pending slot: a deploy can overwrite a waiting Stop, which is still answered 200 (state "unknown"). The ESP32 firmware has the same single slot and only two connections (server.rs `pool_size = 2`), so two open pages are enough there (read 2026-11-30). Against the stand-in, loading ONE page asked for more than four connections and some of its requests failed (none did with 40 slots). In some runs a click on Run, Check devices or Download sent nothing, and the Log showed a raw JavaScript error. The cause is not proved, and whether Stop can be lost the same way is being measured. The slot is in the stop fix (map-save-restart); the rest is here.
+  result: with every stream slot taken and slow clients connected, a Stop is accepted and carried out, and its answer says what happened
+  depends: node-sim
+  est: 8h
+  difficulty: high
+  id: skipper-stop-gets-through
+  asked: 2026-11-29
+  by: session 538cea33
+  notes: 2026-12-01 from the Stop work: with the values stream, the traces stream, an alarm read and one more poll out, a Skipper's four connections are full and a Stop can wait up to 15 s, until one ends. #688 makes that less likely; the cure is in the firmware (more connections, or one kept for controls).
+
+- [ ] **Skipper deploys: smaller faults found by modelling the firmware** — Read in the P4 firmware on 2026-11-29, not on hardware. (1) A refused deploy drops the running program and compiles it again, so it loses its variables, latches and timers mid-cycle while the state still says running. With the stop fix it will also drop its outputs and clear %M without waiting for the zeros to be sent. A likely fix on the P4 is to compile the new program in PSRAM while the old one keeps running (not tried). (2) Two deploys at once can store one program and run the other. (3) A request answered 503 can still be carried out later. (4) A deploy too big for flash runs, but the older program comes back at the next boot (the stop fix covers that start). (5) Timers count the time spent stopped. (6) Stopping a faulted program erases the fault text. (7) With no token set, the /io_map page form saves a map and restarts the node, though the page says every write is refused.
+  needs: (5) may be intended: check the docs and tests before changing it. (1) is limited by the memory for one compile at a time
+  result: each is fixed on both firmwares with a test, or written down as intended
+  depends: node-sim
+  est: 2d
+  difficulty: high
+  id: skipper-deploy-faults
+  asked: 2026-11-29
+  by: session 538cea33
+
+- [ ] **A program input with a starting value becomes 0 on a Skipper when nothing is wired to it** — With `VAR_INPUT speed : INT := 5` and no point called `speed`, deploying to a Skipper adds a simulated point that starts at 0, and it sets the input before every scan. So the program runs with 0 where its source says 5. The #684 tester saw the page add the point on 2026-11-30. The 0 and the per-scan write are from the docs and firmware source, not tried on hardware. The point does show on the I/O tab. Until this is fixed, a fixed value belongs under VAR. Decide what the point should start at (the program's own value is the obvious choice) and whether the deploy sheet says so. Check box deploys too.
+  result: a program never runs with a different starting value from the one in its source unless the sheet says so
+  est: 6h
+  difficulty: high
+  id: placeholder-start-value
+  asked: 2026-11-30
+  by: session 538cea33
+
+- [ ] **A watchdog for the Skipper: a hang should become a stopped restart** — esp-hal turns the chip's watchdogs off at start-up on both boards, and neither firmware turns one back on (read 2026-11-30). A hung Skipper stays silent until someone resets it or cuts its power. A power-on can then start a program that was running, and the devices may keep their last outputs meanwhile. With the stop fix, a watchdog reset would come back stopped. It must not trip on a slow flash write or a compile. It does not stop a drive that keeps turning when its controller goes quiet.
+  needs: the stop fix merged, and bench time without motor motion (Nick's OK)
+  result: a hang restarts the node within a known time and it comes back stopped, shown on the bench. Normal deploys, saves and updates never trip it
+  depends: map-save-restart
+  est: 8h
+  difficulty: high
+  id: skipper-watchdog
+  asked: 2026-11-30
+  by: session 538cea33
+
+- [ ] **A log server that does not answer can freeze the Skipper's scan loop** — Found in review on 2026-11-30 and confirmed in both firmwares' source, not tried on hardware. The scan loop waits for its report line to be sent (P4 src/bin/node.rs ~745, ESP32 ~526), and the send buffer is small. On the P4's network library, packets to a local address that does not answer stay queued, so after a few reports the send can wait for good. Devices then keep getting the last outputs, a Stop gets a 503, and whatever is still waiting can run if the log server comes back. The bench Skipper had no log server set on 2026-11-30. Leave it unset until this is fixed.
+  needs: Nick's go (parked 2026-11-30, token spend): part of fix/stop-survives-restart (U11 in its brief)
+  result: the scan loop never waits for the network on either board, shown with a log server that does not answer
+  est: 2h
+  difficulty: high
+  id: skipper-log-sink-stall
+  asked: 2026-11-30
+  by: session 538cea33
+  status: blocked
+
+- [ ] **The page says "nothing changed" when a Skipper command timed out** — Found in review on 2026-11-30 and confirmed in the source. When the Skipper answers 503 "did not take ... in time", the request stays queued and can still be carried out: a Run can start the machine later, and a deploy can be running although its reply said it failed (a reboot then runs the old program). The page says "the old version keeps running" and "The Skipper still runs what it ran before". The Skipper side is U10 of the stop fix, and the page side is H6 of #684.
+  needs: Nick's go (parked 2026-11-30, token spend): the Skipper side is in fix/stop-survives-restart (U10), the page side in #684 (H6)
+  result: no page or reply says nothing happened unless that is known, and a timed-out Run, Restart or Deploy cannot start later
+  est: 6h
+  difficulty: high
+  id: skipper-timeout-not-no
+  asked: 2026-11-30
+  by: session 538cea33
+  status: blocked
+
+- [ ] **A deploy can drive the wrong device when names or addresses match** — WIDER THAN FIRST THOUGHT (2026-11-30): a project point with the same name as a real point on the Skipper's list is replaced by the Skipper's point, whatever device, channel or direction the project gives, also at another address. A simulated point becomes the real one too. 10 of 10 such cases were wrong on dev's merge, with no refusal. For example, `out enable int press hr:4` became the motor drive's real enable. Units that share an address are the other half: Review of #684 on 2026-11-30, shown by running the code that builds the Skipper's list, and the matching rule is confirmed in the source. A device counts as the Skipper's own by host alone, so port, unit and transport are ignored. On #684's branch `run_2` for unit 2 became coil 1 on unit 1, with no message. Dev, staging and the release (master 3e6027c2, since 2026-11-24) match the same way. Run on dev's own merge on 2026-11-30, 3 of 25 cases reached the wrong device with no refusal, and 12 more told the user to use the other device's point. Until this is fixed, do not deploy to a Skipper from a project whose points share a name with a Skipper point on another device, channel or direction, or that has such a simulated point. Also not with more than one unit, port, connection or protocol at one address.
+  needs: Nick's `make ship`: the fix that refuses these deploys (#687) is in dev and on staging since 2026-12-01, not live. Then J1 in #684 (parked) supports them properly
+  result: units, ports and transports at one address are separate devices, and a point never goes to another one
+  est: 6h
+  difficulty: high
+  id: skipper-wrong-unit
+  asked: 2026-11-30
+  by: session 538cea33
+  status: blocked
+
+- [ ] **The Skipper can accept an I/O address far past the end of a device's data** — Found by #684's tester on 2026-11-30. In nodecore's list parser (crates/helmsman-nodecore/src/iomap.rs ~995) the end of an assembly address is worked out in 16 bits, and both firmwares build without overflow checks. Run on the Studio with the same build setting, the real parser accepted `in:65535:u8`, `in:65533:i32` and `out:65535:u32` for assemblies of 16 and 36 bytes. Not run on a Skipper, and nobody has traced what it does with such an address (it could crash, or read or write nothing). Check every other sum in the parser and the I/O plan as well. The page's own merge has the same kind of overflow, which #684's J10 covers.
+  needs: nothing
+  result: an address past the end of the device's data is refused whatever the build settings, with tests at every limit, and what the old firmware does with one is known
+  est: 3h
+  difficulty: high
+  id: skipper-address-overflow
+  asked: 2026-11-30
+  by: session 538cea33
+
+- [ ] **The page can say "stopped" while the machine runs, and ignores more Stop presses after one fails** — Found by #684's tester on 2026-11-30 and confirmed in the source on dev and the release (master 3e6027c2). Any successful reply to a Stop is shown as "stopped: its outputs are at their safe values", but a Skipper also answers 200 with state "running" when a Run or deploy has replaced the Stop. For up to 5 s after a press, the page ignores more Stop presses while the state it shows has not changed, even when the first Stop failed. After a 503 it says nothing changed, though the Stop can still happen or be lost. Run and Stop share a button, so a quick second press could be a Run once the stop shows (read, being measured). Until this is fixed, use the machine's own stop, or cut its power, and never go by the page alone.
+  needs: Nick's `make ship`: the fix (#686, #688) is in dev and on staging since 2026-12-01, not live. Not yet seen on a real box or Skipper
+  result: every Stop press is sent, none can turn into a Run, and the page says "stopped" only when the machine's own reply says so
+  est: 6h
+  difficulty: high
+  id: stop-press-page
+  asked: 2026-11-30
+  by: session 538cea33
+  status: blocked
+
+- [ ] **Autostart on a Skipper: declared in the program and approved by an engineer** — Nick, 2026-11-30: "a boot should only start a program if that function has been specifically enabled inside of the program. There should be some kind of dual redundant autostart checkbox that needs to be approved by an engineer and attested to." Decided that evening (A1 to A5 in scratch/briefs/stop-survives-v2.md on the Studio). A1, no boot starts the program, is built with the stop fix; this card is the rest. A2: with autostart on, only a power-on starts the program, and only if it was running when power was lost and no Stop was pressed. Updates, settings saves, resets and crashes wait for Run, and so does a changed I/O list. A3: the program's source declares it AND an engineer approves it on the deploy sheet. The Skipper stores the result twice, and copies that disagree or cannot be read mean off. A4: the signed-in engineer ticks a box beside a plain sentence, types the program's name and enters their password again. The name, the time and the exact program version go in the audit log and show on the Skipper's page. A5: the approval carries over to later deploys until an engineer withdraws it, but the source must still declare it each time.
+  needs: a design first: how Structured Text declares it, where the box keeps the approval, the Skipper's record, what the sheet says when an approval carries over (proposed: say so every time, with who and when), and what a deploy by someone who is not an engineer does to it
+  result: a Skipper starts its program at power-on only when both halves say so, and the audit log says who approved it
+  depends: map-save-restart
+  difficulty: high
+  id: skipper-autostart
+  asked: 2026-11-30
+  by: session 18df2551
+
+- [ ] **The Skipper reports its own image sizes, and the page checks a program against them** — Nick, 2026-11-30: "Skipper reports its own sizes, go with that". The P4 has 192 bytes of inputs, 192 of outputs and 64 of memory; the ESP32 has 32, 32 and 64 (crates/helmsman-node/src/bin/node.rs). The Skipper reports its own in its API, and before anything is sent the page checks the program against what that Skipper reported, with no table of boards in the page. Proposed, to confirm: when a Skipper reports none (older firmware), the page says it must be updated and does not assume the P4's sizes.
+  needs: Nick's go on firmware work (parked 2026-11-30): the Skipper half goes with fix/stop-survives-restart, the page half is H4 of #684
+  result: a program too big for the Skipper in front of you is refused before anything is sent
+  status: blocked
+  difficulty: high
+  id: skipper-image-sizes
+  asked: 2026-11-30
+  by: session 18df2551
+
+- [ ] **A stuck scan delays a Stop on a Skipper** — One scan is bounded only by the compiler's budget of 1,000,000 instructions (crates/helmsman-iec/src/lib.rs `DEFAULT_BUDGET`). A Stop waits for the scan to end, so a program stuck in a long loop can delay it by seconds on the board (estimated, not measured). The stop fix does not change this. Find the real time on both boards, then bound the scan by time or check for a Stop inside it.
+  needs: the stop fix merged, and bench time without motor motion (Nick's OK)
+  result: a Stop takes effect within a known time whatever the program does, measured on the board
+  depends: map-save-restart
+  est: 8h
+  difficulty: high
+  id: skipper-stuck-scan-stop
+  asked: 2026-11-30
+  by: session 18df2551
+
+- [ ] **Skippers delivered ready for first set-up with a box** — Nick, 2026-11-30: first-time set-up with a box "totally makes sense". He also raised Skippers arriving already flashed and ready for it. Once direct deploys are off, a new Skipper cannot be given a program from its own page, so the first set-up goes through a box.
+  needs: a short interview with Nick: what is on a delivered Skipper, and how the box finds and pairs with it (see first-run-and-accounts for the setup code)
+  result: the first set-up of a delivered Skipper, written down step by step and sized
+  status: blocked
+  difficulty: high
+  id: skipper-delivered-ready
+  asked: 2026-11-30
+  by: session 18df2551
+
+- [ ] **"Checked at the machine" leaves no record on a box** — Since #688 an engineer can clear a Stop alarm for a program that has left the list by pressing "Checked at the machine" (crates/helmsman-canvas/src/app.rs and monitor.rs). A box records only what reaches its API, and this press sends nothing, so nobody can see later who cleared it. Wanted: an audit route on the box for it. A Skipper keeps no audit log, so its page must not claim one.
+  result: the press is in the box's audit log with the person, the time and the program; a failed write is shown, and the alarm is not cleared silently
+  est: 4h
+  difficulty: med
+  id: stop-checked-audit
+  asked: 2026-12-01
+  by: session 18df2551
+
+- [ ] **Shift+F8 does not stop a program on a box or Skipper page** — The key is Stop, but crates/helmsman-canvas/src/app.rs allows Stop, Run/Stop and Step from the keyboard only in the simulation. Older than the Stop work. Someone who learned the key in the simulation may press it at a machine, and it does nothing. Decide whether Shift+F8 presses the page's own Stop (same checks and alarm, every press sent) or stays in the simulation and says so when pressed. Run must not get a key on a machine either way.
+  result: Shift+F8 on a box or Skipper page either sends the same Stop as the button or says that it does not
+  est: 4h
+  difficulty: high
+  id: stop-key-on-a-box
+  asked: 2026-12-01
+  by: session 18df2551
+
+- [ ] **The Show Changes name test sometimes picks a word from its own sentence** — In crates/helmsman-canvas/src/ui_tests/show_changes.rs (`mod naming`), `a_word_with_the_name_inside_it_is_not_the_name` makes a random name and checks it is not found in a sentence such as "set <name><more> now". When the name is "now", "set", "make" or "the", the sentence really does contain it, and the test fails (seen with "now"). The test is wrong, not the code. Its owner is the tester.
+  result: the generator never makes a name that is a word of the sentence, with "now" kept as a fixed case
+  est: 30m
+  difficulty: low
+  model: sonnet
+  id: naming-proptest-words
+  asked: 2026-11-30
+  by: session 18df2551
+
+- [ ] **The local lint does not check that the help pages are current** — CI's gate runs `./scripts/build-help.sh --check` and `./scripts/lint.sh` does not, so #688 was green here and failed in CI on stale docs/help/*.html. Add it to lint.sh. CI pins pandoc 3.11, so say clearly when pandoc is missing or is another version.
+  result: stale help pages fail `./scripts/lint.sh` here as they do in CI
+  est: 30m
+  difficulty: low
+  id: lint-help-check
+  asked: 2026-12-01
+  by: session 18df2551
 
 ## Canvas overhaul (interview 2026-11-21)
 
