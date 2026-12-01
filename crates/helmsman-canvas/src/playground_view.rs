@@ -322,6 +322,7 @@ impl PlaygroundView {
         #[cfg(target_arch = "wasm32")]
         crate::web::clear_old_key();
         let proj = SimProjects::load(projects);
+        let gens = proj.gens.clone();
         let mut v = Self {
             session: Session::new(&proj.build_src()),
             viewer: None,
@@ -363,7 +364,7 @@ impl PlaygroundView {
             pushed: Vec::new(),
             io_open: std::collections::BTreeSet::new(),
             new_program: None,
-            instruct: crate::instruct::Instruct::default(),
+            instruct: crate::instruct::Instruct::with_gens(gens),
             answered_seq: 0,
             side: Link::default(),
             side_answer: crate::claude::Side::default(),
@@ -1082,6 +1083,9 @@ impl PlaygroundView {
 
     /// One request to `agent` on the second link.
     fn side_send(&mut self, agent: &str, message: &str, ctx: &egui::Context) {
+        if self.end_stale_run() {
+            return;
+        }
         let Ok(route) = self.chat.route() else { return };
         let turn = self.chat.takes.allow(crate::claude::Turn {
             agent: Some(agent),
@@ -1167,7 +1171,8 @@ impl PlaygroundView {
     /// A checked change written into the open project, for the tests.
     #[cfg(test)]
     pub fn write_for_test(&mut self, apply: crate::instruct::Apply) {
-        self.write(apply);
+        let era = self.proj.gens.now(&apply.project);
+        self.write(apply, era);
     }
 
     /// A click on answer `k`, for the tests.
@@ -1181,6 +1186,9 @@ impl PlaygroundView {
     /// ([`Self::verdict`]); else it is written.
     fn landed(&mut self, apply: crate::instruct::Apply, ctx: &egui::Context) {
         use crate::ask::State;
+        if self.end_stale_apply(&apply) {
+            return;
+        }
         if self.fallback.take().is_some()
             && let Some(card) = &mut self.card
         {
@@ -1220,6 +1228,9 @@ impl PlaygroundView {
     /// Writes `apply`, with the question and the answer it was made or
     /// compared with on its History page.
     fn write_answered(&mut self, mut apply: crate::instruct::Apply) {
+        if self.end_stale_apply(&apply) {
+            return;
+        }
         if let Some((q, k)) = self.card.as_ref().and_then(|c| c.answered()) {
             if !apply.record.ends_with('\n') {
                 apply.record.push('\n');
@@ -1231,7 +1242,8 @@ impl PlaygroundView {
         // always has. Any other change is held for the engineer to look
         // at, size and apply (Nick, 2026-11-27, Show Changes).
         if apply.scope == crate::scope::Scope::NewProject {
-            self.write(apply);
+            let era = self.instruct.run_era;
+            self.write(apply, era);
             return;
         }
         let focus = self.instruct.named_text();
@@ -1240,21 +1252,64 @@ impl PlaygroundView {
         self.shown_change = None;
     }
 
-    /// Tells the held change what was done to its project: renamed,
-    /// deleted or replaced here, it is off for good.
-    fn sync_lost(&mut self) {
-        for ev in std::mem::take(&mut self.proj.lost) {
-            self.instruct.lose(&ev);
+    /// Why what was made for `name` at generation `era` is no longer for
+    /// the project of that name, if it is not: this page renamed, deleted
+    /// or replaced it ([`crate::instruct::Gens`]).
+    fn stale(&self, name: &str, era: u64) -> Option<String> {
+        if self.proj.gens.alive(name, era) {
+            return None;
         }
+        let act = self
+            .proj
+            .gens
+            .act(name)
+            .unwrap_or_else(|| format!("change {name}"));
+        Some(format!(
+            "this page asked to {act} before the answer came, so the answer is not used"
+        ))
+    }
+
+    /// Ends the instruction under way, with whatever waits on it, when its
+    /// project was renamed, deleted or replaced since it was sent. Whether
+    /// it ended.
+    fn end_stale_run(&mut self) -> bool {
+        let dead = self
+            .instruct
+            .run
+            .as_ref()
+            .and_then(|r| self.stale(&r.project, self.instruct.run_era))
+            .or_else(|| {
+                self.held
+                    .as_ref()
+                    .map(|(a, _)| a)
+                    .into_iter()
+                    .chain(self.fallback.as_ref())
+                    .find_map(|a| self.stale(&a.project, self.instruct.run_era))
+            });
+        let Some(why) = dead else { return false };
+        self.stop_answer_with(&why);
+        self.log_outcome();
+        true
+    }
+
+    /// [`Self::end_stale_run`] for a change `apply` that was about to be
+    /// held or written.
+    fn end_stale_apply(&mut self, apply: &crate::instruct::Apply) -> bool {
+        let Some(why) = self.stale(&apply.project, self.instruct.run_era) else {
+            return false;
+        };
+        self.stop_answer_with(&why);
+        self.log_outcome();
+        true
     }
 
     /// The pending change may not be shown or applied here: it is for
-    /// another project, or its project was lost.
+    /// another project, or this page asked to change its project since.
     fn held_for_other(&self) -> bool {
         self.instruct
             .pending
             .as_ref()
-            .is_some_and(|p| p.apply.project != self.proj.open || !p.lost.is_empty())
+            .is_some_and(|p| p.apply.project != self.proj.open || !self.instruct.pending_alive())
     }
 
     /// Builds or drops what Show Changes draws, to match the Agent tab's
@@ -1262,7 +1317,6 @@ impl PlaygroundView {
     /// text is that project's file, not this one's, and Show Changes goes
     /// off.
     fn sync_shown(&mut self) {
-        self.sync_lost();
         if self.held_for_other() {
             self.shown_change = None;
             if let Some(p) = &mut self.instruct.pending {
@@ -1293,7 +1347,6 @@ impl PlaygroundView {
     /// A click on one of the pending change's buttons.
     fn change_act(&mut self, act: crate::instruct::Act) {
         use crate::instruct::Act as A;
-        self.sync_lost();
         // What the page says is open, not what the Agent tab last drew.
         self.instruct.here = Some(self.proj.open.clone());
         let other = self.held_for_other();
@@ -1312,10 +1365,11 @@ impl PlaygroundView {
                     .and_then(|p| self.proj.files.get(&p.apply.file))
                     .cloned()
                     .unwrap_or_default();
+                let era = self.instruct.pending.as_ref().map_or(0, |p| p.era);
                 match self.instruct.take_pending(&now) {
                     Ok(apply) => {
                         self.shown_change = None;
-                        self.write(apply);
+                        self.write(apply, era);
                     }
                     Err(_) => self.log_outcome(),
                 }
@@ -1336,6 +1390,9 @@ impl PlaygroundView {
         let Some((apply, _)) = self.held.take() else {
             return;
         };
+        if self.end_stale_apply(&apply) {
+            return;
+        }
         let picked = self.card.as_ref().and_then(|c| c.question.clone().zip(c.picked));
         if verdict == Some(Verdict::Differs)
             && let Some((q, k)) = picked
@@ -2068,6 +2125,9 @@ impl PlaygroundView {
 
     /// One request of the instruction under way, to the Agent.
     fn send_ask(&mut self, ask: &crate::instruct::Ask, ctx: &egui::Context) {
+        if self.end_stale_run() {
+            return;
+        }
         let turn = crate::claude::Turn {
             agent: Some(crate::instruct::AGENT),
             quick: false,
@@ -2380,6 +2440,9 @@ impl PlaygroundView {
     /// is open before the answer is in, the run ends with nothing written,
     /// so no retry is built from the other project's source and tests.
     fn drop_run_of_another_project(&mut self) {
+        if self.end_stale_run() {
+            return;
+        }
         let moved = self
             .instruct
             .run
@@ -2435,6 +2498,9 @@ impl PlaygroundView {
     /// fails. A broken or stopped answer ends the instruction.
     fn settle(&mut self, ctx: &egui::Context) {
         use crate::instruct::Step;
+        if self.end_stale_run() {
+            return;
+        }
         if !self.instruct.busy() || self.to_name.is_some() {
             return;
         }
@@ -2657,7 +2723,11 @@ impl PlaygroundView {
     /// tests) are saved as one revision whose History entry is the
     /// instruction's record. A new program from a built-in example goes
     /// the way it always has, into a project named once.
-    fn write(&mut self, apply: crate::instruct::Apply) {
+    fn write(&mut self, apply: crate::instruct::Apply, era: u64) {
+        if let Some(why) = self.stale(&apply.project, era) {
+            self.instruct.not_written(&apply.file, &why);
+            return self.log_outcome();
+        }
         if apply.scope == crate::scope::Scope::NewProject {
             let code = apply.text.clone();
             self.to_name = Some(apply);
@@ -3423,7 +3493,6 @@ impl PlaygroundView {
             self.chat.receive(m);
         }
         self.design_tick(ctx);
-        self.sync_lost();
         self.drop_run_of_another_project();
         self.side_settle(ctx);
         self.start_settle(ctx);
@@ -4630,7 +4699,6 @@ impl PlaygroundView {
         // Where the diagram's selection is being used: a click here keeps it.
         chrome.hit("agent tab", ui.clip_rect());
         let ctx = ui.ctx().clone();
-        self.sync_lost();
         self.instruct.here = Some(self.proj.open.clone());
         egui::ScrollArea::vertical().id_salt("pg-claude").show(ui, |ui| {
             // Room for the scroll bar: a full-width field plus the bar is

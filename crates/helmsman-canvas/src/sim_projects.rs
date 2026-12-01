@@ -293,10 +293,9 @@ pub struct SimProjects {
     /// Each project's revisions, oldest first (the newest
     /// [`MAX_SIM_REVISIONS`]).
     pub history: BTreeMap<String, Vec<SimRevision>>,
-    /// Projects renamed, deleted or replaced here, for the page to tell
-    /// the change held for them.
-    pub lost: Vec<crate::instruct::Lost>,
-    lost_id: u64,
+    /// What was done to each project name here, which what is made for a
+    /// project is checked against ([`crate::instruct::Gens`]).
+    pub gens: crate::instruct::Gens,
 }
 
 impl std::fmt::Debug for SimProjects {
@@ -330,8 +329,7 @@ impl SimProjects {
             pending_file: None,
             held: false,
             history: BTreeMap::new(),
-            lost: Vec::new(),
-            lost_id: 0,
+            gens: crate::instruct::Gens::default(),
         };
         let mut open = None;
         match s.store.load() {
@@ -849,18 +847,6 @@ impl SimProjects {
         self.note(format!("Made {name}."), false);
     }
 
-    /// `project` was renamed, deleted or replaced here: a change held for
-    /// it is not for whatever has its name next.
-    fn lose(&mut self, project: &str, how: &'static str) {
-        self.lost_id += 1;
-        self.lost.push(crate::instruct::Lost {
-            id: self.lost_id,
-            project: project.to_string(),
-            how,
-            stage: crate::instruct::Stage::Done,
-        });
-    }
-
     pub fn rename(&mut self, from: &str, to: &str) {
         if !project_name(to) || self.exists(to) {
             self.note(format!("{to:?} is taken or not a project name."), true);
@@ -870,7 +856,7 @@ impl SimProjects {
             return;
         };
         self.saved.insert(to.to_string(), files);
-        self.lose(from, "renamed");
+        self.gens.done(&[from, to], &format!("rename {from} to {to}"));
         if let Some(revisions) = self.history.remove(from) {
             self.history.insert(to.to_string(), revisions);
         }
@@ -890,7 +876,7 @@ impl SimProjects {
             return;
         }
         self.history.remove(name);
-        self.lose(name, "deleted");
+        self.gens.done(&[name], &format!("delete {name}"));
         self.held = false;
         if self.running.as_deref() == Some(name) {
             self.running = None;
@@ -1007,7 +993,7 @@ impl SimProjects {
 
     fn install(&mut self, name: &str, files: Files) {
         if self.saved.contains_key(name) {
-            self.lose(name, "replaced");
+            self.gens.done(&[name], &format!("replace {name}"));
         }
         self.saved.insert(name.to_string(), files);
         self.held = false;

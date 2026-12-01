@@ -307,7 +307,7 @@ impl BoxView {
     fn start_afresh(&mut self, name: String) {
         self.agent.stop();
         self.agent.turns.clear();
-        self.instruct = crate::instruct::Instruct::default();
+        self.instruct = crate::instruct::Instruct::with_gens(self.projects.gens.clone());
         self.agent_pending = false;
         self.projects.deploy = Deploy::Idle;
         self.history_at = None;
@@ -322,7 +322,7 @@ impl BoxView {
     fn start_over(&mut self) {
         self.agent.stop();
         self.agent.turns.clear();
-        self.instruct = crate::instruct::Instruct::default();
+        self.instruct = crate::instruct::Instruct::with_gens(self.projects.gens.clone());
         self.devices_ui.adding = None;
         self.desk_screen = None;
         self.desk_user.clear();
@@ -401,12 +401,14 @@ impl BoxView {
     /// the Trend's pins (signed out) in `pins`.
     #[must_use]
     pub fn with_stores(tweaks: Box<dyn Storage>, pins: Box<dyn Storage>) -> Self {
+        let projects = BoxProjects::new();
         Self {
+            instruct: crate::instruct::Instruct::with_gens(projects.gens.clone()),
             trend: BoxTrend::new(pins),
             log: crate::messages::Log::default(),
             seen: BoxSeen::default(),
             state: BoxState::new(),
-            projects: BoxProjects::new(),
+            projects,
             files_ui: FilesUi::default(),
             devices_ui: crate::devices::DevicesUi::default(),
             session: None,
@@ -432,7 +434,6 @@ impl BoxView {
             #[cfg(not(target_arch = "wasm32"))]
             chat_sent: Vec::new(),
             agent: crate::box_agent::BoxAgent::new(),
-            instruct: crate::instruct::Instruct::default(),
             design: crate::design_step::Designer::boxed(),
             #[cfg(target_arch = "wasm32")]
             design_http: crate::web::ChatHttp::default(),
@@ -743,7 +744,7 @@ impl BoxView {
         self.step_all(ctx, msgs, answers, now);
         self.chat_inbox(ctx);
         self.agent_at = now;
-        self.sync_lost();
+        self.sync_open();
         self.settle_agent(ctx);
         self.design_settle(ctx);
         self.watch(now);
@@ -1020,6 +1021,9 @@ impl BoxView {
         if !self.instruct.busy() {
             return;
         }
+        if self.end_stale_run(false) {
+            return;
+        }
         // An instruction belongs to the project it was typed in: another
         // open before the answer is in ends the run with nothing written,
         // so no retry is built from the other project's files.
@@ -1044,6 +1048,9 @@ impl BoxView {
             return;
         };
         self.answered_seq = self.agent.seq();
+        if self.end_stale_run(true) {
+            return;
+        }
         let proposals = turn.proposals();
         match turn.end {
             Some(End::Done { stop, .. }) if stop == "end_turn" => {}
@@ -1125,6 +1132,10 @@ impl BoxView {
     /// and the outputs it moves, and the engineer applies it
     /// (Nick, 2026-11-27, Show Changes).
     fn agent_hold(&mut self, apply: crate::instruct::Apply) {
+        if self.stale(&apply.project, self.instruct.run_era).is_some() {
+            self.end_stale_run(true);
+            return;
+        }
         let Some((_, _, files)) = self.agent_files() else {
             self.instruct
                 .answer_not_written(&apply.file, "The project is no longer open.");
@@ -1143,21 +1154,61 @@ impl BoxView {
         self.log_agent();
     }
 
-    /// Tells the held change what was asked of its project: renamed,
-    /// deleted or replaced, it is off for good (until the box refuses).
-    fn sync_lost(&mut self) {
-        for ev in std::mem::take(&mut self.projects.lost) {
-            self.instruct.lose(&ev);
-        }
+    /// Notes which project the page has open for the held change's
+    /// controls.
+    fn sync_open(&mut self) {
         self.instruct.here = self.projects.open.as_ref().map(|o| o.name.clone());
         self.instruct.nothing_open = self.projects.open.is_none();
     }
 
+    /// Why what was made for `name` at generation `era` is no longer for
+    /// the project of that name, if it is not: this page asked to rename,
+    /// delete or replace it ([`crate::instruct::Gens`]).
+    fn stale(&self, name: &str, era: u64) -> Option<String> {
+        if self.projects.gens.alive(name, era) {
+            return None;
+        }
+        let act = self
+            .projects
+            .gens
+            .act(name)
+            .unwrap_or_else(|| format!("change {name}"));
+        Some(format!(
+            "this page asked to {act} before the answer came, so the answer is not used"
+        ))
+    }
+
+    /// Ends the instruction under way when its project was renamed,
+    /// deleted or replaced since it was sent: nothing more is sent for it
+    /// and nothing of it is held or written. Whether it ended.
+    /// `answer`: an answer is in hand, so an act waiting for its reply
+    /// ends it too; without, only a run sent before the act is ended (one
+    /// sent while the act waits goes on until its answer or the reply).
+    fn end_stale_run(&mut self, answer: bool) -> bool {
+        let Some(why) = self.instruct.run.as_ref().and_then(|r| {
+            let era = self.instruct.run_era;
+            if answer || !self.projects.gens.same_era(&r.project, era) {
+                self.stale(&r.project, era)
+            } else {
+                None
+            }
+        }) else {
+            return false;
+        };
+        self.agent.stop();
+        #[cfg(target_arch = "wasm32")]
+        self.chat.abort();
+        self.instruct.failed(&why);
+        self.log_agent();
+        true
+    }
+
     /// The pending change may not be shown or applied here: it is for
-    /// another project (or none is open), or its project was lost.
+    /// another project (or none is open), or this page asked to change its
+    /// project since.
     fn held_for_other(&self) -> bool {
         self.instruct.pending.as_ref().is_some_and(|p| {
-            !p.lost.is_empty()
+            !self.instruct.pending_alive()
                 || self
                     .projects
                     .open
@@ -1170,7 +1221,7 @@ impl BoxView {
     /// change. A change held for another project is not drawn: its text is
     /// that project's file, not this one's, and Show Changes goes off.
     fn sync_shown(&mut self) {
-        self.sync_lost();
+        self.sync_open();
         if self.held_for_other() {
             self.shown_change = None;
             if let Some(p) = &mut self.instruct.pending {
@@ -1209,7 +1260,7 @@ impl BoxView {
     /// A click on one of the pending change's buttons.
     fn change_act(&mut self, act: crate::instruct::Act) {
         use crate::instruct::Act as A;
-        self.sync_lost();
+        self.sync_open();
         let other = self.held_for_other();
         match act {
             A::ShowChanges | A::ApplyChange if other => {}
@@ -1231,10 +1282,11 @@ impl BoxView {
                     })
                     .map(|b| b.text.clone())
                     .unwrap_or_default();
+                let era = self.instruct.pending.as_ref().map_or(0, |p| p.era);
                 match self.instruct.take_pending(&now) {
                     Ok(apply) => {
                         self.shown_change = None;
-                        self.agent_write(&apply);
+                        self.agent_write(&apply, era);
                     }
                     Err(_) => self.log_agent(),
                 }
@@ -1249,7 +1301,11 @@ impl BoxView {
 
     /// A checked answer saved into the box's project: the file with the
     /// change's History entry, then its scenarios as requirement tests.
-    fn agent_write(&mut self, apply: &crate::instruct::Apply) {
+    fn agent_write(&mut self, apply: &crate::instruct::Apply, era: u64) {
+        if let Some(why) = self.stale(&apply.project, era) {
+            self.instruct.not_written(&apply.file, &why);
+            return self.log_agent();
+        }
         if self
             .projects
             .open
@@ -1898,7 +1954,7 @@ impl BoxView {
             self.chat.status(ui.ctx());
         }
         let ctx = ui.ctx().clone();
-        self.sync_lost();
+        self.sync_open();
         let view = crate::instruct::View {
             target: self
                 .agent_files()

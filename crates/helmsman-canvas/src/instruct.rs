@@ -502,34 +502,112 @@ pub struct Pending {
     pub summary: crate::change::Summary,
     /// Show Changes is on: the proposed program is on screen.
     pub showing: bool,
-    /// How the project it was made for was lost on this page, by the id of
-    /// the act (renamed, deleted, replaced). A project is known by its
-    /// name, which another can take, so a change that lost its project is
-    /// off for good: it can only be discarded.
-    pub lost: Vec<(u64, &'static str)>,
+    /// The generation its project had when the instruction that made it was
+    /// sent ([`Instruct::run_era`]).
+    pub era: u64,
 }
 
-/// How far an act on a project has got ([`Lost`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Stage {
-    /// Asked of the box: the project may be gone from now on.
-    Asked,
-    /// Done.
-    Done,
-    /// The box refused it: the project is as it was.
-    Refused,
+/// What this page has asked to do to each project name: rename it, delete
+/// it or replace it. A project is known by its name, which another can
+/// take, so a run or a held change is made for a name *and* the generation
+/// the name had then ([`Instruct::run_era`], [`Pending::era`]). A generation only goes
+/// up: when this page asks for the act and again on every reply to it,
+/// whatever the reply. While an act has no reply yet, nothing made for that
+/// name before is current, and nothing made meanwhile. It is shared (a
+/// handle) by the projects, which raise it, and by the tab, which reads it.
+#[derive(Clone, Default)]
+pub struct Gens(std::rc::Rc<std::cell::RefCell<GensInner>>);
+
+#[derive(Default)]
+struct GensInner {
+    /// The generation of each name; none is generation 0.
+    era: std::collections::BTreeMap<String, u64>,
+    /// Acts asked and not answered, per name.
+    waiting: std::collections::BTreeMap<String, u32>,
+    /// The words of the last act asked of each name.
+    act: std::collections::BTreeMap<String, String>,
 }
 
-/// A rename, delete or replace of a project, by this page.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Lost {
-    /// Names the act across its stages.
-    pub id: u64,
-    /// The project it was done to, by the name it had.
-    pub project: String,
-    /// `renamed`, `deleted` or `replaced`.
-    pub how: &'static str,
-    pub stage: Stage,
+impl std::fmt::Debug for Gens {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Gens")
+    }
+}
+
+// The handle is no part of what the tab holds: two tabs are equal
+// whatever projects they look at.
+impl PartialEq for Gens {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+impl Eq for Gens {}
+
+impl Gens {
+    /// The generation `name` has now.
+    #[must_use]
+    pub fn now(&self, name: &str) -> u64 {
+        self.0.borrow().era.get(name).copied().unwrap_or(0)
+    }
+
+    /// Whether what was made for `name` at generation `era` is still for
+    /// the project of that name: no act has been asked of the name since,
+    /// and none is waiting for its reply.
+    #[must_use]
+    pub fn alive(&self, name: &str, era: u64) -> bool {
+        let g = self.0.borrow();
+        g.era.get(name).copied().unwrap_or(0) == era && g.waiting.get(name).is_none_or(|n| *n == 0)
+    }
+
+    /// Whether no act has been asked of `name` since generation `era`,
+    /// whether or not one is waiting for its reply ([`Self::alive`]).
+    #[must_use]
+    pub fn same_era(&self, name: &str, era: u64) -> bool {
+        self.0.borrow().era.get(name).copied().unwrap_or(0) == era
+    }
+
+    /// This page asks to do `act` (`rename a`, `delete a`) to `names`; the
+    /// reply is to come ([`Self::answered`]).
+    pub fn asked(&self, names: &[&str], act: &str) {
+        let mut g = self.0.borrow_mut();
+        for n in names {
+            *g.era.entry((*n).to_string()).or_default() += 1;
+            *g.waiting.entry((*n).to_string()).or_default() += 1;
+            g.act.insert((*n).to_string(), act.to_string());
+        }
+    }
+
+    /// A reply to an act asked of `names`, of whatever status.
+    pub fn answered(&self, names: &[&str]) {
+        let mut g = self.0.borrow_mut();
+        for n in names {
+            *g.era.entry((*n).to_string()).or_default() += 1;
+            let w = g.waiting.entry((*n).to_string()).or_default();
+            *w = w.saturating_sub(1);
+        }
+    }
+
+    /// `act` was done to `names` here and now (the simulation's projects
+    /// answer at once).
+    pub fn done(&self, names: &[&str], act: &str) {
+        self.asked(names, act);
+        self.answered(names);
+    }
+
+    /// The words of the last act asked of `name`.
+    #[must_use]
+    pub fn act(&self, name: &str) -> Option<String> {
+        self.0.borrow().act.get(name).cloned()
+    }
+
+    /// Raises `names` without an act: something made it unsafe to trust
+    /// what was made for them.
+    pub fn raise(&self, names: &[&str]) {
+        let mut g = self.0.borrow_mut();
+        for n in names {
+            *g.era.entry((*n).to_string()).or_default() += 1;
+        }
+    }
 }
 
 impl Pending {
@@ -566,6 +644,14 @@ pub struct Instruct {
     /// The project open on the page, as the page last said
     /// ([`Self::held_elsewhere`]).
     pub here: Option<String>,
+    /// What this page has asked to do to project names, shared with the
+    /// projects that raise it.
+    pub gens: Gens,
+    /// The generation the project of the run under way had when its
+    /// instruction was sent, as [`Gens`] numbers them; everything the run
+    /// makes is for that and no later one. Set where a run begins and
+    /// nowhere else.
+    pub run_era: u64,
     /// No project is open on the page.
     pub nothing_open: bool,
     /// The label of the design batch last built, as its change carries it.
@@ -630,6 +716,15 @@ pub struct Instruct {
 }
 
 impl Instruct {
+    /// An empty tab that reads `gens`, the projects' generations.
+    #[must_use]
+    pub fn with_gens(gens: Gens) -> Self {
+        Self {
+            gens,
+            ..Self::default()
+        }
+    }
+
     /// Collects `chip` for the next instruction (nothing is sent).
     pub fn add_chip(&mut self, chip: crate::chat_about::Chip) -> crate::chat_about::Taken {
         crate::chat_about::add(&mut self.chips, chip)
@@ -666,32 +761,28 @@ impl Instruct {
         (p.apply.project != here).then_some(p.apply.project.as_str())
     }
 
-    /// An act on a project, as the page did or asked it: a held change for
-    /// it loses its project (or, when the box refused, gets it back).
-    pub fn lose(&mut self, ev: &Lost) {
-        let Some(p) = self.pending.as_mut().filter(|p| p.apply.project == ev.project) else {
-            return;
-        };
-        match ev.stage {
-            Stage::Asked | Stage::Done => {
-                if !p.lost.iter().any(|(id, _)| *id == ev.id) {
-                    p.lost.push((ev.id, ev.how));
-                }
-            }
-            Stage::Refused => p.lost.retain(|(id, _)| *id != ev.id),
-        }
+    /// Whether the held change is still for the project that has its name
+    /// ([`Gens`]).
+    #[must_use]
+    pub fn pending_alive(&self) -> bool {
+        self.pending
+            .as_ref()
+            .is_none_or(|p| self.gens.alive(&p.apply.project, p.era))
     }
 
-    /// Why the held change can never be shown or applied: its project was
-    /// renamed, deleted or replaced here, and a project that has that name
-    /// now is another one.
+    /// Why the held change can never be shown or applied: this page has
+    /// asked to rename, delete or replace a project of its name since it
+    /// was made, and whether that was done is not known here.
     #[must_use]
     pub fn gone(&self) -> Option<String> {
         let p = self.pending.as_ref()?;
-        let (_, how) = p.lost.first()?;
+        if self.pending_alive() {
+            return None;
+        }
         let a = &p.apply.project;
+        let act = self.gens.act(a).unwrap_or_else(|| format!("change {a}"));
         Some(format!(
-            "This change was for {a}, which was {how}: it can only be discarded."
+            "This change is for {a}. This page asked to {act} after it was made: it can only be discarded."
         ))
     }
 
@@ -824,7 +915,7 @@ impl Instruct {
         if let Some(p) = self
             .pending
             .as_ref()
-            .filter(|p| p.apply.project == env.project && p.lost.is_empty())
+            .filter(|p| p.apply.project == env.project && self.gens.alive(&p.apply.project, p.era))
         {
             all.push(p.entry());
         }
@@ -849,6 +940,7 @@ impl Instruct {
         }
         let message = env.message(text, &earlier, self.edits, &self.about);
         self.outcome = None;
+        self.run_era = self.gens.now(env.project);
         self.run = Some(Run {
             instruction,
             project: env.project.to_string(),
@@ -1004,6 +1096,7 @@ impl Instruct {
         // What was collected with "Chat about this" goes with the batch's
         // steps, as it does with an instruction.
         self.about = self.take_about();
+        self.run_era = self.gens.now(env.project);
         let mut run = Run {
             instruction: label.to_string(),
             project: env.project.to_string(),
@@ -1534,7 +1627,7 @@ impl Instruct {
             apply,
             summary,
             showing: false,
-            lost: Vec::new(),
+            era: self.run_era,
         });
     }
 

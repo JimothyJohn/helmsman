@@ -111,7 +111,8 @@ pub enum PCall {
         project: String,
         replay: Option<u64>,
     },
-    Upload(String),
+    /// A zip upload of project `.0`; `.1`: it asked to replace.
+    Upload(String, bool),
     /// `PUT /api/modules/{name}`: the edited source of a module, on a box
     /// or Skipper without projects.
     DeployModule(String),
@@ -467,13 +468,10 @@ pub const FLASH_S: f64 = 2.5;
 // Each flag is its own fact (available, ended, deployed, to the node).
 #[allow(clippy::struct_excessive_bools)]
 pub struct BoxProjects {
-    /// Projects this page asked the box to rename, delete or replace, and
-    /// has not heard back on (id, project, how). Asked is as good as done
-    /// for a change held for the project until the box says it refused.
-    asked: Vec<(u64, String, &'static str)>,
-    asked_id: u64,
-    /// What happened to those, for the page to tell the held change.
-    pub lost: Vec<crate::instruct::Lost>,
+    /// What this page asked of each project name, which what is made for
+    /// a project is checked against. It lives as long as the page: nothing
+    /// that resets the projects (a new list, a sign-in) touches it.
+    pub gens: crate::instruct::Gens,
     /// `None` until the box answered; `Some(false)`: no `--projects`.
     pub available: Option<bool>,
     pub projects: Vec<ProjectRow>,
@@ -1531,38 +1529,6 @@ impl BoxProjects {
         }
     }
 
-    /// This page asks the box to take `project` away (renamed, deleted or
-    /// replaced). From now on a change held for it is not for whatever has
-    /// its name.
-    fn ask_lose(&mut self, project: &str, how: &'static str) {
-        self.asked_id += 1;
-        self.asked.push((self.asked_id, project.to_string(), how));
-        self.lost.push(crate::instruct::Lost {
-            id: self.asked_id,
-            project: project.to_string(),
-            how,
-            stage: crate::instruct::Stage::Asked,
-        });
-    }
-
-    /// The box answered the act on `project`: done, or refused.
-    fn answer_lose(&mut self, project: &str, how: &'static str, done: bool) {
-        let Some(k) = self.asked.iter().position(|(_, p, h)| p == project && *h == how) else {
-            return;
-        };
-        let (id, project, how) = self.asked.remove(k);
-        self.lost.push(crate::instruct::Lost {
-            id,
-            project,
-            how,
-            stage: if done {
-                crate::instruct::Stage::Done
-            } else {
-                crate::instruct::Stage::Refused
-            },
-        });
-    }
-
     pub fn rename(&mut self, from: &str, to: &str) {
         // A save or a deploy on its way is answered under the name it was
         // sent with; renamed meanwhile, its answer would find no project.
@@ -1579,7 +1545,7 @@ impl BoxProjects {
             );
             return;
         }
-        self.ask_lose(from, "renamed");
+        self.gens.asked(&[from, to], &format!("rename {from} to {to}"));
         self.queue.push(PReq::json(
             PCall::Rename {
                 from: from.into(),
@@ -1592,7 +1558,7 @@ impl BoxProjects {
     }
 
     pub fn delete(&mut self, name: &str) {
-        self.ask_lose(name, "deleted");
+        self.gens.asked(&[name], &format!("delete {name}"));
         self.queue
             .push(PReq::delete(PCall::Delete(name.into()), project_url(name)));
     }
@@ -2172,7 +2138,7 @@ impl BoxProjects {
         if has_ext(file, "zip") {
             let project = crate::projects::slug(file);
             if replace {
-                self.ask_lose(&project, "replaced");
+                self.gens.asked(&[&project], &format!("replace {project}"));
             }
             self.pending = Some(Pending {
                 file: file.into(),
@@ -2181,7 +2147,7 @@ impl BoxProjects {
                 offered: false,
             });
             self.queue.push(PReq {
-                call: PCall::Upload(project.clone()),
+                call: PCall::Upload(project.clone(), replace),
                 method: "POST",
                 url: format!("{}/zip{r}", project_url(&project)),
                 body: Some(bytes),
@@ -2353,6 +2319,14 @@ impl BoxProjects {
     pub fn answer_for(&mut self, call: PCall, a: &Answer, signed_in: bool) {
         let ok = (200..300).contains(&a.status);
         let j: Json = serde_json::from_str(&a.body).unwrap_or(Json::Null);
+        // A reply to a rename, delete or replace, of any status (also a
+        // lost one, a refusal, a session ended): the page asked, and the
+        // box may have done it.
+        match &call {
+            PCall::Rename { from, to } => self.gens.answered(&[from, to]),
+            PCall::Delete(name) | PCall::Upload(name, true) => self.gens.answered(&[name]),
+            _ => {}
+        }
         if let PCall::Control(module, op, press) = &call {
             self.control_answer(module, op, *press, a);
             return;
@@ -2609,7 +2583,6 @@ impl BoxProjects {
                 self.relist();
             }
             PCall::Rename { from, to } => {
-                self.answer_lose(&from, "renamed", ok);
                 if ok {
                     if let Some(m) = self.restore.drafts.remove(&from) {
                         self.restore.drafts.insert(to.clone(), m);
@@ -2629,7 +2602,6 @@ impl BoxProjects {
                 }
             }
             PCall::Delete(name) => {
-                self.answer_lose(&name, "deleted", ok);
                 if ok {
                     if self.open.as_ref().is_some_and(|o| o.name == name) {
                         self.open = None;
@@ -3011,8 +2983,13 @@ impl BoxProjects {
             }
             PCall::NodeMapSend(step) => self.map_answer(step, a, &j),
             PCall::NodeRecheck => self.rechecked(a, &j),
-            PCall::Upload(project) => {
-                self.answer_lose(&project, "replaced", ok);
+            PCall::Upload(project, replace) => {
+                // A plain upload that took a name the page knew as a
+                // project: the page cannot tell what it knew from what is
+                // there, so nothing made for that name is current.
+                if ok && !replace && self.projects.iter().any(|p| p.name == project) {
+                    self.gens.raise(&[&project]);
+                }
                 if ok {
                     self.note(format!("Uploaded {project}."), false);
                     self.open_keeping_edits(&project);
