@@ -37,8 +37,9 @@ struct Track {
     why: Option<String>,
     /// The state the last list read after the press gave.
     seen: Option<String>,
-    /// Stops sent that have no reply yet.
-    inflight: u32,
+    /// How many Stops were pressed for this module: a reply carries the
+    /// number of the press it answers, and only the latest one's counts.
+    presses: u64,
     /// How many list reads the page had sent when the last Stop's reply
     /// (or failure) came: only the answer to a later read confirms.
     after: Option<u64>,
@@ -54,7 +55,7 @@ impl Track {
             alarmed: false,
             why: None,
             seen: None,
-            inflight: 0,
+            presses: 0,
             after: None,
             gone: false,
         }
@@ -67,6 +68,8 @@ pub struct StopWatch {
     last_press: Option<f64>,
     read_wanted: bool,
     next_read: Option<f64>,
+    /// An alarm read was sent and its answer (or give-up) is not in yet.
+    read_out: bool,
     /// The page is a Skipper's: the words name it, not the box.
     pub node: bool,
 }
@@ -95,7 +98,7 @@ pub fn why_of(a: &Answer, node: bool, said: &str) -> String {
     match a.status {
         0 => format!("{who} did not answer"),
         401 if node => "enter its token under Sign in (top right)".to_string(),
-        401 => "the session ended: sign in again (Sign in, top right)".to_string(),
+        401 => "the session ended, so sign in again (Sign in, top right)".to_string(),
         200..=299 => format!("its reply did not say {said}"),
         s => serde_json::from_str::<serde_json::Value>(&a.body)
             .ok()
@@ -124,8 +127,9 @@ pub fn says_running(a: &Answer) -> bool {
 }
 
 impl StopWatch {
-    /// A Stop for `module` was sent at `now`.
-    pub fn pressed(&mut self, module: &str, now: f64) {
+    /// A Stop for `module` was sent at `now`: the number of the press, which
+    /// its reply carries back.
+    pub fn pressed(&mut self, module: &str, now: f64) -> u64 {
         self.last_press = Some(now);
         let t = self
             .tracks
@@ -134,36 +138,38 @@ impl StopWatch {
         t.pressed = now;
         t.confirmed = false;
         t.seen = None;
-        t.inflight += 1;
+        t.presses += 1;
         t.after = None;
         t.gone = false;
+        t.presses
     }
 
-    /// The reply to a Stop of `module`, when the page had sent `sent` list
-    /// reads. True: the machine says it stopped.
-    pub fn replied(&mut self, module: &str, a: &Answer, now: f64, sent: u64) -> bool {
+    /// The reply to Stop number `press` of `module`, when the page had sent
+    /// `sent` list reads. `Some(true)`: the machine says it stopped. `None`:
+    /// the reply is to an earlier Stop than the latest, and settles nothing.
+    pub fn replied(&mut self, module: &str, press: u64, a: &Answer, now: f64, sent: u64) -> Option<bool> {
         let stopped = state_of(a).as_deref() == Some("stopped");
         let node = self.node;
         let t = self
             .tracks
             .entry(module.to_string())
             .or_insert_with(|| Track::new(now));
-        t.inflight = t.inflight.saturating_sub(1);
-        if t.inflight > 0 {
-            // A later Stop is still out: this one settles nothing.
-            return stopped;
+        if press < t.presses {
+            // A later Stop was pressed: this answer neither confirms nor blocks.
+            return None;
         }
         t.after = Some(sent);
         if stopped {
             t.confirmed = true;
             t.alarmed = false;
             t.why = None;
+            // The list on show may still say running: read it once.
+            self.read_wanted = true;
         } else if !t.confirmed {
             t.alarmed = true;
             t.why = Some(why_of(a, node, "stopped"));
-            self.read_wanted = true;
         }
-        stopped
+        Some(stopped)
     }
 
     /// The box's list, the answer to the read the page sent as number
@@ -201,34 +207,48 @@ impl StopWatch {
         }
     }
 
-    /// Calls a Stop with no word from the machine in [`CONFIRM_WITHIN`]
-    /// seconds not confirmed (`sent`: the list reads sent so far), and asks for a list read every [`READ_EVERY`]
-    /// seconds while an alarm is up. Returns the seconds until the next
-    /// thing is due.
-    pub fn tick(&mut self, now: f64, sent: u64) -> Option<f64> {
+    /// Gives every Stop that has no deadline one, [`CONFIRM_WITHIN`] seconds
+    /// after its last press: a Stop with no word by then is not confirmed
+    /// (`sent`: the list reads sent so far), and a read sent from there on
+    /// may confirm it. While an alarm that a read can clear is up, asks for
+    /// one list read at a time (`out`: list reads sent and not yet answered
+    /// or given up), the next [`READ_EVERY`] seconds after the last one
+    /// ended. Returns the seconds until the next thing is due.
+    pub fn tick(&mut self, now: f64, sent: u64, out: u64) -> Option<f64> {
         let mut due: Option<f64> = None;
-        for t in self.tracks.values_mut().filter(|t| !t.confirmed && !t.alarmed) {
+        for t in self
+            .tracks
+            .values_mut()
+            .filter(|t| !t.confirmed && t.after.is_none())
+        {
             let left = t.pressed + CONFIRM_WITHIN - now;
             if left <= 0.0 {
                 t.alarmed = true;
-                // No reply in time counts as the failure: a read sent from
-                // here on may confirm.
-                t.after.get_or_insert(sent);
-                self.read_wanted = true;
+                t.after = Some(sent);
             } else {
                 due = Some(due.map_or(left, |d| d.min(left)));
             }
         }
-        if self.tracks.values().any(|t| t.alarmed && !t.confirmed) {
-            let at = *self.next_read.get_or_insert(now);
-            if now >= at {
-                self.read_wanted = true;
-                self.next_read = Some(now + READ_EVERY);
+        if self.tracks.values().any(|t| t.alarmed && !t.confirmed && !t.gone) {
+            if out > 0 {
+                self.read_out = true;
+                self.next_read = None;
+            } else {
+                if std::mem::take(&mut self.read_out) {
+                    self.next_read = Some(now + READ_EVERY);
+                }
+                let at = *self.next_read.get_or_insert(now);
+                if now >= at {
+                    self.read_wanted = true;
+                    self.read_out = true;
+                    self.next_read = None;
+                } else {
+                    due = Some(due.map_or(at - now, |d| d.min(at - now)));
+                }
             }
-            let left = self.next_read.map_or(READ_EVERY, |t| t - now);
-            due = Some(due.map_or(left, |d| d.min(left)));
         } else {
             self.next_read = None;
+            self.read_out = false;
         }
         due
     }
@@ -288,7 +308,7 @@ impl StopWatch {
             "Stop is NOT confirmed on {who}. Use the machine's own stop."
         )];
         if up().any(|(_, t)| !t.gone) {
-            out.push("Run stays off for a program until a read shows it stopped.".to_string());
+            out.push("Run stays off for every program until a read shows it stopped.".to_string());
         }
         for (n, t) in up() {
             if t.gone {

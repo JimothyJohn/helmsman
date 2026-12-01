@@ -175,6 +175,10 @@ pub enum Msg {
     /// An event's name and data.
     Event(Stream, String, String),
     Failed(Stream),
+    /// A fetch's answer that came too late and was dropped, because a newer
+    /// one of its kind was applied: counted so the reads sent and answered
+    /// agree.
+    Stale(Fetch),
     /// The box's build stamp, as a reply's [`crate::stamp::HEADER`] said.
     Build(String),
 }
@@ -831,6 +835,9 @@ pub struct BoxState {
     pub modules_sent: u64,
     modules_answered: u64,
     pub list_read: u64,
+    /// The rows of that list answer itself, as (name, state): the only
+    /// rows that can confirm a Stop (a values frame replaces `modules`).
+    pub list_rows: Vec<(String, String)>,
     pub selected: Option<String>,
     /// The selected module's source, once fetched.
     source: Option<String>,
@@ -933,6 +940,7 @@ impl BoxState {
             modules_sent: 0,
             modules_answered: 0,
             list_read: 0,
+            list_rows: Vec::new(),
             selected: None,
             source: None,
             lowered: None,
@@ -1319,8 +1327,21 @@ impl BoxState {
         self.probe
     }
 
+    /// List reads sent and neither answered nor given up, and one the
+    /// link's own retry has due (it reads the list as soon as it is time).
+    #[must_use]
+    pub fn modules_out(&self) -> u64 {
+        self.modules_sent.saturating_sub(self.modules_answered) + u64::from(self.list.at.is_some())
+    }
+
     /// Takes in what the transport saw at page time `now` (seconds).
     pub fn apply(&mut self, msg: Msg, now: f64) {
+        if let Msg::Stale(what) = &msg {
+            if *what == Fetch::Modules {
+                self.modules_answered += 1;
+            }
+            return;
+        }
         if matches!(&msg, Msg::Got(Fetch::Modules, _)) {
             self.modules_answered += 1;
         }
@@ -1356,6 +1377,7 @@ impl BoxState {
                         // The box answered: it is a box, whatever its
                         // streams do (all its slots may be taken).
                         self.ever_connected = true;
+                        self.list_rows = list.iter().map(|m| (m.name.clone(), m.state.clone())).collect();
                         self.modules = list;
                         self.modules_seq += 1;
                         self.list_read = self.modules_answered;
@@ -1541,7 +1563,7 @@ impl BoxState {
                 self.generation = generation;
             }
             // Any other stream's events are not this view's.
-            Msg::Event(..) => {}
+            Msg::Event(..) | Msg::Stale(_) => {}
             Msg::Build(b) => self.build = Some(b),
         }
     }

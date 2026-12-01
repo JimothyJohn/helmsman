@@ -717,6 +717,7 @@ impl App {
                 let map = b.map_text().0;
                 self.monitor.alarm = b.projects.stops.alarm();
                 self.monitor.alarm_gone = b.projects.stops.gone();
+                self.monitor.node = b.watches_node;
                 // Indented like the Monitor's own text, which sits in a panel of its own.
                 let area = ctx.content_rect();
                 let k = (area.width() / 1100.0).min(area.height() / 650.0).clamp(1.0, 3.5);
@@ -1984,16 +1985,12 @@ impl App {
                                 ui.separator();
                             }
                             if let Some((any, _)) = on_box {
+                                let (stop_tip, stop_tip_face, run_tip_face) =
+                                    crate::monitor::face_tips(skipper_sims.is_some());
                                 let (icon, tip) = if stop_face {
-                                    (
-                                        glyphs::Icon::Stop,
-                                        "Stop on the box: the program stops scanning until you run it again. The page says it worked only on the machine's own word, in its reply or a fresh read (an engineer's; audited).",
-                                    )
+                                    (glyphs::Icon::Stop, stop_tip_face)
                                 } else {
-                                    (
-                                        glyphs::Icon::Run,
-                                        "Run on the box: the program scans again from where it was (an engineer's; audited).",
-                                    )
+                                    (glyphs::Icon::Run, run_tip_face)
                                 };
                                 g(ui, "run", icon, any, false, tip, Action::RunStop);
                                 g(
@@ -2002,7 +1999,7 @@ impl App {
                                     glyphs::Icon::Stop,
                                     any,
                                     false,
-                                    crate::monitor::STOP_TIP,
+                                    stop_tip,
                                     Action::Stop,
                                 );
                                 // Nick 2026-11-25: on a real device the reset

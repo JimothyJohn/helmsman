@@ -585,16 +585,15 @@ impl BoxView {
         // word in time, or one that failed, reads the list again.
         if self.state.list_read != self.stops_seq {
             self.stops_seq = self.state.list_read;
-            let rows: Vec<(String, String)> = self
-                .state
-                .modules
-                .iter()
-                .map(|m| (m.name.clone(), m.state.clone()))
-                .collect();
-            self.projects.stops.fresh(&rows, self.state.list_read);
+            self.projects
+                .stops
+                .fresh(&self.state.list_rows, self.state.list_read);
         }
-        let stop_due = self.projects.stops.tick(now, self.state.modules_sent);
-        if self.projects.stops.take_read() {
+        let stop_due = self
+            .projects
+            .stops
+            .tick(now, self.state.modules_sent, self.state.modules_out());
+        if self.state.modules_out() == 0 && self.projects.stops.take_read() {
             self.state.reread_modules();
         }
         if let Some(d) = stop_due {

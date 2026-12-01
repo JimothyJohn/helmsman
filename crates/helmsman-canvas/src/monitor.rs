@@ -65,6 +65,28 @@ pub const RED: Color32 = Color32::from_rgb(0xE5, 0x39, 0x35);
 /// it into a Run.
 pub const STOP_TIP: &str = "Stop on the box: always sends Stop to every program shown, also one the list does not show running, and again on every press. Use it when the page may be out of date. It is no emergency stop: if the machine must stop now, use its own stop (an engineer's; audited).";
 
+/// The same on a Skipper's page: it names the Skipper and claims no audit.
+pub const STOP_TIP_NODE: &str = "Stop on the Skipper: always sends Stop to every program shown, also one the list does not show running, and again on every press. Use it when the page may be out of date. It is no emergency stop: if the machine must stop now, use its own stop.";
+
+/// The Stop and Run faces' hover text (`node`: a Skipper's page): the
+/// Stop's own and the Run/Stop button's when it shows Stop or Run.
+#[must_use]
+pub const fn face_tips(node: bool) -> (&'static str, &'static str, &'static str) {
+    if node {
+        (
+            STOP_TIP_NODE,
+            "Stop on the Skipper: the program stops scanning until you run it again. The page says it worked only on the machine's own word, in its reply or a fresh read.",
+            "Run on the Skipper: the program scans again from where it was.",
+        )
+    } else {
+        (
+            STOP_TIP,
+            "Stop on the box: the program stops scanning until you run it again. The page says it worked only on the machine's own word, in its reply or a fresh read (an engineer's; audited).",
+            "Run on the box: the program scans again from where it was (an engineer's; audited).",
+        )
+    }
+}
+
 /// Whether a program runs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Run {
@@ -483,6 +505,8 @@ pub struct Monitor {
     /// one pressed is in `alarm_checked` for the app to take.
     pub alarm_gone: Vec<String>,
     pub alarm_checked: Option<String>,
+    /// The page watches a Skipper: its tooltips name it, not the box.
+    pub node: bool,
     /// Programs a Stop was sent to that the machine has not said it
     /// stopped: the header does not call them stopped, whatever the list says.
     pub unconfirmed: Vec<String>,
@@ -1082,20 +1106,15 @@ impl Monitor {
     /// alike on either screen. A box has no step.
     fn transport(&mut self, ui: &mut egui::Ui, t: Transport, chrome: &mut Chrome) {
         if t.on_box {
+            let (stop_tip, stop_face, run_face) = face_tips(self.node);
             let (icon, tip) = if t.state == crate::playground::RunState::Running {
-                (
-                    glyphs::Icon::Stop,
-                    "Stop on the box: the program stops scanning until you run it again. The page says it worked only on the machine's own word, in its reply or a fresh read (an engineer's; audited).",
-                )
+                (glyphs::Icon::Stop, stop_face)
             } else {
-                (
-                    glyphs::Icon::Run,
-                    "Run on the box: the program scans again from where it was (an engineer's; audited).",
-                )
+                (glyphs::Icon::Run, run_face)
             };
             let items = [
                 ("run", icon, t.built, tip, Action::RunStop),
-                ("stop", glyphs::Icon::Stop, t.built, STOP_TIP, Action::Stop),
+                ("stop", glyphs::Icon::Stop, t.built, stop_tip, Action::Stop),
                 (
                     "restart",
                     glyphs::Icon::Restart,

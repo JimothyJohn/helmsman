@@ -168,6 +168,7 @@ impl Driver {
                     let (build, r) = get(&url).await;
                     // A slow, old answer must not overwrite a newer one.
                     if !gets.borrow_mut().accept(&what, n) {
+                        inbox.borrow_mut().push(Msg::Stale(what));
                         return;
                     }
                     let mut inbox = inbox.borrow_mut();
@@ -607,7 +608,7 @@ async fn send(req: ReviewRequest) -> Result<Answer, String> {
     let ctype = body.as_ref().map(|_| "application/json");
     let (method, url) = (req.method.as_str(), req.url.clone());
     drop(req);
-    fetch(method, &url, body, ctype).await
+    fetch(method, &url, body, ctype, None).await
 }
 
 /// One same-origin call (see [`init`]) with an optional body of type
@@ -617,9 +618,19 @@ async fn fetch(
     url: &str,
     body: Option<JsValue>,
     ctype: Option<&str>,
+    give_up_after: Option<i32>,
 ) -> Result<Answer, String> {
     let window = web_sys::window().ok_or("no window")?;
     let (init, headers) = init(method, url)?;
+    if let Some(s) = give_up_after {
+        // A reply that never comes is no reply: a Stop is not left waiting.
+        let controller = web_sys::AbortController::new().map_err(|e| text(&e))?;
+        init.set_signal(Some(&controller.signal()));
+        let abort = Closure::once_into_js(move || controller.abort());
+        window
+            .set_timeout_with_callback_and_timeout_and_arguments_0(abort.unchecked_ref(), s * 1000)
+            .map_err(|e| text(&e))?;
+    }
     if let Some(b) = &body {
         if let Some(t) = ctype {
             headers.set("Content-Type", t).map_err(|e| text(&e))?;
@@ -683,7 +694,7 @@ impl ChatHttp {
     pub fn status(&mut self, ctx: &egui::Context) {
         let (inbox, ctx) = (Rc::clone(&self.inbox), ctx.clone());
         wasm_bindgen_futures::spawn_local(async move {
-            let a = fetch("GET", crate::box_agent::STATUS_URL, None, None)
+            let a = fetch("GET", crate::box_agent::STATUS_URL, None, None, None)
                 .await
                 .unwrap_or_else(|why| Answer {
                     status: 0,
@@ -809,7 +820,8 @@ impl ProjHttp {
             } else {
                 req.url.clone()
             };
-            let answer = fetch(req.method, &url, body, ctype)
+            let give_up = matches!(req.call, PCall::Control(..)).then_some(GET_TIMEOUT_S);
+            let answer = fetch(req.method, &url, body, ctype, give_up)
                 .await
                 .unwrap_or_else(|why| Answer {
                     status: 0,

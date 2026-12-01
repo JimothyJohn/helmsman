@@ -128,7 +128,13 @@ says nothing about what the outputs are: if the machine must stop now, use its o
 If a Stop fails or is not confirmed, a red alarm names the program and
 why, on the Editor and the Monitor, and stays until a read shows it stopped; the page reads
 the list again about once a second meanwhile, and sends nothing
-again by itself. Run and Restart stay off for a program until then. At least two
+again by itself. Run and Restart stay off for every program until then. A
+program that a deploy took off the list keeps its own line in the alarm,
+"is no longer on the list", with a **Checked at the machine** button on
+that line alone: press it once you have looked at the machine, and the
+line goes. If the alarm says the session ended (a 401), sign in again
+from Sign in, top right; the Stop is still not confirmed. On a Skipper's
+page, enter its token there instead. At least two
 seconds after the last Stop, once the program is confirmed stopped, the button reads
 **Run**: a new press starts it again where it left off. Restart starts it again from its initial values. A deploy
 leaves a stopped program stopped; a box that restarts starts everything.
