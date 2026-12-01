@@ -243,6 +243,7 @@ fn lower_by(src: &str, ids_of: impl Fn(&str) -> HashMap<(u32, u32), StmtId>) -> 
             env: HashMap::new(),
             written: Vec::new(),
             reads: HashMap::new(),
+            extra: Vec::new(),
         };
         l.d.top = l.block(&p.body)?;
         let mut d = l.d;
@@ -432,6 +433,9 @@ struct Lower<'a> {
     written: Vec<String>,
     /// This statement's reads, so a variable read twice is one node.
     reads: HashMap<String, NodeId>,
+    /// Writes a call inside an expression made with `=>`: roots of the
+    /// statement that holds it, which nothing else reaches.
+    extra: Vec<NodeId>,
 }
 
 /// Whether a run of `op` is one block with an input per operand: the
@@ -653,6 +657,7 @@ impl Lower<'_> {
         let id = self.id_of(s.pos)?;
         self.stmt = id;
         self.reads.clear();
+        let outer_extra = std::mem::take(&mut self.extra);
         let ix = self.d.stmts.len();
         self.d.stmts.push(Stmt {
             id,
@@ -824,6 +829,8 @@ impl Lower<'_> {
                 ));
             }
         }
+        roots.append(&mut self.extra);
+        self.extra = outer_extra;
         let st = &mut self.d.stmts[ix];
         st.roots = roots;
         st.arms = arms;
@@ -1028,7 +1035,8 @@ impl Lower<'_> {
                 (n, 0).into()
             }
             ExprKind::Call(..) => {
-                let (n, _) = self.call(e)?;
+                let (n, writes) = self.call(e)?;
+                self.extra.extend(writes);
                 (n, 0).into()
             }
         })
