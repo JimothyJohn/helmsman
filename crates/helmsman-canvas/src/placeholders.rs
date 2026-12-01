@@ -49,6 +49,20 @@ pub const fn map_type(ty: Ty) -> Option<&'static str> {
     }
 }
 
+/// The lower-cased names of the ports of `program` as it builds; `None`
+/// when it does not build.
+#[must_use]
+pub fn port_names(program: &str, sizes: helmsman_iec::ImageSizes) -> Option<Vec<String>> {
+    let compiled = helmsman_iec::compile(program, sizes).ok()?;
+    Some(
+        compiled
+            .ports()
+            .iter()
+            .map(|p| p.name.to_ascii_lowercase())
+            .collect(),
+    )
+}
+
 /// What adding placeholders to `list` for `program` gives.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Added {

@@ -870,10 +870,21 @@ impl BoxView {
                 .iter()
                 .map(|(p, sp)| format!("\n- {}.", crate::skipper_map::same_words(p, sp)))
                 .collect();
+            // What the project's I/O list has that cannot go to this
+            // Skipper: the program must not be moved onto the Skipper's
+            // points to get round it.
+            let same = if made.refused.is_empty() {
+                same.concat()
+            } else {
+                format!(
+                    "\n- The project's I/O list cannot go to this Skipper as it is. {}. Leave the program's names as they are.",
+                    made.words().unwrap_or_default()
+                )
+            };
             format!(
                 "The Skipper's I/O list. The program's VAR_INPUTs and VAR_OUTPUTs bind to its `in` and `out` points by name: use these names for what they are. A VAR_INPUT or VAR_OUTPUT with no point here is fine: the page adds a placeholder (`sim`) point for it, set from the I/O tab, so do not write io.map lines for it. A Skipper takes names of at most {} characters: keep every VAR_INPUT and VAR_OUTPUT name that short.{}\n{}",
                 crate::skipper_map::NAME_MAX,
-                same.concat(),
+                same,
                 made.map.trim()
             )
         });

@@ -119,6 +119,94 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   Deploy is off. Deploy in the simulation is unchanged, with no sheet.
   Tests: `box_projects_tests` (`every_way_to_deploy_*`, `cancel_while_*`,
   `deploy_on_the_sheet_*`, `the_sheet_names_*`).
+- **A deploy to a Skipper never reaches another device's point** (card
+  `skipper-wrong-unit`, 2026-11-30). On a Skipper's page, Deploy and Deploy
+  on the sheet compare the project's io.map with the Skipper's I/O list
+  before anything goes to the Skipper. A device is its transport, host,
+  port and unit (or EtherNet/IP connection), defaults filled in, numbers
+  compared as numbers; a profile's device is what its profile resolves to.
+  - An exact match is looked for first: that device merges as before, and
+    "(the same channel): use X, not Y" names a point of that very device.
+    A device with no exact match, at the host of a Skipper's device, or
+    under its name (whenever it has lines in the project, used by the
+    program or not, or its address is not known), is refused before
+    anything is sent or written. The refusal names both, says what
+    differs and says "do not use" the other's points; under a Skipper
+    device's name at another address it says the device is not the
+    Skipper's of that name and to give the project's device another name.
+    One named by an identity is scanned for first.
+  - A project device that is one of the Skipper's under another name,
+    beside a different Skipper device of the project's name, is refused;
+    the refusal names both as they are written (the project's name, the
+    Skipper's name for the device it is), says the Skipper has a different
+    device of the project's name, and to give the project's device
+    another name.
+  - A point under the name of a real Skipper point, in any case, is
+    refused unless it is that point (device, direction, channel and
+    format); the refusal names both with their devices and channels. A
+    `sim` point under such a name, a saved placeholder too, is refused,
+    and the refusal says to rename it or delete its line to use the real
+    one. So is a name io.map gives two points.
+  - A program port with no line in io.map binds to the Skipper's point of
+    its name, and the placeholders the page adds are not refused.
+  - A point on one of the Skipper's own devices, on a channel the Skipper
+    has no point on: when the program uses it, refused, naming the point,
+    its device and channel, and saying to add that line to the Skipper's
+    own I/O list first (which restarts the Skipper). Not used: left out
+    with a note, its line kept in io.map as it was. The page never turns a
+    project's real line into a `sim` line (Deploy or a Describe Apply).
+  - A program with a located address (`%QX0.0`, `%IX0.0`, with or without
+    AT; not in a comment or a string) is refused, naming the address, when
+    the list to send lays out the project's points otherwise than its own
+    list. With no io.map, or io.map the Skipper's own list, as before.
+  - Deploy before the page has read the Skipper's I/O list is refused ("the
+    Skipper's I/O list has not been read yet") and sends nothing, not even
+    the check; the list arriving deploys nothing until Deploy is pressed
+    again. A Describe Apply then rewrites no io.map.
+  - The Skipper's list is read again before each write (the check, the
+    list, the program); if it changed since the comparison, the deploy
+    stops there. A write goes only when that read answered 2xx with the
+    list this deploy compared (or, before the program, the list it just
+    saved): an error, no answer, a body that does not parse or another
+    list stops the deploy, says so, and sends nothing more. The one
+    exception: no answer right after this deploy's own list save (the
+    Skipper restarting) is read again. When the Skipper then never
+    answers, the deploy ends and says the new I/O list was saved and the
+    new program was not sent, so the Skipper's stored program runs on the
+    new list. A later deploy compares for itself and never goes on an
+    earlier one's comparison.
+  - A point left out and kept in io.map keeps its device line with it:
+    the io.map saved still loads, means the same devices, and deploying
+    it again goes as the first time did.
+  - The program sent is the program checked: an edit in the editor or a
+    Describe Apply while the deploy is under way is never sent unchecked
+    (the deploy sends the program it checked, or stops and says the
+    program changed).
+  - A program that does not build counts as using every point left out
+    for its channel: refused as above, nothing sent or written.
+  - Channels are compared as the Skipper reads them (`coil:05` is
+    `coil:5`; on the E1213 by its EtherNet/IP profile `in:0.0` is `di:0`).
+    Refusals say "input" and "output"; a located refusal names the point
+    at the address in the project's list and in the list to send; a
+    profile the page could not read, at a Skipper device's host, is said
+    to be that. A line `in x bool SIM` is a sim, as `sim` is.
+  - Deploy on the Run question (Run on a program the Skipper does not
+    run) goes to the Skipper through every check above, as the Code
+    header's Deploy does.
+  - Refused: nothing is sent to the Skipper, io.map is not rewritten on the
+    page or the box, and neither the page nor what Describe gives the model
+    says to use the other point or that Describe can make the change; the
+    model is told of the clash. An Apply on Describe keeps to this too. A
+    program that does not build changes none of it, and while the page has
+    not read io.map nothing goes to the Skipper.
+  - The bench (press-5's list of 2026-11-30, with or without its two
+    placeholder lines, and with the drive named `motor` at its address)
+    deploys as it did.
+  Tests: `skipper_map_tests` (the merge, and the property
+  `any_merge_not_refused_*`),
+  `box_projects_tests::skipper_running_tests::wrong_device_tests` (the page;
+  round 2 in its `what_was_checked_tests`, round 3 in its
+  `round_three_tests`).
 - **What the Skipper runs.** A box-served page watching a Skipper, a
   project open: the canvas draws the program the Skipper runs. When its
   source differs from the open project's program (leading and trailing
