@@ -2209,7 +2209,12 @@ impl Viewer {
                 Some(format!("{prefix}{path}"))
             }
             NodeKind::Fb { instance, .. } => {
-                let out = node.outs.iter().find(|o| !o.is_empty())?;
+                // Not a VAR_IN_OUT (an output port that is also an input):
+                // the program has no `instance.port` for it.
+                let out = node
+                    .outs
+                    .iter()
+                    .find(|o| !o.is_empty() && !node.ins.contains(o))?;
                 Some(format!("{prefix}{instance}.{out}"))
             }
             _ => None,

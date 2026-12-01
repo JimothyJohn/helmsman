@@ -298,6 +298,13 @@ enum Src {
     Val(NodeId, usize),
     /// A function block instance called: its outputs are ports of this node.
     Fb(NodeId),
+    /// A whole variable a call wrote through a `VAR_IN_OUT`: read as itself,
+    /// and also what its elements and members are read from afterwards (the
+    /// callee may have written any of them).
+    Whole(NodeId, usize),
+    /// Written since a [`Src::Whole`] above it, by an arm or a loop body
+    /// that may not have run: no source to name. Only ever under a `Whole`.
+    Dirty,
 }
 
 type Port = (NodeId, usize);
@@ -323,6 +330,8 @@ impl From<Port> for Feed {
 #[derive(Default)]
 struct Types {
     vars: HashMap<String, HashMap<String, TypeRef>>,
+    /// Per POU, the names it declares `VAR_IN_OUT`.
+    in_outs: HashMap<String, HashSet<String>>,
     funcs: HashMap<String, TypeRef>,
     defs: HashMap<String, TypeDef>,
 }
@@ -340,6 +349,14 @@ impl Types {
                         .iter()
                         .chain(&p.vars)
                         .map(|v| (v.name.clone(), v.ty.clone()))
+                        .collect(),
+                );
+                t.in_outs.insert(
+                    p.name.clone(),
+                    p.vars
+                        .iter()
+                        .filter(|v| v.section == Section::InOut)
+                        .map(|v| v.name.clone())
                         .collect(),
                 );
                 if let PouKind::Function(r) = &p.kind {
@@ -608,6 +625,17 @@ impl Lower<'_> {
         self.env.clone_from(saved);
         for w in &written {
             self.env.retain(|k, _| !within(k, w));
+        }
+        // Something under a variable a call wrote whole may have been
+        // written: the whole is no longer the source of that part.
+        for w in &written {
+            let under = self
+                .env
+                .iter()
+                .any(|(k, v)| matches!(v, Src::Whole(..)) && k != w && within(w, k));
+            if under {
+                self.env.insert(w.clone(), Src::Dirty);
+            }
         }
     }
 
@@ -961,16 +989,27 @@ impl Lower<'_> {
                         for i in &p.dynamic {
                             srcs.push(self.expr(i)?);
                         }
+                        let mut ins: Vec<String> = p.dynamic.iter().map(|e| text::expr(e)).collect();
+                        // An element read of a variable a call wrote whole
+                        // (`VAR_IN_OUT`) also reads that write.
+                        let whole = self.through(&p.path, true);
+                        if whole.is_some() {
+                            ins.push(root_of(&p.path).to_string());
+                        }
                         let n = self.node(
                             NodeKind::Access { path: p.path.clone() },
                             p.path.clone(),
                             text::expr(e),
-                            p.dynamic.iter().map(|e| text::expr(e)).collect(),
+                            ins,
                             vec![String::new()],
                             e.pos,
                         );
+                        let k = srcs.len();
                         for (k, s) in srcs.into_iter().enumerate() {
                             self.wire(s, n, k);
+                        }
+                        if let Some(w) = whole {
+                            self.wire(w, n, k);
                         }
                         (n, 0).into()
                     }
@@ -1042,11 +1081,48 @@ impl Lower<'_> {
         })
     }
 
+    /// The write a call made through a `VAR_IN_OUT` of a variable that
+    /// contains `path`: what an element or member of it is read from, when
+    /// nothing written since replaced, or may have replaced, that part. A
+    /// plain read is always the safe answer. Anything written inside the
+    /// part read blocks it; `wide`: the part is the whole variable (a
+    /// computed index may be any element of it).
+    fn through(&self, path: &str, wide: bool) -> Option<Port> {
+        let mut cut = path.len();
+        while let Some(i) = path[..cut].rfind(['.', '[']) {
+            let key = &path[..i];
+            match self.env.get(key) {
+                Some(Src::Whole(n, p)) => {
+                    let part = if wide { key } else { path };
+                    return (!self.written_inside(part)).then_some((*n, *p));
+                }
+                // Replaced (or an instance) between the path and the whole.
+                Some(_) => return None,
+                None => {}
+            }
+            cut = i;
+        }
+        None
+    }
+
+    /// Whether anything inside `key` (not `key` itself) was written after
+    /// the whole `key` was.
+    fn written_inside(&self, key: &str) -> bool {
+        self.env.keys().any(|k| k != key && within(k, key))
+    }
+
     /// Reads `path`: from what last wrote it, an output of the instance
     /// last called, or a variable node.
     fn read(&mut self, path: &str, pos: Pos) -> Port {
-        if let Some(Src::Val(n, p)) = self.env.get(path) {
-            return (*n, *p);
+        match self.env.get(path) {
+            Some(Src::Val(n, p)) => return (*n, *p),
+            Some(Src::Whole(n, p)) if !self.written_inside(path) => return (*n, *p),
+            _ => {}
+        }
+        if !matches!(self.env.get(path), Some(Src::Dirty | Src::Whole(..)))
+            && let Some(w) = self.through(path, false)
+        {
+            return w;
         }
         // `T.Q`, `M.INNER.Q`: the longest prefix that is a called instance.
         let mut cut = path.len();
@@ -1134,6 +1210,38 @@ impl Lower<'_> {
             self.assigned(p, Src::Fb(n));
         }
         let mut writes = Vec::new();
+        // A VAR_IN_OUT is read (the input wire above) and written back: an
+        // output port of the same name feeds a write of the caller's variable.
+        let in_outs = match &instance {
+            Some(p) => {
+                let fb = self.vars.get(root_of(&p.path)).and_then(|v| v.fb.as_deref());
+                fb.and_then(|f| self.types.in_outs.get(f))
+            }
+            None => None,
+        };
+        let in_outs: Vec<&ast::Arg> = args
+            .iter()
+            .filter(|a| {
+                !a.output
+                    && a.name
+                        .as_ref()
+                        .is_some_and(|n| in_outs.is_some_and(|s| s.contains(n)))
+            })
+            .collect();
+        for a in in_outs {
+            let port = a.name.clone().unwrap_or_default();
+            let node = &mut self.d.nodes[n.0 as usize];
+            node.outs.push(port.clone());
+            let k = node.outs.len() - 1;
+            let label = format!("{port} := {}", text::expr(&a.value));
+            writes.push(self.write(&a.value, (n, k).into(), label, a.pos)?);
+            if let Some(p) = place(&a.value)
+                && p.dynamic.is_empty()
+                && let Some(Src::Val(w, o)) = self.env.get(&p.path).copied()
+            {
+                self.env.insert(p.path, Src::Whole(w, o));
+            }
+        }
         for a in outputs {
             let port = a.name.clone().unwrap_or_default();
             let node = &mut self.d.nodes[n.0 as usize];
