@@ -172,9 +172,7 @@ impl Ident {
     /// What differs from `o`, for the words.
     fn differs(&self, o: &Self) -> String {
         let mut d = Vec::new();
-        if self.transport != o.transport {
-            d.push("transport");
-        } else {
+        if self.transport == o.transport {
             if self.host != o.host || self.host.is_none() {
                 d.push("address");
             }
@@ -188,6 +186,8 @@ impl Ident {
                     "connection"
                 });
             }
+        } else {
+            d.push("transport");
         }
         d.join(" and ")
     }
@@ -260,8 +260,7 @@ fn identity(driver: &str, host: &str, port: &str, params: &[(String, String)]) -
             match get(k).as_slice() {
                 [] => {}
                 [v] => {
-                    shown.push(' ');
-                    shown.push_str(&format!("{k}={}", digits(v)));
+                    shown = format!("{shown} {k}={}", digits(v));
                 }
                 _ => known = false,
             }
@@ -285,6 +284,10 @@ fn identity(driver: &str, host: &str, port: &str, params: &[(String, String)]) -
         shown,
     }
 }
+
+/// A device as the Skipper would run it: its driver, the params of its
+/// line, and the profile's channels.
+type Resolved = (String, Vec<(String, String)>, Option<Channels>);
 
 /// Where a project device's points go.
 enum Via {
@@ -556,33 +559,32 @@ fn device(c: &Ctx, d: &MapDevice, code: &str, out: &mut ForSkipper) -> Via {
         .devices
         .iter()
         .position(|n| n.name.eq_ignore_ascii_case(name));
-    let resolved: Result<(String, Vec<(String, String)>, Option<Channels>), String> =
-        if RUNS.contains(&d.driver.as_str()) {
-            Ok((d.driver.clone(), d.params.clone(), None))
-        } else if let Some(stem) = stem {
-            match profile_of(c, stem) {
-                Err(why) => Err(why),
-                Ok(p) => match p.transports.iter().find(|(t, _)| RUNS.contains(&t.as_str())) {
-                    None => Err(format!("{stem} has no Modbus TCP or EtherNet/IP transport")),
-                    Some((t, tparams)) => {
-                        // The line's own `TRANSPORT.KEY=VALUE` over the profile's.
-                        let mut ps = tparams.clone();
-                        for (k, v) in &d.params {
-                            if let Some(k) = k.strip_prefix(&format!("{t}.")) {
-                                ps.retain(|(x, _)| x != k);
-                                ps.push((k.to_string(), v.clone()));
-                            }
+    let resolved: Result<Resolved, String> = if RUNS.contains(&d.driver.as_str()) {
+        Ok((d.driver.clone(), d.params.clone(), None))
+    } else if let Some(stem) = stem {
+        match profile_of(c, stem) {
+            Err(why) => Err(why),
+            Ok(p) => match p.transports.iter().find(|(t, _)| RUNS.contains(&t.as_str())) {
+                None => Err(format!("{stem} has no Modbus TCP or EtherNet/IP transport")),
+                Some((t, tparams)) => {
+                    // The line's own `TRANSPORT.KEY=VALUE` over the profile's.
+                    let mut ps = tparams.clone();
+                    for (k, v) in &d.params {
+                        if let Some(k) = k.strip_prefix(&format!("{t}.")) {
+                            ps.retain(|(x, _)| x != k);
+                            ps.push((k.to_string(), v.clone()));
                         }
-                        Ok((t.clone(), ps, Some(p.channels)))
                     }
-                },
-            }
-        } else {
-            Err(format!(
-                "its driver {} is not one (a Skipper drives Modbus TCP and EtherNet/IP devices)",
-                d.driver
-            ))
-        };
+                    Ok((t.clone(), ps, Some(p.channels)))
+                }
+            },
+        }
+    } else {
+        Err(format!(
+            "its driver {} is not one (a Skipper drives Modbus TCP and EtherNet/IP devices)",
+            d.driver
+        ))
+    };
     let (driver, ps, channels, id) = match resolved {
         Ok((driver, ps, channels)) => {
             let id = identity(&driver, &host, port, &ps);
@@ -1075,7 +1077,7 @@ fn direct_addresses(program: &str) -> Vec<(String, Place)> {
             i += 1;
             continue;
         }
-        let input = t[i + 1].to_ascii_uppercase() == 'I';
+        let input = t[i + 1].eq_ignore_ascii_case(&'I');
         let mut j = i + 2;
         let size = t
             .get(j)
