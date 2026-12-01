@@ -1013,6 +1013,9 @@ impl App {
         if deploy {
             self.run_ask = None;
             if let Some(b) = self.boxv.as_mut() {
+                // As the Deploy button does: the sheet's Deploy goes to
+                // the Skipper this page watches, with every check.
+                b.projects.to_node = b.watches_node;
                 b.projects.open_sheet();
             }
         } else if anyway {
