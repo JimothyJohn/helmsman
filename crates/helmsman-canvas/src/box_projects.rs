@@ -543,6 +543,8 @@ pub struct BoxProjects {
     map_to_send: Option<String>,
     /// The Skipper's list as that comparison read it.
     compared: Option<String>,
+    /// The program as the deploy under way checked it: what it sends.
+    checked_program: Option<String>,
     /// A write held until the Skipper's list is read again.
     recheck: Option<Recheck>,
     /// Page time as of the last [`Self::tick`].
@@ -831,6 +833,12 @@ impl BoxProjects {
         };
         let Some(o) = &self.open else { return };
         let source = node_source(o);
+        if self.checked_program.as_deref() != Some(source.as_str()) {
+            self.deploy = Deploy::Failed(
+                "Not deployed: the program changed while this deploy was under way, so nothing more was sent. Deploy again.".into(),
+            );
+            return;
+        }
         self.module = Some(ModuleEdit {
             name: module,
             base: String::new(),
@@ -871,12 +879,14 @@ impl BoxProjects {
     }
 
     /// Reads the Skipper's list again before a write: the write goes on
-    /// when the list is `expect`, as the deploy compared it.
-    /// Without a comparison made by this deploy there is nothing to hold
-    /// the write to, and it goes at once.
+    /// a 2xx answer whose list is `expect`, as the deploy compared it, and
+    /// on nothing else.
     fn read_again(&mut self, next: Next, expect: String) {
+        // A write goes only on a comparison this deploy made.
         if self.compared.is_none() {
-            self.write(next);
+            self.map_failed(
+                "Not deployed: the Skipper's I/O list was not compared in this deploy, so nothing more was sent. Deploy again.".into(),
+            );
             return;
         }
         self.recheck = Some(Recheck { next, expect });
@@ -922,9 +932,11 @@ impl BoxProjects {
             Some(_) => self.map_failed(
                 "Not deployed: the Skipper's I/O list changed while this deploy was under way, so nothing more was sent. Deploy again.".into(),
             ),
-            // The Skipper is restarting on the list just saved: try again.
+            // The Skipper is restarting on the list this deploy just saved:
+            // try again.
             None if r.next == Next::Program
                 && a.status == 0
+                && self.map_saved
                 && self.map_send.as_ref().is_some_and(|m| m.program_tries < 5) =>
             {
                 if let Some(m) = &mut self.map_send {
@@ -932,9 +944,6 @@ impl BoxProjects {
                 }
                 self.recheck = None;
             }
-            // The Skipper serves no list to compare with (an HTTP error,
-            // not silence): nothing to hold the write to.
-            None if a.status >= 400 => self.write(r.next),
             None => self.map_failed(format!(
                 "Not deployed: the Skipper's I/O list could not be read again before the next step, so nothing more was sent: {}",
                 error_of(a)
@@ -1826,6 +1835,8 @@ impl BoxProjects {
         self.deploy_project = self.open.as_ref().map(|o| o.name.clone());
         self.map_saved = false;
         self.map_to_send = None;
+        self.compared = None;
+        self.checked_program = None;
         self.recheck = None;
         // Nothing is compared with a list that has not been read, and
         // nothing is sent on it: the deploy would put the project's list
@@ -1875,6 +1886,8 @@ impl BoxProjects {
         } else {
             None
         };
+        // The program this deploy checks is the one it sends.
+        self.checked_program = self.open.as_ref().map(node_source);
         if self.dirty() {
             self.deploy = Deploy::Saving;
             self.save();
@@ -1929,7 +1942,8 @@ impl BoxProjects {
         let held: Vec<&str> = made
             .held
             .iter()
-            .filter(|(n, _)| ports.as_ref().is_some_and(|p| p.contains(n)))
+            // A program that does not build may use any of them.
+            .filter(|(n, _)| ports.as_ref().is_none_or(|p| p.contains(n)))
             .map(|(_, why)| why.as_str())
             .collect();
         if !held.is_empty() {
@@ -1973,15 +1987,46 @@ impl BoxProjects {
         // What the project keeps beside what is sent: its lines the
         // Skipper's list could not take, as the user wrote them.
         let mut kept = map.trim_end().to_string();
+        let mut points: Vec<&str> = Vec::new();
+        let mut devices: Vec<String> = Vec::new();
         for l in project.as_deref().unwrap_or("").lines() {
             let signal = helmsman_project::iomap::skim(l.split('#').next().unwrap_or("")).signals;
-            if signal
+            if let Some(s) = signal
                 .first()
-                .is_some_and(|s| s.device != "sim" && made.kept.contains(&s.name.to_ascii_lowercase()))
+                .filter(|s| s.device != "sim" && made.kept.contains(&s.name.to_ascii_lowercase()))
             {
-                kept.push('\n');
-                kept.push_str(l.trim_end());
+                points.push(l.trim_end());
+                let d = s.device.to_ascii_lowercase();
+                if made.kept_devices.contains(&d) && !devices.contains(&d) {
+                    devices.push(d);
+                }
             }
+        }
+        // A kept point keeps its device's line, so the saved list loads
+        // and the point means the device it did.
+        for d in &devices {
+            let in_list = |text: &str| {
+                helmsman_project::iomap::skim(text)
+                    .devices
+                    .iter()
+                    .any(|x| x.name.eq_ignore_ascii_case(d))
+            };
+            if in_list(&kept) {
+                return Err(Unsent::Refused(format!(
+                    "Not deployed: the project's device {d} is the Skipper's own device under that name, and the Skipper has another device called {d}. Give the project's device another name, then deploy again."
+                )));
+            }
+            for l in project.as_deref().unwrap_or("").lines() {
+                if in_list(l.split('#').next().unwrap_or("")) {
+                    kept.push('\n');
+                    kept.push_str(l.trim_end());
+                    break;
+                }
+            }
+        }
+        for l in points {
+            kept.push('\n');
+            kept.push_str(l);
         }
         kept.push('\n');
         self.map_to_send = Some(map.to_string());

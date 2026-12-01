@@ -335,6 +335,10 @@ pub struct ForSkipper {
     /// Among them, those on a device the Skipper has, whose line stays in
     /// the project's `io.map` (lower-case names).
     pub kept: Vec<String>,
+    /// Among the devices of those points, the project's own names for
+    /// the Skipper's devices (lower case): the project keeps their lines
+    /// with the points, for the points to load.
+    pub kept_devices: Vec<String>,
 }
 
 impl ForSkipper {
@@ -526,13 +530,32 @@ fn loud_sim(code: &str) -> Option<MapSignal> {
     None
 }
 
-/// A point's address as the transport reads it: a Modbus register with
-/// no format is `u16`.
+/// A point's address as the transport reads it: numbers without leading
+/// zeros, a Modbus register with no format is `u16`, and an EtherNet/IP
+/// bit `in:B.b` is the `di:` it counts to.
 fn canon(driver: &str, at: &str) -> String {
-    let mut parts = at.split(':');
-    match (driver, parts.next(), parts.next(), parts.next()) {
-        ("modbus-tcp", Some(t @ ("hr" | "ir")), Some(n), None) => format!("{t}:{n}:u16"),
-        _ => at.to_string(),
+    let num = |t: &str| {
+        if !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit()) {
+            let n = t.trim_start_matches('0');
+            if n.is_empty() { "0" } else { n }.to_string()
+        } else {
+            t.to_string()
+        }
+    };
+    let parts: Vec<String> = at.split(':').map(num).collect();
+    match (driver, parts.as_slice()) {
+        ("modbus-tcp", [t, n]) if t == "hr" || t == "ir" => format!("{t}:{n}:u16"),
+        ("enip-io", [t, a]) if t == "in" || t == "out" => {
+            let bit = a.split_once('.').and_then(|(b, bit)| {
+                let (b, bit) = (num(b).parse::<usize>().ok()?, num(bit).parse::<usize>().ok()?);
+                (bit < 8).then_some(b * 8 + bit)
+            });
+            bit.map_or_else(
+                || parts.join(":"),
+                |n| format!("{}:{n}", if t == "in" { "di" } else { "do" }),
+            )
+        }
+        _ => parts.join(":"),
     }
 }
 
@@ -559,13 +582,16 @@ fn device(c: &Ctx, d: &MapDevice, code: &str, out: &mut ForSkipper) -> Via {
         .devices
         .iter()
         .position(|n| n.name.eq_ignore_ascii_case(name));
-    let resolved: Result<Resolved, String> = if RUNS.contains(&d.driver.as_str()) {
+    let resolved: Result<Resolved, (String, bool)> = if RUNS.contains(&d.driver.as_str()) {
         Ok((d.driver.clone(), d.params.clone(), None))
     } else if let Some(stem) = stem {
         match profile_of(c, stem) {
-            Err(why) => Err(why),
+            Err(why) => Err((why, true)),
             Ok(p) => match p.transports.iter().find(|(t, _)| RUNS.contains(&t.as_str())) {
-                None => Err(format!("{stem} has no Modbus TCP or EtherNet/IP transport")),
+                None => Err((
+                    format!("{stem} has no Modbus TCP or EtherNet/IP transport"),
+                    false,
+                )),
                 Some((t, tparams)) => {
                     // The line's own `TRANSPORT.KEY=VALUE` over the profile's.
                     let mut ps = tparams.clone();
@@ -580,9 +606,12 @@ fn device(c: &Ctx, d: &MapDevice, code: &str, out: &mut ForSkipper) -> Via {
             },
         }
     } else {
-        Err(format!(
-            "its driver {} is not one (a Skipper drives Modbus TCP and EtherNet/IP devices)",
-            d.driver
+        Err((
+            format!(
+                "its driver {} is not one (a Skipper drives Modbus TCP and EtherNet/IP devices)",
+                d.driver
+            ),
+            false,
         ))
     };
     let (driver, ps, channels, id) = match resolved {
@@ -590,7 +619,8 @@ fn device(c: &Ctx, d: &MapDevice, code: &str, out: &mut ForSkipper) -> Via {
             let id = identity(&driver, &host, port, &ps);
             (driver, ps, channels, id)
         }
-        Err(why) => {
+        Err((why, unread)) => {
+            let unread = stem.filter(|_| unread);
             let shown = format!("{} at {host}", d.driver);
             let mine = Ident {
                 transport: String::new(),
@@ -605,7 +635,10 @@ fn device(c: &Ctx, d: &MapDevice, code: &str, out: &mut ForSkipper) -> Via {
                     &shown,
                     &c.theirs.devices[i].name,
                     &c.idents[i].shown,
-                    "transport",
+                    &unread.map_or_else(
+                        || "they differ in transport".to_string(),
+                        |stem| format!("the profile {stem} could not be read, so the two cannot be compared"),
+                    ),
                 ));
                 return Via::Refused;
             }
@@ -671,10 +704,11 @@ fn profile_of(c: &Ctx, stem: &str) -> Result<Profile, String> {
         .ok_or_else(|| format!("the project has no {stem}.device to read its channels from"))
 }
 
-/// A project device at a Skipper device's address that is not that device.
-fn not_the_same(name: &str, mine: &str, theirs: &str, shown: &str, differs: &str) -> String {
+/// A project device at a Skipper device's address that is not that device;
+/// `reason` says why it cannot be told to be.
+fn not_the_same(name: &str, mine: &str, theirs: &str, shown: &str, reason: &str) -> String {
     format!(
-        "{name} ({mine}): the Skipper already has {theirs} at that address ({shown}), and they differ in {differs}. They are two devices: do not use the points of one for the other. Make them the same device, or give one its own address"
+        "{name} ({mine}): the Skipper already has {theirs} at that address ({shown}), and {reason}. They are two devices: do not use the points of one for the other. Make them the same device, or give one its own address"
     )
 }
 
@@ -694,14 +728,19 @@ fn channel(s: &MapSignal, at: Option<&str>) -> String {
     }
 }
 
+/// A point's direction in words.
+fn direction(dir: &str) -> &'static str {
+    if dir == "in" { "input" } else { "output" }
+}
+
 /// A project point under the name of another of the Skipper's points.
 fn clash(s: &MapSignal, at: Option<&str>, q: &MapSignal) -> String {
     format!(
         "{name}: the project's {name} is an {} on {} ({}), and the Skipper's {name} is an {} on {} ({}). They are different points: do not use the Skipper's {name} for the project's, and give one of them another name",
-        s.dir,
+        direction(&s.dir),
         s.device,
         channel(s, at),
-        q.dir,
+        direction(&q.dir),
         q.device,
         q.point,
         name = s.name
@@ -804,6 +843,9 @@ fn point(
                     "{name} is left out: its device is the Skipper's {n}, whose points are its own."
                 ));
                 out.kept.push(lname.clone());
+                if !s.device.eq_ignore_ascii_case(n) {
+                    out.kept_devices.push(s.device.to_ascii_lowercase());
+                }
                 out.held.push((
                     lname,
                     format!(
@@ -957,9 +999,21 @@ fn layout(map: &str) -> Option<Vec<Place>> {
     let mut cursor = [NUM_BASE; 2];
     // The placeholders go last, from the top of each area.
     let mut sims: Vec<&MapSignal> = Vec::new();
-    for s in &m.signals {
+    // The points in file order, a placeholder written `SIM` among them.
+    let all: Vec<MapSignal> = map
+        .lines()
+        .map(|l| l.split('#').next().unwrap_or(""))
+        .filter_map(|code| {
+            iomap::skim(code)
+                .signals
+                .into_iter()
+                .next()
+                .or_else(|| loud_sim(code))
+        })
+        .collect();
+    for s in &all {
         let input = s.dir == "in";
-        if s.device == "sim" {
+        if s.device.eq_ignore_ascii_case("sim") {
             sims.push(s);
             continue;
         }
@@ -1030,101 +1084,54 @@ fn layout(map: &str) -> Option<Vec<Place>> {
 }
 
 /// The direct addresses a program uses (`%IX0.0`, `%QW2`, ...): not those
-/// in comments or strings, each once, upper case, with the bytes they
-/// cover.
+/// in comments or strings (the language's own tokens), each once, upper
+/// case, with the bytes they cover.
 fn direct_addresses(program: &str) -> Vec<(String, Place)> {
-    // The program without its comments and strings.
-    let mut code = String::new();
-    let b: Vec<char> = program.chars().collect();
-    let mut i = 0;
-    while i < b.len() {
-        match b[i] {
-            '(' if b.get(i + 1) == Some(&'*') => {
-                i += 2;
-                while i < b.len() && !(b[i] == '*' && b.get(i + 1) == Some(&')')) {
-                    i += 1;
-                }
-                i += 2;
-                code.push(' ');
-            }
-            '/' if b.get(i + 1) == Some(&'/') => {
-                while i < b.len() && b[i] != '\n' {
-                    i += 1;
-                }
-            }
-            q @ ('\'' | '"') => {
-                i += 1;
-                while i < b.len() && b[i] != q {
-                    if b[i] == '$' {
-                        i += 1;
-                    }
-                    i += 1;
-                }
-                i += 1;
-                code.push(' ');
-            }
-            c => {
-                code.push(c);
-                i += 1;
-            }
-        }
-    }
-    let t: Vec<char> = code.chars().collect();
     let mut out: Vec<(String, Place)> = Vec::new();
-    let mut i = 0;
-    while i < t.len() {
-        if t[i] != '%' || !matches!(t.get(i + 1).map(char::to_ascii_uppercase), Some('I' | 'Q')) {
-            i += 1;
+    for d in helmsman_iec::ast::direct_addresses(program) {
+        let text = format!("%{}", d.to_ascii_uppercase());
+        if out.iter().any(|(x, _)| *x == text) {
             continue;
         }
-        let input = t[i + 1].eq_ignore_ascii_case(&'I');
-        let mut j = i + 2;
-        let size = t
-            .get(j)
-            .map(char::to_ascii_uppercase)
-            .filter(|c| "XBWDL".contains(*c));
-        if size.is_some() {
-            j += 1;
-        }
-        let first = j;
-        while t.get(j).is_some_and(char::is_ascii_digit) {
-            j += 1;
-        }
-        let num: String = t[first..j].iter().collect();
-        let mut bit = None;
-        if t.get(j) == Some(&'.') && t.get(j + 1).is_some_and(char::is_ascii_digit) {
-            let from = j + 1;
-            j += 1;
-            while t.get(j).is_some_and(char::is_ascii_digit) {
-                j += 1;
-            }
-            bit = t[from..j].iter().collect::<String>().parse::<usize>().ok();
-        }
-        let text: String = t[i..j].iter().collect::<String>().to_ascii_uppercase();
-        i = j.max(i + 1);
-        let Ok(n) = num.parse::<usize>() else { continue };
-        let (byte, len, bit) = match (size, bit) {
-            (Some('X') | None, Some(b)) => (n, 1, Some(b)),
-            (Some('B'), None) => (n, 1, None),
-            (Some('W'), None) => (n * 2, 2, None),
-            (Some('D'), None) => (n * 4, 4, None),
-            (Some('L'), None) => (n * 8, 8, None),
-            _ => continue,
-        };
-        if !out.iter().any(|(x, _)| *x == text) {
-            out.push((
-                text.clone(),
-                Place {
-                    name: text,
-                    input,
-                    byte,
-                    len,
-                    bit,
-                },
-            ));
+        if let Some(place) = place_of(&text) {
+            out.push((text, place));
         }
     }
     out
+}
+
+/// The place a direct address (`%IX0.0`) names.
+fn place_of(text: &str) -> Option<Place> {
+    let rest = text.strip_prefix('%')?;
+    let mut chars = rest.chars();
+    let input = match chars.next()? {
+        'I' => true,
+        'Q' => false,
+        _ => return None,
+    };
+    let rest = chars.as_str();
+    let size = rest.chars().next().filter(|c| "XBWDL".contains(*c));
+    let rest = size.map_or(rest, |_| &rest[1..]);
+    let (num, bit) = match rest.split_once('.') {
+        Some((n, b)) => (n, Some(b.parse::<usize>().ok()?)),
+        None => (rest, None),
+    };
+    let n = num.parse::<usize>().ok()?;
+    let (byte, len, bit) = match (size, bit) {
+        (Some('X') | None, Some(b)) => (n, 1, Some(b)),
+        (Some('B'), None) => (n, 1, None),
+        (Some('W'), None) => (n * 2, 2, None),
+        (Some('D'), None) => (n * 4, 4, None),
+        (Some('L'), None) => (n * 8, 8, None),
+        _ => return None,
+    };
+    Some(Place {
+        name: text.to_string(),
+        input,
+        byte,
+        len,
+        bit,
+    })
 }
 
 /// The points of `layout` that a direct address touches, by name.
@@ -1171,7 +1178,18 @@ pub fn located_refusal(program: &str, project: &str, sent: &str) -> Option<Strin
     }
     for (t, a) in &used {
         if touched(&own, a) != touched(&sends, a) {
-            why.push(format!("{t} is another point in it"));
+            let of = |l: Vec<String>| {
+                if l.is_empty() {
+                    "no point".to_string()
+                } else {
+                    l.join(" and ")
+                }
+            };
+            why.push(format!(
+                "{t} is {} in the project's list and {} in the list to send",
+                of(touched(&own, a)),
+                of(touched(&sends, a))
+            ));
         }
     }
     (!why.is_empty()).then(|| {
