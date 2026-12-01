@@ -502,6 +502,34 @@ pub struct Pending {
     pub summary: crate::change::Summary,
     /// Show Changes is on: the proposed program is on screen.
     pub showing: bool,
+    /// How the project it was made for was lost on this page, by the id of
+    /// the act (renamed, deleted, replaced). A project is known by its
+    /// name, which another can take, so a change that lost its project is
+    /// off for good: it can only be discarded.
+    pub lost: Vec<(u64, &'static str)>,
+}
+
+/// How far an act on a project has got ([`Lost`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stage {
+    /// Asked of the box: the project may be gone from now on.
+    Asked,
+    /// Done.
+    Done,
+    /// The box refused it: the project is as it was.
+    Refused,
+}
+
+/// A rename, delete or replace of a project, by this page.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Lost {
+    /// Names the act across its stages.
+    pub id: u64,
+    /// The project it was done to, by the name it had.
+    pub project: String,
+    /// `renamed`, `deleted` or `replaced`.
+    pub how: &'static str,
+    pub stage: Stage,
 }
 
 impl Pending {
@@ -529,6 +557,8 @@ pub const HELD_BLOCKS_BUILD: &str = "Apply or discard the held change first.";
 const WAITS: &str = "Apply waits for the answer to the instruction under way.";
 
 /// The tab's state.
+// The tab's flags are independent facts of the page, not a state machine.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Instruct {
     /// The change waiting for Apply or Discard.
@@ -536,6 +566,8 @@ pub struct Instruct {
     /// The project open on the page, as the page last said
     /// ([`Self::held_elsewhere`]).
     pub here: Option<String>,
+    /// No project is open on the page.
+    pub nothing_open: bool,
     /// The label of the design batch last built, as its change carries it.
     pub batch_label: String,
     /// A hash of the file the instruction under way changes, as it was at
@@ -627,14 +659,57 @@ impl Instruct {
     #[must_use]
     pub fn held_elsewhere(&self) -> Option<&str> {
         let p = self.pending.as_ref()?;
+        if self.nothing_open {
+            return Some(p.apply.project.as_str());
+        }
         let here = self.here.as_deref()?;
         (p.apply.project != here).then_some(p.apply.project.as_str())
+    }
+
+    /// An act on a project, as the page did or asked it: a held change for
+    /// it loses its project (or, when the box refused, gets it back).
+    pub fn lose(&mut self, ev: &Lost) {
+        let Some(p) = self.pending.as_mut().filter(|p| p.apply.project == ev.project) else {
+            return;
+        };
+        match ev.stage {
+            Stage::Asked | Stage::Done => {
+                if !p.lost.iter().any(|(id, _)| *id == ev.id) {
+                    p.lost.push((ev.id, ev.how));
+                }
+            }
+            Stage::Refused => p.lost.retain(|(id, _)| *id != ev.id),
+        }
+    }
+
+    /// Why the held change can never be shown or applied: its project was
+    /// renamed, deleted or replaced here, and a project that has that name
+    /// now is another one.
+    #[must_use]
+    pub fn gone(&self) -> Option<String> {
+        let p = self.pending.as_ref()?;
+        let (_, how) = p.lost.first()?;
+        let a = &p.apply.project;
+        Some(format!(
+            "This change was for {a}, which was {how}: it can only be discarded."
+        ))
+    }
+
+    /// Why Show Changes is off for a reason of the page, if it is.
+    #[must_use]
+    pub fn show_off(&self) -> Option<String> {
+        self.gone().or_else(|| {
+            self.held_elsewhere()
+                .map(|a| format!("This change is for {a}: open {a} to show it."))
+        })
     }
 
     /// Why Apply is off for a reason of the page, if it is.
     #[must_use]
     pub fn apply_off(&self) -> Option<String> {
-        if self.busy() {
+        if let Some(why) = self.gone() {
+            Some(why)
+        } else if self.busy() {
             Some(WAITS.to_string())
         } else {
             self.held_elsewhere()
@@ -668,6 +743,8 @@ impl Instruct {
         let n = self.draft.trim().chars().count();
         if self.busy() {
             Some("Still working on the last instruction.".into())
+        } else if let Some(why) = self.gone() {
+            Some(why)
         } else if let Some(a) = self.held_elsewhere() {
             Some(format!(
                 "A change is held for {a}: open {a} and Apply it, or Discard it, first."
@@ -744,7 +821,11 @@ impl Instruct {
         all.extend(self.talk.iter().map(Said::entry));
         // A change still held stays held until a new one takes its place;
         // the request says it was proposed, with what the page showed on it.
-        if let Some(p) = self.pending.as_ref().filter(|p| p.apply.project == env.project) {
+        if let Some(p) = self
+            .pending
+            .as_ref()
+            .filter(|p| p.apply.project == env.project && p.lost.is_empty())
+        {
             all.push(p.entry());
         }
         let earlier: Vec<String> = fit(&all, HISTORY_TOKENS);
@@ -1453,6 +1534,7 @@ impl Instruct {
             apply,
             summary,
             showing: false,
+            lost: Vec::new(),
         });
     }
 
@@ -3412,12 +3494,12 @@ fn answer_area(
         // A change held beside the request: Apply waits, Discard does not.
         if let Some(p) = &s.pending {
             ui.add_space(8.0);
-            act = pending_ui(ui, chrome, p, s.apply_off().as_deref(), s.held_elsewhere()).or(act);
+            act = pending_ui(ui, chrome, p, s.apply_off().as_deref(), s.show_off().as_deref()).or(act);
         }
         return act;
     }
     if let Some(p) = &s.pending {
-        act = pending_ui(ui, chrome, p, s.apply_off().as_deref(), s.held_elsewhere()).or(act);
+        act = pending_ui(ui, chrome, p, s.apply_off().as_deref(), s.show_off().as_deref()).or(act);
         // The answer to a later instruction, while the change stays held.
         if let Some(o) = &s.outcome {
             ui.add_space(8.0);
@@ -3537,8 +3619,8 @@ fn pending_ui(
         .clamp(30.0, crate::glyphs::ACTION_W);
     ui.horizontal(|ui| {
         let shown = p.showing && elsewhere.is_none();
-        let r = crate::glyphs::action_wide(ui, crate::glyphs::Icon::Find, elsewhere.is_none(), shown, wide).tip(if let Some(a) = elsewhere {
-            format!("This change is for {a}: open {a} to show it.")
+        let r = crate::glyphs::action_wide(ui, crate::glyphs::Icon::Find, elsewhere.is_none(), shown, wide).tip(if let Some(why) = elsewhere {
+            why.to_string()
         } else if p.showing {
             "Show current: puts the running program back on screen.".to_string()
         } else {

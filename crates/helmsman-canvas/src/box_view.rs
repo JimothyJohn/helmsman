@@ -743,6 +743,7 @@ impl BoxView {
         self.step_all(ctx, msgs, answers, now);
         self.chat_inbox(ctx);
         self.agent_at = now;
+        self.sync_lost();
         self.settle_agent(ctx);
         self.design_settle(ctx);
         self.watch(now);
@@ -1142,14 +1143,26 @@ impl BoxView {
         self.log_agent();
     }
 
-    /// The pending change is for a project other than the open one (or
-    /// none is open).
+    /// Tells the held change what was asked of its project: renamed,
+    /// deleted or replaced, it is off for good (until the box refuses).
+    fn sync_lost(&mut self) {
+        for ev in std::mem::take(&mut self.projects.lost) {
+            self.instruct.lose(&ev);
+        }
+        self.instruct.here = self.projects.open.as_ref().map(|o| o.name.clone());
+        self.instruct.nothing_open = self.projects.open.is_none();
+    }
+
+    /// The pending change may not be shown or applied here: it is for
+    /// another project (or none is open), or its project was lost.
     fn held_for_other(&self) -> bool {
         self.instruct.pending.as_ref().is_some_and(|p| {
-            self.projects
-                .open
-                .as_ref()
-                .is_none_or(|o| o.name != p.apply.project)
+            !p.lost.is_empty()
+                || self
+                    .projects
+                    .open
+                    .as_ref()
+                    .is_none_or(|o| o.name != p.apply.project)
         })
     }
 
@@ -1157,6 +1170,7 @@ impl BoxView {
     /// change. A change held for another project is not drawn: its text is
     /// that project's file, not this one's, and Show Changes goes off.
     fn sync_shown(&mut self) {
+        self.sync_lost();
         if self.held_for_other() {
             self.shown_change = None;
             if let Some(p) = &mut self.instruct.pending {
@@ -1195,6 +1209,7 @@ impl BoxView {
     /// A click on one of the pending change's buttons.
     fn change_act(&mut self, act: crate::instruct::Act) {
         use crate::instruct::Act as A;
+        self.sync_lost();
         let other = self.held_for_other();
         match act {
             A::ShowChanges | A::ApplyChange if other => {}
@@ -1883,7 +1898,7 @@ impl BoxView {
             self.chat.status(ui.ctx());
         }
         let ctx = ui.ctx().clone();
-        self.instruct.here = self.projects.open.as_ref().map(|o| o.name.clone());
+        self.sync_lost();
         let view = crate::instruct::View {
             target: self
                 .agent_files()

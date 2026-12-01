@@ -1240,12 +1240,21 @@ impl PlaygroundView {
         self.shown_change = None;
     }
 
-    /// The pending change is for a project other than the open one.
+    /// Tells the held change what was done to its project: renamed,
+    /// deleted or replaced here, it is off for good.
+    fn sync_lost(&mut self) {
+        for ev in std::mem::take(&mut self.proj.lost) {
+            self.instruct.lose(&ev);
+        }
+    }
+
+    /// The pending change may not be shown or applied here: it is for
+    /// another project, or its project was lost.
     fn held_for_other(&self) -> bool {
         self.instruct
             .pending
             .as_ref()
-            .is_some_and(|p| p.apply.project != self.proj.open)
+            .is_some_and(|p| p.apply.project != self.proj.open || !p.lost.is_empty())
     }
 
     /// Builds or drops what Show Changes draws, to match the Agent tab's
@@ -1253,6 +1262,7 @@ impl PlaygroundView {
     /// text is that project's file, not this one's, and Show Changes goes
     /// off.
     fn sync_shown(&mut self) {
+        self.sync_lost();
         if self.held_for_other() {
             self.shown_change = None;
             if let Some(p) = &mut self.instruct.pending {
@@ -1283,6 +1293,7 @@ impl PlaygroundView {
     /// A click on one of the pending change's buttons.
     fn change_act(&mut self, act: crate::instruct::Act) {
         use crate::instruct::Act as A;
+        self.sync_lost();
         // What the page says is open, not what the Agent tab last drew.
         self.instruct.here = Some(self.proj.open.clone());
         let other = self.held_for_other();
@@ -3412,6 +3423,7 @@ impl PlaygroundView {
             self.chat.receive(m);
         }
         self.design_tick(ctx);
+        self.sync_lost();
         self.drop_run_of_another_project();
         self.side_settle(ctx);
         self.start_settle(ctx);
@@ -4618,6 +4630,7 @@ impl PlaygroundView {
         // Where the diagram's selection is being used: a click here keeps it.
         chrome.hit("agent tab", ui.clip_rect());
         let ctx = ui.ctx().clone();
+        self.sync_lost();
         self.instruct.here = Some(self.proj.open.clone());
         egui::ScrollArea::vertical().id_salt("pg-claude").show(ui, |ui| {
             // Room for the scroll bar: a full-width field plus the bar is

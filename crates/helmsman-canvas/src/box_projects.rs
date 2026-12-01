@@ -467,6 +467,13 @@ pub const FLASH_S: f64 = 2.5;
 // Each flag is its own fact (available, ended, deployed, to the node).
 #[allow(clippy::struct_excessive_bools)]
 pub struct BoxProjects {
+    /// Projects this page asked the box to rename, delete or replace, and
+    /// has not heard back on (id, project, how). Asked is as good as done
+    /// for a change held for the project until the box says it refused.
+    asked: Vec<(u64, String, &'static str)>,
+    asked_id: u64,
+    /// What happened to those, for the page to tell the held change.
+    pub lost: Vec<crate::instruct::Lost>,
     /// `None` until the box answered; `Some(false)`: no `--projects`.
     pub available: Option<bool>,
     pub projects: Vec<ProjectRow>,
@@ -1524,6 +1531,38 @@ impl BoxProjects {
         }
     }
 
+    /// This page asks the box to take `project` away (renamed, deleted or
+    /// replaced). From now on a change held for it is not for whatever has
+    /// its name.
+    fn ask_lose(&mut self, project: &str, how: &'static str) {
+        self.asked_id += 1;
+        self.asked.push((self.asked_id, project.to_string(), how));
+        self.lost.push(crate::instruct::Lost {
+            id: self.asked_id,
+            project: project.to_string(),
+            how,
+            stage: crate::instruct::Stage::Asked,
+        });
+    }
+
+    /// The box answered the act on `project`: done, or refused.
+    fn answer_lose(&mut self, project: &str, how: &'static str, done: bool) {
+        let Some(k) = self.asked.iter().position(|(_, p, h)| p == project && *h == how) else {
+            return;
+        };
+        let (id, project, how) = self.asked.remove(k);
+        self.lost.push(crate::instruct::Lost {
+            id,
+            project,
+            how,
+            stage: if done {
+                crate::instruct::Stage::Done
+            } else {
+                crate::instruct::Stage::Refused
+            },
+        });
+    }
+
     pub fn rename(&mut self, from: &str, to: &str) {
         // A save or a deploy on its way is answered under the name it was
         // sent with; renamed meanwhile, its answer would find no project.
@@ -1540,6 +1579,7 @@ impl BoxProjects {
             );
             return;
         }
+        self.ask_lose(from, "renamed");
         self.queue.push(PReq::json(
             PCall::Rename {
                 from: from.into(),
@@ -1552,6 +1592,7 @@ impl BoxProjects {
     }
 
     pub fn delete(&mut self, name: &str) {
+        self.ask_lose(name, "deleted");
         self.queue
             .push(PReq::delete(PCall::Delete(name.into()), project_url(name)));
     }
@@ -2130,6 +2171,9 @@ impl BoxProjects {
         let r = if replace { "?replace=true" } else { "" };
         if has_ext(file, "zip") {
             let project = crate::projects::slug(file);
+            if replace {
+                self.ask_lose(&project, "replaced");
+            }
             self.pending = Some(Pending {
                 file: file.into(),
                 bytes: bytes.clone(),
@@ -2565,6 +2609,7 @@ impl BoxProjects {
                 self.relist();
             }
             PCall::Rename { from, to } => {
+                self.answer_lose(&from, "renamed", ok);
                 if ok {
                     if let Some(m) = self.restore.drafts.remove(&from) {
                         self.restore.drafts.insert(to.clone(), m);
@@ -2584,6 +2629,7 @@ impl BoxProjects {
                 }
             }
             PCall::Delete(name) => {
+                self.answer_lose(&name, "deleted", ok);
                 if ok {
                     if self.open.as_ref().is_some_and(|o| o.name == name) {
                         self.open = None;
@@ -2966,6 +3012,7 @@ impl BoxProjects {
             PCall::NodeMapSend(step) => self.map_answer(step, a, &j),
             PCall::NodeRecheck => self.rechecked(a, &j),
             PCall::Upload(project) => {
+                self.answer_lose(&project, "replaced", ok);
                 if ok {
                     self.note(format!("Uploaded {project}."), false);
                     self.open_keeping_edits(&project);
