@@ -178,6 +178,8 @@ pub struct BoxView {
     run_read: Option<RunRead>,
     /// Counts the Runs' reads: an answer belongs to the press that asked.
     run_seq: u64,
+    /// `state.list_read` as the Stops last looked at it.
+    stops_seq: u64,
     /// The revision Back and Forward (the Agent tab, the Code tab) last
     /// showed; `None`: the newest.
     history_at: Option<u32>,
@@ -467,6 +469,7 @@ impl BoxView {
             fresh: None,
             run_read: None,
             run_seq: 0,
+            stops_seq: 0,
             history_at: None,
             code_at: None,
         }
@@ -508,6 +511,8 @@ impl BoxView {
             .map(crate::skipper_map::devices)
             .unwrap_or_default();
         self.projects.tick(now);
+        self.projects.stops.node = self.watches_node;
+        self.projects.sent_reads = self.state.modules_sent;
         for r in self.clock.step(now, self.watches_node) {
             self.projects.enqueue(r);
         }
@@ -574,6 +579,25 @@ impl BoxView {
                 s.forced = f.iter().any(|f| f.signal.as_deref() == Some(s.name.as_str()));
             }
             self.state.forces = f;
+        }
+        // The answer to a list read sent after a Stop's reply is the
+        // machine's word on it; a values frame never is. A Stop with no
+        // word in time, or one that failed, reads the list again.
+        if self.state.list_read != self.stops_seq {
+            self.stops_seq = self.state.list_read;
+            self.projects
+                .stops
+                .fresh(&self.state.list_rows, self.state.list_read);
+        }
+        let stop_due = self
+            .projects
+            .stops
+            .tick(now, self.state.modules_sent, self.state.modules_out());
+        if self.state.modules_out() == 0 && self.projects.stops.take_read() {
+            self.state.reread_modules();
+        }
+        if let Some(d) = stop_due {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(d + 0.02));
         }
         let cmds = self.state.poll(now);
         self.run(ctx, cmds);
@@ -846,10 +870,21 @@ impl BoxView {
                 .iter()
                 .map(|(p, sp)| format!("\n- {}.", crate::skipper_map::same_words(p, sp)))
                 .collect();
+            // What the project's I/O list has that cannot go to this
+            // Skipper: the program must not be moved onto the Skipper's
+            // points to get round it.
+            let same = if made.refused.is_empty() {
+                same.concat()
+            } else {
+                format!(
+                    "\n- The project's I/O list cannot go to this Skipper as it is. {}. Leave the program's names as they are.",
+                    made.words().unwrap_or_default()
+                )
+            };
             format!(
                 "The Skipper's I/O list. The program's VAR_INPUTs and VAR_OUTPUTs bind to its `in` and `out` points by name: use these names for what they are. A VAR_INPUT or VAR_OUTPUT with no point here is fine: the page adds a placeholder (`sim`) point for it, set from the I/O tab, so do not write io.map lines for it. A Skipper takes names of at most {} characters: keep every VAR_INPUT and VAR_OUTPUT name that short.{}\n{}",
                 crate::skipper_map::NAME_MAX,
-                same.concat(),
+                same,
                 made.map.trim()
             )
         });

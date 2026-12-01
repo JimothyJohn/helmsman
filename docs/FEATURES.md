@@ -119,6 +119,94 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   Deploy is off. Deploy in the simulation is unchanged, with no sheet.
   Tests: `box_projects_tests` (`every_way_to_deploy_*`, `cancel_while_*`,
   `deploy_on_the_sheet_*`, `the_sheet_names_*`).
+- **A deploy to a Skipper never reaches another device's point** (card
+  `skipper-wrong-unit`, 2026-11-30). On a Skipper's page, Deploy and Deploy
+  on the sheet compare the project's io.map with the Skipper's I/O list
+  before anything goes to the Skipper. A device is its transport, host,
+  port and unit (or EtherNet/IP connection), defaults filled in, numbers
+  compared as numbers; a profile's device is what its profile resolves to.
+  - An exact match is looked for first: that device merges as before, and
+    "(the same channel): use X, not Y" names a point of that very device.
+    A device with no exact match, at the host of a Skipper's device, or
+    under its name (whenever it has lines in the project, used by the
+    program or not, or its address is not known), is refused before
+    anything is sent or written. The refusal names both, says what
+    differs and says "do not use" the other's points; under a Skipper
+    device's name at another address it says the device is not the
+    Skipper's of that name and to give the project's device another name.
+    One named by an identity is scanned for first.
+  - A project device that is one of the Skipper's under another name,
+    beside a different Skipper device of the project's name, is refused;
+    the refusal names both as they are written (the project's name, the
+    Skipper's name for the device it is), says the Skipper has a different
+    device of the project's name, and to give the project's device
+    another name.
+  - A point under the name of a real Skipper point, in any case, is
+    refused unless it is that point (device, direction, channel and
+    format); the refusal names both with their devices and channels. A
+    `sim` point under such a name, a saved placeholder too, is refused,
+    and the refusal says to rename it or delete its line to use the real
+    one. So is a name io.map gives two points.
+  - A program port with no line in io.map binds to the Skipper's point of
+    its name, and the placeholders the page adds are not refused.
+  - A point on one of the Skipper's own devices, on a channel the Skipper
+    has no point on: when the program uses it, refused, naming the point,
+    its device and channel, and saying to add that line to the Skipper's
+    own I/O list first (which restarts the Skipper). Not used: left out
+    with a note, its line kept in io.map as it was. The page never turns a
+    project's real line into a `sim` line (Deploy or a Describe Apply).
+  - A program with a located address (`%QX0.0`, `%IX0.0`, with or without
+    AT; not in a comment or a string) is refused, naming the address, when
+    the list to send lays out the project's points otherwise than its own
+    list. With no io.map, or io.map the Skipper's own list, as before.
+  - Deploy before the page has read the Skipper's I/O list is refused ("the
+    Skipper's I/O list has not been read yet") and sends nothing, not even
+    the check; the list arriving deploys nothing until Deploy is pressed
+    again. A Describe Apply then rewrites no io.map.
+  - The Skipper's list is read again before each write (the check, the
+    list, the program); if it changed since the comparison, the deploy
+    stops there. A write goes only when that read answered 2xx with the
+    list this deploy compared (or, before the program, the list it just
+    saved): an error, no answer, a body that does not parse or another
+    list stops the deploy, says so, and sends nothing more. The one
+    exception: no answer right after this deploy's own list save (the
+    Skipper restarting) is read again. When the Skipper then never
+    answers, the deploy ends and says the new I/O list was saved and the
+    new program was not sent, so the Skipper's stored program runs on the
+    new list. A later deploy compares for itself and never goes on an
+    earlier one's comparison.
+  - A point left out and kept in io.map keeps its device line with it:
+    the io.map saved still loads, means the same devices, and deploying
+    it again goes as the first time did.
+  - The program sent is the program checked: an edit in the editor or a
+    Describe Apply while the deploy is under way is never sent unchecked
+    (the deploy sends the program it checked, or stops and says the
+    program changed).
+  - A program that does not build counts as using every point left out
+    for its channel: refused as above, nothing sent or written.
+  - Channels are compared as the Skipper reads them (`coil:05` is
+    `coil:5`; on the E1213 by its EtherNet/IP profile `in:0.0` is `di:0`).
+    Refusals say "input" and "output"; a located refusal names the point
+    at the address in the project's list and in the list to send; a
+    profile the page could not read, at a Skipper device's host, is said
+    to be that. A line `in x bool SIM` is a sim, as `sim` is.
+  - Deploy on the Run question (Run on a program the Skipper does not
+    run) goes to the Skipper through every check above, as the Code
+    header's Deploy does.
+  - Refused: nothing is sent to the Skipper, io.map is not rewritten on the
+    page or the box, and neither the page nor what Describe gives the model
+    says to use the other point or that Describe can make the change; the
+    model is told of the clash. An Apply on Describe keeps to this too. A
+    program that does not build changes none of it, and while the page has
+    not read io.map nothing goes to the Skipper.
+  - The bench (press-5's list of 2026-11-30, with or without its two
+    placeholder lines, and with the drive named `motor` at its address)
+    deploys as it did.
+  Tests: `skipper_map_tests` (the merge, and the property
+  `any_merge_not_refused_*`),
+  `box_projects_tests::skipper_running_tests::wrong_device_tests` (the page;
+  round 2 in its `what_was_checked_tests`, round 3 in its
+  `round_three_tests`).
 - **What the Skipper runs.** A box-served page watching a Skipper, a
   project open: the canvas draws the program the Skipper runs. When its
   source differs from the open project's program (leading and trailing
@@ -136,6 +224,85 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   ask cancel`, nothing sent). Enter there is not Run anyway. Stop is never
   asked; with the same program Run is sent at once. Tests:
   `box_projects_tests::skipper_running_tests`.
+- **Stop is always sent.** On a page watching a box or a Skipper, signed
+  in as whoever has Run/Stop (`run`), a second control is always Stop
+  (`stop`): on the Editor and the Monitor, in one place whatever the page
+  thinks the machine does, also while a read is out, a question is up or
+  the page has lost the machine. A press on it, or on `run` while that
+  shows Stop, sends one Stop to each program the control acts on (those
+  listed as stopped too) as the press begins, however long or unsteady
+  it is and whatever became of the ones before. It ends a Run's check
+  and its questions. Space still asks first ("Stop the machine?"); its
+  answer does what it asked, whatever the list says by then. Tests:
+  `stop_press_tests` (P2).
+- **A Stop press never becomes a Run.** After one, `run` shows Stop and
+  is Stop, and Space asks about Stop, until the Stop has settled (a reply
+  whose own state is stopped, or a read newer than the press) and two
+  seconds have passed since the last Stop press. Then it shows Run, and
+  a new press runs, once. A press is what the control showed as it
+  began; a double click, a held key and its repeats are no new press. A
+  Skipper's Restart button still only resets simulated inputs (Nick,
+  2026-11-25). Tests: `stop_press_tests` (P3, P5).
+- **A Stop that is not confirmed says so.** "Stopped" is said only when
+  the reply's own state, or a newer read, says so, and nothing is said
+  of the outputs. Any other reply, no reply, or no fresh "stopped" three
+  seconds after the press puts up a red alarm (`stop alarm`) on the
+  Editor and the Monitor: Stop is NOT confirmed, for each program by
+  name, use the machine's own stop, and why. The page reads the state
+  again and says what it found, and sends nothing again by itself. The
+  alarm stays, across screens, projects, a reconnect, a lost session and
+  a switch to the simulation (from the toolbar, the lost-box window or
+  View), until a fresh read shows stopped; until then nothing on the
+  page says stopped, the Log included. It names the box or Skipper it
+  is about, and says that Run stays off for every program until a read
+  shows each of these stopped. A fresh read is one the page sent after the last
+  Stop's own reply or failure (or its three-second deadline, which every
+  Stop press sets again, so a second Stop ends an alarm whose first Stop
+  never answered): a read already on its way, or a stream frame, even
+  one that comes in the same batch as a list answer and after it,
+  confirms nothing; the rows of the list answer itself decide. A reply
+  to an earlier Stop arriving while a later one is out neither confirms
+  nor blocks, and one arriving when no Stop of that program is out (it
+  was settled, or put away with "Checked at the machine", and Run may
+  have followed) settles nothing: no confirmation, no alarm, no "stopped"
+  in the Log. A give-up that arrives after a read confirmed the Stop
+  writes no "not confirmed" note. While an alarm has a program to confirm, the page reads
+  the list again about a second after the last read was answered or
+  given up, and has at most one such read out (a Stop is never queued
+  behind them); with only "no longer on the list" lines left it makes
+  none. A control request that is not answered in 15 s is given up like
+  a read, as no reply. After a confirmed Stop, a read that
+  shows the program running is news, not an alarm. A reply that is not
+  "stopped" is said as "its reply did not say stopped". Run and Restart
+  are as honest: no "not changed" for one that may still happen, a box
+  Run answered held says held, and no browser error text. Tests:
+  `stop_press_tests` (P1, P4 to P6, V1, V2, V6, X1 to X3, Y1, Y2, Y4).
+- **Run and Restart wait while any Stop is unconfirmed.** No Run and
+  no Restart goes out within two seconds of a Stop press, or for any
+  program while a Stop (which goes to every program shown) is not
+  confirmed for one of the programs listed (Restart on a box). A program a
+  fresh full list no longer has holds nothing: its alarm line stays and
+  reads "<name> is no longer on the list. Its Stop was not confirmed:
+  look at the machine.", with a "Checked at the machine" button on that
+  line alone (`stop alarm checked <name>`) that removes it. No other
+  line can be put away. Tests: `stop_press_tests` (V3, V4, X4).
+- **A Stop that meets a lost session says how to sign in.** A 401 to a
+  Stop on a box page signs the header out (Sign in, top right, shown and
+  uncovered) and the alarm says in one sentence that the session ended
+  and to sign in (top right), without a chain of colons; on a Skipper page it says to enter its token under Sign in
+  (top right), as the deploy message does, and never "the box". Either
+  way the Stop is still not confirmed. Tests: `stop_press_tests` (V5).
+- **The Stop tooltips say what the machine is.** On a Skipper page the
+  Stop tooltips (Run/Stop showing Stop, and `stop`, on the Editor and the
+  Monitor) name the Skipper, never "the box", and claim no audit: a
+  Skipper keeps none. The Monitor's Restart tooltip on a Skipper page
+  says what the press does there (resets the simulated inputs), not "the
+  box", and claims no audit. Tests: `stop_press_tests` (X5, Y5).
+- **Only a press on the Stop control itself is a Stop.** A press on a
+  menu item, a window or a dialog button lying over `stop` (the open
+  menu's View on the Monitor, the Skipper's token window on the Editor)
+  is that thing's and sends nothing; on the control itself Stop goes as
+  the press goes down. Tests: `stop_press_tests` (V7).
 - **A refused deploy stays in front.** While the open project's last
   deploy is refused, the canvas keeps the reason by the mismatch line
   (`deploy refused`) with a sentence on what to do now and one button

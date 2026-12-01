@@ -805,9 +805,32 @@ Each menu item prints its key. Reserved, not built (TODO card
   they act on the program shown, or on every program at the top level,
   through the box's audited routes (card `monitor-box-run-stop`, Nick
   2026-11-06). A stopped program's header says STOPPED, and its tooltip
-  "outputs at safe values" and who stopped it. For anyone else the Monitor writes
+  "not scanning" and who stopped it (it said "outputs at safe values"
+  until 2026-11-30: a reply does not say what the outputs are, card
+  `stop-press-page`). For anyone else the Monitor writes
   nothing. The Editor's glyph strip carries the same Stop or Run and
-  Restart for every program the box runs; no key does it on a box.
+  Restart for what the Monitor's act on. Space asks first on a box
+  (Nick, 2026-11-26); no other key does it.
+- **Stop (card `stop-press-page`, 2026-11-30).** Beside Run/Stop, on both
+  screens, is a control that is always Stop and never moves: what the
+  page knows of a machine can be old, and a person at the machine can
+  see that it runs. It is neutral like the rest (red is a state). Stop
+  is sent as the press begins, not on a click (which egui drops after
+  0.8 s or 6 pt), and only when the control is the top thing under the
+  pointer: a menu or window lying over it has the press. On the Editor
+  it sits in the glyph strip between Run/Stop and Restart; on the
+  Monitor, in the header row after the crumb. For two seconds after the
+  last Stop press, and until the Stop has settled, Run/Stop shows Stop
+  and Restart is held. While a Stop is not confirmed a red alarm
+  (`stop alarm`) under the strip says so, names the programs and the box
+  or Skipper, says to use the machine's own stop and why, and that Run
+  stays off for every program until a read shows each of these stopped.
+  Its tooltips (the Monitor's Restart too) on a Skipper page say Skipper,
+  not "the box", and claim no audit. It is drawn whatever the page shows,
+  the simulation too; it covers no run control, and no program in it is
+  called STOPPED anywhere on the page. A program gone from the list
+  keeps its line, with the one button there is ("Checked at the
+  machine"). docs/FEATURES.md has the rules.
 
 As built (step 3): a group per PROGRAM (a module on a box), its status
 in the header (RUNNING, FAULTED with the fault, HELD, STOPPED; the scan

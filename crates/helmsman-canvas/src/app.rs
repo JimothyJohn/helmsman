@@ -257,6 +257,14 @@ pub struct App {
     /// pointer goes down (a pan), `Some(true)` after it did. Space acts on
     /// its release, and only when it never turned into a pan.
     space: Option<bool>,
+    /// Whether Run/Stop showed Stop when Space went down: the question it
+    /// asks is the one asked then, however long the key is held.
+    space_stops: bool,
+    /// A press went down on the box's Run while it showed Run: its click
+    /// is a Run, and only if it still shows Run then.
+    run_armed: bool,
+    /// Whether the box's Run/Stop showed Stop when the last frame ended.
+    shown_stop: bool,
     /// The Start/Stop question on a box (Space): whether it stops, and the
     /// targets it names.
     confirm: Option<(bool, Vec<String>)>,
@@ -369,6 +377,9 @@ impl App {
             space: None,
             confirm: None,
             run_ask: None,
+            space_stops: false,
+            run_armed: false,
+            shown_stop: true,
             tour: None,
         }
     }
@@ -670,12 +681,6 @@ impl App {
                     r.state.open(id);
                     self.screen = Screen::Proposals;
                 }
-                // A project call found the session gone: so is the header's.
-                if std::mem::take(&mut b.projects.ended)
-                    && let Some(r) = &mut self.review
-                {
-                    r.state.session_ended();
-                }
             }
             (Screen::Editor, Source::Sim) => {
                 let sim = self.sim.get_or_insert_with(PlaygroundView::new);
@@ -695,11 +700,13 @@ impl App {
                 let targets = self.monitor.targets(&b.state.modules);
                 let t = engineer.then(|| Transport {
                     built: !targets.is_empty(),
+                    // Shown as running while the box's Run/Stop is a Stop.
                     state: if b
                         .state
                         .modules
                         .iter()
                         .any(|m| targets.contains(&m.name) && m.state != "stopped")
+                        || b.projects.stops.holds_run(now)
                     {
                         crate::playground::RunState::Running
                     } else {
@@ -708,6 +715,9 @@ impl App {
                     on_box: true,
                 });
                 let map = b.map_text().0;
+                self.monitor.alarm = b.projects.stops.alarm();
+                self.monitor.alarm_gone = b.projects.stops.gone();
+                self.monitor.node = b.watches_node;
                 // Indented like the Monitor's own text, which sits in a panel of its own.
                 let area = ctx.content_rect();
                 let k = (area.width() / 1100.0).min(area.height() / 650.0).clamp(1.0, 3.5);
@@ -719,6 +729,16 @@ impl App {
             (Screen::Monitor, Source::Sim) => {
                 let s = self.sim.get_or_insert_with(PlaygroundView::new);
                 s.tick(&ctx);
+                self.monitor.alarm = self
+                    .boxv
+                    .as_ref()
+                    .map(|b| b.projects.stops.alarm())
+                    .unwrap_or_default();
+                self.monitor.alarm_gone = self
+                    .boxv
+                    .as_ref()
+                    .map(|b| b.projects.stops.gone())
+                    .unwrap_or_default();
                 let t = Transport {
                     built: s.session.build.is_some(),
                     state: s.session.state(),
@@ -729,6 +749,21 @@ impl App {
                     .show(ui, &*s, &mut self.chrome, engineer, Some(t), "");
             }
         }
+        // A project call or a control found the session gone: so is the header's.
+        if let Some(b) = &mut self.boxv
+            && self.source == Source::Box
+            && std::mem::take(&mut b.projects.ended)
+            && let Some(r) = &mut self.review
+        {
+            r.state.session_ended();
+        }
+        if let Some(n) = self.monitor.alarm_checked.take()
+            && is_engineer(self.session().as_ref()).is_ok()
+            && let Some(b) = &mut self.boxv
+        {
+            b.projects.stops.checked(&n);
+        }
+        let pressed = std::mem::take(&mut self.monitor.pressed);
         match self.monitor.wish.take() {
             Some(Wish::Act(a)) if self.source == Source::Box => {
                 let targets = self
@@ -736,7 +771,20 @@ impl App {
                     .as_ref()
                     .map(|b| self.monitor.targets(&b.state.modules))
                     .unwrap_or_default();
-                self.box_control(a, &targets, now);
+                if a == Action::RunStop {
+                    self.box_transport(&pressed, true, &targets, &ctx);
+                } else {
+                    self.box_transport(&pressed, false, &targets, &ctx);
+                    self.box_control(a, &targets, now);
+                }
+            }
+            None if self.source == Source::Box && !pressed.is_empty() => {
+                let targets = self
+                    .boxv
+                    .as_ref()
+                    .map(|b| self.monitor.targets(&b.state.modules))
+                    .unwrap_or_default();
+                self.box_transport(&pressed, false, &targets, &ctx);
             }
             Some(Wish::Act(a)) => self.act(a, &ctx),
             None => {}
@@ -762,8 +810,14 @@ impl App {
         self.confirm_ui(&ctx, now);
         self.run_read_ui(&ctx, now);
         self.run_checking_ui(&ctx);
+        self.stop_alarm_ui(&ctx);
         self.run_ask_ui(&ctx, now);
         theme::pointer_cursor(&ctx);
+        self.shown_stop = self.source != Source::Box
+            || self.boxv.as_ref().is_none_or(|b| {
+                let targets = self.monitor.targets(&b.state.modules);
+                Self::stop_face(b, &targets, now)
+            });
     }
 
     /// A view's plain letter (`hotkeys::pressed_views`): what a click on
@@ -839,6 +893,12 @@ impl App {
         });
         if pressed {
             self.space = Some(false);
+            let now = ctx.input(|i| i.time);
+            self.space_stops = self.shown_stop
+                || self.boxv.as_ref().is_some_and(|b| {
+                    let targets = self.monitor.targets(&b.state.modules);
+                    Self::stop_face(b, &targets, now)
+                });
         }
         if down && let Some(panned) = &mut self.space {
             *panned = true;
@@ -852,12 +912,7 @@ impl App {
                     if targets.is_empty() {
                         return;
                     }
-                    let stopping = b
-                        .state
-                        .modules
-                        .iter()
-                        .any(|m| targets.contains(&m.name) && m.state != "stopped");
-                    self.confirm = Some((stopping, targets));
+                    self.confirm = Some((self.space_stops, targets));
                 }
             }
         }
@@ -874,7 +929,20 @@ impl App {
         } else {
             ("Start", "Start the machine?")
         };
-        let mut yes = ctx.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Space));
+        // A key held down is not an answer: only a new press is.
+        let mut yes = ctx.input(|i| {
+            i.events.iter().any(|e| {
+                matches!(
+                    e,
+                    egui::Event::Key {
+                        key: egui::Key::Enter | egui::Key::Space,
+                        pressed: true,
+                        repeat: false,
+                        ..
+                    }
+                )
+            })
+        });
         let mut no = false;
         let m = egui::Modal::new(egui::Id::unique("confirm run stop")).show(ctx, |ui| {
             let t = theme(ui);
@@ -904,7 +972,11 @@ impl App {
             self.confirm = None;
         } else if yes {
             self.confirm = None;
-            self.box_control(Action::RunStop, &targets, now);
+            if stopping {
+                self.stop_press(&targets, now);
+            } else {
+                self.run_now(&targets, now);
+            }
         }
     }
 
@@ -960,11 +1032,14 @@ impl App {
         if deploy {
             self.run_ask = None;
             if let Some(b) = self.boxv.as_mut() {
+                // As the Deploy button does: the sheet's Deploy goes to
+                // the Skipper this page watches, with every check.
+                b.projects.to_node = b.watches_node;
                 b.projects.open_sheet();
             }
         } else if anyway {
             self.run_ask = None;
-            if let Some(b) = self.boxv.as_mut() {
+            if let Some(b) = self.boxv.as_mut().filter(|b| !b.projects.stops.holds_run(now)) {
                 let states = b
                     .state
                     .modules
@@ -977,6 +1052,7 @@ impl App {
                     op: "run",
                     states,
                 });
+                b.projects.stops.ran();
                 for module in &modules {
                     b.projects.control(module, "run");
                 }
@@ -1189,66 +1265,137 @@ impl App {
         }
     }
 
-    /// The Editor's diagram of `program` (empty: the one open), at the
-    /// instance `prefix` (empty: the program).
-    /// A box's transport, from the Monitor or the Editor (card
-    /// monitor-box-run-stop): Run/Stop stops every running one of
-    /// `targets`, or runs them all when none runs; Restart restarts each.
-    /// A second click before the box shows the first one's effect (or
-    /// [`CONTROL_HOLD`] seconds) is ignored. The box checks the session
-    /// and audits.
+    /// The box's Restart, from the Monitor or the Editor: restarts each of
+    /// `targets`. A second click before the box shows the first one's
+    /// effect (or [`CONTROL_HOLD`] seconds) is ignored. The box checks the
+    /// session and audits. Run and Stop are [`Self::box_transport`].
     fn box_control(&mut self, a: Action, targets: &[String], now: f64) {
         let Some(b) = self.boxv.as_mut() else {
             return;
         };
-        let states: Vec<(String, String)> = b
-            .state
+        // On a Skipper the machine's program keeps running: Reset puts
+        // the simulated inputs back to off or 0, and nothing else.
+        if a != Action::Restart {
+            return;
+        }
+        if b.watches_node {
+            b.reset_sims();
+            return;
+        }
+        // Held like Run: a Restart is dropped, never sent later.
+        if b.projects.stops.holds_run(now) {
+            return;
+        }
+        let states = Self::states_of(b, targets);
+        if held(self.ctl.as_ref(), "restart", &states, now) {
+            return;
+        }
+        self.ctl = Some(ControlSent {
+            until: now + CONTROL_HOLD,
+            op: "restart",
+            states,
+        });
+        for n in targets {
+            b.projects.control(n, "restart");
+        }
+    }
+
+    /// The (name, state) of `targets` as the box's list shows them.
+    fn states_of(b: &BoxView, targets: &[String]) -> Vec<(String, String)> {
+        b.state
             .modules
             .iter()
             .filter(|m| targets.contains(&m.name))
             .map(|m| (m.name.clone(), m.state.clone()))
-            .collect();
-        let running: Vec<String> = b
-            .state
+            .collect()
+    }
+
+    /// Whether the box's Run/Stop control is a Stop now: a program of
+    /// `targets` is listed as not stopped, a Stop was pressed less than
+    /// two seconds ago, or a Stop has not been confirmed by the machine.
+    /// Only after all of that, and a new press, is it a Run.
+    fn stop_face(b: &BoxView, targets: &[String], now: f64) -> bool {
+        b.state
             .modules
             .iter()
-            .filter(|m| targets.contains(&m.name) && m.state != "stopped")
-            .map(|m| m.name.clone())
-            .collect();
-        let (op, names) = match a {
-            Action::RunStop if running.is_empty() => ("run", targets.to_vec()),
-            Action::RunStop => ("stop", running),
-            // On a Skipper the machine's program keeps running: Reset puts
-            // the simulated inputs back to off or 0, and nothing else.
-            Action::Restart if b.watches_node => {
-                b.reset_sims();
-                return;
-            }
-            Action::Restart => ("restart", targets.to_vec()),
-            _ => return,
+            .any(|m| targets.contains(&m.name) && m.state != "stopped")
+            || b.projects.stops.holds_run(now)
+    }
+
+    /// A Stop press: sent at once to every one of `targets`, also those
+    /// listed as stopped, however many came before and whatever became of
+    /// them. It ends a Run's check or question; nothing queues or drops it.
+    fn stop_press(&mut self, targets: &[String], now: f64) {
+        self.confirm = None;
+        self.run_ask = None;
+        self.run_armed = false;
+        self.ctl = None;
+        let Some(b) = self.boxv.as_mut() else {
+            return;
         };
-        // A run on a Skipper's page starts with a read of what the Skipper
-        // runs now; the answer decides ([`Self::run_read_ui`]). Nothing is
-        // sent before it, and a second press while it is out does nothing.
-        if op == "run" && !matches!(b.skipper_program(), crate::box_view::SkipperProgram::None) {
+        b.cancel_run_read();
+        for n in targets {
+            b.projects.stop(n, now);
+        }
+    }
+
+    /// A Run: on a Skipper's page it starts with a read of what the
+    /// Skipper runs now, and the answer decides ([`Self::run_read_ui`]);
+    /// nothing is sent before it, and a second press while it is out does
+    /// nothing. Never while a Stop is still being waited for.
+    fn run_now(&mut self, targets: &[String], now: f64) {
+        let Some(b) = self.boxv.as_mut() else {
+            return;
+        };
+        if b.projects.stops.holds_run(now) {
+            return;
+        }
+        if !matches!(b.skipper_program(), crate::box_view::SkipperProgram::None) {
             if self.run_ask.is_none() {
-                b.start_run_read(names, now);
+                b.start_run_read(targets.to_vec(), now);
             }
             return;
         }
-        if held(self.ctl.as_ref(), op, &states, now) {
+        let states = Self::states_of(b, targets);
+        if held(self.ctl.as_ref(), "run", &states, now) {
             return;
-        }
-        if op == "stop" {
-            b.cancel_run_read();
         }
         self.ctl = Some(ControlSent {
             until: now + CONTROL_HOLD,
-            op,
+            op: "run",
             states,
         });
-        for n in names {
-            b.projects.control(&n, op);
+        b.projects.stops.ran();
+        for n in targets {
+            b.projects.control(n, "run");
+        }
+    }
+
+    /// What a press on the box's `run` or `stop` control comes to. A Stop
+    /// goes as the press goes down; the action of `run` is the one it
+    /// showed when the press began, and a Run is only its click after a
+    /// press that began on Run, while it still shows Run.
+    fn box_transport(&mut self, pressed: &[&str], run_click: bool, targets: &[String], ctx: &egui::Context) {
+        let now = ctx.input(|i| i.time);
+        let Some(b) = self.boxv.as_ref() else {
+            return;
+        };
+        let stop_face = Self::stop_face(b, targets, now);
+        // What the person saw when the press began: the face at the end of
+        // the last frame, not one the news of this frame has changed.
+        let seen_stop = self.shown_stop;
+        for key in pressed {
+            if *key == "stop" || seen_stop {
+                self.stop_press(targets, now);
+            } else if !stop_face {
+                self.run_armed = true;
+            }
+        }
+        if run_click && std::mem::take(&mut self.run_armed) && !stop_face && !seen_stop {
+            self.run_now(targets, now);
+        }
+        if !ctx.input(|i| i.pointer.any_down()) {
+            self.run_armed = false;
         }
     }
 
@@ -1261,7 +1408,7 @@ impl App {
         // Below the run controls, right-aligned with them and as narrow as
         // they are (the Editor's strip, the Monitor's Run and Restart), so
         // it covers no note and no control and never takes a click.
-        let keys = ["run", "restart", "save", "upload", "download"];
+        let keys = ["run", "stop", "restart", "save", "upload", "download"];
         let mut strip = Rect::NOTHING;
         for (k, r) in &self.chrome.hits {
             if keys.contains(&k.as_str()) {
@@ -1291,6 +1438,95 @@ impl App {
         self.chrome.hit("skipper run checking", r.response.rect);
     }
 
+    /// While a Stop is not confirmed, the page says so in red below the
+    /// run controls, on the Editor and the Monitor, and keeps saying it
+    /// until a read shows the machine stopped. It takes no click and sits
+    /// under the controls and the Run check, so it hides none of them.
+    fn stop_alarm_ui(&mut self, ctx: &egui::Context) {
+        // The Monitor draws it in its own column (`Monitor::alarm`). It is
+        // drawn whatever the page shows (the box or the simulation).
+        if self.screen != Screen::Editor {
+            return;
+        }
+        let Some((lines, gone)) = self
+            .boxv
+            .as_ref()
+            .map(|b| (b.projects.stops.alarm(), b.projects.stops.gone()))
+        else {
+            return;
+        };
+        if lines.is_empty() {
+            return;
+        }
+        let engineer = is_engineer(self.session().as_ref()).is_ok();
+        let mut checked = Vec::new();
+        let mut pressed = None;
+        let keys = [
+            "run",
+            "stop",
+            "restart",
+            "save",
+            "upload",
+            "download",
+            "skipper run checking",
+        ];
+        let mut strip = Rect::NOTHING;
+        let mut bottom = f32::MIN;
+        for (k, r) in &self.chrome.hits {
+            if keys.contains(&k.as_str()) {
+                strip = if strip == Rect::NOTHING {
+                    *r
+                } else {
+                    strip.union(*r)
+                };
+                bottom = bottom.max(r.bottom());
+            }
+        }
+        let screen = ctx.content_rect();
+        let width = strip.width().max(320.0).min(screen.width() - 16.0);
+        let at = if strip == Rect::NOTHING {
+            egui::pos2(screen.right() - 8.0, screen.top() + 80.0)
+        } else {
+            egui::pos2(strip.right().min(screen.right() - 8.0), bottom + 6.0)
+        };
+        let r = egui::Area::new(egui::Id::unique("stop alarm"))
+            .order(egui::Order::Foreground)
+            .interactable(engineer && !gone.is_empty())
+            .pivot(egui::Align2::RIGHT_TOP)
+            .fixed_pos(at)
+            .show(ctx, |ui| {
+                egui::Frame::popup(ui.style())
+                    .fill(crate::monitor::RED)
+                    .show(ui, |ui| {
+                        ui.set_max_width(width - 16.0);
+                        for (i, l) in lines.iter().enumerate() {
+                            let t = RichText::new(l).size(16.0).color(egui::Color32::WHITE);
+                            ui.add(egui::Label::new(if i == 0 { t.strong() } else { t }).wrap());
+                            if let Some(n) = gone.iter().find(|n| crate::stop_watch::gone_line(n) == *l)
+                                && engineer
+                            {
+                                let b = ui.button("Checked at the machine").tip(
+                                    "You looked at the machine and know how it stands. This line goes away; nothing is sent.",
+                                );
+                                checked.push((format!("stop alarm checked {n}"), b.rect));
+                                if b.clicked() {
+                                    pressed = Some(n.clone());
+                                }
+                            }
+                        }
+                    });
+            });
+        for (id, rect) in checked {
+            self.chrome.hit(&id, rect);
+        }
+        if let Some(n) = pressed
+            && let Some(b) = &mut self.boxv
+        {
+            b.projects.stops.checked(&n);
+        }
+        self.chrome.hit("stop alarm", r.response.rect);
+    }
+
     /// The answer to a Run's read of the Skipper: the run goes out when the
     /// Skipper runs the project's program, the question otherwise.
     fn run_read_ui(&mut self, ctx: &egui::Context, now: f64) {
@@ -1308,7 +1544,7 @@ impl App {
                     .filter(|m| names.contains(&m.name))
                     .map(|m| (m.name.clone(), m.state.clone()))
                     .collect();
-                if held(self.ctl.as_ref(), "run", &states, now) {
+                if held(self.ctl.as_ref(), "run", &states, now) || b.projects.stops.holds_run(now) {
                     return;
                 }
                 self.ctl = Some(ControlSent {
@@ -1316,6 +1552,7 @@ impl App {
                     op: "run",
                     states,
                 });
+                b.projects.stops.ran();
                 for n in names {
                     b.projects.control(&n, "run");
                 }
@@ -1642,6 +1879,17 @@ impl App {
                 (any, running)
             });
 
+        let now = ui.ctx().input(|i| i.time);
+        // The box's Run/Stop shows Stop while a Stop is not settled
+        // (`stop_face`), whatever the list says.
+        let stop_face = on_box.is_some_and(|(_, running)| running)
+            || (on_box.is_some()
+                && self
+                    .boxv
+                    .as_ref()
+                    .is_some_and(|b| b.projects.stops.holds_run(now)));
+        let mut pressed: Vec<&'static str> = Vec::new();
+        let mut run_click = false;
         let mut save_at = None;
         let strip = egui::Area::new(egui::Id::unique("glyphs"))
             .order(egui::Order::Foreground)
@@ -1671,11 +1919,18 @@ impl App {
                             let mut g =
                                 |ui: &mut egui::Ui, key: &str, icon: glyphs::Icon, enabled, on, tip, a| {
                                     // A box takes no key for its run or restart.
-                                    let shown = (!(on_box.is_some() && matches!(a, Action::RunStop | Action::Restart)))
-                                        .then_some(a);
+                                    let shown = (!(on_box.is_some()
+                                        && matches!(a, Action::RunStop | Action::Restart | Action::Stop)))
+                                    .then_some(a);
                                     let r = glyphs::button_keyed(ui, icon, enabled, on, tip, shown);
                                     hits.push((key.to_string(), r.rect));
-                                    if r.clicked() {
+                                    if on_box.is_some() && matches!(a, Action::RunStop | Action::Stop) {
+                                        // A Stop goes as the press goes down.
+                                        if enabled && glyphs::pressed(ui, &r) {
+                                            pressed.push(if matches!(a, Action::Stop) { "stop" } else { "run" });
+                                        }
+                                        run_click |= r.clicked() && matches!(a, Action::RunStop);
+                                    } else if r.clicked() {
                                         act.push(a);
                                     }
                                     r.rect
@@ -1732,30 +1987,29 @@ impl App {
                                 );
                                 ui.separator();
                             }
-                            if let Some((any, running)) = on_box {
-                                let (icon, tip) = if running {
-                                    (
-                                        glyphs::Icon::Stop,
-                                        "Stop on the box: the program stops scanning and its outputs go to their safe values until you run it again (an engineer's; audited).",
-                                    )
+                            if let Some((any, _)) = on_box {
+                                let (stop_tip, stop_tip_face, run_tip_face, restart_tip_face) =
+                                    crate::monitor::face_tips(skipper_sims.is_some());
+                                let (icon, tip) = if stop_face {
+                                    (glyphs::Icon::Stop, stop_tip_face)
                                 } else {
-                                    (
-                                        glyphs::Icon::Run,
-                                        "Run on the box: the program scans again from where it stopped (an engineer's; audited).",
-                                    )
+                                    (glyphs::Icon::Run, run_tip_face)
                                 };
                                 g(ui, "run", icon, any, false, tip, Action::RunStop);
+                                g(
+                                    ui,
+                                    "stop",
+                                    glyphs::Icon::Stop,
+                                    any,
+                                    false,
+                                    stop_tip,
+                                    Action::Stop,
+                                );
                                 // Nick 2026-11-25: on a real device the reset
                                 // is for the simulated I/O only.
                                 let (enabled, tip) = match skipper_sims {
-                                    Some(n) => (
-                                        n > 0,
-                                        "Reset the simulated inputs, each back to off or 0. The program keeps running and the real I/O is not touched.",
-                                    ),
-                                    None => (
-                                        any,
-                                        "Restart on the box: every variable back to its initial value, then run (an engineer's; audited).",
-                                    ),
+                                    Some(n) => (n > 0, restart_tip_face),
+                                    None => (any, restart_tip_face),
                                 };
                                 g(ui, "restart", glyphs::Icon::Restart, enabled, false, tip, Action::Restart);
                                 ui.separator();
@@ -1795,11 +2049,14 @@ impl App {
         if let Some(at) = save_at {
             self.save_flash(&ctx, at, &mut hits);
         }
+        if on_box.is_some() {
+            self.box_transport(&pressed, run_click, &targets, &ctx);
+        }
         for a in act {
-            // On a box the run and restart glyphs are the box's (the
-            // simulation's are not drawn there): every module it runs.
-            if on_box.is_some() && matches!(a, Action::RunStop | Action::Restart) {
-                self.box_control(a, &targets, ctx.input(|i| i.time));
+            // On a box the restart glyph is the box's (the simulation's
+            // are not drawn there): every module it runs.
+            if on_box.is_some() && matches!(a, Action::Restart) {
+                self.box_control(a, &targets, now);
             } else {
                 self.act(a, &ctx);
             }
@@ -1815,7 +2072,12 @@ impl App {
             .boxv
             .as_ref()
             .filter(|_| self.source == Source::Box)
-            .and_then(|b| b.projects.flash.as_ref())
+            .and_then(|b| {
+                b.projects
+                    .flash
+                    .as_ref()
+                    .filter(|_| b.projects.stops.alarm().is_empty())
+            })
         else {
             return;
         };
@@ -2458,6 +2720,10 @@ impl App {
         let now = ui.ctx().input(|i| i.time);
         let engineer = is_engineer(self.session().as_ref()).is_ok();
         let detail = engineer && self.chrome.scan;
+        self.monitor.unconfirmed = match (&self.source, &self.boxv) {
+            (Source::Box, Some(b)) => b.projects.stops.unconfirmed(),
+            _ => Vec::new(),
+        };
         let banners = match self.source {
             Source::Box => self
                 .boxv
