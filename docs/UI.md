@@ -57,9 +57,9 @@ The canvas must feel alive and professionally built. The theme basics stay
   clearly muted, and body text, labels and port names each have a level of
   their own. Light mode is the same in reverse; the `ink()` contrast tests
   hold.
-- **TRUE glows, FALSE is flat, everywhere.** One look for each on every
-  surface: wires, block chips, I/O cards, lamps, Signals traces, status
-  text (a lamp's FALSE is red: below). TRUE is green at full brightness with a glow (two wide faint
+- **TRUE glows, FALSE is flat.** One look for each on wires, block
+  chips, I/O cards, lamps and status text (a lamp's FALSE is red: below;
+  a Trend lane takes its own colour: "Signals pane" below). TRUE is green at full brightness with a glow (two wide faint
   under-strokes, about 5x width at 8% and 2.5x at 18%, under the core) and
   slow even dots flowing source to sink along a live TRUE wire. FALSE is a
   thin flat muted grey: no glow, no motion. A chip eases or flashes briefly
@@ -69,14 +69,16 @@ The canvas must feel alive and professionally built. The theme basics stay
   off-screen wires are culled before the glow is drawn.
 - **TRUE is green, never yellow.** Yellow is brand, selection and focus
   only (the wordmark, the active tab, Deploy, a selected item), never a
-  signal state. Green is also "running" and a lamp on. TRUE and FALSE are
+  signal state. The one exception is a Trend lane, which takes its own
+  lane colour whatever that is ("Signals pane" below). Green is also
+  "running" and a lamp on. TRUE and FALSE are
   told apart by glow, weight and motion as well as hue; a fault on a wire,
   if ever shown, is dashed as well as red.
 - **Lamps are green on, red off** (Nick, 2026-11-27): a lamp (an output's
   card in the I/O tab, a lamp on the Monitor) is green when TRUE and red
   when FALSE, whatever its name says (a lamp named `yellow` is green when
   on). Lit on a soft disc when on, dimmed when off. Everything else that is
-  FALSE stays flat grey.
+  FALSE stays flat grey, except a Trend lane.
 - **An I/O card at rest is its point** (Nick, 2026-11-27): icon, name and
   value on one line. Its three glyphs (code, diagram, Trend) show while the
   pointer is over the card or it is open, drawn over the right end of the
@@ -88,9 +90,12 @@ The canvas must feel alive and professionally built. The theme basics stay
 - **A dot grid** on the canvas, panned and zoomed with the diagram, one or
   two levels above the ground, fading out as the zoom gets small.
 - **Signals pane.** Thin lane separators and gridlines; a gradient under
-  each trace (alpha about 0.25 to 0). A BOOL lane is the TRUE/FALSE look
-  (a green filled step when TRUE, a flat grey line when FALSE), its axis
-  TRUE/FALSE or unlabelled, not 1.0/0.0. The pane is no taller than it
+  each trace (alpha about 0.25 to 0). Every lane is its own colour, the
+  palette colour picked for it or the one its place gives (Nick,
+  2026-12-01): a BOOL lane too, not the green and grey of a wire. Its
+  name, its head and the value beside the head are that colour; TRUE is a
+  filled step in it, FALSE a flat thin line in a muted shade of it. Its axis
+  reads TRUE/FALSE or is unlabelled, not 1.0/0.0. The pane is no taller than it
   needs to be.
 - **Restraint.** Motion on live TRUE wires and value flips only: no ambient
   animation, no animated chrome.

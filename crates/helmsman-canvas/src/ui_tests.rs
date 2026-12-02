@@ -8214,6 +8214,7 @@ mod sim_popup;
 mod skipper_clock;
 mod start_state;
 mod tank_example;
+mod trend_bool_lane;
 mod vendor;
 mod versions;
 mod wire_it;
