@@ -144,6 +144,9 @@ struct CardRun {
     instruction: String,
     project: String,
     scope: crate::scope::Scope,
+    /// The project's generation when the instruction was sent
+    /// ([`crate::instruct::Gens`]).
+    era: u64,
 }
 
 pub struct PlaygroundView {
@@ -1093,6 +1096,7 @@ impl PlaygroundView {
             instruction: run.instruction.clone(),
             project: run.project.clone(),
             scope: run.scope.clone(),
+            era: self.instruct.run_era,
         });
         self.side_send(crate::ask::AGENT, &message, ctx);
         self.card = Some(crate::ask::Card::default());
@@ -1168,7 +1172,11 @@ impl PlaygroundView {
         let Some(of) = self.card_run.clone() else {
             return false;
         };
-        if self.instruct.busy() || of.project != self.proj.open {
+        if self.instruct.busy()
+            || of.project != self.proj.open
+            || self.stale(&of.project, of.era).is_some()
+            || self.instruct.gone().is_some()
+        {
             return false;
         }
         let Some((q, k)) = self.card.as_ref().and_then(|c| c.question.clone().zip(c.picked)) else {
@@ -1234,8 +1242,14 @@ impl PlaygroundView {
                 .as_ref()
                 .is_none_or(|a| !a.running() || !a.text.trim().is_empty());
         let over = !self.instruct.busy();
-        if over && self.card_run.as_ref().is_none_or(|r| r.project != self.proj.open) {
-            // Another project's question: nothing goes out.
+        if over
+            && self
+                .card_run
+                .as_ref()
+                .is_none_or(|r| r.project != self.proj.open || self.stale(&r.project, r.era).is_some())
+        {
+            // Another project's question, or one whose project was
+            // replaced, renamed or deleted: nothing goes out.
             return;
         }
         let Some(card) = &mut self.card else { return };
@@ -1394,6 +1408,7 @@ impl PlaygroundView {
             });
         let Some(why) = dead else { return false };
         self.stop_answer_with(&why);
+        self.drop_question();
         self.log_outcome();
         true
     }
@@ -1405,6 +1420,7 @@ impl PlaygroundView {
             return false;
         };
         self.stop_answer_with(&why);
+        self.drop_question();
         self.log_outcome();
         true
     }
@@ -1897,6 +1913,27 @@ impl PlaygroundView {
             .card_run
             .as_ref()
             .is_some_and(|r| r.project != self.proj.open);
+        let lost = self
+            .card_run
+            .as_ref()
+            .filter(|r| !self.proj.gens.alive(&r.project, r.era))
+            .map(|r| self.proj.gens.what(&r.project));
+        if let Some(what) = lost {
+            // Its project was replaced, renamed or deleted: the question
+            // is for a project that is no longer there.
+            let busy = self.instruct.busy();
+            self.drop_question();
+            let why = format!(
+                "the question was closed because {what} after it was asked. Nothing was sent and nothing was changed"
+            );
+            if busy {
+                self.stop_answer_with(&why);
+            } else {
+                self.instruct.failed(&why);
+            }
+            self.log_outcome();
+            return;
+        }
         if no_question || elsewhere {
             let said = elsewhere
                 && !self.instruct.busy()
