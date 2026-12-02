@@ -731,11 +731,26 @@ fn no_yellow_on_any_signal_state() {
                 }
             }
             // The Signals pane's BOOL lanes: the trace, right of the label.
+            // A Trend lane, a BOOL's too, is drawn in its own lane colour
+            // (Nick, 2026-12-01: not the TRUE/FALSE colours), so a lane
+            // whose colour is yellow is yellow there. Any other lane must
+            // show no yellow: a stray brand yellow in a blue lane is caught.
+            // Everything outside the Trend keeps the rule above.
             if let Some(plot) = h.app.chrome.rect("trend plot") {
-                for (k, r) in hits {
-                    let Some(sig) = k.strip_prefix("trend lane ") else {
+                let mut lanes: Vec<(&str, Rect)> = hits
+                    .iter()
+                    .filter_map(|(k, r)| Some((k.strip_prefix("trend lane ")?, *r)))
+                    .collect();
+                lanes.sort_by(|a, b| a.1.top().total_cmp(&b.1.top()));
+                for (idx, (sig, r)) in lanes.into_iter().enumerate() {
+                    if yellow(crate::playground_view::lane_color(
+                        &theme,
+                        &h.app.chrome,
+                        sig,
+                        idx,
+                    )) {
                         continue;
-                    };
+                    }
                     let is_bool = matches!(
                         h.app.sim.as_ref().unwrap().session.value(sig),
                         Some(helmsman_iec::Value::Bool(_))
