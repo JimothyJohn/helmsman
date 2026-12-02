@@ -6231,6 +6231,11 @@ fn a_deploy_under_way_shows_a_spinner_and_its_stage_beside_deploy() {
 
 // ---- Space on a box asks first (Nick, 2026-11-26; docs/help/keyboard.md) ----
 
+/// Enter or Space answers the question only once it has been on screen
+/// for half a second, the key up since (card `space-confirm-seen`,
+/// 2026-12-02): a key meant as an answer waits this long.
+pub(crate) const KEY_ANSWERS_AFTER: f64 = 0.7;
+
 /// Space down and up with nothing else in between.
 fn space(h: &mut Harness) {
     h.key(egui::Key::Space);
@@ -6278,6 +6283,7 @@ fn space_on_a_box_then_enter_stops_it_and_space_again_asks_to_start_it() {
     let _ = writes(&mut h);
     space(&mut h);
     assert!(h.drew("Stop the machine?"));
+    h.wait(KEY_ANSWERS_AFTER);
     h.key(egui::Key::Enter);
     h.wait(0.2);
     let reqs = h.sent();
@@ -6309,6 +6315,7 @@ fn space_on_a_box_then_enter_stops_it_and_space_again_asks_to_start_it() {
     space(&mut h);
     assert!(h.drew("Start the machine?"), "stopped, Space asks to start it");
     // Space confirms too.
+    h.wait(KEY_ANSWERS_AFTER);
     space(&mut h);
     let w = writes(&mut h);
     assert_eq!(w, [("POST", "/api/modules/conveyor/run".to_string())], "{w:?}");

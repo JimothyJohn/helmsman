@@ -306,6 +306,26 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   and its questions. Space still asks first ("Stop the machine?"); its
   answer does what it asked, whatever the list says by then. Tests:
   `stop_press_tests` (P2).
+- **Space asks, and a key answers only a question that was seen.** On a
+  page watching a box or a Skipper, signed in as whoever has Run/Stop,
+  Space on its release asks "Stop the machine?" (running) or "Start the
+  machine?" (stopped) and names the programs. Only a plain Space asks: one
+  pressed and let go with no modifier held at either, and no drag between
+  (Space with a drag pans); nothing is left over from an earlier Space for
+  a later release. Enter or Space answers the question only once it has
+  been on screen for half a second and that key has been let go since it
+  appeared. A key pressed sooner, a key held from before it (its repeats,
+  and its first press after the window loses and regains focus), and two
+  taps a slow page takes in one frame, or in the frame before the question
+  was on screen, do nothing: the question stays and nothing is sent. After
+  that, one new press sends one Stop, or one Run. Its buttons (Stop or
+  Start, and Cancel) answer at once by click; Esc and a click outside
+  cancel at once and send nothing. The question says that a key answers
+  it once it has been up a moment. The page's own Stop control is never
+  held up by it. In the simulation Space runs or stops at once with no
+  question, and in a text field Space types a space. Tests:
+  `stop_press_tests::space_confirm_tests` (Q1 to Q8),
+  `box_projects_tests::space_on_a_box_*`, `ui_tests::hotkeys`.
 - **A Stop press never becomes a Run.** After one, `run` shows Stop and
   is Stop, and Space asks about Stop, until the Stop has settled (a reply
   whose own state is stopped, or a read newer than the press) and two

@@ -986,6 +986,7 @@ fn space_on_a_mismatch_asks_before_it_runs_and_enter_does_not_run_anyway() {
     space(&mut h);
     steps(&b, &jar, &mut sk, &mut h, 3);
     if h.drew("Start the machine?") {
+        h.wait(KEY_ANSWERS_AFTER);
         h.key(egui::Key::Enter);
         h.wait(0.2);
         steps(&b, &jar, &mut sk, &mut h, 3);
@@ -1541,6 +1542,7 @@ fn run_asks_while_the_skippers_source_has_not_been_read() {
     space(&mut h);
     steps(&b, &jar, &mut sk, &mut h, 3);
     if h.drew("Start the machine?") {
+        h.wait(KEY_ANSWERS_AFTER);
         h.key(egui::Key::Enter);
         h.wait(0.2);
         steps(&b, &jar, &mut sk, &mut h, 3);
@@ -1820,6 +1822,7 @@ fn the_monitors_run_and_space_read_afresh_and_ask() {
     space(&mut h);
     steps(&b, &jar, &mut sk, &mut h, 5);
     if h.drew("Start the machine?") {
+        h.wait(KEY_ANSWERS_AFTER);
         h.key(egui::Key::Enter);
         h.wait(0.2);
         steps(&b, &jar, &mut sk, &mut h, 5);
