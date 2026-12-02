@@ -1,11 +1,10 @@
 //! The device journeys, on simulators only (the Moxa `E1200` sim, the `OpENer` container), never a bench device (docs/PARITY.md).
 //!
-//! `device-config` stays pending: the box reaches a unit's web console on
-//! port 80 of the address its map names (`api::devconf::Setup::in_state_dir`
-//! has no flag or variable to move it), and no unprivileged process can
-//! serve port 80, so the console simulator cannot stand in for a unit
-//! behind a real box. Aiming it needs one box-side setting (card
-//! `parity-ship`).
+//! `device-config` walks a device that uses the E1213 profile at 127.0.0.1
+//! against the console simulator (`helmsman_devconf::moxa_e1200::sim`),
+//! which `parity::check_with` starts and whose port it gives the box as
+//! `--devconf-console-port`: the box uses that port for a console on
+//! loopback only, so no unit on any network is asked.
 
 use serde_json::{Value as Json, json};
 
@@ -14,13 +13,16 @@ use super::{COUNTER, Ctx, Journey, MAP, expect, wait_for};
 /// This area's journeys; `None` is pending.
 pub const JOURNEYS: &[(&str, Option<Journey>)] = &[
     ("devices", Some(devices)),
-    ("device-config", None),
+    ("device-config", Some(device_config)),
     ("device-profile", Some(device_profile)),
 ];
 
 /// A Modbus TCP device at a loopback port nothing listens on: the link is
 /// there and reports down, and no unit on any network is asked.
 const DEVICE_LINE: &str = "device rio modbus-tcp 127.0.0.1:1 timeout_ms=200 poll_ms=50\n";
+
+/// The E1213's profile, as a project carries it (its driver is `device:moxa-e1200`).
+const E1213_PROFILE: &str = include_str!("../../../../docs/devices/moxa-iologik-e1213.device");
 
 /// A small valid profile, as the agent would propose one.
 const PROFILE: &str = "\
@@ -173,4 +175,94 @@ fn device_profile(c: &Ctx) -> Result<String, String> {
     Ok(format!(
         "proposed, held, saved as parity-probe.device; publish refused ({st})"
     ))
+}
+
+/// Reads, sets, snapshots and reads again the settings of the console
+/// simulator the box was started to reach.
+fn device_config(c: &Ctx) -> Result<String, String> {
+    let p = "parity-config";
+    expect(c, "POST", "/api/projects", Some(&json!({ "name": p })), 201)?;
+    let map = format!("device moxa device:moxa-e1200 127.0.0.1:1 enip-io.port=1 modbus-tcp.port=1\n{MAP}");
+    for (file, text) in [
+        ("main.st", COUNTER),
+        ("moxa-e1200.device", E1213_PROFILE),
+        ("io.map", map.as_str()),
+    ] {
+        expect(
+            c,
+            "PUT",
+            &format!("/api/projects/{p}/files/{file}"),
+            Some(&json!({ "text": text })),
+            200,
+        )?;
+    }
+    let r = expect(
+        c,
+        "POST",
+        &format!("/api/projects/{p}/replay"),
+        Some(&json!({})),
+        201,
+    )?;
+    let n = r["replay"]
+        .as_u64()
+        .ok_or_else(|| format!("replay: no number in {r}"))?;
+    expect(
+        c,
+        "POST",
+        &format!("/api/projects/{p}/deploy"),
+        Some(&json!({ "replay": n })),
+        200,
+    )?;
+    wait_for("the project running", || {
+        Ok(expect(c, "GET", "/api/running", None, 200)?["project"] == p)
+    })?;
+
+    let read = expect(c, "GET", "/api/devices/moxa/config", None, 200)?;
+    if read["facts"]["firmware"] != "V3.1" {
+        return Err(format!("read: firmware is not V3.1: {}", read["facts"]));
+    }
+
+    // Staged, and not restarted: the unit keeps running as it was.
+    let set = expect(
+        c,
+        "POST",
+        "/api/devices/moxa/config/set",
+        Some(&json!({ "page": "04_1.htm", "changes": { "MOD_LOC": "parity" } })),
+        200,
+    )?;
+    let staged = expect(c, "GET", "/api/devices/moxa/config", None, 200)?;
+    if !staged["export"]
+        .as_str()
+        .is_some_and(|e| e.contains("MOD_LOC=parity"))
+    {
+        return Err(format!("set: MOD_LOC=parity is not in the export: {set}"));
+    }
+
+    let snap = expect(
+        c,
+        "POST",
+        "/api/devices/moxa/config/snapshot",
+        Some(&json!({})),
+        200,
+    )?;
+    let saved = expect(
+        c,
+        "GET",
+        &format!("/api/projects/{p}/files/moxa.devconf"),
+        None,
+        200,
+    )?;
+    if !saved.to_string().contains("MOD_LOC=parity") {
+        return Err(format!("moxa.devconf does not hold the value: {snap}"));
+    }
+    let again = expect(c, "GET", "/api/devices/moxa/config", None, 200)?;
+    let drift = &again["drift"];
+    let none = |k: &str| drift[k].as_array().is_some_and(Vec::is_empty);
+    if !(none("changed") && none("added") && none("removed")) {
+        return Err(format!("drift after a snapshot: {drift}"));
+    }
+    Ok(
+        "read 127.0.0.1 (firmware V3.1); MOD_LOC=parity staged, snapshot saved in moxa.devconf; no drift"
+            .into(),
+    )
 }

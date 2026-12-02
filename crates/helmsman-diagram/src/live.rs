@@ -179,7 +179,21 @@ pub fn annotate(d: &Diagram, t: &dyn Scan, prefix: &str) -> Live {
             NodeKind::Read { path } | NodeKind::Write { path } => vec![get(path)],
             NodeKind::For { var } => vec![get(var)],
             NodeKind::Const { value } => vec![*value],
-            NodeKind::Fb { instance, .. } => n.outs.iter().map(|o| get(&format!("{instance}.{o}"))).collect(),
+            // A `VAR_IN_OUT` port (marked by the lowering) has no
+            // `INSTANCE.PORT` in the program (a reference, not a slot), so it
+            // has no value here; the write it feeds shows the variable's own.
+            NodeKind::Fb { instance, .. } => n
+                .outs
+                .iter()
+                .enumerate()
+                .map(|(k, o)| {
+                    if n.in_out.contains(&k) {
+                        None
+                    } else {
+                        get(&format!("{instance}.{o}"))
+                    }
+                })
+                .collect(),
             NodeKind::Op { op } => {
                 // A run of one operator is one block: left to right.
                 let first = eval_one(op, input(0), n.ins.len());
