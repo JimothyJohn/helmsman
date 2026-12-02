@@ -486,7 +486,7 @@ pub fn ui(
                             for (k, answer) in q.answers.iter().enumerate() {
                                 // A stable id per answer: a note drawn above must not move it,
                                 // or the keyboard loses the button.
-                                let id = ui.id().with(("agent-answer", k));
+                                let id = ui.scope_id().with(("agent-answer", k));
                                 let r = answer_button(ui, chrome, answer, k == 0 && card.state == State::Open, note.is_some(), id);
                                 chrome.hit(format!("agent answer {k}"), r.rect);
                                 ids.push(r.id);

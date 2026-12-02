@@ -3481,8 +3481,8 @@ fn question_ui(ui: &mut egui::Ui, chrome: &mut crate::editor::Chrome, s: &Instru
             "You can still answer: your instruction is sent again with your answer."
         }
     });
-    // Its own id: what is drawn above it changes when the run ends, and a
-    // positional id would move the keyboard off the answer it was on.
+    // A named scope for the card. The answers keep the keyboard when the
+    // run ends because ask.rs gives each one an id of its own.
     let k = ui
         .push_id("agent-question", |ui| {
             crate::ask::ui(
