@@ -128,6 +128,27 @@ fn every_written_journey_passes_on_this_box() {
         .filter(|(_, o)| matches!(o, Outcome::Pass(_)))
         .count();
     assert!(passed >= 6, "only {passed} journeys passed: {outcomes:?}");
+    // Device settings is walked in this same run, against the console
+    // simulator the run starts on a port the OS gave and hands the box by
+    // its start option (card `parity-device-config`): it passes, and its
+    // pass says it read the settings, set MOD_LOC, took a snapshot and found
+    // no drift. It is neither pending nor skipped.
+    let config = outcomes
+        .iter()
+        .find(|(id, _)| id == "device-config")
+        .map(|(_, o)| o);
+    match config {
+        Some(Outcome::Pass(seen)) => {
+            let seen = seen.to_ascii_lowercase();
+            for step in ["mod_loc", "snapshot", "drift"] {
+                assert!(
+                    seen.contains(step),
+                    "device-config passed without saying `{step}`: {seen}"
+                );
+            }
+        }
+        other => panic!("device-config must pass on the console simulator in this run: {other:?}"),
+    }
     // No relay stands behind this box: the agent journeys are not run,
     // which is neither a pass nor a failure.
     for id in AGENT {
