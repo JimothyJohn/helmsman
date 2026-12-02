@@ -411,16 +411,27 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   goes when a deploy succeeds or another project opens. Describe's
   refusals offer the same button (`agent refused help`). Nothing opens by
   itself. Tests: `box_projects_tests::skipper_running_tests`.
-- **A file this release does not use stays in the project, shown and
-  shut.** A box project can hold a file this release has no use for
-  (`pump-curves.json`, `main.st.bak`, a newer release's file). Files tab,
-  the project open: each such file is listed under the project as its
-  own row (`file NAME`) in the muted colour, and its tooltip says in plain
-  words that it is not used by this release, is kept with the project,
-  never built or run, and cannot be opened or edited here. A click or a
-  double click opens nothing, a right-click offers no menu, and the Delete
-  key after a click on it never asks to delete another file or the
-  project. The programs beside it list, open, save and deploy as usual,
-  and the kept files stay on the box unchanged. A project holding only
-  kept files opens none of them. The Files pane keeps its default width
-  with them listed. Tests: `box_projects_tests` (`kept`).
+- **A file Helmsman does not use stays in the project, shown and
+  shut.** A box project can hold a file Helmsman has no use for
+  (`pump-curves.json`, `main.st.bak`, `README.md`, a newer release's
+  file). Files tab, the project open: each such file is listed under the
+  project as its own row (`file NAME`) in the muted colour, and its
+  tooltip says in plain words that Helmsman does not use it, that it
+  stays with the project and is never built or run, that it cannot be
+  opened or edited here, and that a right-click deletes it. A click or a
+  double click opens nothing. A right-click offers a menu with one entry,
+  Delete (`menu delete`), which asks as deleting any file does and on Yes
+  removes that file from the box and the list, nothing else; the Delete
+  key after a click on it deletes nothing. Deleting the file on screen
+  shows `main.st` next (else another program, else a file that is not
+  kept, else none), never a kept file, and typing afterwards changes no
+  kept file. A draft an earlier page left for a kept file is not brought
+  back: no edit is pending on it, and Save and Deploy go through. The
+  programs beside it list, open, save and deploy as usual, and the kept
+  files stay on the box unchanged. A project holding only kept files
+  opens none of them. The Files pane keeps its default width with them
+  listed and with a kept row's tooltip or menu up. The playground's Files
+  tab lists an uploaded project's kept files the same way, and deleting
+  the file on screen there never shows one. Tests: `box_projects_tests`
+  (`kept`, `deleting_the_shown_file`), `ui_tests::files_tab`
+  (`playground`).

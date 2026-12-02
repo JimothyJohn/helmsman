@@ -5387,7 +5387,7 @@ impl Harness {
     }
 }
 
-/// A file this release has no use for is listed greyed with its tooltip,
+/// A file Helmsman does not use is listed greyed with its tooltip,
 /// and can be neither opened nor edited; ordinary files beside it still
 /// open; the panels keep their width, even with a 64-char name.
 #[test]
@@ -5436,7 +5436,10 @@ fn a_kept_file_is_listed_greyed_and_shut_in_the_files_tab() {
     h.hover("file pump-curves.json");
     let shown = texts(&h);
     assert!(
-        shown.iter().any(|t| t.to_lowercase().contains("not used")),
+        shown.iter().any(|t| {
+            let t = t.to_lowercase();
+            t.contains("does not use") || t.contains("not used")
+        }),
         "the tooltip is shown: {shown:?}"
     );
 
@@ -5531,7 +5534,8 @@ fn kept_page(b: &Bench, jar: &Jar) -> Harness {
 }
 
 /// What a user sees of several kept files: each is a row of the open
-/// project, drawn muted, with no right-click menu, and a click or a double
+/// project, drawn muted, whose right-click menu offers Delete alone, and a
+/// click or a double
 /// click shows none of its text; the project's programs beside them are
 /// drawn as usual, open with a click, save and deploy, and every kept file
 /// is on the box byte for byte afterwards.
@@ -5558,7 +5562,8 @@ fn several_kept_files_are_muted_rows_and_the_programs_beside_them_still_open_sav
         assert!(h.app.chrome.rect(&row).is_some(), "{f} listed");
         let c = h.colour_of(f).expect("drawn");
         assert!(muted.contains(&c), "{f} is drawn muted: {c:?}");
-        // No right-click menu: nothing to copy, rename, delete or deploy.
+        // The right-click menu holds Delete alone: nothing to open, copy,
+        // rename, duplicate or deploy (Nick, round 2).
         h.right_click(h.rect(&row).center());
         let menu: Vec<String> = h
             .app
@@ -5568,7 +5573,7 @@ fn several_kept_files_are_muted_rows_and_the_programs_beside_them_still_open_sav
             .map(|(k, _)| k.clone())
             .filter(|k| k.starts_with("menu "))
             .collect();
-        assert!(menu.is_empty(), "{f}: a menu on a kept row: {menu:?}");
+        assert_eq!(menu, ["menu delete"], "{f}: the menu on a kept row");
         h.key(egui::Key::Escape);
         h.wait(0.2);
         // A click and a double click open nothing and show none of it.
@@ -5613,14 +5618,15 @@ fn several_kept_files_are_muted_rows_and_the_programs_beside_them_still_open_sav
 }
 
 /// The Delete key deletes the row last clicked (docs/UI.md, the Files
-/// tab). After a click on a kept row it never asks to delete another file
-/// or the whole project.
+/// tab). After a click on a kept row it deletes nothing: not another file,
+/// not the whole project, and not the kept file (a kept file goes only by
+/// its menu's Delete; Nick, round 2).
 #[test]
 fn the_delete_key_after_a_click_on_a_kept_row_asks_to_delete_nothing_else() {
     let b = Bench::new();
     let jar = Jar::default();
     let mut h = kept_page(&b, &jar);
-    let allowed = |c: &Option<Act>| c.is_none() || *c == Some(Act::DeleteFile("pump-curves.json".into()));
+    let allowed = |c: &Option<Act>| c.is_none();
     // A program clicked first, then the kept row.
     h.press("file extra.st");
     h.press("file pump-curves.json");
@@ -5692,11 +5698,25 @@ fn kept_rows_leave_the_files_pane_at_its_default_width() {
     h.hover(&format!("file {}", KEPT[4].0));
     let grew = h.rect("left").right() - plain.right();
     assert!(grew.abs() <= 8.0, "the tooltip moved the pane edge {grew} pt");
+    // And with its menu open.
+    h.right_click(h.rect(&format!("file {}", KEPT[4].0)).center());
+    h.wait(0.3);
+    assert!(h.app.chrome.rect("menu delete").is_some(), "the menu is up");
+    let grew = h.rect("left").right() - plain.right();
+    assert!(grew.abs() <= 8.0, "the menu moved the pane edge {grew} pt");
+    let left = h.app.chrome.diagram.left();
+    assert!(
+        (left - crate::editor::LEFT_W).abs() <= 16.0 && (left - plain_diagram).abs() <= 8.0,
+        "with the menu up the pane is {left} (default {})",
+        crate::editor::LEFT_W
+    );
 }
 
 /// The tooltip of a kept row is what a plant engineer reads (CLAUDE.md
-/// Voice, "Errors a user meets"): it says in plain words the file is not
-/// used and cannot be opened here, with no developer words.
+/// Voice, "Errors a user meets"): it says in plain words that Helmsman does
+/// not use the file, that it stays with the project and is never built or
+/// run, that it cannot be opened or edited here and that a right-click
+/// deletes it, with no developer words and no talk of a release.
 #[test]
 fn a_kept_rows_tooltip_says_in_plain_words_it_is_not_used_and_cannot_be_opened() {
     let b = Bench::new();
@@ -5708,11 +5728,27 @@ fn a_kept_rows_tooltip_says_in_plain_words_it_is_not_used_and_cannot_be_opened()
     let tip: Vec<String> = texts(&h).into_iter().filter(|t| !before.contains(t)).collect();
     let all = tip.join(" ");
     let low = all.to_lowercase();
-    assert!(low.contains("not used"), "says it is not used: {tip:?}");
     assert!(
-        low.contains("cannot be opened") || low.contains("can't be opened"),
-        "says it cannot be opened: {tip:?}"
+        low.contains("does not use") || low.contains("doesn't use") || low.contains("not used"),
+        "says Helmsman does not use it: {tip:?}"
     );
+    assert!(
+        low.contains("stays with the project") || low.contains("kept with the project"),
+        "says it stays with the project: {tip:?}"
+    );
+    assert!(
+        low.contains("never built") && low.contains("run"),
+        "says it is never built or run: {tip:?}"
+    );
+    assert!(
+        (low.contains("cannot be opened") || low.contains("can't be opened")) && low.contains("edited"),
+        "says it cannot be opened or edited: {tip:?}"
+    );
+    assert!(
+        low.contains("right-click") && low.contains("delete"),
+        "says a right-click deletes it: {tip:?}"
+    );
+    assert!(!low.contains("this release"), "no release talk: {tip:?}");
     for jargon in [
         "kept_name",
         "api",
@@ -5736,6 +5772,376 @@ fn a_kept_rows_tooltip_says_in_plain_words_it_is_not_used_and_cannot_be_opened()
         );
     }
     assert!(all.len() <= 160, "a short line: {} chars: {all}", all.len());
+}
+
+/// The kept file that sorts first in [`deleted_on_screen`]'s project.
+const README: (&str, &str) = ("README.md", "KEPT-README-BODY\n");
+
+/// A PROGRAM that builds on its own, so a project keeps building whichever
+/// other file is deleted beside it ([`MAIN`] needs [`BLOCKS`]).
+const SOLO: &str = "\
+PROGRAM conveyor
+VAR_INPUT
+  start : BOOL;
+END_VAR
+VAR_OUTPUT
+  lamp : BOOL;
+END_VAR
+lamp := start;
+END_PROGRAM
+";
+
+/// A source file with no PROGRAM in it, used by nothing.
+const HELPER: &str = "FUNCTION twice : INT\nVAR_INPUT\n  n : INT;\nEND_VAR\ntwice := n * 2;\nEND_FUNCTION\n";
+
+/// The file shown after `victim` is opened in a project of `files` (with
+/// [`README`] beside them) and deleted on screen, by its menu or (`key`)
+/// the Delete key, confirmed; the page left on the Code tab with one
+/// letter typed into its editor, then saved and deployed. Every kept file
+/// is checked untouched along the way. `builds`: the files left hold a
+/// PROGRAM, so the deploy goes through; without one it is refused, as any
+/// project with nothing to run is, and the kept file is still untouched.
+fn deleted_on_screen(files: &[(&str, &str)], victim: &str, key: bool, builds: bool) -> Option<String> {
+    let b = Bench::new();
+    let jar = Jar::default();
+    let mut v = page(&b, &jar, Some(("alice", ALICE)));
+    let mut with = vec![README];
+    with.extend_from_slice(files);
+    upload_zip(&b, &jar, &mut v.projects, "line", &with);
+    let session = v.session.clone();
+    let mut h = Harness::new(v, session);
+    h.app.chrome.show_files();
+    h.wait(0.3);
+    let current = |h: &mut Harness| h.bv().projects.open.as_ref().unwrap().current.clone();
+    let row = format!("file {victim}");
+    h.press(&row);
+    h.wait(0.3);
+    assert_eq!(current(&mut h).as_deref(), Some(victim), "{victim} opened");
+    if key {
+        h.key(egui::Key::Delete);
+    } else {
+        h.right_click(h.rect(&row).center());
+        h.press("menu delete");
+    }
+    // The question settles by the click on its second frame.
+    h.wait(0.2);
+    assert_eq!(
+        h.bv().files_ui.confirm,
+        Some(Act::DeleteFile(victim.into())),
+        "asked to delete {victim}"
+    );
+    h.press("confirm yes");
+    let mut seen = settle_box(&b, &jar, &mut h);
+    h.wait(0.3);
+    seen.extend(settle_box(&b, &jar, &mut h));
+    let on_box = b.json("/api/projects/line")["files"].to_string();
+    let calls: Vec<String> = seen.iter().map(|q| format!("{} {}", q.method, q.url)).collect();
+    assert!(
+        !on_box.contains(&format!("\"{victim}\"")),
+        "{victim} still on the box after the delete was confirmed: {on_box}\nsent: {calls:?}\nnotice: {:?}",
+        h.bv().projects.notice
+    );
+    let shown = current(&mut h);
+    assert_ne!(
+        shown.as_deref(),
+        Some(README.0),
+        "deleting {victim} put the kept file in the editor"
+    );
+    assert!(!h.drew(README.1.trim()), "the kept file's text is on the page");
+
+    // Typing in the Code tab changes no kept file.
+    h.app.chrome.show_code();
+    h.wait(0.5);
+    if let Some(ed) = h.app.chrome.rect("st editor") {
+        h.click(ed.left_top() + Vec2::new(60.0, 6.0));
+        h.frame(vec![Event::Text("x".into())]);
+        h.wait(0.2);
+    }
+    let p = &mut h.bv().projects;
+    if let Some(buf) = p.open.as_ref().unwrap().bufs.get(README.0) {
+        assert_eq!(buf.text, README.1, "typing reached the kept file");
+        assert!(!buf.dirty(), "an edit is pending on the kept file");
+    }
+
+    // Save and Deploy still go through; the kept file is byte for byte.
+    p.save();
+    settle(&b, &jar, p);
+    let notice = p.notice.clone();
+    assert!(
+        !notice.as_ref().is_some_and(|(t, _)| t.contains("was not saved")),
+        "{notice:?}"
+    );
+    p.deploy();
+    settle(&b, &jar, p);
+    assert_eq!(
+        matches!(p.deploy, Deploy::Done(_)),
+        builds,
+        "a deploy after the delete: {:?} {:?} {notice:?}",
+        p.deploy,
+        p.diags
+    );
+    assert_eq!(
+        b.json(&format!("/api/projects/line/files/{}", README.0))["text"],
+        README.1,
+        "the kept file on the box is what was uploaded"
+    );
+    shown
+}
+
+/// Deleting the file on screen shows the program `main.st` next, never
+/// the kept `README.md` that sorts before it (reviewer, round 2), by the
+/// menu and by the Delete key alike.
+#[test]
+fn deleting_the_shown_file_never_puts_a_kept_file_in_the_editor() {
+    let line = [("io.map", MAP), ("main.st", SOLO), ("extra.st", HELPER)];
+    for key in [false, true] {
+        let shown = deleted_on_screen(&line, "extra.st", key, true);
+        assert_eq!(shown.as_deref(), Some("main.st"), "Delete key: {key}");
+    }
+}
+
+/// With `main.st` deleted, the next program is shown; with no program
+/// left, the non-kept `io.map`; never the kept `README.md`.
+#[test]
+fn deleting_the_shown_file_picks_a_program_then_a_plain_file_never_a_kept_one() {
+    let line = [("io.map", MAP), ("main.st", HELPER), ("extra.st", SOLO)];
+    let shown = deleted_on_screen(&line, "main.st", false, true);
+    assert_eq!(shown.as_deref(), Some("extra.st"), "another program");
+    let left = [("io.map", MAP), ("extra.st", SOLO)];
+    let shown = deleted_on_screen(&left, "extra.st", true, false);
+    assert_eq!(shown.as_deref(), Some("io.map"), "the plain file left");
+}
+
+/// The box's version of each file of `project`, by name, as its file
+/// list reports them.
+fn version_on_box(b: &Bench, project: &str) -> impl Fn(&str) -> String {
+    let files = b.json(&format!("/api/projects/{project}"))["files"].clone();
+    move |name: &str| {
+        files
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["name"] == name)
+            .unwrap_or_else(|| panic!("{name} on the box: {files}"))["version"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    }
+}
+
+/// A desk an earlier page left on the box naming a kept file (open on it,
+/// with a draft of it) is taken without bringing that draft back: no edit
+/// is pending on the kept file, Save warns of nothing unsaved, Deploy
+/// succeeds and the kept file on the box is unchanged. The draft of the
+/// program beside it comes back as before.
+#[test]
+fn a_desk_naming_a_kept_file_restores_no_edit_on_it() {
+    use crate::box_projects::PCall;
+    let b = Bench::new();
+    let ctx = egui::Context::default();
+    let jar = Jar::default();
+    let mut setup = page(&b, &jar, Some(("alice", ALICE)));
+    upload_zip(
+        &b,
+        &jar,
+        &mut setup.projects,
+        "line",
+        &[README, ("io.map", MAP), ("main.st", SOLO)],
+    );
+    drop(setup);
+    // A draft carries the box's version of the file it was made against
+    // (desk::Draft), as the page that wrote it had read them.
+    let version = version_on_box(&b, "line");
+    let edited = format!("{SOLO}(* alice's draft *)\n");
+    let desk = serde_json::json!({
+        "saved_at": 5,
+        "project": "line",
+        "file": README.0,
+        "drafts": { "line": {
+            README.0: {
+                "text": "a stale draft of the kept file\n",
+                "version": version(README.0),
+            },
+            "main.st": { "text": edited, "version": version("main.st") },
+        } },
+        "agent": "",
+    });
+    let ans = b.send(
+        &jar,
+        &PReq {
+            call: PCall::SaveDesk,
+            method: "PUT",
+            url: "/api/desk".into(),
+            body: Some(desk.to_string().into_bytes()),
+            ctype: "application/json",
+        },
+    );
+    assert!(ans.status < 300, "{}", ans.body);
+
+    let mut v = page(&b, &jar, Some(("alice", ALICE)));
+    let mut now = 0.0;
+    for _ in 0..12 {
+        now += 1.5;
+        pump(&b, &jar, &mut v, &ctx, now);
+    }
+    let p = &mut v.projects;
+    settle(&b, &jar, p);
+    let o = p.open.as_ref().expect("the desk's project is open");
+    assert_eq!(o.name, "line");
+    assert_eq!(
+        o.bufs.get("main.st").map(|f| f.text.as_str()),
+        Some(edited.as_str()),
+        "the program's draft is back (the desk was read)"
+    );
+    assert_ne!(o.current.as_deref(), Some(README.0), "the kept file is not shown");
+    if let Some(buf) = o.bufs.get(README.0) {
+        assert_eq!(buf.text, README.1, "the stale draft came back");
+        assert!(!buf.dirty(), "an edit is pending on the kept file");
+    }
+    p.save();
+    settle(&b, &jar, p);
+    let notice = p.notice.clone();
+    assert!(
+        !notice.as_ref().is_some_and(|(t, _)| t.contains("was not saved")),
+        "{notice:?}"
+    );
+    p.deploy();
+    settle(&b, &jar, p);
+    assert!(
+        matches!(p.deploy, Deploy::Done(_)),
+        "{:?} {:?} {notice:?}",
+        p.deploy,
+        p.diags
+    );
+    assert_eq!(
+        b.json(&format!("/api/projects/line/files/{}", README.0))["text"],
+        README.1
+    );
+    assert_eq!(
+        b.json("/api/projects/line/files/main.st")["text"],
+        edited.as_str()
+    );
+}
+
+/// The same desk restored on a page directly, as
+/// `restored_edits_for_files_and_projects_that_are_gone_are_dropped` does.
+#[test]
+fn a_restored_draft_of_a_kept_file_is_not_brought_back() {
+    use crate::box_projects::Restore;
+    use crate::desk::Draft;
+    let b = Bench::new();
+    let jar = Jar::default();
+    let mut v = page(&b, &jar, Some(("alice", ALICE)));
+    let p = &mut v.projects;
+    upload_zip(&b, &jar, p, "line", &[README, ("io.map", MAP), ("main.st", SOLO)]);
+    let version = version_on_box(&b, "line");
+    let draft = |text: &str| Draft {
+        text: text.into(),
+        version: Some(version(README.0)),
+    };
+    p.adopt(Restore {
+        project: Some("line".into()),
+        file: Some(("line".into(), README.0.into())),
+        drafts: BTreeMap::from([(
+            "line".to_string(),
+            BTreeMap::from([(README.0.to_string(), draft("a stale draft of the kept file\n"))]),
+        )]),
+    });
+    settle(&b, &jar, p);
+    let o = p.open.as_ref().unwrap();
+    assert_ne!(o.current.as_deref(), Some(README.0), "the kept file is not shown");
+    if let Some(buf) = o.bufs.get(README.0) {
+        assert_eq!(buf.text, README.1, "the stale draft came back");
+    }
+    assert!(!p.dirty(), "an edit is pending");
+    p.save();
+    settle(&b, &jar, p);
+    let notice = p.notice.clone();
+    assert!(
+        !notice.as_ref().is_some_and(|(t, _)| t.contains("was not saved")),
+        "{notice:?}"
+    );
+    p.deploy();
+    settle(&b, &jar, p);
+    assert!(
+        matches!(p.deploy, Deploy::Done(_)),
+        "{:?} {:?}",
+        p.deploy,
+        p.diags
+    );
+    assert_eq!(
+        b.json(&format!("/api/projects/line/files/{}", README.0))["text"],
+        README.1
+    );
+}
+
+/// A kept row's right-click menu has one entry, Delete (Nick's decision,
+/// round 2: a stray `main.st.bak` could always be deleted from the page).
+/// It asks as deleting any file does, and on Yes that file goes from the
+/// box and the list; every other file stays byte for byte.
+#[test]
+fn a_kept_rows_menu_deletes_that_file_after_asking_and_nothing_else() {
+    let b = Bench::new();
+    let jar = Jar::default();
+    let mut h = kept_page(&b, &jar);
+    let before: Vec<(String, Json)> = ["main.st", "extra.st", "io.map"]
+        .into_iter()
+        .chain(KEPT.iter().map(|(f, _)| *f))
+        .map(|f| {
+            (
+                f.to_string(),
+                b.json(&format!("/api/projects/line/files/{f}"))["text"].clone(),
+            )
+        })
+        .collect();
+    let gone = "main.st.bak";
+    h.right_click(h.rect(&format!("file {gone}")).center());
+    assert!(h.app.chrome.rect("menu delete").is_some(), "a Delete entry");
+    h.press("menu delete");
+    // The question settles by the click on its second frame.
+    h.wait(0.2);
+    assert_eq!(
+        h.bv().files_ui.confirm,
+        Some(Act::DeleteFile(gone.into())),
+        "asked first"
+    );
+    assert!(
+        h.app.chrome.rect("confirm yes").is_some(),
+        "the question is on screen"
+    );
+    h.press("confirm yes");
+    settle_box(&b, &jar, &mut h);
+    h.wait(0.3);
+    settle_box(&b, &jar, &mut h);
+    let on_box = b.json("/api/projects/line")["files"].to_string();
+    assert!(
+        !on_box.contains(&format!("\"{gone}\"")),
+        "gone from the box: {on_box}"
+    );
+    assert!(
+        h.app.chrome.rect(&format!("file {gone}")).is_none(),
+        "gone from the list"
+    );
+    assert_eq!(
+        h.bv().projects.open.as_ref().unwrap().current.as_deref(),
+        Some("main.st")
+    );
+    for (f, text) in before.into_iter().filter(|(f, _)| f != gone) {
+        let now = b.json(&format!("/api/projects/line/files/{f}"))["text"].clone();
+        assert_eq!(now, text, "{f} changed");
+        assert!(h.app.chrome.rect(&format!("file {f}")).is_some(), "{f} listed");
+    }
+
+    // No: nothing goes.
+    let other = "pump-curves.json";
+    h.right_click(h.rect(&format!("file {other}")).center());
+    h.press("menu delete");
+    h.press("confirm no");
+    let reqs = h.sent();
+    deliver(&b, &jar, &mut h.bv().projects, reqs);
+    h.wait(0.3);
+    let on_box = b.json("/api/projects/line")["files"].to_string();
+    assert!(on_box.contains(&format!("\"{other}\"")), "{on_box}");
 }
 
 /// A value set by hand on a box's diagram is saved on the box in its file
