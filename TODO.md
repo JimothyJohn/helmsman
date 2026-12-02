@@ -655,7 +655,7 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   audit: 2026-11-25 low-hanging, in progress: worker on fix/starter-io-map-loads.
   depends: staged-changes-1125
 
-- [ ] **helmsman-adapter: `output_comes_back_as_input` read zeros where it had waited for the pattern** — Why it matters: the test waits until the adapter echoes the 32 output bytes back as input and then asserts on what it got, so a failure there is either a wait that returns before the data matches or an adapter that answers a match and hands back another packet; one of the two is wrong, and a scanner relying on that wait would act on stale input. Seen once, on CI's `box (macos-latest)` for #614 (2026-11-24, run 45465568201, crates/helmsman-adapter/tests/bin.rs:60): `left` was 32 zeros, `right` the pattern 1..=32, in 3.06 s. #614 does not touch the adapter or helmsman-proto, the job is not a required check, and the PR merged. Not reproduced locally (the full gate passed on the same commit, twice).
+- [x] **helmsman-adapter: `output_comes_back_as_input` read zeros where it had waited for the pattern** — Why it matters: the test waits until the adapter echoes the 32 output bytes back as input and then asserts on what it got, so a failure there is either a wait that returns before the data matches or an adapter that answers a match and hands back another packet; one of the two is wrong, and a scanner relying on that wait would act on stale input. Seen once, on CI's `box (macos-latest)` for #614 (2026-11-24, run 45465568201, crates/helmsman-adapter/tests/bin.rs:60): `left` was 32 zeros, `right` the pattern 1..=32, in 3.06 s. #614 does not touch the adapter or helmsman-proto, the job is not a required check, and the PR merged. Not reproduced locally (the full gate passed on the same commit, twice).
   needs: nothing
   result: the cause named (the wait in `IoConnection::wait_for_input_eq` or the adapter's echo), a test that fails on it every time, and the fix
   est: 2h
@@ -1159,7 +1159,7 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   by: claude-session 44a269b3
   audit: 2026-11-25 done: the same fix, 9253b69d (#559). The seed in scratch/dhcp-lease-moved-2026-11-20.txt was not added to hostile.proptest-regressions and was not re-run.
 
-- [ ] **Let a box reach a device console on another port, so device settings can be checked on a simulator** — the parity run's `device-config` journey is pending because the box reaches a unit's web console on port 80 only (`api::devconf::Setup::in_state_dir` hardcodes `http_port: 80`), and the console simulator (`helmsman-devconf` `sim`) cannot bind 80 unprivileged. Shape: the io.map device line takes an optional `console=PORT` (default 80) that `Setup` reads, which is also true of a unit behind a NAT or a port forward. Then crates/helmsman-compat/src/parity/devices.rs starts the sim and turns `device-config` on (read, set a harmless setting, snapshot).
+- [x] **Let a box reach a device console on another port, so device settings can be checked on a simulator** — the parity run's `device-config` journey is pending because the box reaches a unit's web console on port 80 only (`api::devconf::Setup::in_state_dir` hardcodes `http_port: 80`), and the console simulator (`helmsman-devconf` `sim`) cannot bind 80 unprivileged. Shape: the io.map device line takes an optional `console=PORT` (default 80) that `Setup` reads, which is also true of a unit behind a NAT or a port forward. Then crates/helmsman-compat/src/parity/devices.rs starts the sim and turns `device-config` on (read, set a harmless setting, snapshot).
   result: device settings is walked end to end on every ship, on the simulator
   depends: parity-ship, parity-console-route
   est: 3h
@@ -1297,7 +1297,7 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   asked: 2026-11-29
   by: session 538cea33
 
-- [ ] **Show Changes marks the wrong row, and draws another project's change as the open one's** — Both seen in the browser look at #681 (2026-11-29, loopback box, scripted relay). (1) For a change to LAMP the diagram outlined the ENABLE row as new; it looks older than #681. (2) With a change held for project A and project B open, Show Changes draws A's file as if it were B's; Apply is off, so nothing wrong can be written. The screenshots were lost with the worktree, so reproduce both first.
+- [x] **Show Changes marks the wrong row, and draws another project's change as the open one's** — Both seen in the browser look at #681 (2026-11-29, loopback box, scripted relay). (1) For a change to LAMP the diagram outlined the ENABLE row as new; it looks older than #681. (2) With a change held for project A and project B open, Show Changes draws A's file as if it were B's; Apply is off, so nothing wrong can be written. The screenshots were lost with the worktree, so reproduce both first.
   result: the outlined rows are the changed ones, and with another project open the held change is not drawn as that project's
   est: 4h
   difficulty: med
@@ -1308,7 +1308,7 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   notes: 2026-12-01 both parts are fixed on fix/held-change-project (local, not pushed), and the review found nothing Important in the row marks. The branch waits for project-identity.
   status: doing
 
-- [ ] **An answer that arrives after a project switch is measured against the wrong file** — Found by reading #681 (older than it, easier to reach since), not reproduced: the held change's size, cap and warning are worked out from the files of the project open when the answer arrives (box_view.rs `agent_hold`, the playground's `write_answered`), not the one it was asked in. Nothing wrong is written; the numbers, or a refusal, can be wrong.
+- [x] **An answer that arrives after a project switch is measured against the wrong file** — Found by reading #681 (older than it, easier to reach since), not reproduced: the held change's size, cap and warning are worked out from the files of the project open when the answer arrives (box_view.rs `agent_hold`, the playground's `write_answered`), not the one it was asked in. Nothing wrong is written; the numbers, or a refusal, can be wrong.
   result: the summary is made from the change's own project, or made again when that project is opened
   est: 2h
   difficulty: med
@@ -1524,7 +1524,7 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   asked: 2026-12-01
   by: session 18df2551
 
-- [ ] **The Show Changes name test sometimes picks a word from its own sentence** — In crates/helmsman-canvas/src/ui_tests/show_changes.rs (`mod naming`), `a_word_with_the_name_inside_it_is_not_the_name` makes a random name and checks it is not found in a sentence such as "set <name><more> now". When the name is "now", "set", "make" or "the", the sentence really does contain it, and the test fails (seen with "now"). The test is wrong, not the code. Its owner is the tester.
+- [x] **The Show Changes name test sometimes picks a word from its own sentence** — In crates/helmsman-canvas/src/ui_tests/show_changes.rs (`mod naming`), `a_word_with_the_name_inside_it_is_not_the_name` makes a random name and checks it is not found in a sentence such as "set <name><more> now". When the name is "now", "set", "make" or "the", the sentence really does contain it, and the test fails (seen with "now"). The test is wrong, not the code. Its owner is the tester.
   result: the generator never makes a name that is a word of the sentence, with "now" kept as a fixed case
   est: 30m
   difficulty: low
@@ -1540,6 +1540,72 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   id: lint-help-check
   asked: 2026-12-01
   by: session 18df2551
+
+- [ ] **`scripts/ship.sh` can read a stale `live.json`** — Seen while building the parity console option (2026-12-01). A run that fails before it writes `candidate.json` or `live.json` leaves the files of the run before, and the next step reads them as this run's. The script is Nick's, so the change waits for him.
+  result: each run starts by removing both files, so a step never reads another run's answer
+  est: 30m
+  difficulty: low
+  id: ship-stale-json
+  asked: 2026-12-02
+  by: session 18df2551
+
+- [ ] **`hammering_the_api_does_not_hold_up_the_scan` fails on a loaded machine** — With several test suites running at once (load 40 to 90) the scan dropped from 663 to 145 ticks a second and the test failed; alone it passes. CLAUDE.md asks the suite to pass with 6 copies at once. The tester's: decide what the test should compare so load on the whole machine does not look like the API holding up the scan.
+  result: the test still fails when API calls slow the scan, and passes with 6 copies of the suite running
+  est: 2h
+  difficulty: med
+  id: scan-hammer-under-load
+  asked: 2026-12-02
+  by: session 18df2551
+
+- [ ] **Device settings: three small things left by the review of #696** — (1) binding a saved file skips an id that is in use but still writes its marker; (2) the test of the binding write does not pin the order of the two writes; (3) the message for two names that differ only by case could say which name is kept. None changes what a user can do today.
+  result: the marker is written only when the file was bound, the order is pinned by a test, and the message names the kept file
+  est: 2h
+  difficulty: med
+  id: devconf-followups
+  asked: 2026-12-02
+  by: session 18df2551
+
+- [ ] **Phone width: the Describe pane docked right cannot be used at 360 pt, and the "start" label is 7 pt** — Seen in the browser run for #700 (2026-12-01). At a phone's width the right-docked Describe pane leaves no room to type, and one label is drawn far under the 16 pt floor.
+  result: at 360 pt the pane is usable (stacked or full width) and no label is under 16 pt, held by a test at that width
+  est: 4h
+  difficulty: med
+  id: phone-describe-pane
+  asked: 2026-12-02
+  by: session 18df2551
+
+- [ ] **The browser smoke run cannot show a held change, a question or an in-out** — `make canvas-smoke` drives a build with no chat ("Describing a change is not available in this build") and no example that passes a variable in-out, so #700, #701 and the question card were checked by the native suite only, never seen in a browser.
+  result: the smoke run has a canned answer source and an in-out example, and leaves a screenshot of a held change, a question and an in-out wire
+  est: 6h
+  difficulty: med
+  id: smoke-chat-and-inout
+  asked: 2026-12-02
+  by: session 18df2551
+
+- [ ] **A draft that does not compile lists no warnings, where a project's check does** — `POST /api/proposals/check` answers 422 for a draft with a compile error and leaves `warnings` out; the project check lists them beside the errors. Left by the warnings-box-gaps change, which made the two answers agree for a draft that compiles.
+  result: a draft's failed check lists the same warnings a project's failed check does, held by a test
+  est: 2h
+  difficulty: low
+  id: draft-422-warnings
+  asked: 2026-12-02
+  by: session 18df2551
+
+- [ ] **The Agent never sees the warnings of the draft it checks** — helmsman-agent's `check_module` (tools.rs, about line 1558) passes on the errors of a draft's check and drops its `warnings`, so the Agent cannot tell the engineer "RETAIN here is not kept yet" or fix it before proposing.
+  result: the tool's answer carries the warnings and the Agent's reply can name them, held by a test with a recorded check answer
+  depends: warnings-box-gaps
+  est: 2h
+  difficulty: med
+  id: agent-check-drops-warnings
+  asked: 2026-12-02
+  by: session 18df2551
+
+- [ ] **A module proposal is never held by a blocking lint, and the canvas has no row for a kept file's warning** — Found by the review of the warnings-box-gaps change, both there before it: (1) the pre-apply check runs the blocking lints for a bundle or a project proposal only, so a module proposal with one goes through; (2) a kept file's "not used by this release" entry arrives in the check answer but the canvas draws no row for it. Part (1) of `warnings-box-gaps` (warnings while typing on a box) is also still open.
+  result: a module proposal with a blocking lint is refused with the lint's text, and the canvas lists a kept file's warning, each held by a test
+  est: 4h
+  difficulty: med
+  id: module-proposal-lints
+  asked: 2026-12-02
+  by: session 18df2551
+
 
 ## Canvas overhaul (interview 2026-11-21)
 
@@ -1728,7 +1794,7 @@ The investigation's "Suggested order" as Nick agreed it (`st-plan-order`), with 
   by: claude-session
   audit: 2026-11-25 plan (needs Docker): 1) a docker/matiec image that builds matiec and a C scan-loop wrapper, the GPL tool executed only; 2) a harness that prints variables as run-st.sh does; 3) HELMSMAN_MATIEC in tests/oracle.rs; 4) triage what disagrees.
 
-- [ ] **The diagram draws a VAR_IN_OUT argument as a read** — found while building `st-var-in-out` (#446, 2026-11-15): a function block can write through its in-out argument, but helmsman-diagram's lowering draws that argument as an input wire only, so the write the block makes is missing from the picture. Draw the in-out as both ways, and extend the generators in crates/helmsman-diagram/tests/props.rs to call blocks with in-outs and functions with outputs.
+- [x] **The diagram draws a VAR_IN_OUT argument as a read** — found while building `st-var-in-out` (#446, 2026-11-15): a function block can write through its in-out argument, but helmsman-diagram's lowering draws that argument as an input wire only, so the write the block makes is missing from the picture. Draw the in-out as both ways, and extend the generators in crates/helmsman-diagram/tests/props.rs to call blocks with in-outs and functions with outputs.
   result: a block that takes a buffer by reference shows that it changes it
   est: 1d
   difficulty: high
