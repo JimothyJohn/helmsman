@@ -46,9 +46,15 @@ make ship ARGS=--live-only                    # the live half again
     candidate, no model spend), and `--url URL --token FILE` points the box
     at the deployed relay (live, one short real turn per agent route).
     Turns are judged on their event shape, never on the wording.
-  - Devices: simulators only, never a bench unit. Device settings stays
-    pending until the box can be pointed at a console simulator (it reaches
-    a unit's console on port 80 only).
+  - Devices: simulators only, never a bench unit. Device settings is walked
+    against the console simulator (`helmsman-devconf`'s `sim`, on loopback):
+    the run starts it and starts the box with `--devconf-console-port` set to
+    its port. The box uses that port only for a console on this machine
+    (127.0.0.0/8, `::1`); any other device's console is on port 80 whatever
+    the option says. A box that does not list the option in `--help` (live's,
+    until promoted) is started without it, and the journey fails on it. The
+    simulator is linked into `helmsman-compat` only, which is why
+    `make parity` builds the box and the checker in two commands.
   - `tests/features.rs` runs every written journey on this checkout's box in
     the normal gate, so a broken main path fails on dev before it can become
     a gap between dev and live. Its agent journeys run only on the relay

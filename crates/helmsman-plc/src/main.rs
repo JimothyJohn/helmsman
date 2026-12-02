@@ -159,6 +159,11 @@ usage: helmsman-plc [PROGRAM.st|PROJECT.xml ...] [--module SPEC ...] [--module-d
   --devices-index URL  the device library's index the Devices tab and the
                        agent look a found device up in (default the public
                        library's, see docs/devices/; `off` for none)
+  --devconf-console-port N
+                       the TCP port of a device's web console when that console
+                       is on this machine (127.0.0.1, ::1), 1..=65535 (default
+                       80): a console simulator cannot bind 80 unprivileged.
+                       A device anywhere else is always reached on port 80
   --node URL           the Skipper this box programs (http://IP:PORT): the
                        canvas this box serves watches that node, as its
                        ?box= would, and deploys to it. Needs --ui
@@ -261,6 +266,8 @@ struct Opts {
     node: Option<String>,
     /// `--devices-index`: `None` is the default library, `Some("off")` none.
     devices_index: Option<String>,
+    /// `--devconf-console-port`: the port of a console on loopback.
+    devconf_console_port: Option<u16>,
     box_name: Option<String>,
     dhcp: Option<String>,
     dhcp_pool: Option<String>,
@@ -336,6 +343,7 @@ fn parse(args: &[String]) -> Result<Opts, String> {
         site: None,
         node: None,
         devices_index: None,
+        devconf_console_port: None,
         box_name: None,
         dhcp: None,
         dhcp_pool: None,
@@ -460,6 +468,17 @@ fn parse(args: &[String]) -> Result<Opts, String> {
                 o.devices_index = Some(v.clone());
             }
             "--devices-index" => return Err(format!("--devices-index: a http(s):// URL or off, got {v:?}")),
+            "--devconf-console-port" if o.devconf_console_port.is_some() => {
+                return Err("--devconf-console-port given twice".into());
+            }
+            "--devconf-console-port" => match v.parse::<u16>() {
+                Ok(p) if p >= 1 => o.devconf_console_port = Some(p),
+                _ => {
+                    return Err(format!(
+                        "--devconf-console-port: a port number from 1 to 65535, got {v:?}"
+                    ));
+                }
+            },
             "--node" => match helmsman_plc::api::ui::node_origin(v) {
                 Some(origin) => o.node = Some(origin),
                 None => return Err(format!("--node: an origin, http://IP:PORT, got {v:?}")),
@@ -1289,7 +1308,7 @@ fn start_api(
         trend_pins: Some(dir.join("trend-pins")),
         desks: Some(dir.join("desks")),
         pane_layouts: Some(dir.join("pane-layouts.json")),
-        devconf: Some(api::devconf::Setup::in_state_dir(&dir)),
+        devconf: Some(devconf_setup(o, &dir)),
         dhcp,
         discovery: api::discover::Discovery::lan(match o.devices_index.as_deref() {
             Some("off") => None,
@@ -1477,6 +1496,16 @@ fn start_opcua(
 }
 
 /// The chat route's relay, from `--relay` and `--relay-token`.
+/// The device-configuration setup: the kept passwords under `dir`, and
+/// `--devconf-console-port` for a console on this machine.
+fn devconf_setup(o: &Opts, dir: &Path) -> api::devconf::Setup {
+    let mut setup = api::devconf::Setup::in_state_dir(dir);
+    if let Some(p) = o.devconf_console_port {
+        setup.http_port = p;
+    }
+    setup
+}
+
 fn chat_setup(o: &Opts) -> Result<Option<api::chat::Setup>, String> {
     let (Some(url), Some(path)) = (&o.relay, &o.relay_token) else {
         return Ok(None);

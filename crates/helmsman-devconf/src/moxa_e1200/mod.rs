@@ -261,6 +261,22 @@ impl Console {
     /// [`Error::Refused`] for a bad address, otherwise the transport's.
     pub fn connect(addr: &str, cfg: Config) -> Result<Self, Error> {
         let (host, port) = http::parse_addr(addr)?;
+        Self::open(host, port, cfg)
+    }
+
+    /// Like [`Console::connect`], for a console at an IP address, which
+    /// may be IPv6 (the text form takes no IPv6).
+    ///
+    /// # Errors
+    /// As [`Console::connect`].
+    pub fn connect_ip(ip: std::net::IpAddr, port: u16, cfg: Config) -> Result<Self, Error> {
+        if port == 0 {
+            return Err(Error::Refused("the console port is 1 to 65535".into()));
+        }
+        Self::open(ip.to_string(), port, cfg)
+    }
+
+    fn open(host: String, port: u16, cfg: Config) -> Result<Self, Error> {
         if let Some(p) = &cfg.password {
             password::check_max(&p.0, password::MAX_LOGIN)?;
         }

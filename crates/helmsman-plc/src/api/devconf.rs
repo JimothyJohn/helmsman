@@ -24,6 +24,11 @@
 //! device's link is listed lost with the reason "restarting for its
 //! configuration" (`Devices::hold`).
 //!
+//! **The console's port** is 80. The box's `--devconf-console-port` moves it
+//! for a console on this machine only (every address of the host loopback,
+//! both the map's and the link's), so a simulator can stand in for a unit;
+//! no map, request or deploy can change it ([`Setup::loopback`]).
+//!
 //! **Passwords.** A device's console password is kept in
 //! `<state-dir>/devconf/ID.password` (directory 0700, file 0600, written
 //! atomically), held in memory only as [`crate::sink::Secret`] (whose
@@ -60,7 +65,9 @@ pub const RESTARTING: &str = "restarting for its configuration";
 pub struct Setup {
     /// Where the kept passwords live (`<state-dir>/devconf`).
     pub dir: PathBuf,
-    /// The console's TCP port (80).
+    /// The TCP port of a console on this machine (loopback), 80 unless
+    /// the box was started with `--devconf-console-port`. A console on any
+    /// other host is always reached on port 80 ([`Setup::console_addr`]).
     pub http_port: u16,
     /// Timings and the port that says the unit is back
     /// ([`moxa::Config::modbus_port`]); its `password` is ignored (the
@@ -76,6 +83,42 @@ impl Setup {
             dir: state.join("devconf"),
             http_port: 80,
             console: moxa::Config::default(),
+        }
+    }
+
+    /// The loopback address a console is reached at, when `t` is on this
+    /// machine: the host the map names and the host the link found must
+    /// each be an address, or a name every address of which is loopback.
+    /// The connection then goes to the address found here, so a second
+    /// lookup cannot answer differently. `None` is any other console, on
+    /// port 80.
+    fn loopback(t: &Target) -> Option<std::net::IpAddr> {
+        use std::net::{IpAddr, ToSocketAddrs as _};
+        let all_loopback = |host: &str| -> Option<IpAddr> {
+            let bare = host
+                .strip_prefix('[')
+                .and_then(|h| h.strip_suffix(']'))
+                .unwrap_or(host);
+            let addrs: Vec<IpAddr> = match bare.parse::<IpAddr>() {
+                Ok(ip) => vec![ip],
+                Err(_) => (bare, 0)
+                    .to_socket_addrs()
+                    .map(|a| a.map(|a| a.ip()).collect())
+                    .unwrap_or_default(),
+            };
+            let first = *addrs.first()?;
+            addrs.iter().all(IpAddr::is_loopback).then_some(first)
+        };
+        all_loopback(&t.declared)?;
+        all_loopback(&t.host)
+    }
+
+    /// The port used for `t`'s console.
+    fn port_for(&self, t: &Target) -> u16 {
+        if Self::loopback(t).is_some() {
+            self.http_port
+        } else {
+            80
         }
     }
 }
@@ -147,6 +190,8 @@ struct Target {
     id: String,
     configurator: String,
     host: String,
+    /// The host the map's endpoint names.
+    declared: String,
 }
 
 /// A device id the password store can use as a file name.
@@ -159,6 +204,11 @@ fn id_ok(id: &str) -> bool {
 
 /// `host` of an address that may carry a `:port`.
 fn host_of(addr: &str) -> &str {
+    if let Some((h, p)) = addr.rsplit_once("]:")
+        && p.bytes().all(|b| b.is_ascii_digit())
+    {
+        return h.strip_prefix('[').unwrap_or(h);
+    }
     match addr.rsplit_once(':') {
         Some((h, p)) if !h.contains(':') && p.bytes().all(|b| b.is_ascii_digit()) => h,
         _ => addr,
@@ -271,8 +321,11 @@ impl State {
     fn connect(&self, t: &Target) -> Result<moxa::Console, Failure> {
         let mut cfg = self.setup.console.clone();
         cfg.password = self.kept(&t.id).map(|s| moxa::Secret::new(s.expose()));
-        moxa::Console::connect(&format!("{}:{}", t.host, self.setup.http_port), cfg)
-            .map_err(|e| from_console(&e))
+        match Setup::loopback(t) {
+            Some(ip) => moxa::Console::connect_ip(ip, self.setup.http_port, cfg),
+            None => moxa::Console::connect(&format!("{}:80", t.host), cfg),
+        }
+        .map_err(|e| from_console(&e))
     }
 }
 
@@ -313,6 +366,7 @@ fn resolve(ctx: &Ctx, id: &str) -> Result<Target, Failure> {
         id: id.to_string(),
         configurator,
         host,
+        declared: host_of(&d.endpoint).to_string(),
     })
 }
 
@@ -575,10 +629,11 @@ pub(super) fn config_view(ctx: &Ctx, device: &str) -> Result<ConfigView, Failure
         }
         None => (None, None),
     };
+    let endpoint = format!("{}:{}", t.host, st.setup.port_for(&t));
     Ok(ConfigView {
         device: device.to_string(),
         configurator: t.configurator,
-        endpoint: format!("{}:{}", t.host, st.setup.http_port),
+        endpoint,
         password_stored: st.kept(device).is_some(),
         facts: Facts::of(&export),
         export: export.to_text(),

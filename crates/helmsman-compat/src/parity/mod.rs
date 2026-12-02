@@ -183,6 +183,19 @@ pub fn check_with(
     args.extend(extra.iter().cloned());
     let behind = agent::start(side, work)?;
     args.extend(behind.args());
+    // The device console the `device-config` journey reads: a simulator
+    // on loopback, whose port the box is started with (a box that does
+    // not know the option, such as live's, is not given it, and that
+    // journey then fails on it, which is the parity gap).
+    let console = helmsman_devconf::moxa_e1200::sim::Sim::start();
+    if box_knows(bin, "--devconf-console-port") {
+        let port = console
+            .addr()
+            .rsplit_once(':')
+            .and_then(|(_, n)| n.parse::<u16>().ok())
+            .ok_or_else(|| format!("the console simulator's address {:?} has no port", console.addr()))?;
+        args.extend(["--devconf-console-port".into(), port.to_string().into()]);
+    }
     let b = BoxProc::start_with(bin, None, work, &args, |state| {
         boxp::add_account(bin, state, USER, "engineer", PASSWORD)
     })?;
@@ -202,6 +215,18 @@ pub fn check_with(
         d.push_str(&b.log_tail());
     }
     Ok(out)
+}
+
+/// Whether the box at `bin` lists `flag` in its `--help`.
+fn box_knows(bin: &Path, flag: &str) -> bool {
+    std::process::Command::new(bin)
+        .arg("--help")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .is_ok_and(|o| {
+            String::from_utf8_lossy(&o.stdout).contains(flag)
+                || String::from_utf8_lossy(&o.stderr).contains(flag)
+        })
 }
 
 /// Sign in as the journeys' engineer: the session token.
