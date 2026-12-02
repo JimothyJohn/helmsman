@@ -1066,7 +1066,7 @@ fn plan_io(
                 (None, Some(a), _) => eprintln!("helmsman-plc: device {name} up at {a}{over}"),
                 (None, None, _) => eprintln!("helmsman-plc: device {name} up{over}"),
             }
-            devices.set_with(name, r.error.clone(), r.address.clone());
+            devices.set_found(name, r.error.clone(), r.address.clone(), r.line.clone());
             devices.set_transport(name, r.transport.clone());
             devices.set_health(
                 name,
