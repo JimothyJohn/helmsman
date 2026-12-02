@@ -600,15 +600,28 @@ impl Gens {
     }
 
     /// What happened to `name` since what was made for it, in words that
-    /// start in lower case: "this page asked to rename a to b", or that a
-    /// project of that name was uploaded.
+    /// start in lower case: "mine was deleted", "mine was renamed", "mine
+    /// was replaced".
     #[must_use]
     pub fn what(&self, name: &str) -> String {
         match self.0.borrow().act.get(name) {
-            Some(Some(act)) => format!("this page asked to {act}"),
-            Some(None) => format!("a project named {name} was uploaded"),
-            None => format!("the project named {name} changed"),
+            Some(Some(act)) if act.starts_with("delete") => format!("{name} was deleted"),
+            Some(Some(act)) if act.starts_with(&format!("rename {name} to ")) => {
+                format!("{name} was renamed")
+            }
+            Some(_) => format!("{name} was replaced"),
+            None => format!("{name} changed"),
         }
+    }
+
+    /// The name `name` was renamed to by this page, if that is the last
+    /// thing that happened to it.
+    #[must_use]
+    pub fn renamed_to(&self, name: &str) -> Option<String> {
+        let g = self.0.borrow();
+        let act = g.act.get(name)?.as_ref()?;
+        let rest = act.strip_prefix("rename ")?.strip_prefix(name)?;
+        rest.strip_prefix(" to ").map(str::to_string)
     }
 
     /// The act this page asked of `name` and has no reply to yet.
@@ -2939,6 +2952,11 @@ pub const ANSWER_CHARS: usize = 160;
 /// [`Answer`] of `o`.
 #[must_use]
 pub fn answer(o: &Outcome) -> Answer {
+    // Why the question closed stands on a line of its own after the rest.
+    let (body, closed) = match o.status.split_once("\nThe question was closed because") {
+        Some((b, c)) => (b, Some(format!("The question was closed because{c}"))),
+        None => (o.status.as_str(), None),
+    };
     let (tone, head) = match o.kind {
         Kind::Applied if o.problems.is_empty() => (
             Tone::Done,
@@ -2954,18 +2972,21 @@ pub fn answer(o: &Outcome) -> Answer {
                 n => format!("Done, but {n} checks did not pass:"),
             },
         ),
-        Kind::Undone => (Tone::Done, clean(&o.status, MAX_REASON)),
-        Kind::Said if asks(&o.status) => (Tone::Ask, clean(&o.status, MAX_SAID)),
-        Kind::Said => (Tone::Note, clean(&o.status, MAX_SAID)),
-        Kind::Refused if o.problems.is_empty() => (Tone::Error, clean(&o.status, MAX_REASON)),
+        Kind::Undone => (Tone::Done, clean(body, MAX_REASON)),
+        Kind::Said if asks(&o.status) => (Tone::Ask, clean(body, MAX_SAID)),
+        Kind::Said => (Tone::Note, clean(body, MAX_SAID)),
+        Kind::Refused if o.problems.is_empty() => (Tone::Error, clean(body, MAX_REASON)),
         Kind::Refused => (Tone::Error, "Not changed:".to_string()),
-        Kind::Failed => (Tone::Error, clean(&o.status, MAX_REASON)),
+        Kind::Failed => (Tone::Error, clean(body, MAX_REASON)),
     };
-    let lines = o
-        .problems
-        .iter()
-        .take(ANSWER_LINES)
-        .map(|p| clean(p, ANSWER_CHARS))
+    let lines = closed
+        .into_iter()
+        .chain(
+            o.problems
+                .iter()
+                .take(ANSWER_LINES)
+                .map(|p| clean(p, ANSWER_CHARS)),
+        )
         .collect();
     Answer {
         tone,
@@ -3215,22 +3236,37 @@ pub fn ui(ui: &mut egui::Ui, chrome: &mut crate::editor::Chrome, s: &mut Instruc
 
 /// What the input of a pass says, read before egui touches it and before
 /// any pane draws ([`enter_pick`]): who had the keyboard when the frame
-/// began, whether a popup or modal was open, and whether an Enter press
-/// is a new one. egui itself calls a key-down a repeat only when it saw
-/// the key go down earlier, so after the window changed focus (egui
-/// forgets the keys then) a held key arrives as a plain press: a press
-/// is therefore new only when no Enter key-down was seen in the
-/// [`ENTER_GAP`] s before it, whatever the focus did meanwhile. A held
-/// key repeats faster than that and never answers; the first press after
-/// its release does.
+/// began, whether a popup or modal was open, and whether an Enter or Space
+/// press is a new one. The operating system's auto-repeat arrives as
+/// plain key-downs (and egui forgets the keys when the window changes
+/// focus), so no time gap tells a held key from a pressed one: a key-down
+/// is new only when the key's release was seen since the last one,
+/// whatever the gap. A held key never answers; the first press after its
+/// release does.
 #[derive(Default)]
+#[allow(clippy::struct_excessive_bools)] // independent key facts, not one state
 struct EnterWatch {
     /// A new Enter press, without modifiers, is in this pass's input.
     press: bool,
-    /// When an Enter key-down was last seen, input time.
+    /// The same for Space.
+    space: bool,
+    /// An Enter key-down seen and no release of it since.
+    enter_down: bool,
+    /// The same for Space.
+    space_down: bool,
+    /// When a key-down of either was last seen, input time.
     last_down: Option<f64>,
+    /// The window lost the keyboard since the last key-down: a release
+    /// meanwhile went unseen, and only a pause tells it from a held key.
+    blurred: bool,
     /// The widget that had the keyboard when the frame began.
     focus: Option<egui::Id>,
+    /// Which answer button that is, when it is one: its keys are taken
+    /// here, so egui never clicks it with them.
+    on_answer: Option<usize>,
+    /// Enter or Space went down on that answer in this pass, and whether
+    /// it is a new press.
+    answer_key: Option<bool>,
     /// A popup, menu or modal was open when the frame began.
     covered: bool,
     /// When the question on show first showed open, page time.
@@ -3247,46 +3283,91 @@ impl egui::Plugin for EnterWatch {
         self.covered = egui::Popup::is_any_open(ctx)
             || ctx.any_popup_open()
             || ctx.memory(|m| m.top_modal_layer().is_some());
+        self.on_answer = self.focus.and_then(|f| {
+            ctx.data(|d| d.get_temp::<Vec<egui::Id>>(answer_ids_key()))
+                .and_then(|ids| ids.iter().position(|id| *id == f))
+        });
+        let on_answer = self.on_answer.filter(|_| !self.covered);
         self.press = false;
+        self.space = false;
+        self.answer_key = None;
         let time = input.time.unwrap_or_default();
-        for e in &input.events {
-            match e {
-                egui::Event::Key {
-                    key: egui::Key::Enter,
-                    pressed: true,
-                    repeat,
-                    modifiers,
-                    ..
-                } => {
-                    let fresh = self.last_down.is_none_or(|at| time - at >= ENTER_GAP);
-                    self.press |= !repeat && fresh && modifiers.is_none();
-                    self.last_down = Some(time);
-                }
-                egui::Event::Key {
-                    key: egui::Key::Enter,
-                    pressed: false,
-                    ..
-                } => self.last_down = None,
-                _ => {}
+        let mut taken = Vec::new();
+        for (n, e) in input.events.iter().enumerate() {
+            if let egui::Event::WindowFocused(false) = e {
+                self.blurred = true;
             }
+            if let egui::Event::Key {
+                key: key @ (egui::Key::Enter | egui::Key::Space),
+                pressed,
+                repeat,
+                modifiers,
+                ..
+            } = e
+            {
+                let (down, press) = if *key == egui::Key::Enter {
+                    (&mut self.enter_down, &mut self.press)
+                } else {
+                    (&mut self.space_down, &mut self.space)
+                };
+                let mut new = false;
+                if *pressed {
+                    // A key held through a blur repeats at once; one that
+                    // came up unseen is pressed again after a pause.
+                    if self.blurred && self.last_down.is_some_and(|at| time - at >= ENTER_PAUSE) {
+                        *down = false;
+                    }
+                    self.blurred = false;
+                    self.last_down = Some(time);
+                    new = !*down && !repeat && modifiers.is_none();
+                    *press |= new;
+                    *down = true;
+                } else {
+                    *down = false;
+                }
+                if on_answer.is_some() && modifiers.is_none() {
+                    taken.push(n);
+                    if *pressed {
+                        self.answer_key = Some(self.answer_key.unwrap_or(false) || new);
+                    }
+                }
+            }
+        }
+        for n in taken.into_iter().rev() {
+            input.events.remove(n);
+        }
+        // The typed character that comes with Space would start a message.
+        if on_answer.is_some() {
+            input
+                .events
+                .retain(|e| !matches!(e, egui::Event::Text(t) if t == " "));
         }
     }
 }
 
-/// An Enter key-down this soon after another is part of a held key, seconds.
-const ENTER_GAP: f64 = 0.25;
+/// A key-down this long after the last one, after the window lost the
+/// keyboard, is a new press and not a held key's repeat, seconds.
+const ENTER_PAUSE: f64 = 0.25;
 
 /// How long a question is open before Enter picks its answer, seconds.
 const ENTER_ARM: f64 = 0.5;
 
+/// The ids of the answer buttons on show, in order, left by the card for
+/// the next pass ([`enter_pick`] reads which one has the keyboard).
+pub(crate) fn answer_ids_key() -> egui::Id {
+    egui::Id::unique("agent-answer-ids")
+}
+
 /// A new press of Enter while a question is open picks its first answer
-/// (Nick, 2026-12-01). New: not a repeat, no modifier, no Enter
-/// key-down in the [`ENTER_GAP`] s before it, and the
-/// question open for [`ENTER_ARM`] s, so the press that sent the
-/// instruction never answers it. Judged by who had the keyboard when the
-/// frame began: another field's Enter is its own, and so is the box's
-/// when it holds text of the engineer's. Until it is armed, an Enter that
-/// would have been the answer does nothing at all.
+/// (Nick, 2026-12-01); with the keyboard on an answer button, Enter or
+/// Space picks that one. New: not a repeat (egui's own say or the
+/// watcher's: the key's release seen since its last down), no modifier,
+/// and the question open for [`ENTER_ARM`] s, so the press that sent the
+/// instruction never answers it. A press at the box is judged by who had
+/// the keyboard when the frame began: another field's Enter is its own,
+/// and so is the box's when it holds text of the engineer's. Until it is
+/// armed, a key that would have been the answer does nothing at all (egui
+/// would otherwise click the focused button with it).
 fn enter_pick(ui: &egui::Ui, s: &Instruct, v: &View) -> Option<usize> {
     let ctx = ui.ctx();
     let handle = ctx.plugin_or_default::<EnterWatch>();
@@ -3300,16 +3381,37 @@ fn enter_pick(ui: &egui::Ui, s: &Instruct, v: &View) -> Option<usize> {
         return None;
     }
     let time = ui.input(|i| i.time);
-    if watch.opened.is_none() {
+    // A clock that went back is a new one: the card is as old as it has
+    // been seen on it.
+    if watch.opened.is_none_or(|at| at > time) {
         watch.opened = Some(time);
     }
-    let pressed = ui.input(|i| {
+    if let Some(k) = watch.on_answer.filter(|_| !watch.covered && !v.menu_open) {
+        // The keyboard is on an answer: its Enter or Space answers it,
+        // once armed and once only.
+        let armed = watch.opened.is_some_and(|at| time - at >= ENTER_ARM);
+        return (watch.answer_key == Some(true) && armed).then_some(k);
+    }
+    let enter = ui.input(|i| {
         i.events.iter().any(|e| {
-            matches!(e, egui::Event::Key { key: egui::Key::Enter, pressed: true, modifiers, .. }
+            matches!(e, egui::Event::Key { key: egui::Key::Enter, pressed: true, repeat: false, modifiers, .. }
                 if modifiers.is_none())
         })
     });
-    if !pressed || watch.covered || v.menu_open {
+    let repeat = ui.input(|i| {
+        i.events.iter().any(|e| {
+            matches!(
+                e,
+                egui::Event::Key {
+                    key: egui::Key::Enter,
+                    pressed: true,
+                    repeat: true,
+                    ..
+                }
+            )
+        })
+    });
+    if !(enter || repeat) || watch.covered || v.menu_open {
         return None;
     }
     let field = ctx.data(|d| d.get_temp::<egui::Id>(egui::Id::unique("agent-field-id")));
@@ -3324,11 +3426,11 @@ fn enter_pick(ui: &egui::Ui, s: &Instruct, v: &View) -> Option<usize> {
     if !ours {
         return None;
     }
-    // The answer's Enter, or one that is not yet or not quite: the box
-    // must not send with it either.
+    // The answer's key, or one that is not yet or not quite: the box must
+    // not send with it, nor a focused button click.
     ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
     let armed = watch.opened.is_some_and(|at| time - at >= ENTER_ARM);
-    (watch.press && armed).then_some(0)
+    (watch.press && enter && !repeat && armed).then_some(0)
 }
 
 fn tab_ui(ui: &mut egui::Ui, chrome: &mut crate::editor::Chrome, s: &mut Instruct, v: &View) -> Option<Act> {

@@ -448,6 +448,7 @@ pub fn ui(
     let q = card.shown()?;
     let t = crate::theme::theme(ui);
     let mut clicked = None;
+    let mut ids = Vec::new();
     // In the accent colour, filled: a question is the one thing in the
     // tab that waits for an answer, and it must not pass for a status.
     let frame = egui::Frame::new()
@@ -481,6 +482,10 @@ pub fn ui(
                             for (k, answer) in q.answers.iter().enumerate() {
                                 let r = answer_button(ui, chrome, answer, k == 0 && card.state == State::Open, note.is_some());
                                 chrome.hit(format!("agent answer {k}"), r.rect);
+                                ids.push(r.id);
+                                // A key on the focused button never reaches
+                                // here ([`crate::instruct`]'s Enter watch takes
+                                // it); a click of the pointer answers at once.
                                 if r.clicked() {
                                     clicked = Some(k);
                                 }
@@ -503,5 +508,7 @@ pub fn ui(
         })
         .response;
     chrome.hit("agent card", r.rect);
+    ui.ctx()
+        .data_mut(|d| d.insert_temp(crate::instruct::answer_ids_key(), ids));
     clicked
 }

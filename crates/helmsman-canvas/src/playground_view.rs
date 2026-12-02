@@ -1388,10 +1388,34 @@ impl PlaygroundView {
         if self.proj.gens.alive(name, era) {
             return None;
         }
+        let what = self.proj.gens.what(name);
+        if self.proj.gens.renamed_to(name).is_none() && self.card.is_some() {
+            return Some(format!("the question was closed because {what}"));
+        }
         Some(format!(
-            "{} before the answer came, so the answer is not used",
-            self.proj.gens.what(name)
+            "{what} before the answer came, so the answer is not used"
         ))
+    }
+
+    /// The open project's question follows it to its new name when this
+    /// page renamed it: the question and its answer are still for it.
+    /// Whether it did.
+    fn follow_rename(&mut self) -> bool {
+        let Some(r) = self.card_run.as_ref() else {
+            return false;
+        };
+        if self.proj.gens.alive(&r.project, r.era) {
+            return false;
+        }
+        let Some(to) = self.proj.gens.renamed_to(&r.project) else {
+            return false;
+        };
+        let era = self.proj.gens.now(&to);
+        if let Some(r) = &mut self.card_run {
+            r.project = to;
+            r.era = era;
+        }
+        true
     }
 
     /// Ends the instruction under way, with whatever waits on it, when its
@@ -1413,7 +1437,9 @@ impl PlaygroundView {
             });
         let Some(why) = dead else { return false };
         self.stop_answer_with(&why);
-        self.drop_question();
+        if !self.follow_rename() {
+            self.drop_question();
+        }
         self.log_outcome();
         true
     }
@@ -1903,25 +1929,27 @@ impl PlaygroundView {
         }
     }
 
-    /// The question of another project was dropped: the outcome says so.
-    /// A run under way ends with it. A change written stays as it is, and
-    /// any other outcome keeps its kind and its words, with the sentence
-    /// after them.
-    fn say_question_closed(&mut self, busy: bool) {
-        const CLOSED: &str = "the question was closed because another project was opened";
+    /// The question was dropped for `because`: the outcome says so, on a
+    /// line of its own after what it already says, once. A run under way
+    /// ends with it. A change written stays as it is.
+    fn say_question_closed(&mut self, busy: bool, because: &str) {
+        let sentence = format!("The question was closed because {because}.");
         if busy {
-            self.stop_answer_with(CLOSED);
+            self.stop_answer_with(&format!("the question was closed because {because}"));
         } else if let Some(o) = &mut self.instruct.outcome {
-            if o.kind == crate::instruct::Kind::Applied || o.status.contains(CLOSED) {
+            if o.status
+                .to_lowercase()
+                .contains(&sentence.to_lowercase()[..sentence.len() - 1])
+            {
                 return;
             }
-            let end = if o.status.ends_with('.') { "" } else { "." };
-            o.status = format!(
-                "{}{end} The question was closed because another project was opened.",
-                o.status
-            );
+            o.status = format!("{}\n{sentence}", o.status);
         } else {
-            self.instruct.failed(CLOSED);
+            // Nothing was attempted and nothing broke: a note, not a failure.
+            self.instruct.outcome = Some(crate::instruct::Outcome::new(
+                crate::instruct::Kind::Said,
+                sentence,
+            ));
         }
         self.log_outcome();
     }
@@ -1933,6 +1961,7 @@ impl PlaygroundView {
     /// is given again, or asked for again.
     fn tidy_question(&mut self) {
         use crate::ask::State;
+        self.follow_rename();
         let no_question = self
             .card
             .as_ref()
@@ -1947,46 +1976,27 @@ impl PlaygroundView {
             .filter(|r| !self.proj.gens.alive(&r.project, r.era))
             .map(|r| self.proj.gens.what(&r.project));
         if let Some(what) = lost {
-            // Its project was replaced, renamed or deleted: the question
-            // is for a project that is no longer there.
+            // Its project was replaced or deleted: the question is for a
+            // project that is no longer there.
             let busy = self.instruct.busy();
             let sent = self.card.as_ref().is_some_and(|c| c.picked.is_some());
             self.drop_question();
-            let closed = format!("the question was closed because {what} after it was asked");
-            let why = if sent {
-                closed.clone()
-            } else {
-                format!("{closed}. Nothing was sent and nothing was changed")
-            };
-            if busy {
-                self.stop_answer_with(&why);
-            } else if let Some(o) = &mut self.instruct.outcome {
-                // What the answer's own run came to stays; a failure
-                // says why the question went as well.
-                if matches!(
-                    o.kind,
-                    crate::instruct::Kind::Failed | crate::instruct::Kind::Refused
-                ) && !o.status.contains("the question was closed")
-                {
-                    let end = if o.status.ends_with('.') { "" } else { "." };
-                    o.status = format!(
-                        "{}{end} The question was closed because {what} after it was asked.",
-                        o.status
-                    );
-                } else {
-                    return;
-                }
-            } else {
+            if !busy && self.instruct.outcome.is_none() && !sent {
+                let why = format!(
+                    "the question was closed because {what}. Nothing was sent and nothing was changed"
+                );
                 self.instruct.failed(&why);
+                self.log_outcome();
+            } else {
+                self.say_question_closed(busy, &what);
             }
-            self.log_outcome();
             return;
         }
         if no_question || elsewhere {
             let busy = self.instruct.busy();
             self.drop_question();
             if elsewhere {
-                self.say_question_closed(busy);
+                self.say_question_closed(busy, "another project was opened");
             }
             return;
         }
@@ -2382,6 +2392,14 @@ impl PlaygroundView {
         self.link.abort();
         if self.instruct.busy() {
             self.instruct.failed(why);
+            // Why the question closed stands on a line of its own.
+            if let Some(o) = &mut self.instruct.outcome {
+                const MARK: &str = ": the question was closed because";
+                if let Some(i) = o.status.find(MARK) {
+                    let rest = o.status[i + MARK.len()..].to_string();
+                    o.status = format!("{}.\nThe question was closed because{rest}", &o.status[..i]);
+                }
+            }
         }
     }
 
@@ -2681,7 +2699,12 @@ impl PlaygroundView {
             .as_ref()
             .is_some_and(|r| r.project != self.proj.open);
         if moved {
-            self.stop_answer_with("the open project changed before the answer came");
+            let why = if self.card.is_some() {
+                "the question was closed because another project was opened"
+            } else {
+                "the open project changed before the answer came"
+            };
+            self.stop_answer_with(why);
             self.log_outcome();
         }
     }
