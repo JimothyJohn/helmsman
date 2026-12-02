@@ -603,8 +603,8 @@ pub fn markdown() -> String {
     }
     out.push_str(
         "| Space | Run or stop the program. On a machine it asks first (\"Stop the machine?\"; \
-         Enter or Space confirms, Esc cancels). Space held while you drag pans the diagram and \
-         does not run or stop | |\n",
+         Enter or Space answers yes once the question has been up half a second, Esc cancels). Space \
+         held while you drag pans the diagram and does not run or stop | |\n",
     );
     out.push_str("| Alt ↑ | Up one level in the diagram | |\n");
     out.push_str(
