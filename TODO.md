@@ -1606,6 +1606,14 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   asked: 2026-12-02
   by: session 18df2551
 
+- [ ] **A device console that does not answer a write says "Nothing was changed", which is not known** — Found grading the console-port change (2026-12-02), there before it. When a set, restart, password or import request reaches the device's address and no reply comes (a timeout, or the connection dropped after the request was read), the box says "did not answer: timed out. Nothing was changed on the device." The request was delivered, so the device may have acted on it, a restart above all. Two wordings to fix in the same pass: "bad response: connection closed inside the response head" is not plain words, and "not as the device's console: the console answered 404" calls it a console after saying it is not one and leaves 404 unexplained. Only the settings read is held by a test for naming the address; set, restart, snapshot, password and import name it too and nothing holds them.
+  result: a write that got no reply says it timed out and that the device may or may not have taken the change, with what to check; the two texts read in plain words; one test holds the address in all six routes
+  est: 3h
+  difficulty: med
+  id: console-write-timeout-text
+  asked: 2026-12-02
+  by: session 18df2551
+
 
 ## Canvas overhaul (interview 2026-11-21)
 
