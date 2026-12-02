@@ -371,6 +371,7 @@ fn answer_button(
     answer: &str,
     enter: bool,
     over: bool,
+    id: egui::Id,
 ) -> egui::Response {
     use egui::text::LayoutJob;
     let pad = ui.spacing().button_padding;
@@ -390,7 +391,10 @@ fn answer_button(
     job.wrap.break_anywhere = true;
     let galley = ui.fonts_mut(|f| f.layout_job(job));
     let high = (galley.size().y.max(side) + 2.0 * pad.y).max(ui.spacing().interact_size.y);
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, high), egui::Sense::click());
+    // The id is given, not taken from the position: a note drawn above must
+    // not move it, or the keyboard loses the button.
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, high), egui::Sense::hover());
+    let response = ui.interact(rect, id, egui::Sense::click());
     let tip = match (enter, over) {
         (true, false) => ENTER_TIP,
         (true, true) => ENTER_TIP_OVER,
@@ -480,7 +484,10 @@ pub fn ui(
                     match card.picked {
                         None => {
                             for (k, answer) in q.answers.iter().enumerate() {
-                                let r = answer_button(ui, chrome, answer, k == 0 && card.state == State::Open, note.is_some());
+                                // A stable id per answer: a note drawn above must not move it,
+                                // or the keyboard loses the button.
+                                let id = ui.id().with(("agent-answer", k));
+                                let r = answer_button(ui, chrome, answer, k == 0 && card.state == State::Open, note.is_some(), id);
                                 chrome.hit(format!("agent answer {k}"), r.rect);
                                 ids.push(r.id);
                                 // A key on the focused button never reaches

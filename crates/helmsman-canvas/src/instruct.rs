@@ -3481,13 +3481,19 @@ fn question_ui(ui: &mut egui::Ui, chrome: &mut crate::editor::Chrome, s: &Instru
             "You can still answer: your instruction is sent again with your answer."
         }
     });
-    let k = crate::ask::ui(
-        ui,
-        chrome,
-        card,
-        note,
-        if s.pending.is_some() { HELD_ROOM } else { 0.0 },
-    );
+    // Its own id: what is drawn above it changes when the run ends, and a
+    // positional id would move the keyboard off the answer it was on.
+    let k = ui
+        .push_id("agent-question", |ui| {
+            crate::ask::ui(
+                ui,
+                chrome,
+                card,
+                note,
+                if s.pending.is_some() { HELD_ROOM } else { 0.0 },
+            )
+        })
+        .inner;
     ui.add_space(4.0);
     k.map(Act::Answer)
 }
