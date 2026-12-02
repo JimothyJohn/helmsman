@@ -1941,6 +1941,60 @@ mod naming {
         proptest::collection::vec("[a-z]{1,6}", 1..=3).prop_map(|w| w.join("_"))
     }
 
+    /// Every word the sentences of the properties below are built from
+    /// (the `before` and `after` fragments and the fixed words around the
+    /// name). A name or a part of it that is one of these really is in the
+    /// sentence, so the properties that say a name is NOT in the sentence
+    /// never generate it.
+    const TEMPLATE_WORDS: [&str; 7] = ["set", "make", "the", "please", "now", "to", "faster"];
+
+    /// A word of a name: one to six lower-case letters, none of
+    /// [`TEMPLATE_WORDS`].
+    fn clear_word() -> impl Strategy<Value = String> {
+        "[a-z]{1,6}".prop_filter("a word of the sentence template", |w| {
+            !TEMPLATE_WORDS.contains(&w.as_str())
+        })
+    }
+
+    /// [`name`] with no word of [`TEMPLATE_WORDS`], for the properties
+    /// that say a sentence does not name it.
+    fn clear_name() -> impl Strategy<Value = String> {
+        proptest::collection::vec(clear_word(), 1..=3).prop_map(|w| w.join("_"))
+    }
+
+    /// [`name`] whose last word has three to six letters (an inflection
+    /// of a shorter word is another word), built so, not filtered: a
+    /// `prop_assume!` on it threw away a third of the cases and aborted
+    /// long runs with "too many global rejects".
+    fn name_ending_in_a_long_word() -> impl Strategy<Value = String> {
+        (proptest::collection::vec("[a-z]{1,6}", 0..=2), "[a-z]{3,6}").prop_map(|(mut w, last)| {
+            w.push(last);
+            w.join("_")
+        })
+    }
+
+    /// A name that is a word of the sentence, or two of its words side by
+    /// side (a space reads as `_`), is in the sentence: the inputs the
+    /// properties used to hit by chance (2026-12-01: head = a, tail = now),
+    /// pinned on purpose.
+    #[test]
+    fn a_name_that_is_a_word_of_the_sentence_is_named() {
+        for (text, name) in [
+            ("set the motor now", "now"),
+            ("set the motor now", "set"),
+            ("set the motor now", "the"),
+            ("make the motor now", "make"),
+            ("set the a now", "a_now"),
+            ("set the motor now", "the_motor"),
+            ("set the motor now", "set_the"),
+            ("set the motor now", "motor_now"),
+            ("set the motor now", "set_the_motor_now"),
+            ("set a_aaaa a to 10", "a_aaaa_a"),
+        ] {
+            assert!(named(text, name), "{text:?} names {name:?}");
+        }
+    }
+
     /// `name` as an engineer may type it: any case, each `_` a `_` or a
     /// space.
     fn typed(name: &str, upper: &[bool], space: &[bool]) -> String {
@@ -1981,7 +2035,7 @@ mod naming {
         /// letter before an inflection among them, is another word.
         #[test]
         fn a_word_with_the_name_inside_it_is_not_the_name(
-            n in name(),
+            n in clear_name(),
             more in "[a-z0-9]{1,3}",
             before in "(set|make|the|)",
         ) {
@@ -1994,7 +2048,7 @@ mod naming {
         /// is another name.
         #[test]
         fn a_longer_identifier_is_not_the_name(
-            n in name(),
+            n in clear_name(),
             more in "(_[a-z]{1,6}|[0-9]{1,3}|_[0-9]{1,2})",
             before in "(set|make|the|)",
         ) {
@@ -2005,14 +2059,12 @@ mod naming {
         /// plural, -ed and -ing, in any case, among other words.
         #[test]
         fn an_inflection_of_the_name_names_it(
-            n in name(),
+            n in name_ending_in_a_long_word(),
             which in 0..3usize,
             upper in any::<bool>(),
             before in "(set|make|the|please|)",
             after in "(to 10|now|,|\\.|)",
         ) {
-            let last = n.rsplit('_').next().unwrap_or_default();
-            prop_assume!(last.len() >= 3);
             let e = n.ends_with('e');
             let word = match which {
                 0 if ["s", "x", "z", "ch", "sh"].iter().any(|t| n.ends_with(t)) => format!("{n}es"),
@@ -2030,8 +2082,8 @@ mod naming {
         /// Part of the name alone does not name it.
         #[test]
         fn part_of_a_name_does_not_name_it(
-            head in "[a-z]{1,6}",
-            tail in "[a-z]{1,6}",
+            head in clear_word(),
+            tail in clear_word(),
         ) {
             let n = format!("{head}_{tail}");
             prop_assert!(!named(&format!("set the {head} now"), &n), "{head} of {n}");
