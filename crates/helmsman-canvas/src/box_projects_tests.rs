@@ -5341,6 +5341,403 @@ fn the_files_tab_names_the_box_and_has_only_my_files() {
     assert!(h.app.chrome.rect("project line").is_some(), "unfolded");
 }
 
+/// A zip of one project holding `files`, uploaded to the box as `name`.zip
+/// (the box refuses a lone unknown file name by design; a zip keeps it).
+fn upload_zip(b: &Bench, jar: &Jar, p: &mut BoxProjects, name: &str, files: &[(&str, &str)]) {
+    let zip = helmsman_project::Files(
+        files
+            .iter()
+            .map(|(f, t)| ((*f).to_string(), (*t).to_string()))
+            .collect(),
+    )
+    .to_zip()
+    .unwrap();
+    p.upload(&format!("{name}.zip"), zip, false);
+    settle(b, jar, p);
+    p.open_project(name);
+    settle(b, jar, p);
+    assert_eq!(
+        p.open.as_ref().map(|o| o.name.as_str()),
+        Some(name),
+        "{:?}",
+        p.notice
+    );
+}
+
+impl Harness {
+    /// The colour a text of exactly `text` was last drawn in.
+    fn colour_of(&self, text: &str) -> Option<egui::Color32> {
+        fn walk(shape: &egui::Shape, text: &str) -> Option<egui::Color32> {
+            match shape {
+                egui::Shape::Vec(v) => v.iter().find_map(|s| walk(s, text)),
+                egui::Shape::Text(t) if t.galley.job.text == text => {
+                    t.galley.job.sections.first().map(|s| s.format.color)
+                }
+                _ => None,
+            }
+        }
+        self.shapes.iter().find_map(|c| walk(&c.shape, text))
+    }
+
+    /// Rest the pointer on `key` long enough for its tooltip.
+    fn hover(&mut self, key: &str) {
+        let at = self.rect(key).center();
+        self.frame(vec![Event::PointerMoved(at)]);
+        self.wait(1.5);
+    }
+}
+
+/// A file this release has no use for is listed greyed with its tooltip,
+/// and can be neither opened nor edited; ordinary files beside it still
+/// open; the panels keep their width, even with a 64-char name.
+#[test]
+fn a_kept_file_is_listed_greyed_and_shut_in_the_files_tab() {
+    let long = format!("{}.json", "k".repeat(59));
+    assert_eq!(long.len(), 64);
+    assert!(helmsman_project::kept_name("pump-curves.json"));
+    assert!(helmsman_project::kept_name(&long));
+    let b = Bench::new();
+    let jar = Jar::default();
+    let mut v = page(&b, &jar, Some(("alice", ALICE)));
+    upload_zip(
+        &b,
+        &jar,
+        &mut v.projects,
+        "line",
+        &[("main.st", MAIN), ("pump-curves.json", "{}"), (&long, "{}")],
+    );
+    let listed = b.json("/api/projects/line");
+    assert!(
+        listed["files"].to_string().contains("pump-curves.json"),
+        "{listed}"
+    );
+    let session = v.session.clone();
+    let mut h = Harness::new(v, session);
+    h.app.chrome.show_files();
+    h.wait(0.3);
+    let left = h.rect("left");
+    let current = |h: &mut Harness| h.bv().projects.open.as_ref().unwrap().current.clone();
+    assert_eq!(current(&mut h).as_deref(), Some("main.st"));
+
+    // Listed, greyed, with the tooltip.
+    assert!(h.app.chrome.rect("file pump-curves.json").is_some());
+    assert!(h.app.chrome.rect(&format!("file {long}")).is_some());
+    let grey = h.colour_of("pump-curves.json").expect("drawn");
+    assert!(
+        [
+            crate::theme::Theme::dark().muted,
+            crate::theme::Theme::light().muted
+        ]
+        .contains(&grey),
+        "{grey:?}"
+    );
+    let ordinary = h.colour_of("main.st").expect("main.st drawn");
+    assert_ne!(ordinary, grey, "an ordinary file is not drawn muted");
+    h.hover("file pump-curves.json");
+    let shown = texts(&h);
+    assert!(
+        shown.iter().any(|t| t.to_lowercase().contains("not used")),
+        "the tooltip is shown: {shown:?}"
+    );
+
+    // Neither a click nor a double click opens it.
+    h.press("file pump-curves.json");
+    h.wait(0.3);
+    assert_eq!(current(&mut h).as_deref(), Some("main.st"), "click");
+    h.press("file pump-curves.json");
+    h.press("file pump-curves.json");
+    h.wait(0.3);
+    assert_eq!(current(&mut h).as_deref(), Some("main.st"), "double click");
+    h.bv().projects.open_file("pump-curves.json");
+    assert_eq!(current(&mut h).as_deref(), Some("main.st"), "open_file");
+
+    // Ordinary files still open and stay selectable.
+    h.press("file main.st");
+    h.wait(0.3);
+    assert_eq!(current(&mut h).as_deref(), Some("main.st"));
+
+    // The panel keeps its width, long name included.
+    let grew = left.right() - h.rect("left").right();
+    assert!(grew.abs() <= 8.0, "{grew}");
+}
+
+/// A project whose only file is a kept one never makes it current.
+#[test]
+fn a_project_of_only_a_kept_file_never_opens_it() {
+    let b = Bench::new();
+    let jar = Jar::default();
+    let mut v = page(&b, &jar, Some(("alice", ALICE)));
+    upload_zip(&b, &jar, &mut v.projects, "only", &[("pump-curves.json", "{}")]);
+    let p = &mut v.projects;
+    assert!(
+        files(p).contains(&"pump-curves.json".to_string()),
+        "{:?}",
+        files(p)
+    );
+    assert_eq!(p.open.as_ref().unwrap().current, None);
+    p.open_file("pump-curves.json");
+    assert_eq!(p.open.as_ref().unwrap().current, None);
+    assert!(p.current().is_none());
+}
+
+/// Kept files of every shape the box accepts: a dotted name that looks
+/// like a program's backup, one with no extension, one that starts like a
+/// device name, and the longest name the box takes. Each body is a marker
+/// that must never show on the page.
+const KEPT: [(&str, &str); 5] = [
+    ("pump-curves.json", "KEPT-BODY-pump"),
+    ("main.st.bak", "KEPT-BODY-bak"),
+    ("Makefile", "KEPT-BODY-make"),
+    ("con-1.json", "KEPT-BODY-con"),
+    (
+        "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk.json",
+        "KEPT-BODY-long",
+    ),
+];
+
+/// Every text the last frame drew.
+fn texts(h: &Harness) -> Vec<String> {
+    fn walk(shape: &egui::Shape, out: &mut Vec<String>) {
+        match shape {
+            egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+            egui::Shape::Text(t) => out.push(t.galley.job.text.clone()),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    h.shapes.iter().for_each(|c| walk(&c.shape, &mut out));
+    out
+}
+
+/// A box project holding `main.st`, `extra.st`, `io.map` and every [`KEPT`] file,
+/// on the Files tab of an engineer's page.
+fn kept_page(b: &Bench, jar: &Jar) -> Harness {
+    let mut v = page(b, jar, Some(("alice", ALICE)));
+    let mut with = vec![("main.st", MAIN), ("extra.st", BLOCKS), ("io.map", MAP)];
+    with.extend(KEPT);
+    upload_zip(b, jar, &mut v.projects, "line", &with);
+    let on_box = b.json("/api/projects/line")["files"].to_string();
+    for (f, _) in KEPT {
+        assert!(
+            on_box.contains(&format!("\"{f}\"")),
+            "the box keeps {f}: {on_box}"
+        );
+    }
+    let session = v.session.clone();
+    let mut h = Harness::new(v, session);
+    h.app.chrome.show_files();
+    h.wait(0.3);
+    h
+}
+
+/// What a user sees of several kept files: each is a row of the open
+/// project, drawn muted, with no right-click menu, and a click or a double
+/// click shows none of its text; the project's programs beside them are
+/// drawn as usual, open with a click, save and deploy, and every kept file
+/// is on the box byte for byte afterwards.
+#[test]
+fn several_kept_files_are_muted_rows_and_the_programs_beside_them_still_open_save_and_deploy() {
+    let b = Bench::new();
+    let jar = Jar::default();
+    let mut h = kept_page(&b, &jar);
+    let muted = [
+        crate::theme::Theme::dark().muted,
+        crate::theme::Theme::light().muted,
+    ];
+    let current = |h: &mut Harness| h.bv().projects.open.as_ref().unwrap().current.clone();
+    for st in ["main.st", "extra.st"] {
+        assert!(h.app.chrome.rect(&format!("file {st}")).is_some(), "{st} listed");
+        let c = h.colour_of(st).expect("drawn");
+        assert!(
+            !muted.contains(&c),
+            "{st} is drawn as a program, not muted: {c:?}"
+        );
+    }
+    for (f, body) in KEPT {
+        let row = format!("file {f}");
+        assert!(h.app.chrome.rect(&row).is_some(), "{f} listed");
+        let c = h.colour_of(f).expect("drawn");
+        assert!(muted.contains(&c), "{f} is drawn muted: {c:?}");
+        // No right-click menu: nothing to copy, rename, delete or deploy.
+        h.right_click(h.rect(&row).center());
+        let menu: Vec<String> = h
+            .app
+            .chrome
+            .hits
+            .iter()
+            .map(|(k, _)| k.clone())
+            .filter(|k| k.starts_with("menu "))
+            .collect();
+        assert!(menu.is_empty(), "{f}: a menu on a kept row: {menu:?}");
+        h.key(egui::Key::Escape);
+        h.wait(0.2);
+        // A click and a double click open nothing and show none of it.
+        h.press(&row);
+        h.press(&row);
+        h.wait(0.3);
+        assert_eq!(current(&mut h).as_deref(), Some("main.st"), "{f}");
+        assert!(!h.drew(body), "{f}: its text is on the page");
+        h.app.chrome.show_files();
+        h.wait(0.3);
+    }
+
+    // The programs beside them open and stay editable.
+    h.press("file extra.st");
+    h.wait(0.3);
+    assert_eq!(current(&mut h).as_deref(), Some("extra.st"));
+    h.press("file main.st");
+    h.wait(0.3);
+    assert_eq!(current(&mut h).as_deref(), Some("main.st"));
+    let edited = format!("{MAIN}(* edited beside kept files *)\n");
+    let p = &mut h.bv().projects;
+    p.current_mut().unwrap().text = edited.clone();
+    p.save();
+    settle(&b, &jar, p);
+    assert!(!p.dirty(), "{:?}", p.notice);
+    p.deploy();
+    settle(&b, &jar, p);
+    assert!(
+        matches!(p.deploy, Deploy::Done(_)),
+        "a project with kept files deploys: {:?} {:?}",
+        p.deploy,
+        p.diags
+    );
+    assert_eq!(
+        b.json("/api/projects/line/files/main.st")["text"],
+        edited.as_str()
+    );
+    for (f, body) in KEPT {
+        let got = b.json(&format!("/api/projects/line/files/{f}"));
+        assert_eq!(got["text"], body, "{f} unchanged on the box: {got}");
+    }
+}
+
+/// The Delete key deletes the row last clicked (docs/UI.md, the Files
+/// tab). After a click on a kept row it never asks to delete another file
+/// or the whole project.
+#[test]
+fn the_delete_key_after_a_click_on_a_kept_row_asks_to_delete_nothing_else() {
+    let b = Bench::new();
+    let jar = Jar::default();
+    let mut h = kept_page(&b, &jar);
+    let allowed = |c: &Option<Act>| c.is_none() || *c == Some(Act::DeleteFile("pump-curves.json".into()));
+    // A program clicked first, then the kept row.
+    h.press("file extra.st");
+    h.press("file pump-curves.json");
+    h.wait(0.2);
+    h.key(egui::Key::Delete);
+    let asked = h.bv().files_ui.confirm.clone();
+    assert!(
+        allowed(&asked),
+        "clicked pump-curves.json, pressed Delete, asked: {asked:?}"
+    );
+    h.bv().files_ui.confirm = None;
+    h.key(egui::Key::Escape);
+    h.wait(0.2);
+
+    // The kept row the only click on a fresh page.
+    let b = Bench::new();
+    let jar = Jar::default();
+    let mut h = kept_page(&b, &jar);
+    h.press("file pump-curves.json");
+    h.wait(0.2);
+    h.key(egui::Key::Delete);
+    let asked = h.bv().files_ui.confirm.clone();
+    assert!(
+        allowed(&asked),
+        "clicked pump-curves.json, pressed Delete, asked: {asked:?}"
+    );
+    // Whatever was asked, the program files are all still on the box.
+    let on_box = b.json("/api/projects/line")["files"].to_string();
+    assert!(
+        on_box.contains("\"main.st\"") && on_box.contains("\"extra.st\""),
+        "{on_box}"
+    );
+}
+
+/// The Files pane keeps its default width with kept files listed, the
+/// longest name included: the same as for a project of programs only, and
+/// at `LEFT_W` (CLAUDE.md: new panel content is tested at the panel's
+/// default width).
+#[test]
+fn kept_rows_leave_the_files_pane_at_its_default_width() {
+    let b = Bench::new();
+    let jar = Jar::default();
+    let mut v = page(&b, &jar, Some(("alice", ALICE)));
+    upload_zip(
+        &b,
+        &jar,
+        &mut v.projects,
+        "plain",
+        &[("main.st", MAIN), ("extra.st", BLOCKS), ("io.map", MAP)],
+    );
+    let session = v.session.clone();
+    let mut h = Harness::new(v, session);
+    h.app.chrome.show_files();
+    h.wait(0.3);
+    let plain = h.rect("left");
+    let plain_diagram = h.app.chrome.diagram.left();
+
+    let mut h = kept_page(&b, &jar);
+    let kept = h.rect("left");
+    let grew = kept.right() - plain.right();
+    assert!(grew.abs() <= 8.0, "kept rows moved the pane edge {grew} pt");
+    let left = h.app.chrome.diagram.left();
+    assert!(
+        (left - crate::editor::LEFT_W).abs() <= 16.0 && (left - plain_diagram).abs() <= 8.0,
+        "the pane at its default width {}: {left} (programs only: {plain_diagram})",
+        crate::editor::LEFT_W
+    );
+    // Its tooltip up, the pane still holds.
+    h.hover(&format!("file {}", KEPT[4].0));
+    let grew = h.rect("left").right() - plain.right();
+    assert!(grew.abs() <= 8.0, "the tooltip moved the pane edge {grew} pt");
+}
+
+/// The tooltip of a kept row is what a plant engineer reads (CLAUDE.md
+/// Voice, "Errors a user meets"): it says in plain words the file is not
+/// used and cannot be opened here, with no developer words.
+#[test]
+fn a_kept_rows_tooltip_says_in_plain_words_it_is_not_used_and_cannot_be_opened() {
+    let b = Bench::new();
+    let jar = Jar::default();
+    let mut h = kept_page(&b, &jar);
+    h.wait(1.5);
+    let before = texts(&h);
+    h.hover("file pump-curves.json");
+    let tip: Vec<String> = texts(&h).into_iter().filter(|t| !before.contains(t)).collect();
+    let all = tip.join(" ");
+    let low = all.to_lowercase();
+    assert!(low.contains("not used"), "says it is not used: {tip:?}");
+    assert!(
+        low.contains("cannot be opened") || low.contains("can't be opened"),
+        "says it cannot be opened: {tip:?}"
+    );
+    for jargon in [
+        "kept_name",
+        "api",
+        "json",
+        "http",
+        "crate",
+        "rust",
+        "agent",
+        "buffer",
+        "schema",
+        "parse",
+        "unknown",
+        "error",
+        "null",
+        "none",
+    ] {
+        assert!(
+            !low.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                .any(|w| w == jargon),
+            "{jargon:?} in the tooltip: {all}"
+        );
+    }
+    assert!(all.len() <= 160, "a short line: {} chars: {all}", all.len());
+}
+
 /// A value set by hand on a box's diagram is saved on the box in its file
 /// with a History entry, and Undo restores the file (`crate::by_hand`).
 #[test]

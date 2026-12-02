@@ -411,3 +411,16 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   goes when a deploy succeeds or another project opens. Describe's
   refusals offer the same button (`agent refused help`). Nothing opens by
   itself. Tests: `box_projects_tests::skipper_running_tests`.
+- **A file this release does not use stays in the project, shown and
+  shut.** A box project can hold a file this release has no use for
+  (`pump-curves.json`, `main.st.bak`, a newer release's file). Files tab,
+  the project open: each such file is listed under the project as its
+  own row (`file NAME`) in the muted colour, and its tooltip says in plain
+  words that it is not used by this release, is kept with the project,
+  never built or run, and cannot be opened or edited here. A click or a
+  double click opens nothing, a right-click offers no menu, and the Delete
+  key after a click on it never asks to delete another file or the
+  project. The programs beside it list, open, save and deploy as usual,
+  and the kept files stay on the box unchanged. A project holding only
+  kept files opens none of them. The Files pane keeps its default width
+  with them listed. Tests: `box_projects_tests` (`kept`).
