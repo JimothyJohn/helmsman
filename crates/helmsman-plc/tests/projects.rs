@@ -1720,6 +1720,101 @@ fn a_kept_file_is_listed_as_not_used_by_the_check_and_the_deploy() {
     assert_eq!(kept(&r.json()), k, "{:?}", r.json());
 }
 
+/// Applying a stored proposal answers with the warnings the proposal
+/// lists, and a clean one with none.
+#[test]
+fn a_proposals_apply_answer_lists_the_warnings_the_proposal_lists() {
+    let b = Bench::new();
+    let s = b.alice();
+    let apply = |source: &str| {
+        let made = post_json(
+            b.addr,
+            "/api/proposals",
+            Some(&s),
+            &json!({ "kind": "module", "manifest": MANIFEST, "source": source }),
+        );
+        assert_eq!(made.status, 201, "{made:?}");
+        let made = made.json();
+        let id = made["id"].as_u64().unwrap();
+        let r = post_json(
+            b.addr,
+            &format!("/api/proposals/{id}/replay"),
+            Some(&s),
+            &json!({}),
+        );
+        assert_eq!(r.status, 201, "{r:?}");
+        let n = r.json()["replay"].as_u64().unwrap();
+        let r = post_json(
+            b.addr,
+            &format!("/api/proposals/{id}/apply"),
+            Some(&s),
+            &json!({ "replay": n }),
+        );
+        assert_eq!(r.status, 200, "{r:?}");
+        (made, r.json())
+    };
+    let (made, applied) = apply(RETAIN_MODULE);
+    let listed = made["warnings"].as_array().unwrap();
+    assert_eq!(listed.len(), 1, "the proposal lists its warning: {made}");
+    assert_eq!(applied["warnings"], made["warnings"], "{applied}");
+    let (made, applied) = apply(SOURCE);
+    assert_eq!(made["warnings"], json!([]), "{made}");
+    assert_eq!(applied["warnings"], json!([]), "{applied}");
+}
+
+/// A rollback never claims an empty list it has not computed: it lists
+/// the snapshot project's warnings, or has no `warnings` key.
+#[test]
+fn a_rollback_never_claims_no_warnings_for_a_project_that_has_one() {
+    let b = Bench::new();
+    let s = b.alice();
+    b.project(
+        &s,
+        "orig",
+        &[("main.st", MAIN), ("blocks.st", BLOCKS), ("io.map", MAP)],
+    );
+    std::fs::write(
+        b.projects_root().join("orig/pump-curves.json"),
+        "{\"curve\": [0.0, 1.5]}\n",
+    )
+    .unwrap();
+    let r = b.deploy(&s, "orig");
+    assert_eq!(r.status, 200, "{r:?}");
+    let with_kept = r.json()["snapshot"].as_str().unwrap().to_string();
+    b.project(&s, "other", &[("main.st", RETAIN_MODULE), ("io.map", MAP)]);
+    let r = b.deploy(&s, "other");
+    assert_eq!(r.status, 200, "{r:?}");
+    assert_ne!(r.json()["snapshot"], json!(with_kept));
+
+    let n = post_json(
+        b.addr,
+        &format!("/api/snapshots/{with_kept}/replay"),
+        Some(&s),
+        &json!({}),
+    )
+    .json()["replay"]
+        .as_u64()
+        .unwrap();
+    let r = post_json(
+        b.addr,
+        &format!("/api/snapshots/{with_kept}/rollback"),
+        Some(&s),
+        &json!({ "replay": n }),
+    );
+    assert_eq!(r.status, 200, "{r:?}");
+    let j = r.json();
+    match j.get("warnings") {
+        None => {}
+        Some(w) => assert!(
+            w.as_array()
+                .unwrap()
+                .iter()
+                .any(|x| x["file"] == "pump-curves.json"),
+            "a list that omits the kept file's entry claims too much: {j}"
+        ),
+    }
+}
+
 #[test]
 fn concurrent_saves_never_tear_a_file() {
     let b = Arc::new(Bench::new());
