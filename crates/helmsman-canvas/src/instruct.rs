@@ -714,7 +714,7 @@ impl Instruct {
         } else {
             instruction.clone()
         };
-        Ok(self.begin(env, earlier, instruction, &text, plan))
+        Ok(self.begin(env, earlier, instruction, &text, plan, None))
     }
 
     /// The `<chat_about>` envelope of what was collected, which is spent
@@ -740,6 +740,7 @@ impl Instruct {
         instruction: String,
         text: &str,
         plan: bool,
+        about: Option<String>,
     ) -> Ask {
         // What was said since the last change goes after what was done.
         self.talk.retain(|t| t.project == env.project);
@@ -751,8 +752,9 @@ impl Instruct {
             all.push(p.entry());
         }
         let earlier: Vec<String> = fit(&all, HISTORY_TOKENS);
-        // The collected chips go with an instruction.
-        self.about = self.take_about();
+        // The collected chips go with an instruction; a resend carries the
+        // first request's, and leaves what was collected since for the next.
+        self.about = about.unwrap_or_else(|| self.take_about());
         self.last.clone_from(&instruction);
         self.design_named.clear();
         let hash = crate::change::hash(
@@ -1003,14 +1005,9 @@ impl Instruct {
         if let Some(a) = self.held_elsewhere() {
             return Err(format!("A change is held for {a}."));
         }
-        let (about, chips, draft) = (self.about.clone(), self.chips.clone(), self.draft.clone());
-        let named = self.named.clone();
+        let (about, draft) = (self.about.clone(), self.draft.clone());
         self.held = None;
-        let ask = self.begin(env, earlier, instruction.to_string(), text, false);
-        // The first send spent them; the next instruction's are still its own.
-        self.about = about;
-        self.named = named;
-        self.chips = chips;
+        let ask = self.begin(env, earlier, instruction.to_string(), text, false, Some(about));
         // The box showed the instruction again after the failure: it is
         // sent, so it is not in the box twice.
         self.draft = if draft.trim() == instruction {
@@ -2324,6 +2321,8 @@ pub struct View {
     /// The question that goes with the instruction under way or just
     /// done (`crate::ask`), when there is one.
     pub card: Option<crate::ask::Card>,
+    /// A menu of the page is open (the diagram's): Enter belongs to it.
+    pub menu_open: bool,
     /// A big ask waiting for the engineer's pick, with the time it takes
     /// in one go ([`estimate_secs`]).
     pub big: Option<(u64, u64)>,
@@ -3014,11 +3013,39 @@ pub fn ui(ui: &mut egui::Ui, chrome: &mut crate::editor::Chrome, s: &mut Instruc
     pick.map(Act::Answer).or(act)
 }
 
-/// Whether the input of the pass held an Enter press the platform did not
-/// call a repeat, before egui relabels events ([`enter_pick`]).
-#[derive(Default)]
+/// What the input of a pass says, read before egui touches it and before
+/// any pane draws ([`enter_pick`]): who had the keyboard when the frame
+/// began, whether a popup or modal was open, and whether an Enter press
+/// came as a press from a key that had been seen up. egui itself calls a
+/// key-down a repeat only when it saw the key go down earlier, so after
+/// the window regained focus (egui forgets the keys then) a held key
+/// arrives as a plain press: the watch therefore needs a release, seen
+/// since the window last had focus, before a press counts.
 struct EnterWatch {
-    genuine: bool,
+    /// An Enter press, without modifiers, from a key seen up, is in this
+    /// pass's input.
+    press: bool,
+    /// The key was seen up since the window last gained focus and since
+    /// the question opened.
+    up: bool,
+    /// The widget that had the keyboard when the frame began.
+    focus: Option<egui::Id>,
+    /// A popup, menu or modal was open when the frame began.
+    covered: bool,
+    /// When the question on show first showed open, page time.
+    opened: Option<f64>,
+}
+
+impl Default for EnterWatch {
+    fn default() -> Self {
+        Self {
+            press: false,
+            up: true,
+            focus: None,
+            covered: false,
+            opened: None,
+        }
+    }
 }
 
 impl egui::Plugin for EnterWatch {
@@ -3026,27 +3053,47 @@ impl egui::Plugin for EnterWatch {
         "enter-watch"
     }
 
-    fn input_hook(&mut self, _ctx: &egui::Context, input: &mut egui::RawInput) {
-        self.genuine = input.events.iter().any(|e| {
-            matches!(
-                e,
+    fn input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        self.focus = ctx.memory(egui::Memory::focused);
+        self.covered = egui::Popup::is_any_open(ctx)
+            || ctx.any_popup_open()
+            || ctx.memory(|m| m.top_modal_layer().is_some());
+        self.press = false;
+        for e in &input.events {
+            match e {
+                egui::Event::WindowFocused(_) => self.up = false,
                 egui::Event::Key {
                     key: egui::Key::Enter,
                     pressed: true,
-                    repeat: false,
+                    repeat,
+                    modifiers,
                     ..
+                } => {
+                    self.press |= !repeat && self.up && modifiers.is_none();
+                    self.up = false;
                 }
-            )
-        });
+                egui::Event::Key {
+                    key: egui::Key::Enter,
+                    pressed: false,
+                    ..
+                } => self.up = true,
+                _ => {}
+            }
+        }
     }
 }
 
+/// How long a question is open before Enter picks its answer, seconds.
+const ENTER_ARM: f64 = 0.5;
+
 /// A new press of Enter while a question is open picks its first answer
-/// (Nick, 2026-12-01). New: not a repeat, no modifier, and the key was up
-/// at the frame before, so the press that sent the instruction (consumed
-/// by the box, and still down when the question comes) never answers it.
-/// Not while another field, a menu or a modal has the keyboard, nor in a
-/// box that has text: that Enter sends the text.
+/// (Nick, 2026-12-01). New: not a repeat, no modifier, the key seen up
+/// since the window gained focus and since the question opened, and the
+/// question open for [`ENTER_ARM`] s, so the press that sent the
+/// instruction never answers it. Judged by who had the keyboard when the
+/// frame began: another field's Enter is its own, and so is the box's
+/// when it holds text of the engineer's. Until it is armed, an Enter that
+/// would have been the answer does nothing at all.
 fn enter_pick(ui: &egui::Ui, s: &Instruct, v: &View) -> Option<usize> {
     let ctx = ui.ctx();
     let key = egui::Id::unique("agent-enter-down");
@@ -3056,40 +3103,49 @@ fn enter_pick(ui: &egui::Ui, s: &Instruct, v: &View) -> Option<usize> {
         .data(|d| d.get_temp::<(u64, bool)>(key))
         .is_some_and(|(at, was)| was && at + 2 >= now);
     ctx.data_mut(|d| d.insert_temp(key, (now, down)));
-    let card = v.card.as_ref()?;
-    if card.state != crate::ask::State::Open || card.picked.is_some() || card.shown().is_none() {
+    let handle = ctx.plugin_or_default::<EnterWatch>();
+    let mut watch = handle.lock();
+    let open = v
+        .card
+        .as_ref()
+        .is_some_and(|c| c.state == crate::ask::State::Open && c.picked.is_none() && c.shown().is_some());
+    if !open {
+        watch.opened = None;
         return None;
     }
-    // egui calls the first press after the key was up a press even when
-    // the browser said repeat (the key was down as the window got focus):
-    // the watch saw the event as it came.
-    let genuine = ctx.plugin_or_default::<EnterWatch>().lock().genuine;
-    let fresh = genuine
-        && ui.input(|i| {
-            i.events.iter().any(|e| {
-                matches!(e, egui::Event::Key { key: egui::Key::Enter, pressed: true, repeat: false, modifiers, .. }
-                    if modifiers.is_none())
-            })
-        });
-    if !fresh || before || ctx.any_popup_open() {
+    let time = ui.input(|i| i.time);
+    if watch.opened.is_none() {
+        watch.opened = Some(time);
+        if before {
+            watch.up = false;
+        }
+    }
+    let pressed = ui.input(|i| {
+        i.events.iter().any(|e| {
+            matches!(e, egui::Event::Key { key: egui::Key::Enter, pressed: true, modifiers, .. }
+                if modifiers.is_none())
+        })
+    });
+    if !pressed || watch.covered || v.menu_open {
         return None;
     }
     let field = ctx.data(|d| d.get_temp::<egui::Id>(egui::Id::unique("agent-field-id")));
-    let keyboard = ctx.memory(|m| (m.focused(), m.top_modal_layer().is_some()));
     // The box holds nothing, or only the instruction put back after a run
-    // that ended, untouched: that Enter answers. Any other text is the
-    // engineer's, and Enter in the box sends it.
+    // that ended, untouched: that Enter is the answer's. Any other text is
+    // the engineer's, and Enter in the box sends it.
     let text_ok = s.draft.trim().is_empty() || (!s.last.is_empty() && s.draft == s.last);
-    let ours = match keyboard {
-        (_, true) => false,
-        (None, _) => text_ok,
-        (Some(f), _) => Some(f) == field && text_ok,
+    let ours = match watch.focus {
+        None => text_ok,
+        Some(f) => Some(f) == field && text_ok,
     };
     if !ours {
         return None;
     }
+    // The answer's Enter, or one that is not yet or not quite: the box
+    // must not send with it either.
     ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
-    Some(0)
+    let armed = watch.opened.is_some_and(|at| time - at >= ENTER_ARM);
+    (watch.press && armed).then_some(0)
 }
 
 fn tab_ui(ui: &mut egui::Ui, chrome: &mut crate::editor::Chrome, s: &mut Instruct, v: &View) -> Option<Act> {

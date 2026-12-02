@@ -231,6 +231,10 @@ pub enum State {
     /// Answered before the Agent had written anything: the instruction
     /// went out again with the answer in it.
     Sent,
+    /// Answered, and the instruction that went with the answer has ended
+    /// by now without a failure: a reply in words, a change held or
+    /// written.
+    Over,
     /// Answered while the Agent was writing: compared once its change
     /// has passed its checks.
     Waiting,
@@ -315,7 +319,7 @@ impl Card {
     pub fn answered(&self) -> Option<(&Question, usize)> {
         matches!(
             self.state,
-            State::Sent | State::Covered | State::Amending | State::Kept | State::Unchecked
+            State::Sent | State::Over | State::Covered | State::Amending | State::Kept | State::Unchecked
         )
         .then(|| self.question.as_ref().zip(self.picked))
         .flatten()
@@ -327,6 +331,7 @@ impl Card {
         match self.state {
             State::Asking | State::Open => None,
             State::Sent => Some("Working with your answer."),
+            State::Over => Some("Your instruction went with your answer."),
             State::Waiting => Some("Your answer is checked against the change when it is ready."),
             State::Checking => Some("Checking the change against your answer…"),
             State::Covered => Some("The change does what you answered."),
@@ -342,23 +347,30 @@ impl Card {
 }
 
 /// What the first answer's tooltip says besides what every answer's does.
-const ENTER_TIP: &str = "Pick this answer, the one suggested first. Enter picks it. The change is checked against it before it is written.";
+const ENTER_TIP: &str = "Pick this answer, the one suggested first. Enter picks it while the box is empty or holds only your instruction put back. The change is checked against it before it is written.";
+/// The same once the instruction is over: nothing is being checked.
+const ENTER_TIP_OVER: &str = "Pick this answer, the one suggested first: your instruction is sent again with it. Enter picks it while the box is empty or holds only your instruction put back.";
 /// The other answers' tooltip.
+/// The other answers' once the instruction is over.
+const PICK_TIP_OVER: &str = "Pick this answer: your instruction is sent again with it.";
 const PICK_TIP: &str = "Pick this answer. The change is checked against it before it is written.";
 /// The symbol's own tooltip.
-const ENTER_SYMBOL_TIP: &str = "Enter picks the first answer.";
+const ENTER_SYMBOL_TIP: &str =
+    "Enter picks the first answer while the box is empty or holds only your instruction put back.";
 /// The side of the Enter symbol, points.
 const ENTER_SIDE: f32 = 18.0;
 
 /// An answer as a button: the text wraps, a word too long for the row
 /// breaks, and the row is as tall as the text needs. With `enter` the
 /// Enter symbol sits at its right end, reported as `agent answer enter`
-/// (the first answer, while the question is open).
+/// (the first answer, while the question is open). `over`: the instruction
+/// is over, so nothing is checked and the click sends it again.
 fn answer_button(
     ui: &mut egui::Ui,
     chrome: &mut crate::editor::Chrome,
     answer: &str,
     enter: bool,
+    over: bool,
 ) -> egui::Response {
     use egui::text::LayoutJob;
     let pad = ui.spacing().button_padding;
@@ -379,7 +391,14 @@ fn answer_button(
     let galley = ui.fonts_mut(|f| f.layout_job(job));
     let high = (galley.size().y.max(side) + 2.0 * pad.y).max(ui.spacing().interact_size.y);
     let (rect, response) = ui.allocate_exact_size(egui::vec2(width, high), egui::Sense::click());
-    let response = response.tip(if enter { ENTER_TIP } else { PICK_TIP });
+    let tip = match (enter, over) {
+        (true, false) => ENTER_TIP,
+        (true, true) => ENTER_TIP_OVER,
+        (false, false) => PICK_TIP,
+        (false, true) => PICK_TIP_OVER,
+    };
+    let response = response.tip(tip);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, answer));
     if ui.is_rect_visible(rect) {
         let v = *ui.style().interact(&response);
         let painter = ui.painter();
@@ -460,7 +479,7 @@ pub fn ui(
                     match card.picked {
                         None => {
                             for (k, answer) in q.answers.iter().enumerate() {
-                                let r = answer_button(ui, chrome, answer, k == 0 && card.state == State::Open);
+                                let r = answer_button(ui, chrome, answer, k == 0 && card.state == State::Open, note.is_some());
                                 chrome.hit(format!("agent answer {k}"), r.rect);
                                 if r.clicked() {
                                     clicked = Some(k);

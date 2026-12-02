@@ -1476,7 +1476,7 @@ impl PlaygroundView {
                 self.card_run = None;
             }
         }
-        self.tidy_question(ctx);
+        self.tidy_question();
     }
 
     /// Whether the I/O tab offers a start state in words: only on the free
@@ -1802,7 +1802,7 @@ impl PlaygroundView {
     /// instruction's or left with its project (Nick, 2026-12-01); an
     /// answer that no change can come for (the run is over without one)
     /// is given again, or asked for again.
-    fn tidy_question(&mut self, ctx: &egui::Context) {
+    fn tidy_question(&mut self) {
         use crate::ask::State;
         let no_question = self
             .card
@@ -1813,27 +1813,43 @@ impl PlaygroundView {
             .as_ref()
             .is_some_and(|r| r.project != self.proj.open);
         if no_question || elsewhere {
+            let said = elsewhere
+                && !self.instruct.busy()
+                && self
+                    .instruct
+                    .outcome
+                    .as_ref()
+                    .is_none_or(|o| !o.status.contains("project"));
             self.drop_question();
+            if said {
+                self.instruct
+                    .failed("the question was closed because another project was opened");
+                self.log_outcome();
+            }
             return;
         }
         if self.instruct.busy() {
             return;
         }
+        // The run is over: an answer no change will be compared with, or
+        // sent with, does not stay picked. Nothing is sent by itself; the
+        // reply or the failure stays in the tab, and one more click or
+        // Enter sends the instruction with the answer.
+        let failed = self.instruct.outcome.as_ref().is_some_and(|o| {
+            matches!(
+                o.kind,
+                crate::instruct::Kind::Failed | crate::instruct::Kind::Refused
+            )
+        });
         match self.card.as_ref().map(|c| c.state.clone()) {
-            Some(State::Waiting) => {
-                if !self.resend_with_answer(ctx) {
-                    self.reopen_question();
+            Some(State::Waiting | State::Checking | State::Amending) => self.reopen_question(),
+            Some(State::Sent) if failed => self.reopen_question(),
+            // It went with the instruction, which has ended by itself (a
+            // reply in words, a change held or written).
+            Some(State::Sent) => {
+                if let Some(card) = &mut self.card {
+                    card.state = State::Over;
                 }
-            }
-            Some(State::Sent | State::Checking | State::Amending)
-                if self.instruct.outcome.as_ref().is_some_and(|o| {
-                    matches!(
-                        o.kind,
-                        crate::instruct::Kind::Failed | crate::instruct::Kind::Refused
-                    )
-                }) =>
-            {
-                self.reopen_question();
             }
             _ => {}
         }
@@ -3540,7 +3556,7 @@ impl PlaygroundView {
         self.summary_settle();
         self.settle(ctx);
         self.design_count();
-        self.tidy_question(ctx);
+        self.tidy_question();
         let t = ctx.input(|i| i.time);
         self.check_due(t, false);
         self.arrange();
@@ -4793,6 +4809,7 @@ impl PlaygroundView {
                 room_below: Some(0.0),
                 progress: self.progress(ctx.input(|i| i.time)),
                 card: self.card.clone(),
+                menu_open: self.dmenu.is_open() || self.sim_popup.is_some(),
                 big: self
                     .big
                     .as_ref()

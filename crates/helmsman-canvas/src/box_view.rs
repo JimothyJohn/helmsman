@@ -1875,6 +1875,7 @@ impl BoxView {
             // The question card is the page's for now (TODO.md
             // `agent-wait-questions`: a box after `agent-progress-box`).
             card: None,
+            menu_open: false,
             big: None,
             io: None,
             versions: self.versions(),

@@ -390,9 +390,15 @@ The canvas must feel alive and professionally built. The theme basics stay
   take: it wears the Enter symbol, and a new press of Enter (no modifier,
   not a repeat, the key up before it; a key that was already down is not) picks it while
   the box is empty or holds only the instruction put back after a failed
-  run, untouched. The press that sent the instruction never
-  answers a question that comes after it; with text in the box Enter sends
-  the text. No example prompts in the empty tab (he found them
+  run, untouched. Who had the keyboard when the frame began decides (another
+  field's Enter is its own; no menu open), the key must have been seen up
+  since the window gained focus and since the question opened, and Enter
+  does nothing at all for 0.5 s after the question shows. The press that
+  sent the instruction never answers a question that comes after it; with
+  text in the box Enter sends the text. A question whose instruction ended
+  with a reply or a failure is not answered by itself: a reply in words or
+  a failure leaves it open, and one more click or Enter sends the
+  instruction with the answer. No example prompts in the empty tab (he found them
   confusing). The output can be selected. The arrows restore the prompt and the output of the step
   shown and log nothing; the clock beside them turns the answer area into
   the searchable list of versions. No "Stop and reset" checkbox: a
