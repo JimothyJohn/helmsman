@@ -164,7 +164,7 @@ usage: helmsman-plc [PROGRAM.st|PROJECT.xml ...] [--module SPEC ...] [--module-d
                        a device's web console when that console is on this
                        same machine (127.0.0.1, ::1), 1..=65535 (default
                        80). A console simulator started without privileges
-                       cannot bind port 80 on Linux or macOS. A device
+                       cannot bind port 80 on Linux. A device
                        anywhere else is always reached on port 80
   --node URL           the Skipper this box programs (http://IP:PORT): the
                        canvas this box serves watches that node, as its

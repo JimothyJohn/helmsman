@@ -194,9 +194,11 @@ impl Failure {
 fn from_console_at(e: &moxa::Error, at: &str) -> Failure {
     let mut f = from_console(e);
     match e {
+        // The console is read and logged into, never written to, while it
+        // is opened: nothing on the device changed whichever request failed.
         moxa::Error::Unreachable(why) => {
             f.why = format!(
-                "Cannot reach the device's console at {at}: {why}. Nothing was sent to the device. Check the address and that the device is on."
+                "Cannot reach the device's console at {at}: {why}. Nothing was changed on the device. Check the address and that the device is on."
             );
         }
         moxa::Error::Refused(why) => {
@@ -206,7 +208,7 @@ fn from_console_at(e: &moxa::Error, at: &str) -> Failure {
         }
         e if e.is_transport() => {
             f.why = format!(
-                "The device's console at {at} did not answer: {e}. Check the address and that the device is on."
+                "The device's console at {at} did not answer: {e}. Nothing was changed on the device. Check the address and that the device is on."
             );
         }
         _ => {}
@@ -542,6 +544,21 @@ impl State {
         let (target, password) = self.check(ctx, id)?;
         let mut cfg = self.setup.console.clone();
         cfg.password = password.as_ref().map(|s| moxa::Secret::new(s.expose()));
+        if let Some(p) = &password
+            && let Err(e) = moxa::check_login_password(p.expose())
+        {
+            return Err(Failure::new(
+                422,
+                "refused",
+                format!(
+                    "The password saved for {id} cannot be used to log in to a console: {}. Nothing was sent to the device. Enter the password again.",
+                    match e {
+                        moxa::Error::Refused(why) => why,
+                        _ => "it is not accepted".to_string(),
+                    }
+                ),
+            ));
+        }
         // Only after the check: nothing is sent before it passes.
         let ips = if self.setup.moved() {
             Setup::loopback(&target)
@@ -570,8 +587,9 @@ impl State {
     }
 
     /// The console at the first of `ips` that takes a connection, and where
-    /// it is. The next address is tried only after a failure to connect, so
-    /// nothing, a password included, was sent to the one before.
+    /// it is. The next address is tried only when no connection was made
+    /// to this one, so no request, a login included, reached the unit
+    /// before; any other failure is returned as it is.
     fn connect_loopback(
         &self,
         ips: Vec<std::net::IpAddr>,
@@ -580,10 +598,10 @@ impl State {
         let mut last = None;
         for ip in ips {
             let at = show_addr(ip, self.setup.http_port);
-            match moxa::Console::connect_ip(ip, self.setup.http_port, cfg.clone()) {
+            match moxa::Console::connect_ip_noting(ip, self.setup.http_port, cfg.clone()) {
                 Ok(c) => return Ok((c, at)),
-                Err(e @ moxa::Error::Unreachable(_)) => last = Some(from_console_at(&e, &at)),
-                Err(e) => return Err(from_console_at(&e, &at)),
+                Err((e @ moxa::Error::Unreachable(_), false)) => last = Some(from_console_at(&e, &at)),
+                Err((e, _)) => return Err(from_console_at(&e, &at)),
             }
         }
         Err(last.unwrap_or_else(|| {
