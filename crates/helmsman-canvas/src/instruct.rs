@@ -3216,36 +3216,25 @@ pub fn ui(ui: &mut egui::Ui, chrome: &mut crate::editor::Chrome, s: &mut Instruc
 /// What the input of a pass says, read before egui touches it and before
 /// any pane draws ([`enter_pick`]): who had the keyboard when the frame
 /// began, whether a popup or modal was open, and whether an Enter press
-/// came as a press from a key that had been seen up. egui itself calls a
-/// key-down a repeat only when it saw the key go down earlier, so after
-/// the window regained focus (egui forgets the keys then) a held key
-/// arrives as a plain press: the watch therefore needs a release, seen
-/// since the window last had focus, before a press counts.
+/// is a new one. egui itself calls a key-down a repeat only when it saw
+/// the key go down earlier, so after the window changed focus (egui
+/// forgets the keys then) a held key arrives as a plain press: a press
+/// is therefore new only when no Enter key-down was seen in the
+/// [`ENTER_GAP`] s before it, whatever the focus did meanwhile. A held
+/// key repeats faster than that and never answers; the first press after
+/// its release does.
+#[derive(Default)]
 struct EnterWatch {
-    /// An Enter press, without modifiers, from a key seen up, is in this
-    /// pass's input.
+    /// A new Enter press, without modifiers, is in this pass's input.
     press: bool,
-    /// The key was seen up since the window last gained focus and since
-    /// the question opened.
-    up: bool,
+    /// When an Enter key-down was last seen, input time.
+    last_down: Option<f64>,
     /// The widget that had the keyboard when the frame began.
     focus: Option<egui::Id>,
     /// A popup, menu or modal was open when the frame began.
     covered: bool,
     /// When the question on show first showed open, page time.
     opened: Option<f64>,
-}
-
-impl Default for EnterWatch {
-    fn default() -> Self {
-        Self {
-            press: false,
-            up: true,
-            focus: None,
-            covered: false,
-            opened: None,
-        }
-    }
 }
 
 impl egui::Plugin for EnterWatch {
@@ -3259,9 +3248,9 @@ impl egui::Plugin for EnterWatch {
             || ctx.any_popup_open()
             || ctx.memory(|m| m.top_modal_layer().is_some());
         self.press = false;
+        let time = input.time.unwrap_or_default();
         for e in &input.events {
             match e {
-                egui::Event::WindowFocused(_) => self.up = false,
                 egui::Event::Key {
                     key: egui::Key::Enter,
                     pressed: true,
@@ -3269,26 +3258,30 @@ impl egui::Plugin for EnterWatch {
                     modifiers,
                     ..
                 } => {
-                    self.press |= !repeat && self.up && modifiers.is_none();
-                    self.up = false;
+                    let fresh = self.last_down.is_none_or(|at| time - at >= ENTER_GAP);
+                    self.press |= !repeat && fresh && modifiers.is_none();
+                    self.last_down = Some(time);
                 }
                 egui::Event::Key {
                     key: egui::Key::Enter,
                     pressed: false,
                     ..
-                } => self.up = true,
+                } => self.last_down = None,
                 _ => {}
             }
         }
     }
 }
 
+/// An Enter key-down this soon after another is part of a held key, seconds.
+const ENTER_GAP: f64 = 0.25;
+
 /// How long a question is open before Enter picks its answer, seconds.
 const ENTER_ARM: f64 = 0.5;
 
 /// A new press of Enter while a question is open picks its first answer
-/// (Nick, 2026-12-01). New: not a repeat, no modifier, the key seen up
-/// since the window gained focus and since the question opened, and the
+/// (Nick, 2026-12-01). New: not a repeat, no modifier, no Enter
+/// key-down in the [`ENTER_GAP`] s before it, and the
 /// question open for [`ENTER_ARM`] s, so the press that sent the
 /// instruction never answers it. Judged by who had the keyboard when the
 /// frame began: another field's Enter is its own, and so is the box's
@@ -3296,13 +3289,6 @@ const ENTER_ARM: f64 = 0.5;
 /// would have been the answer does nothing at all.
 fn enter_pick(ui: &egui::Ui, s: &Instruct, v: &View) -> Option<usize> {
     let ctx = ui.ctx();
-    let key = egui::Id::unique("agent-enter-down");
-    let now = ctx.cumulative_pass_nr();
-    let down = ui.input(|i| i.key_down(egui::Key::Enter));
-    let before = ctx
-        .data(|d| d.get_temp::<(u64, bool)>(key))
-        .is_some_and(|(at, was)| was && at + 2 >= now);
-    ctx.data_mut(|d| d.insert_temp(key, (now, down)));
     let handle = ctx.plugin_or_default::<EnterWatch>();
     let mut watch = handle.lock();
     let open = v
@@ -3316,9 +3302,6 @@ fn enter_pick(ui: &egui::Ui, s: &Instruct, v: &View) -> Option<usize> {
     let time = ui.input(|i| i.time);
     if watch.opened.is_none() {
         watch.opened = Some(time);
-        if before {
-            watch.up = false;
-        }
     }
     let pressed = ui.input(|i| {
         i.events.iter().any(|e| {

@@ -675,6 +675,11 @@ impl PlaygroundView {
                 if let Some(a) = &apply {
                     self.instruct.answer_applied(a, None);
                     self.log_outcome();
+                    // The program the question was asked about is written
+                    // and open: the question has nothing left to ask.
+                    if a.scope == crate::scope::Scope::NewProject {
+                        self.drop_question();
+                    }
                 }
                 let size = if dropped > 0 {
                     format!(" {dropped} oldest iteration(s) dropped: the project was past its size.")
@@ -1898,6 +1903,29 @@ impl PlaygroundView {
         }
     }
 
+    /// The question of another project was dropped: the outcome says so.
+    /// A run under way ends with it. A change written stays as it is, and
+    /// any other outcome keeps its kind and its words, with the sentence
+    /// after them.
+    fn say_question_closed(&mut self, busy: bool) {
+        const CLOSED: &str = "the question was closed because another project was opened";
+        if busy {
+            self.stop_answer_with(CLOSED);
+        } else if let Some(o) = &mut self.instruct.outcome {
+            if o.kind == crate::instruct::Kind::Applied || o.status.contains(CLOSED) {
+                return;
+            }
+            let end = if o.status.ends_with('.') { "" } else { "." };
+            o.status = format!(
+                "{}{end} The question was closed because another project was opened.",
+                o.status
+            );
+        } else {
+            self.instruct.failed(CLOSED);
+        }
+        self.log_outcome();
+    }
+
     /// A card with nothing on it, and one of another project than the one
     /// open, go. A question stays until it is answered, replaced by a new
     /// instruction's or left with its project (Nick, 2026-12-01); an
@@ -1922,12 +1950,32 @@ impl PlaygroundView {
             // Its project was replaced, renamed or deleted: the question
             // is for a project that is no longer there.
             let busy = self.instruct.busy();
+            let sent = self.card.as_ref().is_some_and(|c| c.picked.is_some());
             self.drop_question();
-            let why = format!(
-                "the question was closed because {what} after it was asked. Nothing was sent and nothing was changed"
-            );
+            let closed = format!("the question was closed because {what} after it was asked");
+            let why = if sent {
+                closed.clone()
+            } else {
+                format!("{closed}. Nothing was sent and nothing was changed")
+            };
             if busy {
                 self.stop_answer_with(&why);
+            } else if let Some(o) = &mut self.instruct.outcome {
+                // What the answer's own run came to stays; a failure
+                // says why the question went as well.
+                if matches!(
+                    o.kind,
+                    crate::instruct::Kind::Failed | crate::instruct::Kind::Refused
+                ) && !o.status.contains("the question was closed")
+                {
+                    let end = if o.status.ends_with('.') { "" } else { "." };
+                    o.status = format!(
+                        "{}{end} The question was closed because {what} after it was asked.",
+                        o.status
+                    );
+                } else {
+                    return;
+                }
             } else {
                 self.instruct.failed(&why);
             }
@@ -1935,18 +1983,10 @@ impl PlaygroundView {
             return;
         }
         if no_question || elsewhere {
-            let said = elsewhere
-                && !self.instruct.busy()
-                && self
-                    .instruct
-                    .outcome
-                    .as_ref()
-                    .is_none_or(|o| !o.status.contains("project"));
+            let busy = self.instruct.busy();
             self.drop_question();
-            if said {
-                self.instruct
-                    .failed("the question was closed because another project was opened");
-                self.log_outcome();
+            if elsewhere {
+                self.say_question_closed(busy);
             }
             return;
         }

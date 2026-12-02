@@ -347,13 +347,13 @@ impl Card {
 }
 
 /// What the first answer's tooltip says besides what every answer's does.
-const ENTER_TIP: &str = "Pick this answer, the one suggested first. Enter picks it while the box is empty or holds only your instruction put back. The change is checked against it before it is written.";
+const ENTER_TIP: &str = "Pick this answer, the one suggested first. If a change is already drafted it is checked against the answer before it is written; if not, your instruction is sent again with it. Enter picks it while the box is empty or holds only your instruction put back.";
 /// The same once the instruction is over: nothing is being checked.
 const ENTER_TIP_OVER: &str = "Pick this answer, the one suggested first: your instruction is sent again with it. Enter picks it while the box is empty or holds only your instruction put back.";
 /// The other answers' tooltip.
 /// The other answers' once the instruction is over.
 const PICK_TIP_OVER: &str = "Pick this answer: your instruction is sent again with it.";
-const PICK_TIP: &str = "Pick this answer. The change is checked against it before it is written.";
+const PICK_TIP: &str = "Pick this answer. If a change is already drafted it is checked against the answer before it is written; if not, your instruction is sent again with it.";
 /// The symbol's own tooltip.
 const ENTER_SYMBOL_TIP: &str =
     "Enter picks the first answer while the box is empty or holds only your instruction put back.";
