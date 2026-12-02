@@ -1146,7 +1146,16 @@ mod page {
         assert!(!v.instruct.busy());
         let o = v.instruct.outcome.as_ref().unwrap();
         assert_eq!(o.kind, Kind::Failed);
-        assert!(o.status.contains("project changed"), "says why: {}", o.status);
+        let lines: Vec<&str> = o.status.lines().collect();
+        assert_eq!(
+            lines,
+            [
+                "main.st is unchanged.",
+                "The question was closed because another project was opened."
+            ],
+            "says why, once, the reason on its own line: {}",
+            o.status
+        );
         assert_eq!(
             v.card, None,
             "the question belongs to the project it was asked in"
@@ -1179,11 +1188,11 @@ mod page {
         assert_eq!(v.card, None);
         // The engineer is told, as for a switch during a run.
         let o = v.instruct.outcome.as_ref().expect("an outcome");
-        assert_eq!(o.kind, Kind::Failed);
+        assert_eq!(o.kind, Kind::Failed, "the failed run's own outcome stays");
         assert!(
-            o.status.to_lowercase().contains("project"),
-            "the page says why the question went: {}",
-            o.status
+            says(&v).contains("the question was closed because another project was opened."),
+            "the page says why the question went: {:?}",
+            says(&v)
         );
     }
 
@@ -1269,10 +1278,8 @@ mod page {
         ReplaceSame,
         /// Upload of a zip of other text, then Replace.
         ReplaceOther,
-        /// Renamed, and open under its new name.
-        RenameAway,
         /// Renamed away, another project renamed to the name and opened,
-        /// with no frame in between.
+        /// with no frame in between (a swap: the name is a new project).
         RenameSwap,
         /// Deleted (another project opens).
         Delete,
@@ -1281,21 +1288,33 @@ mod page {
     }
 
     impl Lose {
-        const ALL: [Lose; 6] = [
+        const ALL: [Lose; 5] = [
             Lose::ReplaceSame,
             Lose::ReplaceOther,
-            Lose::RenameAway,
             Lose::RenameSwap,
             Lose::Delete,
             Lose::DeleteUpload,
         ];
 
-        /// What the page may say, in lower case: the act, as fits.
-        fn words(self) -> &'static str {
+        /// The sentences the page may close the question with, in lower
+        /// case (round 3, 5: "The question was closed because mine was
+        /// deleted." / "... was replaced." / "... because another project
+        /// was opened."). A rename of the open project keeps its question
+        /// (round 3, 3), so it is not a way to lose it.
+        fn sentences(self) -> &'static [&'static str] {
             match self {
-                Lose::ReplaceSame | Lose::ReplaceOther => "replace",
-                Lose::RenameAway | Lose::RenameSwap => "renam",
-                Lose::Delete | Lose::DeleteUpload => "delet",
+                Lose::ReplaceSame | Lose::ReplaceOther => {
+                    &["the question was closed because mine was replaced."]
+                }
+                Lose::RenameSwap => &[
+                    "the question was closed because another project was opened.",
+                    "the question was closed because mine was replaced.",
+                ],
+                Lose::Delete => &["the question was closed because mine was deleted."],
+                Lose::DeleteUpload => &[
+                    "the question was closed because mine was deleted.",
+                    "the question was closed because mine was replaced.",
+                ],
             }
         }
     }
@@ -1322,7 +1341,6 @@ mod page {
                 v.proj.upload("mine.zip", other);
                 v.proj.replace();
             }
-            Lose::RenameAway => v.proj.rename("mine", "mine2"),
             Lose::RenameSwap => {
                 v.proj.rename("mine", "mine2");
                 v.proj.rename("other", "mine");
@@ -1338,6 +1356,19 @@ mod page {
 
     /// The question is gone, the page says why, and nothing the engineer
     /// clicks goes to the Agent or the side agent.
+    fn says_why(v: &PlaygroundView, how: Lose, what: &str) {
+        let said = says(v);
+        assert!(
+            how.sentences().iter().any(|s| said.contains(s)),
+            "{what}: {how:?}: the page says one of {:?}: {said:?}",
+            how.sentences()
+        );
+        assert!(
+            !said.contains("this page asked to") && !said.contains("after it was asked"),
+            "{what}: {how:?}: the page speaks of itself: {said:?}"
+        );
+    }
+
     fn question_ended(v: &mut PlaygroundView, how: Lose, what: &str) {
         v.tick(&egui::Context::default());
         settle_frames(v);
@@ -1349,12 +1380,7 @@ mod page {
             .as_ref()
             .unwrap_or_else(|| panic!("{what}: {how:?}: no outcome"));
         assert_eq!(o.kind, Kind::Failed, "{what}: {how:?}");
-        assert!(
-            o.status.to_lowercase().contains(how.words()),
-            "{what}: {how:?}: the page says why ({:?} expected): {}",
-            how.words(),
-            o.status
-        );
+        says_why(v, how, what);
         let (agent, side_n) = (v.link.sent.len(), v.side.sent.len());
         click(v, 0);
         click(v, 1);
@@ -1506,7 +1532,12 @@ mod page {
         assert!(!v.instruct.busy(), "the replace ends the resent run");
         let o = v.instruct.outcome.as_ref().expect("an outcome");
         assert_eq!(o.kind, Kind::Failed);
-        assert!(o.status.to_lowercase().contains("replace"), "{}", o.status);
+        assert!(
+            says(&v).contains("mine was replaced"),
+            "round 3, 5: the page says it plainly: {:?}",
+            says(&v)
+        );
+        assert!(!says(&v).contains("this page asked to"), "{:?}", says(&v));
         // Whatever the Agent still says is not held and not written.
         let main = v.proj.files.get("main.st").cloned();
         reply(&mut v, &answer(&latched()));
@@ -1569,11 +1600,18 @@ mod page {
         assert!(v.instruct.busy());
     }
 
+    /// Everything the page tells of the outcome: its status, its reason
+    /// and its problems, one piece to a line, in lower case.
     fn says(v: &PlaygroundView) -> String {
         v.instruct
             .outcome
             .as_ref()
-            .map(|o| o.status.to_lowercase())
+            .map(|o| {
+                let mut pieces = vec![o.status.clone()];
+                pieces.extend(o.why.clone());
+                pieces.extend(o.problems.clone());
+                pieces.join("\n").to_lowercase()
+            })
             .unwrap_or_default()
     }
 
@@ -1594,7 +1632,7 @@ mod page {
                 !said.contains("nothing was changed") || !said.contains("nothing was sent"),
                 "{how:?}: {said}"
             );
-            assert!(said.contains(how.words()), "{how:?}: the page says why: {said}");
+            says_why(&v, how, "after the answer was sent");
             assert!(!v.instruct.busy(), "{how:?}: the resend ended with its project");
         }
     }
@@ -1615,7 +1653,7 @@ mod page {
                 "{how:?}: {:?}",
                 v.instruct.outcome
             );
-            let before = v.instruct.outcome.clone();
+            let before = v.instruct.outcome.clone().expect("an outcome");
             lose(&mut v, how, &other);
             v.tick(&egui::Context::default());
             settle_frames(&mut v);
@@ -1626,7 +1664,15 @@ mod page {
                 "{how:?}: a reply that came in is a failure now: {}",
                 o.status
             );
-            assert_eq!(Some(o), before, "{how:?}: the reply stays as it was");
+            assert_eq!(o.kind, before.kind, "{how:?}");
+            // Round 3, 4: the Agent's words stay whole, and the page also
+            // says why the question went.
+            assert!(
+                says(&v).contains(&before.status.to_lowercase()),
+                "{how:?}: the reply stays: {:?}",
+                says(&v)
+            );
+            says_why(&v, how, "a said outcome");
         }
     }
 
@@ -1642,7 +1688,7 @@ mod page {
                 Some(Kind::Applied),
                 "{how:?}"
             );
-            let before = v.instruct.outcome.clone();
+            let before = v.instruct.outcome.clone().expect("an outcome");
             lose(&mut v, how, &other);
             v.tick(&egui::Context::default());
             settle_frames(&mut v);
@@ -1653,7 +1699,15 @@ mod page {
                 "{how:?}: a change that was written is a failure now: {}",
                 o.status
             );
-            assert_eq!(Some(o), before, "{how:?}: the outcome stays as it was");
+            assert_eq!(o.kind, before.kind, "{how:?}");
+            // Round 3, 4: what was written stays said, and the page also
+            // says why the question went.
+            assert!(
+                says(&v).contains(&before.status.to_lowercase()),
+                "{how:?}: the outcome stays: {:?}",
+                says(&v)
+            );
+            says_why(&v, how, "an applied outcome");
         }
     }
 
@@ -1666,9 +1720,21 @@ mod page {
         settle_frames(v);
         assert_eq!(v.card, None, "{what}: the question went");
         let said = says(v);
+        // Round 3, 5: the sentence, unless the outcome already says the
+        // open project changed; never both.
+        let sentence = said.contains("the question was closed because another project was opened.");
+        let status = said.contains("the open project changed");
         assert!(
-            said.contains("question"),
-            "{what}: the page says the question was closed: {said:?}"
+            sentence || status,
+            "{what}: the page says why the question closed: {said:?}"
+        );
+        assert!(
+            !(sentence && status),
+            "{what}: the reason is said twice: {said:?}"
+        );
+        assert!(
+            !said.contains("this page asked to") && !said.contains("after it was asked"),
+            "{what}: the page speaks of itself: {said:?}"
         );
         let agent = v.link.sent.len();
         click(v, 0);
@@ -1730,5 +1796,147 @@ mod page {
         assert!(open_question(&v), "{:?}", v.card);
         assert!(says(&v).contains("project"), "precondition: {}", says(&v));
         opened_by_hand_the_question_ends_and_says_so(&mut v, "reply that says project");
+    }
+
+    // ---- round 3: a rename keeps the question; every closing says why;
+    // the engineer's own switch is not a failure ----
+
+    /// A failed run with the question open in `mine`, then `mine` renamed
+    /// `mine2` (and open under that name).
+    fn renamed_under_a_failed_run() -> PlaygroundView {
+        let (mut v, _) = two_projects();
+        send(&mut v, INSTRUCTION);
+        side_reply(&mut v, QUESTION);
+        run_unreachable(&mut v);
+        settle_frames(&mut v);
+        assert!(open_question(&v), "{:?}", v.card);
+        v.proj.rename("mine", "mine2");
+        v.tick(&egui::Context::default());
+        settle_frames(&mut v);
+        assert_eq!(v.proj.open, "mine2", "precondition: open under the new name");
+        v
+    }
+
+    #[test]
+    fn a_rename_of_the_open_project_keeps_its_question_and_the_answer_goes_to_the_new_name() {
+        let mut v = renamed_under_a_failed_run();
+        assert!(
+            open_question(&v),
+            "the question went with the rename: {:?} {:?}",
+            v.card,
+            v.instruct.outcome
+        );
+        let before = v.link.sent.len();
+        click(&mut v, 0);
+        resent_with_first_answer(&v, before);
+        reply(&mut v, &answer(&latched()));
+        land(&mut v);
+        assert_eq!(v.proj.open, "mine2");
+        assert_eq!(
+            v.proj.files["main.st"],
+            latched(),
+            "written to the renamed project"
+        );
+        assert!(
+            !v.proj.saved.contains_key("mine"),
+            "no project of the old name came back"
+        );
+    }
+
+    #[test]
+    fn a_rename_of_the_open_project_while_the_run_is_under_way_keeps_its_question_too() {
+        let (mut v, _) = two_projects();
+        send(&mut v, INSTRUCTION);
+        side_reply(&mut v, QUESTION);
+        assert!(open_question(&v), "{:?}", v.card);
+        v.proj.rename("mine", "mine2");
+        v.tick(&egui::Context::default());
+        settle_frames(&mut v);
+        assert!(
+            open_question(&v),
+            "the question went with the rename: {:?} {:?}",
+            v.card,
+            v.instruct.outcome
+        );
+        click(&mut v, 0);
+        assert_eq!(v.card.as_ref().and_then(|c| c.picked), Some(0), "{:?}", v.card);
+    }
+
+    /// An outcome of `kind` on screen, as the page leaves it, beside the
+    /// open question of a failed run.
+    fn with_outcome_of_kind(kind: Kind) -> (PlaygroundView, Vec<u8>) {
+        let (mut v, other) = two_projects();
+        send(&mut v, INSTRUCTION);
+        side_reply(&mut v, QUESTION);
+        run_unreachable(&mut v);
+        settle_frames(&mut v);
+        let o = v.instruct.outcome.as_mut().expect("an outcome");
+        o.kind = kind;
+        o.status = "The lamp stays off until start is pressed.".into();
+        o.why = None;
+        o.problems.clear();
+        assert!(open_question(&v), "{:?}", v.card);
+        (v, other)
+    }
+
+    #[test]
+    fn whatever_the_outcome_on_screen_a_question_that_closes_says_why() {
+        for kind in [
+            Kind::Said,
+            Kind::Applied,
+            Kind::Undone,
+            Kind::Failed,
+            Kind::Refused,
+        ] {
+            for how in Lose::ALL {
+                let (mut v, other) = with_outcome_of_kind(kind);
+                lose(&mut v, how, &other);
+                v.tick(&egui::Context::default());
+                settle_frames(&mut v);
+                assert_eq!(v.card, None, "{kind:?} {how:?}");
+                says_why(&v, how, &format!("{kind:?} outcome"));
+                assert!(
+                    says(&v).contains("the lamp stays off until start is pressed."),
+                    "{kind:?} {how:?}: what the outcome said stays: {:?}",
+                    says(&v)
+                );
+            }
+            let (mut v, _) = with_outcome_of_kind(kind);
+            v.open_project("other");
+            v.tick(&egui::Context::default());
+            settle_frames(&mut v);
+            assert_eq!(v.card, None, "{kind:?}");
+            assert!(
+                says(&v).contains("the question was closed because another project was opened."),
+                "{kind:?}: a switch closed the question and the page is silent: {:?}",
+                says(&v)
+            );
+        }
+    }
+
+    #[test]
+    fn a_switch_of_the_engineers_own_with_no_outcome_yet_is_not_shown_as_a_failure() {
+        let (mut v, _) = two_projects();
+        send(&mut v, INSTRUCTION);
+        side_reply(&mut v, QUESTION);
+        run_unreachable(&mut v);
+        settle_frames(&mut v);
+        v.instruct.outcome = None;
+        assert!(open_question(&v), "{:?}", v.card);
+        v.open_project("other");
+        v.tick(&egui::Context::default());
+        settle_frames(&mut v);
+        assert_eq!(v.card, None);
+        let o = v
+            .instruct
+            .outcome
+            .as_ref()
+            .expect("the page says the question closed");
+        assert_ne!(o.kind, Kind::Failed, "nothing was attempted or broken: {o:?}");
+        assert!(
+            says(&v).contains("the question was closed because another project was opened."),
+            "{:?}",
+            says(&v)
+        );
     }
 }

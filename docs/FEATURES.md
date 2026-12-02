@@ -203,21 +203,36 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   pane or opened later in the frame), not in the first half second after
   the question shows (a click answers at any time), and not for a key
   that has been down since before the question (a held or auto-repeating
-  Enter never answers, however long, also across a change of focus; the
-  next press after it is released does). A fresh press after the window
-  regained the focus, or the focus moved between the canvas and a text
-  field, answers the first time, when no Enter key-down was seen in the
-  0.25 s before it and no release was seen since (a release that is seen
-  ends the earlier press at once, so Enter, Enter, Enter answers each
-  time once the card is armed). A new program named after a question is written and
-  reported applied, never failed; opening another project by hand closes
-  the question and the page says so, whatever the status held before; and
+  Enter never answers, however long and with however long an initial
+  delay before the first repeat, also across a change of focus; the
+  next press after it is released does). A second key-down with no
+  release seen since the first is a held key and answers nothing, at any
+  gap; if a release was truly never delivered and the focus never
+  changed, the next press may be ignored and the one after it answers. A
+  fresh press after the window regained the focus, or the focus moved
+  between the canvas and a text field, answers the first time, when no
+  Enter key-down was seen in the 0.25 s before it (a release that is
+  seen ends the earlier press at once, so Enter, Enter, Enter answers
+  each time once the card is armed). An answer button the keyboard is on
+  (Shift+Tab onto it) obeys the same rule for Enter and Space: nothing in
+  the first half second, never on a repeat or a held key, once for a
+  fresh press after; a pointer click on it answers at once. A new program
+  named after a question is written and reported applied, never failed;
+  renaming the open project keeps its question, which stays answerable
+  and whose answer goes to the renamed project; opening another project
+  by hand, or deleting or replacing the open one, closes the question and
+  the page says why in plain words on a line of its own, whatever the
+  outcome on screen before (the Agent's own words, applied, undone or
+  failed): "The question was closed because mine was deleted." (or "was
+  replaced", or "because another project was opened"), said once when the
+  outcome already says the open project changed; a question closed by the
+  engineer's own switch with no outcome yet is not shown as a failure; and
   a reply or a change that came in is not turned into a failure when the
   project is lost afterwards. An answer picked while the Agent was writing, when
   the run then ends with no change (a reply in words, a refusal, a failed
   relay), reopens the question and sends nothing by itself.
   A question belongs to the project it was asked in, at the generation
-  of that name: once the page replaces, renames or deletes that project
+  of that name: once the page replaces or deletes that project
   (also when another project takes its name), the question goes, the page
   says why, and no click or Enter sends anything into whatever has the
   name now, whether its text is the same or not. A resend

@@ -1280,24 +1280,20 @@ fn two_downs(gap_frames: usize, release_between: bool) -> Harness {
 }
 
 #[test]
-fn a_down_still_held_blocks_a_second_one_for_0_25_s_and_a_seen_release_does_not() {
-    // 14 frames are 0.233 s, 16 are 0.267 s (15, the edge, is not tried).
-    // No release seen between the downs: the first key may still be down
-    // (held, or auto-repeating with its state unknown), so a down under
-    // 0.25 s after it is not a press, and one after it is.
-    let mut h = two_downs(14, false);
-    assert!(
-        open(&mut h),
-        "no release: a down 0.233 s after another answered: {:?}",
-        card(&mut h)
-    );
-    assert_eq!(sim(&mut h).link.sent.len(), 1);
-    let mut h = two_downs(16, false);
-    assert_eq!(
-        card(&mut h).picked,
-        Some(0),
-        "no release: a down 0.267 s after another did not answer"
-    );
+fn a_down_still_held_blocks_a_second_one_whatever_the_gap_and_a_seen_release_does_not() {
+    // Round 3 (the coordinator's brief, 1): a second down with no release
+    // seen is a held key and answers nothing, 0.233 s, 0.267 s or a second
+    // after the first. The first Enter of this test is at about 0.35 s
+    // (card age), inside its first half second, so it is not an answer.
+    for gap in [14, 16, 40] {
+        let mut h = two_downs(gap, false);
+        assert!(
+            open(&mut h),
+            "no release seen: a down {gap} frames after another answered: {:?}",
+            card(&mut h)
+        );
+        assert_eq!(sim(&mut h).link.sent.len(), 1, "gap {gap}");
+    }
     // A release that was seen ends the first press at once: down, up,
     // down is a fresh press however short the gap, once the card is armed
     // (Enter, Enter, Enter rushes through the recommended options).
@@ -1390,4 +1386,442 @@ fn after_the_run_ended_the_first_answers_tip_does_not_claim_the_change_is_checke
         "no change is being made, so none is checked: {tip}"
     );
     assert!(tip.contains("Enter"), "it still says Enter picks it: {tip}");
+}
+
+// ---- round 3: a held key, a focused option, a rename, the closing
+// sentence (the coordinator's brief of 2026-12-02) ----
+
+/// A held Enter as an operating system reports it: the first down, nothing
+/// for `delay` seconds, then a key-down every `rate` frames for 3 s. The
+/// page is told `repeat: false` for each (raw key events reach it so);
+/// every other one is flagged as a repeat in `flagged`.
+fn held_with_os_delay(h: &mut Harness, delay: f64, rate: usize, flagged: bool) {
+    h.frame(vec![enter(true, false, Modifiers::NONE)]);
+    let idle = (delay * 60.0).round() as usize;
+    for _ in 1..idle {
+        h.frame(vec![]);
+    }
+    let downs = 180 / rate;
+    for n in 0..downs {
+        h.frame(vec![enter(true, flagged && n % 2 == 1, Modifiers::NONE)]);
+        for _ in 1..rate {
+            h.frame(vec![]);
+        }
+    }
+}
+
+#[test]
+fn a_held_enter_never_answers_with_a_real_initial_delay_and_repeat_rate_and_a_press_after_the_release_does() {
+    for delay in [0.3, 0.375, 0.5, 0.66, 1.0] {
+        for rate in [2usize, 6] {
+            for flagged in [false, true] {
+                let what = format!("delay {delay} s, a repeat every {rate} frames, flagged {flagged}");
+                let mut h = just_arrived();
+                h.wait(0.2);
+                held_with_os_delay(&mut h, delay, rate, flagged);
+                assert!(open(&mut h), "{what}: a held Enter answered: {:?}", card(&mut h));
+                assert_eq!(sim(&mut h).link.sent.len(), 1, "{what}");
+                h.frame(vec![enter(false, false, Modifiers::NONE)]);
+                h.wait(0.1);
+                assert!(open(&mut h), "{what}: the release answered");
+                tap(&mut h);
+                assert_eq!(
+                    card(&mut h).picked,
+                    Some(0),
+                    "{what}: the press after the release did not answer"
+                );
+            }
+        }
+    }
+}
+
+/// One frame carrying two Tab presses and their releases.
+fn tab(h: &mut Harness, shift: bool) {
+    let modifiers = if shift { Modifiers::SHIFT } else { Modifiers::NONE };
+    let ev = |pressed| Event::Key {
+        key: Key::Tab,
+        physical_key: None,
+        pressed,
+        repeat: false,
+        modifiers,
+    };
+    h.frame(vec![ev(true), ev(false), ev(true), ev(false)]);
+}
+
+/// The answer button the keyboard is on, if it is on one.
+fn focused_answer(h: &mut Harness) -> Option<usize> {
+    let id = h.ctx.memory(egui::Memory::focused)?;
+    let r = h.ctx.read_response(id)?.rect;
+    ["agent answer 0", "agent answer 1"]
+        .iter()
+        .position(|k| h.has(k) && h.rect(k).intersects(r.shrink(2.0)))
+}
+
+/// Shift+Tab until the keyboard is on answer `k`, from nothing focused or
+/// from the field; the card's age then, in seconds.
+fn tab_onto_answer(h: &mut Harness, k: usize, from_field: bool, early: bool) -> f64 {
+    let shown = h.time;
+    if from_field {
+        let field = h.rect("agent instruction");
+        h.click(field.center());
+        h.frame(vec![]);
+    } else {
+        h.ctx
+            .memory_mut(|m| m.surrender_focus(m.focused().unwrap_or(egui::Id::NULL)));
+        h.frame(vec![]);
+    }
+    let mut tabs = 0;
+    for _ in 0..40 {
+        if focused_answer(h) == Some(k) {
+            break;
+        }
+        tab(h, true);
+        tabs += 1;
+    }
+    let _ = tabs;
+    assert_eq!(focused_answer(h), Some(k), "Shift+Tab reached answer {k}");
+    let age = h.time - shown;
+    assert!(
+        !early || age < 0.4,
+        "the test must run inside the first half second (age {age:.3} s, answer {k}, from the field {from_field})"
+    );
+    age
+}
+
+fn key_event(key: Key, pressed: bool, repeat: bool) -> Event {
+    Event::Key {
+        key,
+        physical_key: None,
+        pressed,
+        repeat,
+        modifiers: Modifiers::NONE,
+    }
+}
+
+#[test]
+fn a_key_on_a_focused_answer_does_nothing_before_the_card_is_half_a_second_old() {
+    for key in [Key::Enter, Key::Space] {
+        for k in [0usize, 1] {
+            for from_field in [false, true] {
+                let what = format!("{key:?} on answer {k}, from the field {from_field}");
+                let mut h = just_arrived();
+                tab_onto_answer(&mut h, k, from_field, true);
+                h.frame(vec![key_event(key, true, false)]);
+                h.frame(vec![key_event(key, false, false)]);
+                assert!(
+                    open(&mut h),
+                    "{what}: answered inside the first half second: {:?}",
+                    card(&mut h)
+                );
+                assert_eq!(sim(&mut h).link.sent.len(), 1, "{what}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_key_held_on_a_focused_answer_never_answers_and_a_fresh_press_after_the_release_answers_once() {
+    for key in [Key::Enter, Key::Space] {
+        for k in [0usize, 1] {
+            for (delay, rate) in [(0.3, 2usize), (0.5, 6), (0.66, 2)] {
+                let what = format!("{key:?} on answer {k}, delay {delay} s, repeat every {rate} frames");
+                let mut h = just_arrived();
+                tab_onto_answer(&mut h, k, false, true);
+                h.frame(vec![key_event(key, true, false)]);
+                for _ in 1..(delay * 60.0_f64).round() as usize {
+                    h.frame(vec![]);
+                }
+                for n in 0..180 / rate {
+                    h.frame(vec![key_event(key, true, n % 2 == 1)]);
+                    for _ in 1..rate {
+                        h.frame(vec![]);
+                    }
+                }
+                assert!(open(&mut h), "{what}: a held key answered: {:?}", card(&mut h));
+                assert_eq!(sim(&mut h).link.sent.len(), 1, "{what}");
+                h.frame(vec![key_event(key, false, false)]);
+                h.wait(0.1);
+                assert!(open(&mut h), "{what}: the release answered");
+                // The card is more than half a second old, the key was let
+                // go: a new press answers, once. Space acts on the option
+                // the keyboard is on, so a Space that lost it is put back
+                // by hand: where the keyboard sits after a long Space hold
+                // is not what this test is about (ruled 2026-12-02: Nick's
+                // ask is Enter; the fresh-Space case is pinned in
+                // a_fresh_key_with_the_keyboard_on_an_answer_takes_that_answer_once).
+                if key == Key::Space && focused_answer(&mut h) != Some(k) {
+                    tab_onto_answer(&mut h, k, false, false);
+                }
+                h.frame(vec![key_event(key, true, false)]);
+                h.frame(vec![key_event(key, false, false)]);
+                h.wait(0.3);
+                let picked = card(&mut h).picked;
+                // Which answer the key takes is not asked here, only that it
+                // answers (once).
+                assert!(picked.is_some(), "{what}: the fresh press: {picked:?}");
+                assert_eq!(sim(&mut h).link.sent.len(), 2, "{what}: one more request");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_key_on_a_focused_answer_after_half_a_second_answers_once() {
+    for key in [Key::Enter, Key::Space] {
+        let mut h = just_arrived();
+        h.wait(ARM + 0.2);
+        tab_onto_answer(&mut h, 1, false, false);
+        h.frame(vec![key_event(key, true, false)]);
+        h.frame(vec![key_event(key, false, false)]);
+        h.wait(0.3);
+        let picked = card(&mut h).picked;
+        assert!(picked.is_some(), "{key:?}: {picked:?}");
+        assert_eq!(sim(&mut h).link.sent.len(), 2, "{key:?}: one more request");
+    }
+}
+
+#[test]
+fn a_fresh_key_with_the_keyboard_on_an_answer_takes_that_answer_once() {
+    for key in [Key::Enter, Key::Space] {
+        let mut h = just_arrived();
+        h.wait(ARM + 0.2);
+        tab_onto_answer(&mut h, 1, false, false);
+        h.frame(vec![key_event(key, true, false)]);
+        h.frame(vec![key_event(key, false, false)]);
+        h.wait(0.3);
+        assert_eq!(card(&mut h).picked, Some(1), "{key:?}: the focused answer");
+        assert_eq!(sim(&mut h).link.sent.len(), 2, "{key:?}: one more request");
+        let said = last_request(&mut h);
+        assert!(said.contains("Comes back on by itself"), "{key:?}: {said}");
+    }
+}
+
+#[test]
+fn a_click_on_an_answer_inside_the_first_half_second_answers_at_once_whatever_has_the_keyboard() {
+    for from_field in [false, true] {
+        let mut h = just_arrived();
+        tab_onto_answer(&mut h, 0, from_field, true);
+        h.press("agent answer 1");
+        h.frame(vec![]);
+        assert_eq!(card(&mut h).picked, Some(1), "from the field {from_field}");
+        assert_eq!(sim(&mut h).link.sent.len(), 2);
+    }
+}
+
+// ---- a rename of the open project keeps its question ----
+
+fn latched_answer() -> String {
+    let code = crate::verify_tests::LAMP.replace("lamp := start;", "lamp := start OR lamp;");
+    format!(
+        "Why: the lamp latches.\n\n```st\n{code}```\n\n{}",
+        crate::instruct_tests::latches()
+    )
+}
+
+#[test]
+fn after_a_rename_of_the_open_project_the_question_is_still_up_and_the_answer_goes_to_the_new_name() {
+    for by in ["a click", "Enter"] {
+        let mut h = failed_with_open_card();
+        sim(&mut h).proj.rename("mine", "mine2");
+        h.wait(0.2);
+        assert_eq!(sim(&mut h).proj.open, "mine2");
+        let (is_open, has) = (open(&mut h), h.has("agent answer 0"));
+        let state = (sim(&mut h).card.clone(), sim(&mut h).instruct.outcome.clone());
+        assert!(
+            is_open && has,
+            "{by}: the card went with the rename: {:?} {:?}",
+            state.0,
+            state.1
+        );
+        if by == "Enter" {
+            tap(&mut h);
+        } else {
+            h.press("agent answer 0");
+        }
+        h.wait(0.2);
+        assert_eq!(sim(&mut h).link.sent.len(), 2, "{by}: the answer was sent");
+        assert!(last_request(&mut h).contains(FIRST), "{by}");
+        crate::instruct_tests::reply(sim(&mut h), &latched_answer());
+        h.wait(0.3);
+        crate::instruct_tests::apply(sim(&mut h));
+        let v = sim(&mut h);
+        assert_eq!(v.proj.open, "mine2", "{by}");
+        assert!(
+            v.proj.files["main.st"].contains("lamp := start OR lamp;"),
+            "{by}: the change was written to the renamed project"
+        );
+        assert!(
+            !v.proj.saved.contains_key("mine"),
+            "{by}: no project of the old name"
+        );
+    }
+}
+
+#[test]
+fn after_a_rename_while_the_run_is_under_way_the_question_is_still_up_and_answerable() {
+    let mut h = open_card();
+    sim(&mut h).proj.rename("mine", "mine2");
+    h.wait(0.2);
+    let (is_open, has) = (open(&mut h), h.has("agent answer 0"));
+    let state = (sim(&mut h).card.clone(), sim(&mut h).instruct.outcome.clone());
+    assert!(
+        is_open && has,
+        "the card went with the rename: {:?} {:?}",
+        state.0,
+        state.1
+    );
+    h.press("agent answer 0");
+    h.wait(0.2);
+    assert_eq!(card(&mut h).picked, Some(0));
+}
+
+// ---- the closing sentence ----
+
+const AGENT_WORDS: &str = "which output drives the lamp, Q1 or Q2? Tell me and I will write it.";
+
+/// A card that was open beside an outcome of `kind` (its text the Agent's
+/// words), then lost to `act`: "delete", "replace" or "switch".
+fn closed_by(kind: crate::instruct::Kind, act: &str) -> Harness {
+    let mut h = failed_with_open_card();
+    {
+        let o = sim(&mut h).instruct.outcome.as_mut().expect("an outcome");
+        o.kind = kind;
+        o.status = AGENT_WORDS.into();
+        // Applied shows "Done: <why>", the others their status.
+        o.why = (kind == crate::instruct::Kind::Applied).then(|| AGENT_WORDS.to_string());
+        o.problems.clear();
+    }
+    h.wait(0.1);
+    assert!(
+        h.drew(AGENT_WORDS),
+        "{kind:?}: precondition, the outcome is on the page"
+    );
+    lose(&mut h, act);
+    h
+}
+
+fn lose(h: &mut Harness, act: &str) {
+    match act {
+        "delete" => sim(h).proj.delete("mine"),
+        "replace" => {
+            let zip = sim(h).proj.zip().expect("a zip").1;
+            sim(h).proj.upload("mine.zip", &zip);
+            sim(h).proj.replace();
+        }
+        _ => {
+            sim(h).proj.create("other", None);
+            if sim(h).proj.open != "other" {
+                sim(h).open_project("other");
+            }
+        }
+    }
+    h.wait(0.3);
+}
+
+fn sentence_for(act: &str) -> &'static str {
+    match act {
+        "delete" => "The question was closed because mine was deleted.",
+        "replace" => "The question was closed because mine was replaced.",
+        _ => "The question was closed because another project was opened.",
+    }
+}
+
+#[test]
+fn a_question_that_closes_says_why_in_plain_words_on_its_own_line_whatever_the_outcome_before() {
+    use crate::instruct::Kind;
+    for kind in [
+        Kind::Said,
+        Kind::Applied,
+        Kind::Undone,
+        Kind::Failed,
+        Kind::Refused,
+    ] {
+        for act in ["delete", "replace", "switch"] {
+            let what = format!("{kind:?} then {act}");
+            let mut h = closed_by(kind, act);
+            assert!(sim(&mut h).card.is_none(), "{what}: the card is still there");
+            let sentence = sentence_for(act);
+            let all = texts(&h);
+            let line = all
+                .iter()
+                .flat_map(|t| t.split('\n'))
+                .find(|l| l.contains(sentence))
+                .unwrap_or_else(|| panic!("{what}: the page does not say {sentence:?}: {all:?}"));
+            assert!(
+                !line.contains(AGENT_WORDS) && !line.contains("hich output"),
+                "{what}: the sentence is glued into the Agent's words: {line:?}"
+            );
+            assert!(h.drew(AGENT_WORDS), "{what}: the Agent's words are gone");
+            for t in &all {
+                assert!(
+                    !t.contains("this page asked to") && !t.contains("after it was asked"),
+                    "{what}: the page speaks of itself: {t:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_switch_during_a_run_says_the_project_changed_once() {
+    let mut h = open_card();
+    lose(&mut h, "switch");
+    assert!(sim(&mut h).card.is_none());
+    let all = texts(&h);
+    let lines: Vec<&str> = all.iter().flat_map(|t| t.split('\n')).collect();
+    let sentence = "The question was closed because another project was opened.";
+    assert_eq!(
+        lines.iter().filter(|l| l.contains(sentence)).count(),
+        1,
+        "the reason is said once: {all:?}"
+    );
+    assert!(
+        lines.contains(&sentence),
+        "the reason is on its own line: {all:?}"
+    );
+    assert!(
+        lines.contains(&"main.st is unchanged."),
+        "the status says nothing was changed: {all:?}"
+    );
+    let all = all.join("\n");
+    assert!(!all.contains("the open project changed"), "{all:?}");
+    assert!(
+        !all.contains("this page asked to") && !all.contains("after it was asked"),
+        "{all:?}"
+    );
+}
+
+#[test]
+fn a_run_under_way_that_loses_its_project_says_plainly_what_happened() {
+    for act in ["delete", "replace"] {
+        let mut h = open_card();
+        lose(&mut h, act);
+        assert!(sim(&mut h).card.is_none(), "{act}");
+        let all = texts(&h).join("\n");
+        assert!(all.contains(sentence_for(act)), "{act}: {all:?}");
+        assert!(
+            !all.contains("this page asked to") && !all.contains("after it was asked"),
+            "{act}: {all:?}"
+        );
+    }
+}
+
+#[test]
+fn a_question_closed_by_the_engineers_own_switch_with_no_outcome_is_not_shown_as_a_failure() {
+    let mut h = failed_with_open_card();
+    sim(&mut h).instruct.outcome = None;
+    h.wait(0.1);
+    lose(&mut h, "switch");
+    assert!(sim(&mut h).card.is_none());
+    let kind = sim(&mut h).instruct.outcome.as_ref().map(|o| o.kind);
+    assert_ne!(
+        kind,
+        Some(crate::instruct::Kind::Failed),
+        "nothing was attempted or broken"
+    );
+    assert!(
+        h.drew("The question was closed because another project was opened."),
+        "{:?}",
+        texts(&h)
+    );
 }
