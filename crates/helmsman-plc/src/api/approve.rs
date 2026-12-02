@@ -233,6 +233,8 @@ struct Start<'c> {
     red: Vec<String>,
     /// A project's lint overrides, as an audit line's tail.
     overrides: String,
+    /// A project's non-blocking problems, as the check lists them.
+    warnings: Vec<Json>,
 }
 
 /// The refusal of a deploy of project build `b` that a blocking lint
@@ -304,6 +306,7 @@ fn prelude<'c>(
 ) -> Result<Start<'c>, Response> {
     let mut red = Vec::new();
     let mut overrides = String::new();
+    let mut warnings = Vec::new();
     let (cs, proposal) = match target_ref {
         Target::Proposal(id) => {
             let Some(p) = super::proposal_id(id).and_then(|id| ctx.box_.proposals.get(id)) else {
@@ -354,6 +357,7 @@ fn prelude<'c>(
                         return Err(r);
                     }
                     overrides = super::projects::override_note(&b);
+                    warnings = super::projects::diags_json(&b.problems, "warning");
                     red = r;
                     (Some(b.change), None)
                 }
@@ -400,6 +404,7 @@ fn prelude<'c>(
         proposal,
         red,
         overrides,
+        warnings,
     })
 }
 
@@ -669,6 +674,7 @@ pub(super) fn apply(req: &Request, ctx: &Ctx, target_ref: Target<'_>) -> Respons
         proposal,
         red,
         overrides,
+        warnings,
     } = match prelude(req, ctx, target_ref, &label) {
         Ok(s) => s,
         Err(r) => return r,
@@ -1032,6 +1038,7 @@ pub(super) fn apply(req: &Request, ctx: &Ctx, target_ref: Target<'_>) -> Respons
             "reload": reload,
             "project": project,
             "state": state,
+            "warnings": warnings,
         }),
     )
 }
