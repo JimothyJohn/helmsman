@@ -1614,6 +1614,24 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   asked: 2026-12-02
   by: session 18df2551
 
+- [ ] **A Run or Stop button that has keyboard focus takes a held key as clicks** — Found by the review of the Space-confirm change (2026-12-02), there before it. Tab moves keyboard focus onto the page's Run or Stop button; Space or Enter then clicks it, and a key held down clicks it again on every repeat. The Space-confirm change covers the question's own buttons; the buttons on the page are untouched. Wanted: a key on a focused Run or Stop button acts once per press, never on a repeat, and Start still goes through its question.
+  result: a held Space or Enter on a focused Run or Stop button acts once, held by a test on the box page and on the Skipper page
+  needs: the Space-confirm change (branch fix/space-confirm-seen) in dev
+  est: 3h
+  difficulty: high
+  id: focused-run-button-repeats
+  asked: 2026-12-02
+  by: session 18df2551
+
+- [ ] **One helper for "this row wants the full width", so Space-snap measures every pane the same way** — The Space-snap change (Space sets the pane under the pointer to the width of the widest thing in it) has to know what each row would take if nothing clipped it. About 45 places in the canvas size a field, combo or button to the available width by hand, so each reports the pane's width back and the snap sees no natural width there. One `fill_width` helper that draws at the available width and records the natural one gives the snap a true number and removes the hand-sized copies.
+  result: every full-width row goes through one helper; Space-snap lands on the widest content in every tab, held by the per-tab width test
+  needs: the Space-snap change (branch feat/space-snaps-pane) in dev
+  est: 6h
+  difficulty: med
+  id: fill-width-helper
+  asked: 2026-12-02
+  by: session 18df2551
+
 
 ## Canvas overhaul (interview 2026-11-21)
 
