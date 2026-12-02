@@ -208,7 +208,7 @@ impl Explainer<'_> {
         let why = match ran {
             Some(w) => {
                 let n = d.node(w);
-                let (stmt, region, text) = (n.stmt, n.region, write_text(d, n));
+                let (stmt, region, text) = (n.stmt, n.region, write_text(d, n, true));
                 let gates = self.gates(pou, prefix, region, depth);
                 let inputs = self.upstream(pou, prefix, w, depth);
                 Why::Assigned {
@@ -229,7 +229,7 @@ impl Explainer<'_> {
                         Blocked {
                             stmt: n.stmt,
                             line: self.line(n.stmt),
-                            text: write_text(d, n),
+                            text: write_text(d, n, false),
                             gate: closed.map(|r| self.step(pou, prefix, r, depth)),
                         }
                     })
@@ -415,18 +415,26 @@ impl Explainer<'_> {
     }
 }
 
-/// What the assignment `n` says it did. The write of a `VAR_IN_OUT` is the
-/// call's, not an assignment in the source: it says the block changed the
-/// variable through its in-out, never the argument binding.
-fn write_text(d: &Diagram, n: &crate::model::Node) -> String {
+/// What the write `n` says. The write of a `VAR_IN_OUT` is the call's, not an
+/// assignment in the source, and what the block does with it is not known
+/// here: it says the variable was passed to the instance (`ran`: which may
+/// change it), never the argument binding. [`PASSED`] starts it.
+fn write_text(d: &Diagram, n: &crate::model::Node, ran: bool) -> String {
     if let Some(w) = d.inputs(n.id).next()
         && let NodeKind::Fb { instance, .. } = &d.node(w.from).kind
         && d.node(w.from).in_out.contains(&w.out)
     {
-        return format!("{instance} changed it through its in-out");
+        return if ran {
+            format!("{PASSED}{instance}, which may change it")
+        } else {
+            format!("{PASSED}{instance}")
+        };
     }
     n.text.clone()
 }
+
+/// How the text of an in-out write starts: prose, not source code.
+pub(crate) const PASSED: &str = "passed to ";
 
 /// What region `r`'s gate tests, as text (`NOT JAM` for a negated gate),
 /// and the node it reads. `r` has a gate.

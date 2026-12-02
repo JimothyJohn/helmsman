@@ -313,6 +313,9 @@ enum Src {
     Val(NodeId, usize),
     /// A function block instance called: its outputs are ports of this node.
     Fb(NodeId),
+    /// Changed by a call through a `VAR_IN_OUT`: read as itself, never from
+    /// the instance port or the write it sits under.
+    Plain,
 }
 
 type Port = (NodeId, usize);
@@ -659,6 +662,7 @@ impl Lower<'_> {
             self.env.retain(|k, _| !within(k, w));
             if *unknown {
                 self.unknown_above(w);
+                self.env.insert(w.clone(), Src::Plain);
             }
         }
     }
@@ -667,7 +671,7 @@ impl Lower<'_> {
     /// a part of it changed in a way the diagram does not follow.
     fn unknown_above(&mut self, key: &str) {
         self.env
-            .retain(|k, v| k == key || matches!(v, Src::Fb(_)) || !within(key, k));
+            .retain(|k, v| k == key || matches!(v, Src::Fb(_) | Src::Plain) || !within(key, k));
     }
 
     /// A call changed `key` (and so every part of it) through a
@@ -675,6 +679,7 @@ impl Lower<'_> {
     fn unknown(&mut self, key: &str) {
         self.env.retain(|k, _| !within(k, key));
         self.unknown_above(key);
+        self.env.insert(key.to_string(), Src::Plain);
         self.written.push((key.to_string(), true));
     }
 
@@ -1206,7 +1211,13 @@ impl Lower<'_> {
         }
         // `T.Q`, `M.INNER.Q`: the longest prefix that is a called instance.
         let mut cut = path.len();
+        if matches!(self.env.get(path), Some(Src::Plain)) {
+            cut = 0;
+        }
         while let Some(i) = path[..cut].rfind('.') {
+            if matches!(self.env.get(&path[..i]), Some(Src::Plain)) {
+                break;
+            }
             if let Some(Src::Fb(n)) = self.env.get(&path[..i]) {
                 let port = &path[i + 1..];
                 let node = &mut self.d.nodes[n.0 as usize];
