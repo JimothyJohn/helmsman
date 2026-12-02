@@ -1289,8 +1289,14 @@ fn side_pane(
                 if let Some(from) = from {
                     // The tabs at their smallest are the least it keeps.
                     let tabs_w = (24.0 + gap_x) * n + gap_x;
+                    // A name cut short by what its row keeps to its right
+                    // asked for the room it lacked ([`snap_wants`]).
+                    let wants = ui.data(|d| d.get_temp::<(u64, f32)>(wants_id()));
+                    let floor = wants
+                        .filter(|&(pass, _)| pass == ui.ctx().cumulative_pass_nr())
+                        .map_or(0.0, |(_, over)| avail + over);
                     measured = Some(Measured {
-                        text: natural_right(ui, from, left_x, avail),
+                        text: natural_right(ui, from, left_x, avail).max(floor),
                         avail,
                         tabs_w,
                     });
@@ -1390,6 +1396,40 @@ struct Measured {
 fn paint_len(ui: &egui::Ui) -> usize {
     ui.ctx()
         .graphics(|g| g.get(ui.layer_id()).map_or(0, |l| l.all_entries().len()))
+}
+
+fn wants_id() -> egui::Id {
+    egui::Id::NULL.with("snap wants")
+}
+
+/// A name about to be laid out in `room`, cut at its end because something
+/// of its row keeps the rest: the pane wants as much more width than it has
+/// as `text` is wider than the room, so a snap shows the name whole beside
+/// what the row keeps. Asked where the label is laid out, as the
+/// room it really gets is known there (a cut text's shown width is not it);
+/// kept for this pass only, and only for a row in view.
+pub(crate) fn snap_wants(ui: &egui::Ui, text: egui::RichText, room: f32) {
+    let row = Rect::from_min_size(ui.cursor().min, Vec2::new(1.0, 1.0));
+    if !ui.is_rect_visible(row) {
+        return;
+    }
+    let natural = egui::WidgetText::from(text)
+        .into_galley(
+            ui,
+            Some(egui::TextWrapMode::Extend),
+            f32::INFINITY,
+            egui::TextStyle::Body,
+        )
+        .rect
+        .width();
+    // Short of the room it is negative, and the sum still holds: the width
+    // the name and what the row keeps need, whatever width the pane has.
+    let over = natural - room;
+    let pass = ui.ctx().cumulative_pass_nr();
+    ui.data_mut(|d| {
+        let seen = d.get_temp::<(u64, f32)>(wants_id()).filter(|&(p, _)| p == pass);
+        d.insert_temp(wants_id(), (pass, seen.map_or(over, |(_, o)| o.max(over))));
+    });
 }
 
 /// The text a pane's body drew since shape `from`, as each row of it
