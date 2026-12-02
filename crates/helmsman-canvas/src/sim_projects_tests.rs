@@ -1146,3 +1146,374 @@ fn the_tank_program_uses_the_names_its_request_gave() {
         );
     }
 }
+
+// The io.map the page writes for a project that has none (TODO.md card
+// `starter-io-map-loads`): an example made on a box, and a project the
+// page wires a device into. Every one must load on a box: the box's own
+// parser and checks, its startup load, and the build a deploy runs.
+
+/// Why a box would not load `map`, if it would not: it must parse,
+/// validate and load as the box loads one at startup.
+fn box_refuses(map: &str) -> Option<String> {
+    let file = match helmsman_io::text::parse(map) {
+        Ok(f) => f,
+        Err(e) => return Some(format!("a box cannot parse it: {e:?}\n{map}")),
+    };
+    if let Err(e) = file.map.validate() {
+        return Some(format!("a box refuses it: {e:?}\n{map}"));
+    }
+    helmsman_plc::layout::Layout::build(Some(map), None)
+        .err()
+        .map(|e| format!("a box does not load it: {e:?}\n{map}"))
+}
+
+/// Why a box would not take the project the page makes of program `src`
+/// in `file` (the program and the map the page writes for it), if it
+/// would not: the map must load, and the project build as a deploy
+/// builds it.
+fn box_refuses_project(name: &str, file: &str, src: &str) -> Option<String> {
+    use helmsman_plc::project::build::{Shape, build};
+    use helmsman_plc::spec::Defaults;
+    let map = crate::sim_projects::example_io_map(src);
+    if let Some(why) = box_refuses(&map) {
+        return Some(why);
+    }
+    let files = Files(BTreeMap::from([
+        (file.to_string(), src.to_string()),
+        (helmsman_project::IO_MAP.to_string(), map.clone()),
+    ]));
+    let shape = Shape {
+        defaults: Defaults {
+            period: std::time::Duration::from_millis(10),
+            i: helmsman_plc::Window::new(0, 0),
+            q: helmsman_plc::Window::new(0, 0),
+            m: 256,
+        },
+        i_len: 32,
+        q_len: 32,
+    };
+    build(name, &files, None, &shape)
+        .err()
+        .map(|d| format!("{name} does not build on a box: {d:?}\n{src}\n{map}"))
+}
+
+fn a_box_loads(map: &str) {
+    if let Some(why) = box_refuses(map) {
+        panic!("{why}");
+    }
+}
+
+fn a_box_builds(name: &str, file: &str, src: &str) {
+    if let Some(why) = box_refuses_project(name, file, src) {
+        panic!("{why}");
+    }
+}
+
+#[test]
+fn every_example_io_map_loads_on_a_box() {
+    for e in &crate::playground::EXAMPLES {
+        let map = crate::sim_projects::example_io_map(e.src);
+        a_box_loads(&map);
+    }
+}
+
+/// "Make on a box" from an example sends its program and this map: the
+/// box builds it.
+#[test]
+fn every_example_made_on_a_box_builds_there() {
+    for e in &crate::playground::EXAMPLES {
+        let (name, file) = example_project(e.src);
+        a_box_builds(&name, &file, e.src);
+    }
+}
+
+/// The tank (a REAL input) gets the page's map when a device is wired
+/// into a copy of it.
+#[test]
+fn the_tank_gets_an_io_map_a_box_loads_and_builds() {
+    a_box_builds(crate::front::PROJECT, "main.st", crate::front::MAIN);
+}
+
+#[test]
+fn a_program_with_numeric_inputs_gets_an_io_map_a_box_loads() {
+    let mixed = "PROGRAM main\nVAR_INPUT\n  Go : BOOL;\n  Count : INT;\n  Level : REAL;\nEND_VAR\nVAR_OUTPUT\n  Lamp : BOOL;\n  Total : INT;\nEND_VAR\nTotal := Count;\nLamp := Go;\nEND_PROGRAM\n";
+    a_box_builds("main", "main.st", mixed);
+}
+
+#[test]
+fn a_program_with_only_a_numeric_input_gets_an_io_map_a_box_loads() {
+    let only = "PROGRAM main\nVAR_INPUT\n  SetPoint : INT;\nEND_VAR\nEND_PROGRAM\n";
+    a_box_builds("main", "main.st", only);
+}
+
+#[test]
+fn a_program_with_only_a_real_input_gets_an_io_map_a_box_loads() {
+    let only = "PROGRAM main\nVAR_INPUT\n  Temp : REAL;\nEND_VAR\nVAR_OUTPUT\n  Hot : BOOL;\nEND_VAR\nHot := Temp > 50.0;\nEND_PROGRAM\n";
+    a_box_builds("main", "main.st", only);
+}
+
+#[test]
+fn the_empty_starter_gets_an_io_map_a_box_loads() {
+    a_box_builds("main", "main.st", crate::sim_projects::STARTER);
+}
+
+/// Long port names, of either kind and either side: a program may give
+/// its ports names longer than a screen tile's id.
+#[test]
+fn a_program_with_long_port_names_gets_an_io_map_a_box_loads() {
+    for len in [32, 33, 61] {
+        let n = |c: char| format!("{c}{}", "x".repeat(len - 1));
+        let (bi, ni, bo, no) = (n('a'), n('b'), n('c'), n('d'));
+        let src = format!(
+            "PROGRAM main
+VAR_INPUT
+  {bi} : BOOL;
+  {ni} : INT;
+END_VAR
+VAR_OUTPUT
+  {bo} : BOOL;
+  {no} : INT;
+END_VAR
+{bo} := {bi};
+{no} := {ni};
+END_PROGRAM
+"
+        );
+        a_box_builds("main", "main.st", &src);
+    }
+}
+
+/// Port names a map line also uses as words, and odd names a program may
+/// give its ports.
+#[test]
+fn a_program_whose_port_names_are_map_words_gets_an_io_map_a_box_loads() {
+    let long = format!("a{}", "_9".repeat(30));
+    let src = format!(
+        "PROGRAM main
+VAR_INPUT
+  box : BOOL;
+  screen : INT;
+  safe : BOOL;
+  _under_ : BOOL;
+  {long} : DINT;
+  int : BOOL;
+END_VAR
+VAR_OUTPUT
+  out : BOOL;
+  device : INT;
+  sim : BOOL;
+  bool_ : REAL;
+END_VAR
+out := box AND safe AND _under_ AND int;
+device := screen;
+sim := {long} > 0;
+bool_ := 1.0;
+END_PROGRAM
+"
+    );
+    a_box_builds("main", "main.st", &src);
+}
+
+/// More BOOL ports than a box has channels of its own, and as many
+/// numbers.
+#[test]
+fn a_program_with_many_inputs_and_outputs_gets_an_io_map_a_box_loads() {
+    use std::fmt::Write as _;
+    let mut src = String::from("PROGRAM main\nVAR_INPUT\n");
+    for i in 0..40 {
+        let _ = writeln!(src, "  in{i} : BOOL;\n  n{i} : INT;");
+    }
+    src.push_str("END_VAR\nVAR_OUTPUT\n");
+    for i in 0..40 {
+        let _ = writeln!(src, "  q{i} : BOOL;\n  v{i} : INT;");
+    }
+    src.push_str("END_VAR\n");
+    for i in 0..40 {
+        let _ = writeln!(src, "q{i} := in{i};\nv{i} := n{i};");
+    }
+    src.push_str("END_PROGRAM\n");
+    a_box_builds("main", "main.st", &src);
+}
+
+/// Every elementary type, on either side.
+#[test]
+fn a_program_with_ports_of_every_type_gets_an_io_map_a_box_loads() {
+    use std::fmt::Write as _;
+    let tys = [
+        "BOOL", "SINT", "INT", "DINT", "LINT", "USINT", "UINT", "UDINT", "ULINT", "BYTE", "WORD", "DWORD",
+        "LWORD", "REAL", "LREAL", "TIME",
+    ];
+    let mut src = String::from("PROGRAM main\nVAR_INPUT\n");
+    for (i, t) in tys.iter().enumerate() {
+        let _ = writeln!(src, "  i{i} : {t};");
+    }
+    src.push_str("END_VAR\nVAR_OUTPUT\n");
+    for (i, t) in tys.iter().enumerate() {
+        let _ = writeln!(src, "  o{i} : {t};");
+    }
+    src.push_str("END_VAR\n");
+    for i in 0..tys.len() {
+        let _ = writeln!(src, "o{i} := i{i};");
+    }
+    src.push_str("END_PROGRAM\n");
+    a_box_builds("main", "main.st", &src);
+}
+
+/// What is not a program at all still gets a map a box loads.
+#[test]
+fn text_that_is_no_program_gets_an_io_map_a_box_loads() {
+    for src in [
+        "",
+        "\n\n",
+        "PROGRAM",
+        "PROGRAM main\nVAR_INPUT\n  x : INT\n",
+        "VAR_INPUT\n  x : BOOL;\nEND_VAR\n",
+        "PROGRAM main\nVAR_INPUT\n  x : BOOL; # y : INT;\nEND_VAR\nEND_PROGRAM\n",
+        "\u{0}\u{1b}[31m in x int screen x",
+    ] {
+        a_box_loads(&crate::sim_projects::example_io_map(src));
+    }
+}
+
+/// For any set of ports, BOOL or a number, in or out, short names or long
+/// ones that share their first 32 characters (or more): the page's map
+/// loads, the project builds on a box, and no two outputs share a screen
+/// tile. The same cases every run.
+#[test]
+fn any_program_gets_an_io_map_a_box_loads_and_builds() {
+    use proptest::prelude::*;
+    use proptest::test_runner::{Config, RngAlgorithm, TestCaseError, TestRng, TestRunner};
+    let config = Config {
+        cases: 128,
+        failure_persistence: None,
+        ..Config::default()
+    };
+    let mut runner = TestRunner::new_with_rng(config, TestRng::deterministic_rng(RngAlgorithm::ChaCha));
+    // Names a program can declare: a short one, or one on a shared long
+    // stem cut anywhere around 32 characters, digits at the end included.
+    let name = prop_oneof!["[a-d][a-d0-9]{0,8}", "a{29}[a-d0-9]{0,10}", "a{31}[0-9]{1,3}",];
+    let port = (
+        any::<bool>(),
+        prop::sample::select(vec!["BOOL", "INT", "DINT", "REAL", "WORD", "TIME"]),
+        name,
+    );
+    let ran = runner.run(&prop::collection::vec(port, 0..24), |ports| {
+        let (mut ins, mut outs) = (String::new(), String::new());
+        let mut seen = std::collections::BTreeSet::new();
+        for (input, ty, name) in &ports {
+            if !seen.insert(name.clone()) {
+                continue;
+            }
+            let line = format!("  {name} : {ty};\n");
+            if *input {
+                ins.push_str(&line);
+            } else {
+                outs.push_str(&line);
+            }
+        }
+        let src = format!("PROGRAM main\nVAR_INPUT\n{ins}END_VAR\nVAR_OUTPUT\n{outs}END_VAR\nEND_PROGRAM\n");
+        if let Some(why) = box_refuses_project("main", "main.st", &src) {
+            return Err(TestCaseError::fail(why));
+        }
+        let map = crate::sim_projects::example_io_map(&src);
+        let tiles = screen_tiles(&map);
+        if tiles.iter().collect::<std::collections::BTreeSet<_>>().len() != tiles.len() {
+            return Err(TestCaseError::fail(format!(
+                "two outputs on one tile:\n{src}\n{map}"
+            )));
+        }
+        Ok(())
+    });
+    if let Err(e) = ran {
+        panic!("{e}");
+    }
+}
+
+/// The screen tile of each output of `map`, in map order.
+fn screen_tiles(map: &str) -> Vec<String> {
+    let file = helmsman_io::text::parse(map).unwrap_or_else(|e| panic!("{e:?}\n{map}"));
+    file.map
+        .signals
+        .iter()
+        .filter_map(|s| match &s.binding {
+            helmsman_io::Binding::Screen { tile } => Some(tile.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A program of INT outputs named `names`, in that order.
+fn number_outputs(names: &[String]) -> String {
+    use std::fmt::Write as _;
+    let mut src = String::from("PROGRAM main\nVAR_OUTPUT\n");
+    for n in names {
+        let _ = writeln!(src, "  {n} : INT;");
+    }
+    src.push_str("END_VAR\n");
+    for (i, n) in names.iter().enumerate() {
+        let _ = writeln!(src, "{n} := {i};");
+    }
+    src.push_str("END_PROGRAM\n");
+    src
+}
+
+/// `names`' program builds on a box, and each output has its own tile.
+/// A box loads a map with two outputs on one tile without a word (checked
+/// 2026-12-02), so a shared tile would not fail the build: the engineer
+/// would see one tile showing whichever output wrote last. Hence the
+/// tiles are compared here and not left to the box.
+fn each_output_gets_its_own_tile(names: &[String]) -> Vec<String> {
+    let src = number_outputs(names);
+    a_box_builds("main", "main.st", &src);
+    let map = crate::sim_projects::example_io_map(&src);
+    let tiles = screen_tiles(&map);
+    assert_eq!(tiles.len(), names.len(), "a tile per number output:\n{map}");
+    let distinct: std::collections::BTreeSet<&String> = tiles.iter().collect();
+    assert_eq!(distinct.len(), tiles.len(), "two outputs on one tile:\n{map}");
+    tiles
+}
+
+/// Two and three number outputs whose names agree in their first 32
+/// characters (and past them) each get a tile of their own.
+#[test]
+fn number_outputs_that_share_their_first_32_characters_each_get_a_tile() {
+    let stem = "s".repeat(32);
+    for k in [2, 3] {
+        let names: Vec<String> = ["a", "b", "c"][..k]
+            .iter()
+            .map(|t| format!("{stem}{t}"))
+            .collect();
+        each_output_gets_its_own_tile(&names);
+        let names: Vec<String> = ["x1", "x2", "x3"][..k]
+            .iter()
+            .map(|t| format!("{stem}{}{t}", "y".repeat(20)))
+            .collect();
+        each_output_gets_its_own_tile(&names);
+    }
+}
+
+/// A long name beside a short output whose name is the long one's first
+/// 32 characters, in either order, and beside the names a clash might be
+/// numbered to.
+#[test]
+fn a_long_output_name_beside_the_name_it_cuts_to_each_get_a_tile() {
+    let short = "t".repeat(32);
+    let long = format!("{short}z");
+    each_output_gets_its_own_tile(&[short.clone(), long.clone()]);
+    each_output_gets_its_own_tile(&[long.clone(), short.clone()]);
+    let stem31 = "t".repeat(31);
+    let mut crowded: Vec<String> = (0..=9).map(|d| format!("{stem31}{d}")).collect();
+    crowded.extend([long, format!("{short}zz"), short]);
+    each_output_gets_its_own_tile(&crowded);
+}
+
+/// 32 characters is a tile id as it is: the screen shows the name. 33
+/// still loads, on a tile of its own.
+#[test]
+fn a_number_output_of_32_characters_keeps_its_name_as_its_tile() {
+    let n32 = format!("m{}", "n".repeat(31));
+    let tiles = each_output_gets_its_own_tile(std::slice::from_ref(&n32));
+    assert_eq!(tiles, std::slice::from_ref(&n32));
+    let n33 = format!("{n32}o");
+    each_output_gets_its_own_tile(&[n33]);
+}
