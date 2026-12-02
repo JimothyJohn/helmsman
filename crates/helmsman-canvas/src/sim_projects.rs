@@ -505,14 +505,7 @@ impl SimProjects {
         };
         name.clone_into(&mut self.open);
         self.files = files.0;
-        self.current = self
-            .files
-            .keys()
-            .find(|f| *f == "main.st")
-            .or_else(|| self.files.keys().find(|f| file_name(f) == Some(FileKind::St)))
-            .or_else(|| self.files.keys().next())
-            .cloned()
-            .unwrap_or_default();
+        self.current = self.first_shown();
         self.pending = None;
         self.pending_file = None;
         if self.is_example()
@@ -986,9 +979,22 @@ impl SimProjects {
         }
     }
 
+    /// The file to show when none is chosen: main.st, else the first
+    /// program file, else the first file that is not a kept one (those
+    /// stay shut).
+    fn first_shown(&self) -> String {
+        self.files
+            .keys()
+            .find(|f| *f == "main.st")
+            .or_else(|| self.files.keys().find(|f| file_name(f) == Some(FileKind::St)))
+            .or_else(|| self.files.keys().find(|f| !helmsman_project::kept_name(f)))
+            .cloned()
+            .unwrap_or_default()
+    }
+
     pub fn delete_file(&mut self, file: &str) {
         if self.files.remove(file).is_some() && self.current == file {
-            self.current = self.files.keys().next().cloned().unwrap_or_default();
+            self.current = self.first_shown();
         }
     }
 

@@ -1137,6 +1137,76 @@ fn the_api_serves_the_running_box_and_its_token_is_printed_once() {
     assert!(!rest.contains(&token), "{rest}");
 }
 
+/// The start line that says where the API is tells the truth about
+/// access: every read needs a sign-in (card read-lock), so the line says
+/// reads need one and never that they are open; a read without a session
+/// is refused and the same read with the box's token answers.
+#[test]
+fn the_api_start_line_says_reads_need_a_sign_in() {
+    let state = state_dir();
+    let echo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("programs/echo.st");
+    let mut child = plc()
+        .arg(&echo)
+        .args(["--bind", "127.0.0.1", "--encap-port", "0", "--io-port", "0"])
+        .args(["--api", "127.0.0.1:0", "--state-dir"])
+        .arg(&state)
+        .env(EXIT_WITH_STDIN, "1")
+        .stdin(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stderr = BufReader::new(child.stderr.take().unwrap());
+    let mut said = String::new();
+    let line = loop {
+        let mut line = String::new();
+        assert!(
+            stderr.read_line(&mut line).unwrap() > 0,
+            "PLC exited ({:?}) before it said where its API is:\n{said}",
+            child.wait()
+        );
+        said.push_str(&line);
+        if line.starts_with("helmsman-plc: API on ") {
+            break line.trim_end().to_string();
+        }
+    };
+    let plc = Running { child, stderr };
+    let api: std::net::SocketAddr = line
+        .strip_prefix("helmsman-plc: API on http://")
+        .or_else(|| line.strip_prefix("helmsman-plc: API on https://"))
+        .and_then(|r| r.split('/').next())
+        .and_then(|a| a.parse().ok())
+        .unwrap_or_else(|| panic!("no address in: {line}"));
+    let low = line.to_lowercase();
+    let after = low.split_once("/api").map_or("", |(_, r)| r);
+    assert!(
+        after.contains("reads") && (after.contains("sign-in") || after.contains("sign in")),
+        "the line says reads need a sign-in: {line}"
+    );
+    assert!(
+        !after.contains("open") && !after.contains("public") && !after.contains("anyone"),
+        "the line claims no open read: {line}"
+    );
+
+    // What the line says is what the box does.
+    let anon = {
+        use std::io::Write as _;
+        let mut s = std::net::TcpStream::connect(api).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        write!(s, "GET /api/modules HTTP/1.1\r\nHost: box\r\n\r\n").unwrap();
+        let mut out = String::new();
+        s.read_to_string(&mut out).unwrap();
+        out
+    };
+    assert!(anon.starts_with("HTTP/1.1 401"), "a read with no session: {anon}");
+    let token = std::fs::read_to_string(state.join("api-token"))
+        .unwrap()
+        .trim()
+        .to_string();
+    let signed = http_get(api, "/api/modules", &token);
+    assert!(signed.starts_with("HTTP/1.1 200 OK"), "{signed}");
+    let _ = plc.finish();
+}
+
 /// The box's scan load on `/api/modules`: execution time and start
 /// lateness in µs over the newest scans, ordered and moving. Magnitudes
 /// are not asserted: the suite runs six copies at once.

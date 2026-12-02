@@ -1327,7 +1327,7 @@ fn start_api(
     let server = Api::start_secure(cfg, shared, extras, site.as_ref().map(Site::handle), more, tls)
         .map_err(|e| format!("--api {bind}: {e}"))?;
     eprintln!(
-        "helmsman-plc: API on {scheme}://{}/api (reads open; changes need the token)",
+        "helmsman-plc: API on {scheme}://{}/api (reads and changes need a sign-in)",
         server.addr()
     );
     if has_ui {
