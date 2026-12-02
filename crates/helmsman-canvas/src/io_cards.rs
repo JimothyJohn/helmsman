@@ -574,6 +574,9 @@ pub fn show<R>(
     });
     ui.data_mut(|d| d.remove::<f32>(strip_id()));
     let rect = out.response.rect;
+    if row.tile {
+        crate::editor::snap_fixed(ui, rect);
+    }
     ui.data_mut(|d| d.insert_temp(id, rect));
     chrome.hit(format!("io card {name}"), rect);
     if sim {

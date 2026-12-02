@@ -1289,7 +1289,10 @@ fn side_pane(
                 let from = asked.then(|| paint_len(ui));
                 let (avail, left_x) = (ui.available_width(), ui.cursor().left());
                 // Each pane counts only the rows it draws.
-                ui.data_mut(|d| d.remove::<(u64, f32)>(wants_id()));
+                ui.data_mut(|d| {
+                    d.remove::<(u64, f32)>(wants_id());
+                    d.remove::<Vec<Rect>>(fixed_id());
+                });
                 pane_body(ui, on, body, chrome);
                 if let Some(from) = from {
                     // The tabs at their smallest are the least it keeps.
@@ -1337,7 +1340,7 @@ fn side_pane(
         };
         if let Some(t) = toggle {
             if right {
-                crate::glyphs::badge(ui, t.rect, Some(crate::hotkeys::Action::Panel));
+                crate::glyphs::badge_inside(ui, t.rect, crate::hotkeys::Action::Panel);
             }
             hits.push((if right { "right" } else { "left" }.to_string(), t.rect));
             t.clicked() || hide
@@ -1402,6 +1405,17 @@ struct Measured {
 fn paint_len(ui: &egui::Ui) -> usize {
     ui.ctx()
         .graphics(|g| g.get(ui.layer_id()).map_or(0, |l| l.all_entries().len()))
+}
+
+fn fixed_id() -> egui::Id {
+    egui::Id::NULL.with("snap fixed")
+}
+
+/// Marks `rect` as a place whose text a wider pane cannot give more room
+/// (a tile: a wider pane adds columns), so a snap does not count its text
+/// at its full length. Kept for this frame's pane only.
+pub(crate) fn snap_fixed(ui: &egui::Ui, rect: Rect) {
+    ui.data_mut(|d| d.get_temp_mut_or_default::<Vec<Rect>>(fixed_id()).push(rect));
 }
 
 fn wants_id() -> egui::Id {
@@ -1479,6 +1493,9 @@ fn natural_right(ui: &egui::Ui, from: usize, left: f32, avail: f32) -> f32 {
     const AIR: f32 = 16.0;
     /// The body's width for prose, with its air: a comfortable line.
     const READING: f32 = 480.0;
+    let fixed = ui
+        .data(|d| d.get_temp::<Vec<Rect>>(fixed_id()))
+        .unwrap_or_default();
     let mut found = Vec::new();
     ui.ctx().graphics(|g| {
         if let Some(l) = g.get(ui.layer_id()) {
@@ -1487,6 +1504,7 @@ fn natural_right(ui: &egui::Ui, from: usize, left: f32, avail: f32) -> f32 {
             }
         }
     });
+    found.retain(|(pos, _)| !fixed.iter().any(|r| r.contains(*pos)));
     let mid = left + avail / 2.0;
     // (y, at, shown width, natural width, left-aligned, elided)
     let mut items: Vec<(f32, f32, f32, f32, bool, bool)> = Vec::new();
