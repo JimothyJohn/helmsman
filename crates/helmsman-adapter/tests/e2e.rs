@@ -11,7 +11,7 @@ use helmsman_adapter::device::lock_ref;
 use helmsman_adapter::{Adapter, Device, DeviceConfig, ServerConfig};
 use helmsman_proto::cip::class;
 use helmsman_proto::discover::sweep;
-use helmsman_proto::scanner::{IoConfig, IoConnection};
+use helmsman_proto::scanner::{Input, IoConfig, IoConnection};
 use helmsman_proto::session::Session;
 use proptest::prelude::*;
 
@@ -40,6 +40,23 @@ fn wait_until(timeout: Duration, mut f: impl FnMut() -> bool) -> bool {
         thread::sleep(Duration::from_millis(5));
     }
     false
+}
+
+/// Waits for `expected` to arrive as input. A wait that runs out fails the
+/// test saying it timed out, what each side did and the last input seen,
+/// so the failure shows which side went quiet.
+fn wait_for_echo(conn: &IoConnection, expected: &[u8], timeout: Duration) -> Input {
+    match conn.wait_for_input_eq(expected, timeout) {
+        Some(i) if i.data == expected => i,
+        _ => panic!(
+            "timed out after {timeout:?}: the input {expected:?} never arrived. \
+             Packets sent {}, received {}, ignored {}; last input seen {:?}",
+            conn.packets_sent(),
+            conn.packets_received(),
+            conn.packets_ignored(),
+            conn.latest_input().map(|i| i.data),
+        ),
+    }
 }
 
 #[test]
@@ -81,9 +98,7 @@ fn class1_both_directions_then_timeout() {
 
     // T->O: the application writes assembly 100, the scanner sees it.
     lock_ref(&dev).write_assembly(100, &[0xA5; 32]).unwrap();
-    let got = conn
-        .wait_for_input_eq(&[0xA5; 32], Duration::from_secs(2))
-        .expect("no T->O");
+    let got = wait_for_echo(&conn, &[0xA5; 32], Duration::from_secs(2));
     assert_eq!(got.data, vec![0xA5; 32]);
     assert_eq!(conn.packets_ignored(), 0);
 
