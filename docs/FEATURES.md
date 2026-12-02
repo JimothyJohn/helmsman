@@ -206,7 +206,12 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   regained the focus (the first Enter key-down after a regain never
   answers, however late it comes; once it is seen up the next press does). An answer picked while the Agent was writing, when
   the run then ends with no change (a reply in words, a refusal, a failed
-  relay), reopens the question and sends nothing by itself. A resend
+  relay), reopens the question and sends nothing by itself.
+  A question belongs to the project it was asked in, at the generation
+  of that name: once the page replaces, renames or deletes that project
+  (also when another project takes its name), the question goes, the page
+  says why, and no click or Enter sends anything into whatever has the
+  name now, whether its text is the same or not. A resend
   carries the first request's chips, and chips collected since wait for
   the next instruction. The card and its symbol stay inside the panel at
   its default width, with answers of 80 characters, and at a phone's

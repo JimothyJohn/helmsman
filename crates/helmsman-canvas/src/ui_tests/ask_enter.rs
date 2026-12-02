@@ -1067,6 +1067,34 @@ fn the_first_enter_after_the_window_regains_focus_never_answers_and_the_next_pre
     assert_eq!(sim(&mut h).link.sent.len(), before + 1);
 }
 
+#[test]
+fn enter_sends_nothing_into_a_project_that_was_replaced_under_the_question() {
+    // The same text, so only the generation tells it from the project the
+    // question was asked in.
+    for agent_right in [true, false] {
+        let mut h = failed_with_open_card_at(agent_right);
+        let zip = sim(&mut h).proj.zip().expect("a zip").1;
+        sim(&mut h).proj.upload("mine.zip", &zip);
+        sim(&mut h).proj.replace();
+        h.wait(ARM + 0.3);
+        let (agent, side_n) = (sim(&mut h).link.sent.len(), sim(&mut h).side.sent.len());
+        assert!(
+            !open(&mut h),
+            "the question went with its project: {:?}",
+            sim(&mut h).card
+        );
+        tap(&mut h);
+        tap(&mut h);
+        assert_eq!(
+            sim(&mut h).link.sent.len(),
+            agent,
+            "Enter sent into the new project"
+        );
+        assert_eq!(sim(&mut h).side.sent.len(), side_n);
+        assert!(!sim(&mut h).instruct.busy());
+    }
+}
+
 // ---- the first answer's words ----
 
 #[test]

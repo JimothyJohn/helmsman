@@ -1257,4 +1257,299 @@ mod page {
         }
         assert!(wrong.is_empty(), "{wrong:#?}");
     }
+    // ---- a question belongs to the project it was asked in, and to the
+    // generation of that name (PR #700): once this page has asked for a
+    // rename, delete or replace of the project, nothing made for the name
+    // before is used, the question included ----
+
+    /// How the project the question was asked in is lost.
+    #[derive(Clone, Copy, Debug)]
+    enum Lose {
+        /// Upload of a zip of the same text, then Replace.
+        ReplaceSame,
+        /// Upload of a zip of other text, then Replace.
+        ReplaceOther,
+        /// Renamed, and open under its new name.
+        RenameAway,
+        /// Renamed away, another project renamed to the name and opened,
+        /// with no frame in between.
+        RenameSwap,
+        /// Deleted (another project opens).
+        Delete,
+        /// Deleted and a zip of that name uploaded, with no frame between.
+        DeleteUpload,
+    }
+
+    impl Lose {
+        const ALL: [Lose; 6] = [
+            Lose::ReplaceSame,
+            Lose::ReplaceOther,
+            Lose::RenameAway,
+            Lose::RenameSwap,
+            Lose::Delete,
+            Lose::DeleteUpload,
+        ];
+
+        /// What the page may say, in lower case: the act, as fits.
+        fn words(self) -> &'static str {
+            match self {
+                Lose::ReplaceSame | Lose::ReplaceOther => "replace",
+                Lose::RenameAway | Lose::RenameSwap => "renam",
+                Lose::Delete | Lose::DeleteUpload => "delet",
+            }
+        }
+    }
+
+    /// Project `mine` (the one the instruction is sent in) and project
+    /// `other`, with `other`'s zip kept for an upload; `mine` is open.
+    fn two_projects() -> (PlaygroundView, Vec<u8>) {
+        let mut v = free(&["ask", "check", "edits"]);
+        v.proj.create("other", None);
+        let other = v.proj.zip().expect("a zip").1;
+        v.open_project("mine");
+        assert_eq!(v.proj.open, "mine");
+        (v, other)
+    }
+
+    fn lose(v: &mut PlaygroundView, how: Lose, other: &[u8]) {
+        match how {
+            Lose::ReplaceSame => {
+                let same = v.proj.zip().expect("a zip").1;
+                v.proj.upload("mine.zip", &same);
+                v.proj.replace();
+            }
+            Lose::ReplaceOther => {
+                v.proj.upload("mine.zip", other);
+                v.proj.replace();
+            }
+            Lose::RenameAway => v.proj.rename("mine", "mine2"),
+            Lose::RenameSwap => {
+                v.proj.rename("mine", "mine2");
+                v.proj.rename("other", "mine");
+                v.open_project("mine");
+            }
+            Lose::Delete => v.proj.delete("mine"),
+            Lose::DeleteUpload => {
+                v.proj.delete("mine");
+                v.proj.upload("mine.zip", other);
+            }
+        }
+    }
+
+    /// The question is gone, the page says why, and nothing the engineer
+    /// clicks goes to the Agent or the side agent.
+    fn question_ended(v: &mut PlaygroundView, how: Lose, what: &str) {
+        v.tick(&egui::Context::default());
+        settle_frames(v);
+        assert_eq!(v.card, None, "{what}: {how:?}: the question is gone");
+        assert!(!v.instruct.busy(), "{what}: {how:?}");
+        let o = v
+            .instruct
+            .outcome
+            .as_ref()
+            .unwrap_or_else(|| panic!("{what}: {how:?}: no outcome"));
+        assert_eq!(o.kind, Kind::Failed, "{what}: {how:?}");
+        assert!(
+            o.status.to_lowercase().contains(how.words()),
+            "{what}: {how:?}: the page says why ({:?} expected): {}",
+            how.words(),
+            o.status
+        );
+        let (agent, side_n) = (v.link.sent.len(), v.side.sent.len());
+        click(v, 0);
+        click(v, 1);
+        assert_eq!(
+            v.link.sent.len(),
+            agent,
+            "{what}: {how:?}: a click reached the Agent"
+        );
+        assert_eq!(
+            v.side.sent.len(),
+            side_n,
+            "{what}: {how:?}: a click reached the side agent"
+        );
+    }
+
+    #[test]
+    fn a_question_left_by_a_failed_or_stopped_run_ends_when_its_project_is_replaced_renamed_or_deleted() {
+        for how in Lose::ALL {
+            for stopped in [false, true] {
+                let (mut v, other) = two_projects();
+                send(&mut v, INSTRUCTION);
+                side_reply(&mut v, QUESTION);
+                if stopped {
+                    v.stop_answer();
+                } else {
+                    run_unreachable(&mut v);
+                }
+                settle_frames(&mut v);
+                assert!(open_question(&v), "{how:?}: {:?}", v.card);
+                lose(&mut v, how, &other);
+                question_ended(&mut v, how, if stopped { "stopped" } else { "failed" });
+            }
+        }
+    }
+
+    #[test]
+    fn a_question_open_while_the_run_is_under_way_ends_with_the_run_when_its_project_is_lost() {
+        for how in Lose::ALL {
+            let (mut v, other) = two_projects();
+            send(&mut v, INSTRUCTION);
+            side_reply(&mut v, QUESTION);
+            let _rest = begin_draft(&mut v, &answer(&latched()));
+            lose(&mut v, how, &other);
+            question_ended(&mut v, how, "during the run");
+            // What the Agent still says is not used.
+            let main = v.proj.files.get("main.st").cloned();
+            let (seq, _) = v.link.sent.last().cloned().unwrap();
+            v.link.inbox.push(Incoming::End { seq });
+            v.tick(&egui::Context::default());
+            assert!(v.instruct.pending.is_none(), "{how:?}");
+            assert_eq!(v.proj.files.get("main.st").cloned(), main, "{how:?}");
+        }
+    }
+
+    #[test]
+    fn a_question_that_arrives_after_its_project_was_lost_is_never_shown() {
+        for how in Lose::ALL {
+            let (mut v, other) = two_projects();
+            send(&mut v, INSTRUCTION);
+            lose(&mut v, how, &other);
+            v.tick(&egui::Context::default());
+            settle_frames(&mut v);
+            // The small model answers a request made before the act.
+            side_reply(&mut v, QUESTION);
+            settle_frames(&mut v);
+            assert_eq!(v.card, None, "{how:?}: a question for the old project was shown");
+            let (agent, side_n) = (v.link.sent.len(), v.side.sent.len());
+            click(&mut v, 0);
+            assert_eq!(v.link.sent.len(), agent, "{how:?}");
+            assert_eq!(v.side.sent.len(), side_n, "{how:?}");
+        }
+    }
+
+    #[test]
+    fn after_the_old_question_went_a_new_instruction_in_the_new_project_gets_its_own_question() {
+        let (mut v, other) = two_projects();
+        send(&mut v, INSTRUCTION);
+        side_reply(&mut v, QUESTION);
+        run_unreachable(&mut v);
+        settle_frames(&mut v);
+        lose(&mut v, Lose::ReplaceOther, &other);
+        question_ended(&mut v, Lose::ReplaceOther, "failed");
+        send(&mut v, "Make the lamp blink.");
+        assert!(v.card.as_ref().is_some_and(|c| c.state == State::Asking));
+        side_reply(&mut v, "Q: How fast?\nA: Once a second\nA: Twice a second");
+        assert_eq!(v.card.as_ref().unwrap().shown().unwrap().text, "How fast?");
+        let before = v.link.sent.len();
+        click(&mut v, 0);
+        assert_eq!(v.link.sent.len(), before + 1, "the new question's answer is sent");
+        let said = v.link.sent.last().unwrap().1.body.clone();
+        assert!(said.contains("Make the lamp blink."), "{said}");
+        assert!(said.contains("Once a second"), "{said}");
+        assert!(!said.contains(INSTRUCTION), "{said}");
+        assert!(v.instruct.busy());
+    }
+
+    #[test]
+    fn an_act_on_another_project_leaves_the_question_alone() {
+        let (mut v, _other) = two_projects();
+        send(&mut v, INSTRUCTION);
+        side_reply(&mut v, QUESTION);
+        run_unreachable(&mut v);
+        settle_frames(&mut v);
+        v.proj.rename("other", "other2");
+        v.tick(&egui::Context::default());
+        settle_frames(&mut v);
+        assert!(open_question(&v), "a rename of another project: {:?}", v.card);
+        v.proj.delete("other2");
+        v.tick(&egui::Context::default());
+        settle_frames(&mut v);
+        assert!(open_question(&v), "a delete of another project: {:?}", v.card);
+        let before = v.link.sent.len();
+        click(&mut v, 0);
+        resent_with_first_answer(&v, before);
+    }
+
+    #[test]
+    fn an_upload_not_yet_confirmed_with_replace_leaves_the_question_open() {
+        let (mut v, other) = two_projects();
+        send(&mut v, INSTRUCTION);
+        side_reply(&mut v, QUESTION);
+        run_unreachable(&mut v);
+        settle_frames(&mut v);
+        // The page asks "Replace it?" and waits for the engineer: nothing
+        // has been replaced.
+        v.proj.upload("mine.zip", &other);
+        settle_frames(&mut v);
+        assert!(open_question(&v), "{:?}", v.card);
+        let before = v.link.sent.len();
+        click(&mut v, 0);
+        resent_with_first_answer(&v, before);
+    }
+
+    #[test]
+    fn a_resend_that_starts_belongs_to_the_projects_current_generation_so_a_replace_ends_it() {
+        let (mut v, other) = two_projects();
+        send(&mut v, INSTRUCTION);
+        side_reply(&mut v, QUESTION);
+        run_unreachable(&mut v);
+        settle_frames(&mut v);
+        let before = v.link.sent.len();
+        click(&mut v, 0);
+        resent_with_first_answer(&v, before);
+        // The project is replaced while the resent run is under way.
+        v.proj.upload("mine.zip", &other);
+        v.proj.replace();
+        v.tick(&egui::Context::default());
+        settle_frames(&mut v);
+        assert!(!v.instruct.busy(), "the replace ends the resent run");
+        let o = v.instruct.outcome.as_ref().expect("an outcome");
+        assert_eq!(o.kind, Kind::Failed);
+        assert!(o.status.to_lowercase().contains("replace"), "{}", o.status);
+        // Whatever the Agent still says is not held and not written.
+        let main = v.proj.files.get("main.st").cloned();
+        reply(&mut v, &answer(&latched()));
+        assert!(v.instruct.pending.is_none(), "nothing is held");
+        assert_eq!(v.proj.files.get("main.st").cloned(), main);
+    }
+
+    #[test]
+    fn an_answer_beside_a_change_held_for_a_lost_project_sends_nothing() {
+        for how in [
+            Lose::ReplaceSame,
+            Lose::ReplaceOther,
+            Lose::RenameSwap,
+            Lose::DeleteUpload,
+        ] {
+            let (mut v, other) = two_projects();
+            send(&mut v, INSTRUCTION);
+            side_reply(&mut v, QUESTION);
+            reply(&mut v, &answer(&latched()));
+            assert!(v.instruct.pending.is_some(), "{how:?}: {:?}", v.instruct.outcome);
+            lose(&mut v, how, &other);
+            v.tick(&egui::Context::default());
+            settle_frames(&mut v);
+            assert!(
+                v.instruct.gone().is_some(),
+                "{how:?}: the held change can only be discarded now"
+            );
+            let (agent, side_n) = (v.link.sent.len(), v.side.sent.len());
+            click(&mut v, 0);
+            click(&mut v, 1);
+            assert_eq!(
+                v.link.sent.len(),
+                agent,
+                "{how:?}: the answer was sent into the new project"
+            );
+            assert_eq!(v.side.sent.len(), side_n, "{how:?}");
+            assert!(!v.instruct.busy(), "{how:?}");
+            // The card says why, or is gone.
+            assert!(
+                v.card.is_none() || !open_question(&v),
+                "{how:?}: an open question that cannot be answered: {:?}",
+                v.card
+            );
+        }
+    }
 }
