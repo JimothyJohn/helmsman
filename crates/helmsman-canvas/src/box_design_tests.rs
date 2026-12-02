@@ -360,6 +360,44 @@ fn on_a_box_build_is_off_while_a_change_is_held() {
     );
 }
 
+/// Build is off, with a reason the engineer can read, while a rename or a
+/// delete of the project's name has no reply, and sends nothing to the
+/// Agent; once the reply is in, Build is back.
+#[test]
+fn on_a_box_build_is_off_while_an_act_on_its_project_waits_for_a_reply() {
+    let b = Bench::new();
+    let jar = Jar::default();
+    let (mut v, ctx) = with_project(&b, &jar);
+    v.design.shelved = false;
+    v.design.read = Some(crate::design_step::Read::new(
+        lamp_and_horn_design(),
+        1,
+        "A lamp.".into(),
+    ));
+    v.keep_design();
+    run(&b, &jar, &mut v, &ctx);
+    assert_eq!(
+        v.kept_design_for_test().and_then(|k| k.build_blocked),
+        None,
+        "setup"
+    );
+    v.projects.rename("lamp", "lamp_renamed");
+    let why = v.kept_design_for_test().and_then(|k| k.build_blocked);
+    let low = why.clone().unwrap_or_default().to_lowercase();
+    assert!(
+        !low.is_empty() && !low.contains("agent") && !low.contains("generation"),
+        "Build is off while the rename has no reply, with a reason: {why:?}"
+    );
+    crate::box_projects_tests::press_on_box(&mut v, "design build");
+    assert_eq!(v.chat_sent.len(), 0, "Build sent nothing while the rename waits");
+    run(&b, &jar, &mut v, &ctx);
+    assert_eq!(
+        v.kept_design_for_test().and_then(|k| k.build_blocked),
+        None,
+        "Build is back once the reply is in"
+    );
+}
+
 #[test]
 fn a_big_design_is_built_six_steps_at_a_time_and_stop_builds_nothing() {
     let b = Bench::new();

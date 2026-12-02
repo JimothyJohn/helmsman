@@ -127,21 +127,38 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   request's reply, whichever comes first, with nothing held or written, its
   retries, question card, check and fallback included; one sent while such a
   request waits ends the same way. Once the reply is in and the new project
-  is open, a new instruction in it works as usual. A request the page
-  refuses itself before it asks (a name that is taken), and a plain zip
-  upload that gets a 409 because the name exists, change nothing: the held
-  change still works. Acts on another project, a file imported into the open
-  one and going back in History leave a held change alone.
-  Not shown to be safe (limits, not covered by a test): the box carries out
-  a rename, delete or Replace only after the page was told 0 or 504 and a
-  new instruction was sent in between; an Apply already sent when a delete
-  or a Replace is asked, which the box then does in the other order (the
-  page refuses a rename while a save is on its way, not those two); a
-  request that never gets a reply keeps its name blocked (how long is not
-  known). An answer that arrives with another project open is never held
-  against the open project's files; with the same name after a Replace, or a
-  delete and an upload, it could be (card `held-summary-wrong-project`,
-  real when a different project ends up with the same name). Tests:
+  is open, a new instruction in it works as usual. While such a request has
+  no reply, Send and Build are off for that project, with a reason the
+  engineer can read, and nothing goes to the Agent; they come back with the
+  reply. A request the page can refuse for itself is refused before it
+  asks, on a box too: a rename to the name the project already has (the
+  dialog starts with it, so Enter sends it) or to a name the page already
+  knows is taken, and says why. It changes nothing: the held change keeps working and a
+  running instruction keeps running. A refusal by the box itself, which the
+  page could not know in advance, still makes the change discard-only, and
+  so does a plain upload that finds the name free on the box though the page
+  listed it (the tip then says a project with that name was uploaded, not that a
+  request was asked). A plain zip upload that gets a 409 because the name exists
+  changes nothing: the held change still works. Acts on another project, a
+  file imported into the open one and going back in History leave a held
+  change alone. A name stays blocked until the request ends or the page is
+  reloaded; the page sets no time limit.
+  An answer that arrives after a Replace, or a delete and an upload, of the
+  project it was asked in is not held: that run ends (card
+  `held-summary-wrong-project`, real when a different project ends up with
+  the same name).
+  Not shown to be safe, known gaps for the card `project-ids` (no test
+  covers them): a lost reply to a request the box carried out (the page
+  reads nothing again, so a new instruction is built from the old project's
+  files); a new program whose remembered name another project took
+  (simulation); a name taken again by an upload, a copy or a new project
+  (only a plain upload that finds the name still listed raises it); an Apply
+  followed by a delete or a Replace that the box carries out in the other
+  order (the page refuses a rename while a save is on its way, not those
+  two); a late history summary written into the project that took the name
+  (simulation); and an old rename offer, which acts on whichever project is
+  open.
+  Tests:
   `ui_tests::show_changes`, `ui_tests::held_change`, `ask_tests::page`,
   `box_projects_tests::on_a_box_the_banner_shows_the_warning_beside_its_apply`,
   `box_projects_tests::on_a_box_a_*`,
@@ -150,7 +167,8 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   `box_projects_tests::on_a_box_with_no_project_open_*`,
   `box_projects_tests::on_a_box_replace_*`,
   `box_projects_tests::on_a_box_after_discard_*`,
-  `box_projects_tests::on_a_box_acts_*`. A reconnect while a request waits
+  `box_projects_tests::on_a_box_acts_*`, `box_design_tests::on_a_box_build_is_off_*`.
+  A reconnect while a request waits
   and a request that never gets a reply are each covered by one box test
   (`on_a_box_a_reconnect_*`, `on_a_box_a_request_that_never_*`); the
   reconnect is simulated by failing and opening the values stream, not a

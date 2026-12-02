@@ -6871,6 +6871,11 @@ fn assert_box_measured_in_line(
         line_main,
         "nothing saved into line yet"
     );
+    assert!(!h.bv().instruct.busy(), "the run for line ended");
+    assert!(
+        h.bv().instruct.pending.is_none(),
+        "nothing is held for an answer that came in another project"
+    );
     let held = h.bv().instruct.pending.clone();
     if let Some(p) = &held {
         assert_eq!(p.apply.project, "line", "held for the project it was asked in");
@@ -7417,9 +7422,12 @@ fn on_a_box_a_reply_that_says_failed_after_the_box_did_it_never_gives_the_change
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
-/// The box refuses the request (a name that is taken; a file that is no
-/// project): the page asked, so the change is still off, and still held
-/// until it is discarded, with the same project open and nothing written.
+/// The box refuses a request the page could not refuse for itself (a name
+/// taken by a project made behind its back; a file that is no project): the
+/// page asked, so the change is still off, and still held until it is
+/// discarded, with the same project open and nothing written. A taken name
+/// the page already knows is refused by the page before anything is asked
+/// (`on_a_box_a_rename_the_page_can_refuse_asks_nothing_and_changes_nothing`).
 #[test]
 fn on_a_box_a_refused_request_still_leaves_the_change_off_until_discarded() {
     use crate::instruct_tests::LAMP;
@@ -7428,11 +7436,21 @@ fn on_a_box_a_refused_request_still_leaves_the_change_off_until_discarded() {
         let b = Bench::new();
         let jar = Jar::default();
         let mut h = box_held_named(&b, &jar, LOSING);
-        make(&b, &jar, &mut h.bv().projects, "taken_name", &[("main.st", LAMP)]);
-        open_project_named(&b, &jar, &mut h, LOSING);
+        // Made on the box behind the page's back: its list does not have it.
+        let made = PReq::json(
+            crate::box_projects::PCall::Create {
+                name: "stranger".into(),
+                starter: false,
+            },
+            "POST",
+            "/api/projects".into(),
+            &serde_json::json!({ "name": "stranger" }),
+        );
+        assert_eq!(b.send(&jar, &made).status, 201, "setup: made behind the page");
+        let _ = LAMP;
         h.app.chrome.show_code();
         match how {
-            "rename" => h.bv().projects.rename(LOSING, "taken_name"),
+            "rename" => h.bv().projects.rename(LOSING, "stranger"),
             _ => h
                 .bv()
                 .projects
@@ -7623,21 +7641,23 @@ fn on_a_box_an_instruction_running_in_a_replaced_project_ends_and_holds_nothing(
     assert!(all.is_empty(), "{all:#?}");
 }
 
-/// An instruction sent after Replace was queued, before its reply: the
-/// answer coming before the reply and after it reaches neither the held
-/// change nor the project; the run ends.
+/// With Replace asked and no reply yet, Send is off: nothing goes to the
+/// Agent, so nothing can reach the new project, whether Send is pressed a
+/// frame after Replace or in the same frame. Once the reply is in and the new
+/// project is open, a new instruction in it is held for it as usual.
 #[test]
-fn on_a_box_an_instruction_sent_after_replace_was_asked_never_reaches_the_new_project() {
-    use crate::instruct_tests::LAMP;
+fn on_a_box_an_instruction_cannot_start_while_replace_waits_and_works_after_the_reply() {
+    use crate::instruct_tests::{LAMP, st};
     let mut all = Vec::new();
     for text in [LAMP, TANK] {
-        for answer_first in [true, false] {
+        for same_frame in [false, true] {
             let what = format!(
-                "answer {}",
-                if answer_first {
-                    "before the reply"
+                "{:?}, Send {}",
+                text.lines().next(),
+                if same_frame {
+                    "in the frame Replace was asked"
                 } else {
-                    "after the reply"
+                    "a frame after Replace"
                 }
             );
             let (b, jar) = (Bench::new(), Jar::default());
@@ -7649,24 +7669,45 @@ fn on_a_box_an_instruction_sent_after_replace_was_asked_never_reaches_the_new_pr
             if h.app.chrome.rect("agent instruction").is_none() {
                 h.press("tab claude");
             }
+            let asked = h.bv().chat_sent.len();
             h.bv()
                 .projects
                 .upload(&format!("{LOSING}.zip"), zip_named(text), true);
-            let reply = carry_out(&b, &jar, &mut h);
-            send_on_box(&b, &jar, &mut h);
-            let asked = h.bv().chat_sent.len();
-            if answer_first {
-                answer_on_box(&b, &jar, &mut h);
-                give(&mut h, reply);
-            } else {
-                give(&mut h, reply);
-                settle_box(&b, &jar, &mut h);
-                answer_on_box(&b, &jar, &mut h);
+            if !same_frame {
+                h.frame(vec![]);
             }
+            h.bv().instruct.draft = "invert the lamp".into();
+            h.press("agent send");
+            if h.bv().chat_sent.len() != asked || h.bv().instruct.busy() {
+                all.push(format!("{what}: an instruction started while Replace waits"));
+            }
+            let reply = carry_out(&b, &jar, &mut h);
+            give(&mut h, reply);
             settle_box(&b, &jar, &mut h);
-            h.wait(0.3);
-            let wrong = run_ended(&b, &mut h, &what, asked, text);
-            all.extend(wrong.iter().map(|w| format!("{:?}: {w}", text.lines().next())));
+            open_project_named(&b, &jar, &mut h, LOSING);
+            if h.bv().chat_sent.len() != asked || h.bv().instruct.pending.is_some() {
+                all.push(format!("{what}: something reached the new project"));
+            }
+            if on_box(&b, LOSING, "main.st") != text {
+                all.push(format!("{what}: the new project's file was written"));
+            }
+            // After the reply a new instruction in the new project works.
+            h.bv().instruct.draft = "invert the lamp".into();
+            h.press("agent send");
+            settle_box(&b, &jar, &mut h);
+            let inverted = LAMP.replace("lamp := start;", "lamp := NOT start;");
+            for _ in 0..3 {
+                let n = h.bv().chat_sent.len();
+                box_answer(&mut h, &st(&inverted));
+                settle_box(&b, &jar, &mut h);
+                h.wait(0.2);
+                if !h.bv().instruct.busy() || h.bv().chat_sent.len() == n {
+                    break;
+                }
+            }
+            if h.bv().chat_sent.len() == asked {
+                all.push(format!("{what}: Send did not work after the reply"));
+            }
         }
     }
     assert!(all.is_empty(), "{all:#?}");
@@ -7895,6 +7936,178 @@ fn on_a_box_a_reconnect_while_a_request_waits_leaves_the_change_off() {
     let wrong = off_for_good(&b, &jar, &mut h, LOSING, "reconnect, reply still out");
     assert!(wrong.is_empty(), "{wrong:#?}");
     give(&mut h, reply);
+}
+
+/// A rename the page can refuse for itself (to the name the project has, as
+/// the dialog's Enter sends it, or to a name the page already knows is
+/// taken) is refused before anything is asked: no request goes to the box,
+/// the change held for the project keeps working (Apply writes it), and an
+/// instruction running for it keeps running and is held when it is answered.
+#[test]
+fn on_a_box_a_rename_the_page_can_refuse_asks_nothing_and_changes_nothing() {
+    use crate::instruct_tests::{LAMP, st};
+    let inverted = LAMP.replace("lamp := start;", "lamp := NOT start;");
+    let mut wrong = Vec::new();
+    for to in ["same", "taken"] {
+        let (b, jar) = (Bench::new(), Jar::default());
+        // A change held, and the rename refused: Apply still writes it.
+        let mut h = box_held_named(&b, &jar, LOSING);
+        make(&b, &jar, &mut h.bv().projects, "taken_name", &[("main.st", LAMP)]);
+        open_project_named(&b, &jar, &mut h, LOSING);
+        h.app.chrome.show_code();
+        h.wait(0.3);
+        let target = if to == "same" { LOSING } else { "taken_name" };
+        h.bv().projects.rename(LOSING, target);
+        let asked = carry_out(&b, &jar, &mut h);
+        if asked.iter().any(|(c, _)| format!("{c:?}").starts_with("Rename")) {
+            wrong.push(format!(
+                "{to}: the page asked the box to rename ({} request(s) went)",
+                asked.len()
+            ));
+        }
+        give(&mut h, asked);
+        settle_box(&b, &jar, &mut h);
+        h.press("agent apply");
+        settle_box(&b, &jar, &mut h);
+        if on_box(&b, LOSING, "main.st") != inverted {
+            wrong.push(format!(
+                "{to}: the held change does not apply after the refused rename"
+            ));
+        }
+        // An instruction running, the rename refused: it keeps running.
+        let (b, jar) = (Bench::new(), Jar::default());
+        let mut h = box_running(&b, &jar);
+        make(&b, &jar, &mut h.bv().projects, "taken_name", &[("main.st", LAMP)]);
+        open_project_named(&b, &jar, &mut h, LOSING);
+        if !h.bv().instruct.busy() {
+            // The project switch of the setup ended it: start it again.
+            send_on_box(&b, &jar, &mut h);
+        }
+        h.bv().projects.rename(LOSING, target);
+        let asked = carry_out(&b, &jar, &mut h);
+        if asked.iter().any(|(c, _)| format!("{c:?}").starts_with("Rename")) {
+            wrong.push(format!(
+                "{to}, running: the page asked the box to rename ({} request(s) went)",
+                asked.len()
+            ));
+        }
+        give(&mut h, asked);
+        settle_box(&b, &jar, &mut h);
+        if !h.bv().instruct.busy() {
+            wrong.push(format!("{to}: the running instruction ended"));
+        }
+        for _ in 0..3 {
+            let n = h.bv().chat_sent.len();
+            box_answer(&mut h, &st(&inverted));
+            settle_box(&b, &jar, &mut h);
+            h.wait(0.2);
+            if !h.bv().instruct.busy() || h.bv().chat_sent.len() == n {
+                break;
+            }
+        }
+        if h.bv().instruct.pending.is_none() {
+            wrong.push(format!(
+                "{to}: the answer was not held: {:?}",
+                h.bv().instruct.outcome
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// While a rename, a delete or a Replace of a project's name has no reply,
+/// Send is off for that project with a reason the engineer can read, and no
+/// request goes to the Agent. Once the reply is in, Send works again.
+#[test]
+fn on_a_box_send_is_off_while_an_act_on_its_project_waits_for_a_reply() {
+    let mut wrong = Vec::new();
+    for how in ["rename", "delete", "replace"] {
+        let (b, jar) = (Bench::new(), Jar::default());
+        let mut h = sheet_page(&b, &jar, crate::instruct_tests::LAMP);
+        h.bv().projects.rename("line", LOSING);
+        settle_box(&b, &jar, &mut h);
+        h.app.chrome.dock(crate::editor::Pane::Claude, true);
+        h.wait(0.2);
+        if h.app.chrome.rect("agent instruction").is_none() {
+            h.press("tab claude");
+        }
+        ask_the_box(&mut h, how, LOSING);
+        h.frame(vec![]);
+        let asked = h.bv().chat_sent.len();
+        h.bv().instruct.draft = "invert the lamp".into();
+        h.frame(vec![]);
+        let why = h.bv().instruct.refusal();
+        match &why {
+            None => wrong.push(format!("{how}: Send is on while the request has no reply")),
+            Some(w) => {
+                let low = w.to_lowercase();
+                if low.contains("agent") || low.contains("generation") {
+                    wrong.push(format!("{how}: the reason is not for the engineer: {w:?}"));
+                }
+            }
+        }
+        h.press("agent send");
+        settle_box(&b, &jar, &mut h);
+        if h.bv().chat_sent.len() != asked {
+            wrong.push(format!("{how}: a request went to the Agent while the act waits"));
+        }
+        // The reply arrives (the box did it): Send is back, when a project is open.
+        if how != "delete" {
+            if how == "replace" {
+                open_project_named(&b, &jar, &mut h, LOSING);
+            }
+            h.bv().instruct.draft = "invert the lamp".into();
+            h.press("agent send");
+            settle_box(&b, &jar, &mut h);
+            if h.bv().chat_sent.len() == asked {
+                wrong.push(format!("{how}: Send did not come back after the reply"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// After a plain upload raised the name with no request asked (the box had
+/// lost the project behind the page's back and took the upload as new), the
+/// change held for it is discard-only, and its tip does not name a request
+/// the page asked long before (here the rename that gave the project its
+/// name), nor claim a request at all.
+#[test]
+fn on_a_box_a_raised_name_does_not_blame_an_earlier_request() {
+    use crate::instruct_tests::LAMP;
+    let (b, jar) = (Bench::new(), Jar::default());
+    let mut h = box_held_named(&b, &jar, LOSING);
+    // The box loses the project behind the page's back.
+    let gone = PReq::delete(
+        crate::box_projects::PCall::Delete(LOSING.into()),
+        format!("/api/projects/{LOSING}"),
+    );
+    assert!(
+        (200..300).contains(&b.send(&jar, &gone).status),
+        "setup: deleted on the box"
+    );
+    h.bv()
+        .projects
+        .upload(&format!("{LOSING}.zip"), zip_named(LAMP), false);
+    settle_box(&b, &jar, &mut h);
+    open_project_named(&b, &jar, &mut h, LOSING);
+    h.app.chrome.show_code();
+    h.wait(0.3);
+    assert!(drawn_on_page(&h, "agent apply"), "setup: Apply is on the page");
+    let tip = box_tip_of(&mut h, "agent apply").to_lowercase();
+    assert!(!tip.is_empty(), "Apply has a tip");
+    assert!(
+        !tip.contains("rename") && !tip.contains("asked to") && !tip.contains("line to"),
+        "the tip names a request the page did not ask: {tip:?}"
+    );
+    assert!(
+        tip.contains("discard"),
+        "it says the change can only be discarded: {tip:?}"
+    );
+    let before = on_box(&b, LOSING, "main.st");
+    h.press("agent apply");
+    settle_box(&b, &jar, &mut h);
+    assert_eq!(on_box(&b, LOSING, "main.st"), before, "nothing written");
 }
 
 /// One way to ask for a deploy on the page.

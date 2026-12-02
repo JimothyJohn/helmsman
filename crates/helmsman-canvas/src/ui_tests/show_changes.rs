@@ -3092,3 +3092,42 @@ fn acts_on_another_project_an_import_and_history_leave_the_held_change_alone() {
     h.wait(0.3);
     assert_eq!(main_st(&h), inverted(), "Apply wrote it");
 }
+
+/// A rename to the name the project has, or to a name that is taken, is
+/// refused by the page before it does anything: the held change keeps
+/// working, and an instruction running keeps running and is held when it is
+/// answered.
+#[test]
+fn a_rename_the_page_refuses_changes_nothing_for_a_held_change_or_a_run() {
+    for to in ["mine", "other"] {
+        let (mut h, _) = held();
+        open_other(&mut h, TANK);
+        open_mine(&mut h);
+        sim(&mut h).proj.rename("mine", to);
+        h.wait(0.3);
+        assert_eq!(sim(&mut h).proj.open, "mine", "{to}: still mine");
+        h.app.chrome.show_code();
+        h.press("agent apply");
+        h.wait(0.3);
+        assert_eq!(main_st(&h), inverted(), "{to}: the held change still applies");
+
+        let (mut h, _) = page_of(&[("main.st", LAMP)]);
+        open_other(&mut h, TANK);
+        open_mine(&mut h);
+        sim(&mut h).instruct.draft = "invert the lamp".into();
+        h.press("agent send");
+        h.frame(vec![]);
+        assert!(sim(&mut h).instruct.busy(), "{to}: setup");
+        sim(&mut h).proj.rename("mine", to);
+        h.wait(0.2);
+        assert!(sim(&mut h).instruct.busy(), "{to}: the run is still running");
+        let answer = format!(
+            "Why: as asked.\n\n```st\n{}```\n\n{}",
+            inverted(),
+            lamp_inverted()
+        );
+        reply(sim(&mut h), &answer);
+        h.wait(0.3);
+        assert!(sim(&mut h).instruct.pending.is_some(), "{to}: its answer is held");
+    }
+}
