@@ -626,6 +626,81 @@ fn a_failed_console_connection_names_the_address_and_port_tried() {
     );
 }
 
+/// A listener that answers every connection with `answer`, once the request
+/// head has arrived, and closes it.
+struct Answers {
+    port: u16,
+    stop: Arc<AtomicBool>,
+}
+
+impl Answers {
+    fn start(answer: &'static [u8]) -> Self {
+        use std::io::Write;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopped = Arc::clone(&stop);
+        thread::spawn(move || {
+            while !stopped.load(Ordering::Relaxed) {
+                let Ok((mut conn, _)) = listener.accept() else {
+                    thread::yield_now();
+                    continue;
+                };
+                let _ = conn.set_nonblocking(false);
+                let _ = conn.set_read_timeout(Some(Duration::from_secs(5)));
+                let mut head = Vec::new();
+                let mut buf = [0u8; 1024];
+                while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match conn.read(&mut buf) {
+                        Ok(n) if n > 0 => head.extend_from_slice(&buf[..n]),
+                        _ => break,
+                    }
+                }
+                let _ = conn.write_all(answer);
+            }
+        });
+        Self { port, stop }
+    }
+}
+
+impl Drop for Answers {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Something answers at the console's address and port, but not as the
+/// device's console: a web server's 404, or bytes that are not HTTP. The
+/// engineer is told which address and port answered, so they know what to
+/// check (Errors a user meets, CLAUDE.md), and a status that came back is
+/// still reported.
+#[test]
+fn a_console_that_answers_but_not_as_a_console_names_the_address_and_port_tried() {
+    let cases: [(&str, &[u8]); 2] = [
+        (
+            "a 404",
+            b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        ),
+        ("bytes that are not HTTP", b"hello\r\n"),
+    ];
+    for (what, answer) in cases {
+        let other = Answers::start(answer);
+        let b = Bench::start("wrong", &[PORT_OPTION, &other.port.to_string()]);
+        b.deploy("pw", &bare_map("127.0.0.1"));
+        let (st, j) = b.config("rio");
+        assert_ne!(st, 200, "{what}: {j}");
+        assert!(
+            named(&j, "127.0.0.1", other.port),
+            "{what}: the failure must name 127.0.0.1:{}, the address that answered: {j}",
+            other.port
+        );
+        if what == "a 404" {
+            assert!(j.to_string().contains("404"), "{what}: the status is kept: {j}");
+        }
+    }
+}
+
 /// Addresses of this machine that are not loopback and are not on a wire:
 /// the unspecified address and this machine's own interface address (found
 /// by a connected UDP socket, which sends nothing).
