@@ -1897,56 +1897,37 @@ fn chain(n: usize, calls: bool) -> String {
     b
 }
 
-/// The best times of lowering (with layout) two ELSIF chains of `a` and `b`
-/// arms with a call in every condition, sampled alternately until the
-/// slower chain's best time is within `limit` times the faster one's, or
-/// after `rounds` samples of each. The best of many samples is the cost of
-/// the work itself: load on the machine only adds to a sample, so more
-/// samples can only bring the two bests nearer their true ratio. Work that
-/// is not linear never gets within the limit, however many are taken.
-fn lowering_times(a: usize, b: usize, limit: u32, rounds: usize) -> (Duration, Duration) {
-    let prepare = |n: usize| {
-        let src = format!("{DECLS}\n{}", prog(VARS, &chain(n, true)));
-        let map = helmsman_iec::compile(&src, common::SIZES).unwrap().trace_map();
-        (src, map)
-    };
-    let (sa, ma) = prepare(a);
-    let (sb, mb) = prepare(b);
-    let once = |src: &str, map: &_| {
-        let t0 = std::time::Instant::now();
-        let m = helmsman_diagram::lower(src, map).unwrap();
-        let took = t0.elapsed();
-        drop(m);
-        took
-    };
-    let (mut best_a, mut best_b) = (Duration::MAX, Duration::MAX);
-    for _ in 0..rounds {
-        best_a = best_a.min(once(&sa, &ma));
-        best_b = best_b.min(once(&sb, &mb));
-        if best_b <= best_a * limit {
-            break;
-        }
-    }
-    (best_a, best_b)
-}
+// There is no speed test here. The fault was a cost quadratic in the number
+// of arms (a function with outputs called in every condition of an ELSIF
+// chain). A test of it was tried and removed: the growth ratio from 150 to
+// 300 arms is about 3.4 on a quiet machine against 6.8 before the fix, and
+// under load it reached 5.8 alone and with six copies running, so no limit
+// can separate the two without failing on a busy runner. The cost of long
+// chains was measured by hand on 2026-12-01 (300 arms in about 104 ms in a
+// debug build). What is pinned instead, with no timing, is that a long
+// chain lowers and lays out, and keeps each call's writes with its own
+// condition.
 
 #[test]
-fn a_call_in_every_arm_of_an_elsif_chain_costs_work_that_grows_with_the_arms() {
-    // The cost of lowering and laying out a chain with a
-    // split(.., lo => x, hi => z) call in every condition must grow about
-    // linearly with the number of arms. The fault was a quadratic cost:
-    // doubling 200 arms to 400 took over 20 times as long. Doubling the
-    // work takes 2 to 3.5 times as long when it is linear; the limit is 6.
-    // (Not a wall-clock limit and not a ratio to the call-free chain: a
-    // call and its two writes per arm are many more blocks, so that ratio
-    // sits near 3 with nothing wrong.)
-    let (n, doubled) = lowering_times(150, 300, 6, 40);
-    println!(
-        "150 arms {n:?}, 300 arms {doubled:?}, ratio {:.2}",
-        doubled.as_secs_f64() / n.as_secs_f64()
-    );
-    assert!(
-        doubled <= n * 6,
-        "300 arms took {doubled:?} and 150 arms {n:?}: more than 6 times as long for twice the arms"
-    );
+fn a_300_arm_elsif_chain_with_a_call_in_every_condition_lays_out_and_keeps_each_calls_writes_with_it() {
+    let d = lower(&chain(300, true));
+    check(&d);
+    let calls: Vec<_> = d
+        .nodes
+        .iter()
+        .filter(|n| matches!(&n.kind, NodeKind::Func { name } if name == "SPLIT"))
+        .collect();
+    assert_eq!(calls.len(), 300, "one call per condition");
+    for f in calls {
+        let writes: Vec<_> = d.wires.iter().filter(|w| w.from == f.id && w.out > 0).collect();
+        assert_eq!(writes.len(), 2, "{f:?}: the writes of lo and hi");
+        for w in writes {
+            let t = d.node(w.to);
+            assert_eq!(
+                (t.stmt, t.region),
+                (f.stmt, f.region),
+                "{t:?} left its call's condition"
+            );
+        }
+    }
 }
