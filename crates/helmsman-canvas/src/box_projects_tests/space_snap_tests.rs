@@ -12,6 +12,9 @@ use crate::pane_layout::Sizes;
 /// The page's width, points (the harness's window).
 const PAGE_W: f32 = 1400.0;
 const DIAGRAM_MIN: f32 = 40.0;
+/// How long the stop question is up before a key may answer it (seconds of
+/// the page's clock; `skipper_running_tests::stop_press_tests::space_confirm_tests`).
+const SEEN_S: f64 = 0.5;
 
 fn page_up() -> (Bench, Jar, Harness) {
     let b = Bench::new();
@@ -206,6 +209,10 @@ fn the_question_up_over_a_pane_is_answered_by_space_and_snaps_nothing() {
     h.key(egui::Key::Space);
     h.wait(0.3);
     assert!(h.drew("Stop the machine?"), "setup: the question is up");
+    // A key answers it once it has been up half a second (`space_confirm_tests`
+    // lets the page's clock run past it, with slack for frames that add up).
+    h.wait(SEEN_S + 0.2);
+    assert!(h.drew("Stop the machine?"), "setup: the question is still up");
     hover(&mut h, over_left());
     h.key(egui::Key::Space);
     h.wait(0.4);
@@ -245,5 +252,158 @@ fn a_snapped_pane_on_a_box_asks_the_next_space_elsewhere_as_before() {
     assert!(
         h.drew("Stop the machine?"),
         "the next Space, on the diagram, asks"
+    );
+}
+
+/// Review finding 1. A snap that narrows the pane leaves the pointer where
+/// it was, now over the diagram. The next Space is the user's "put it
+/// back": it does not ask, run, stop or send, as long as the pointer has
+/// not moved since the snap.
+#[test]
+fn the_space_after_a_narrowing_snap_puts_back_while_the_pointer_has_not_moved() {
+    let (b, _jar, mut h) = page_up();
+    let at = Pos2::new(570.0, 450.0);
+    let mut tried = Vec::new();
+    for p in Pane::ALL {
+        if h.app.chrome.rect(&p.hit()).is_none() {
+            continue;
+        }
+        tab(&mut h, p);
+        resize_left(&mut h, 600.0);
+        hover(&mut h, at);
+        h.key(egui::Key::Space);
+        h.wait(0.4);
+        let snapped = left_w(&h);
+        // Only a tab that snaps narrower than the pointer's place leaves
+        // the pointer over the diagram.
+        if snapped > at.x - 20.0 || (snapped - 600.0).abs() < 4.0 {
+            continue;
+        }
+        tried.push(p);
+        assert!(
+            h.app.chrome.diagram.left() < at.x,
+            "{p:?}: setup: the pointer is over the diagram now"
+        );
+        // The pointer does not move between presses.
+        h.key(egui::Key::Space);
+        h.wait(0.4);
+        assert!(
+            !h.drew("Stop the machine?") && !h.drew("Start the machine?"),
+            "{p:?}: the second Space, pointer unmoved, asked about the machine"
+        );
+        assert_eq!(writes_of(&mut h), [], "{p:?}: the second Space sent to the box");
+        assert!(
+            (left_w(&h) - 600.0).abs() <= 1.5,
+            "{p:?}: the second Space puts back 600, got {} (snapped {snapped})",
+            left_w(&h)
+        );
+        // The third snaps again; the question would be old enough to be
+        // answered by now, so a stray one would stop the machine.
+        h.wait(SEEN_S + 0.2);
+        h.key(egui::Key::Space);
+        h.wait(0.4);
+        assert!(
+            !h.drew("Stop the machine?"),
+            "{p:?}: the third Space asked to stop the machine"
+        );
+        assert_eq!(
+            writes_of(&mut h),
+            [],
+            "{p:?}: the third Space sent a request to the box"
+        );
+        assert_eq!(state(&b), "running", "{p:?}: the program is still running");
+        assert!(
+            (left_w(&h) - snapped).abs() <= 1.5,
+            "{p:?}: the third Space snaps again to {snapped}, got {}",
+            left_w(&h)
+        );
+    }
+    assert!(
+        !tried.is_empty(),
+        "setup: no tab snapped narrower than the pointer's place"
+    );
+}
+
+/// The other half of finding 1 (Nick's decision): once the pointer has
+/// moved since the snap, Space over the diagram is the diagram's again.
+#[test]
+fn once_the_pointer_has_moved_after_a_snap_space_over_the_diagram_asks_again() {
+    let (_b, _jar, mut h) = page_up();
+    let at = Pos2::new(570.0, 450.0);
+    let mut tried = 0;
+    for p in Pane::ALL {
+        if h.app.chrome.rect(&p.hit()).is_none() {
+            continue;
+        }
+        tab(&mut h, p);
+        resize_left(&mut h, 600.0);
+        hover(&mut h, at);
+        h.key(egui::Key::Space);
+        h.wait(0.4);
+        let snapped = left_w(&h);
+        if snapped > at.x - 20.0 || (snapped - 600.0).abs() < 4.0 {
+            continue;
+        }
+        tried += 1;
+        let away = over_diagram(&h);
+        assert!(away != at, "setup: the pointer moves");
+        hover(&mut h, away);
+        h.key(egui::Key::Space);
+        h.wait(0.3);
+        assert!(
+            h.drew("Stop the machine?"),
+            "{p:?}: Space over the diagram after the pointer moved asks first, as it did"
+        );
+        assert!(
+            (left_w(&h) - snapped).abs() <= 1.5,
+            "{p:?}: and moves no pane: {snapped} -> {}",
+            left_w(&h)
+        );
+        h.key(egui::Key::Escape);
+        h.wait(0.3);
+    }
+    assert!(
+        tried > 0,
+        "setup: no tab snapped narrower than the pointer's place"
+    );
+}
+
+/// Finding 6 (Nick's decision): wrapping prose counts for at most a reading
+/// width of 480 pt. The Help tab is prose, so its snap is a reading width
+/// plus the pane's margins and scroll bar, whatever width it started at,
+/// and the diagram keeps far more than its minimum.
+#[test]
+fn the_help_tab_snaps_to_a_reading_width_not_the_widest_line_of_prose() {
+    let (_b, _jar, mut h) = page_up();
+    assert!(
+        h.app.chrome.rect(&Pane::Help.hit()).is_some(),
+        "setup: the box page has a Help tab"
+    );
+    tab(&mut h, Pane::Help);
+    let mut widths = Vec::new();
+    for start in [200.0, 400.0, 900.0] {
+        resize_left(&mut h, start);
+        hover(&mut h, over_left());
+        h.key(egui::Key::Space);
+        h.wait(0.4);
+        let w = left_w(&h);
+        let diagram = h.app.chrome.diagram.width();
+        assert!(
+            (w - start).abs() > 4.0 || start > 480.0,
+            "Help from {start}: Space did not move the pane ({w})"
+        );
+        assert!(
+            w <= 480.0 + 80.0,
+            "Help from {start}: snapped to {w} pt, more than a 480 pt reading width and the pane's margins"
+        );
+        assert!(
+            diagram >= 500.0,
+            "Help from {start}: the diagram kept {diagram} pt of {PAGE_W}"
+        );
+        widths.push(w);
+    }
+    assert!(
+        (widths[0] - widths[2]).abs() <= 2.0 && (widths[0] - widths[1]).abs() <= 2.0,
+        "the Help snap follows where the pane started: {widths:?}"
     );
 }

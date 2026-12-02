@@ -15,7 +15,7 @@
 // The asserts carry a message saying what was expected.
 #![allow(clippy::assert_is_empty)]
 
-use eframe::egui::{self, Event, Key, Modifiers, Pos2, Vec2};
+use eframe::egui::{self, Event, Key, Modifiers, Pos2, Rect, Vec2};
 
 use super::{App, Harness};
 use crate::chat_about::{Chip, Kind};
@@ -1290,6 +1290,460 @@ fn a_wrapping_row_of_buttons_snaps_to_one_of_two_widths_each_whole_stable_and_to
                 a.1,
                 a.2,
                 b.2
+            );
+        }
+    }
+}
+
+// ---- review round 1: pointer, frame order, rows with buttons, windows ----
+
+fn key_event(key: Key, pressed: bool) -> Event {
+    Event::Key {
+        key,
+        physical_key: None,
+        pressed,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    }
+}
+
+/// An I/O tab with one short row: it snaps far narrower than 600 pt.
+fn tiny_io(right: bool) -> Harness {
+    let mut h = page(Pane::Io, right);
+    h.app.sim.as_mut().unwrap().load(
+        "PROGRAM tiny\nVAR_INPUT\n  a : BOOL;\nEND_VAR\nEND_PROGRAM\n",
+        "test",
+    );
+    h.wait(0.3);
+    h
+}
+
+/// A point inside a 600 pt pane, 30 pt from its inner edge, level with `over`.
+fn near_the_edge(h: &Harness, right: bool) -> Pos2 {
+    let x = if right { h.size.x - 570.0 } else { 570.0 };
+    Pos2::new(x, h.size.y * 0.4)
+}
+
+/// Finding 1. A snap that narrows the pane leaves the pointer over the
+/// diagram. The next Space is the user's "put it back": no run or stop,
+/// while the pointer has not moved since the snap.
+#[test]
+fn the_space_after_a_narrowing_snap_puts_back_while_the_pointer_has_not_moved() {
+    for right in [false, true] {
+        let mut h = tiny_io(right);
+        let before = resize(&mut h, right, 600.0);
+        let at = near_the_edge(&h, right);
+        hover(&mut h, at);
+        let on = running(&h);
+        tap(&mut h);
+        let snapped = width(&h, right);
+        assert!(
+            snapped < 540.0 && (snapped - before).abs() > 4.0,
+            "setup: right={right}: snapped {before} -> {snapped}"
+        );
+        let over_pane = if right {
+            at.x >= h.app.chrome.diagram.right()
+        } else {
+            at.x <= h.app.chrome.diagram.left()
+        };
+        assert!(
+            !over_pane,
+            "setup: right={right}: the pointer is over the diagram now"
+        );
+        // The pointer stays where it was between all three presses.
+        tap(&mut h);
+        assert_eq!(
+            running(&h),
+            on,
+            "right={right}: the second Space (pointer unmoved) ran or stopped the program"
+        );
+        assert!(
+            (width(&h, right) - before).abs() <= 1.5,
+            "right={right}: the second Space puts back {before}, got {} (snapped {snapped})",
+            width(&h, right)
+        );
+        tap(&mut h);
+        assert_eq!(
+            running(&h),
+            on,
+            "right={right}: the third Space ran or stopped the program"
+        );
+        assert!(
+            (width(&h, right) - snapped).abs() <= 1.5,
+            "right={right}: the third Space snaps again to {snapped}, got {}",
+            width(&h, right)
+        );
+    }
+}
+
+/// The other half of finding 1 (Nick's decision): once the pointer has
+/// moved after the snap, Space over the diagram is the diagram's again.
+#[test]
+fn once_the_pointer_has_moved_after_a_snap_space_over_the_diagram_runs_or_stops() {
+    for right in [false, true] {
+        let mut h = tiny_io(right);
+        resize(&mut h, right, 600.0);
+        let at = near_the_edge(&h, right);
+        hover(&mut h, at);
+        let on = running(&h);
+        tap(&mut h);
+        let snapped = width(&h, right);
+        assert!(snapped < 540.0, "setup: right={right}: snapped to {snapped}");
+        // A small move, still over the diagram, then a move to its middle.
+        for to in [
+            at + Vec2::new(if right { -6.0 } else { 6.0 }, 0.0),
+            h.app.chrome.diagram.center(),
+        ] {
+            hover(&mut h, to);
+            tap(&mut h);
+            assert_eq!(
+                running(&h),
+                !on,
+                "right={right}: Space over the diagram after the pointer moved to {to:?} did not run or stop"
+            );
+            assert!(
+                (width(&h, right) - snapped).abs() <= 1.5,
+                "right={right}: and moved the pane: {snapped} -> {}",
+                width(&h, right)
+            );
+            // Back to where it was for the next round.
+            h.app.sim.as_mut().unwrap().session.set_running(on);
+            h.wait(0.2);
+        }
+    }
+}
+
+/// Finding 2. Space released over the pane and the next Space pressed over
+/// the diagram in the same frame: the first is a tap over the pane, the
+/// second runs only when it is released.
+#[test]
+fn a_space_released_over_the_pane_and_another_pressed_over_the_diagram_in_one_frame() {
+    let mut h = page(Pane::Files, false);
+    fill(&mut h, Pane::Files, MID);
+    let was = width(&h, false);
+    let on = running(&h);
+    let pane = over(&h, false);
+    let away = h.app.chrome.diagram.center();
+    hover(&mut h, pane);
+    h.frame(vec![space(true, false, Modifiers::NONE)]);
+    h.frame(vec![
+        Event::PointerMoved(away),
+        space(false, false, Modifiers::NONE),
+        space(true, false, Modifiers::NONE),
+    ]);
+    h.wait(0.4);
+    assert!(
+        (width(&h, false) - was).abs() > 4.0,
+        "the first tap, released over the pane, snaps it"
+    );
+    assert_eq!(running(&h), on, "the second Space has not been released yet");
+    let snapped = width(&h, false);
+    h.frame(vec![space(false, false, Modifiers::NONE)]);
+    h.wait(0.4);
+    assert_eq!(
+        running(&h),
+        !on,
+        "the second Space, pressed and released over the diagram, runs or stops"
+    );
+    assert!(
+        (width(&h, false) - snapped).abs() <= 1.5,
+        "and does not move the pane again"
+    );
+}
+
+/// Finding 5. The bounds of a row that ends in buttons: its text in full
+/// beside its buttons, in a pane no wider than that needs.
+fn row_with_buttons(
+    start: f32,
+    right: bool,
+    set_up: &dyn Fn(&mut Harness),
+    name_key: &str,
+    button_keys: [&str; 2],
+    shown: &str,
+) -> (f32, f32) {
+    let mut h = page(Pane::Io, right);
+    set_up(&mut h);
+    // What the row needs: its text where it starts, then its buttons and
+    // whatever the row keeps free to the pane's edge beyond them (measured
+    // in a wide pane, 1000 pt: the window holds that beside the other pane).
+    let wide = resize(&mut h, right, 1000.0);
+    let (left0, edge) = if right {
+        (h.size.x - wide, h.size.x)
+    } else {
+        (0.0, wide)
+    };
+    let name = h.rect(name_key);
+    let (b0, b1) = (h.rect(button_keys[0]), h.rect(button_keys[1]));
+    let need = name.right() - left0 + (edge - b0.left().min(b1.left()));
+    let took = resize(&mut h, right, start);
+    snap(&mut h, right);
+    let w = width(&h, right);
+    let ctx = format!("right={right} from {took}: pane {w}, the row needs {need}");
+    assert!(
+        h.drew(shown) && !h.elided(shown),
+        "the text is shown whole: {ctx}"
+    );
+    let (lo, hi) = if right { (h.size.x - w, h.size.x) } else { (0.0, w) };
+    let name = h.rect(name_key);
+    let (b0, b1) = (h.rect(button_keys[0]), h.rect(button_keys[1]));
+    for r in [b0, b1] {
+        assert!(
+            r.left() >= lo - 0.5 && r.right() <= hi + 0.5,
+            "a button is cut by the pane's edge ({lo}..{hi}): {r:?}: {ctx}"
+        );
+    }
+    assert!(
+        name.right() <= b0.left().min(b1.left()) + 0.5,
+        "the text runs under its buttons: {name:?} {b0:?} {b1:?}: {ctx}"
+    );
+    assert!(w >= need, "narrower than the row needs: {ctx}");
+    assert!(w <= need + 100.0, "wider than the row needs: {ctx}");
+    (took, w)
+}
+
+const LONG_NAME: &str = "conveyor_infeed_photo_eye_station_number_7";
+
+#[test]
+fn a_device_row_with_its_edit_and_delete_buttons_shows_its_whole_name_after_a_snap() {
+    for right in [false, true] {
+        let mut at = Vec::new();
+        for start in [200.0, 900.0] {
+            let set_up = |h: &mut Harness| {
+                h.app.chrome.show(Pane::Devices);
+                if right {
+                    h.app.chrome.dock(Pane::Devices, true);
+                    h.app.chrome.show(Pane::Devices);
+                }
+                let sim = h.app.sim.as_mut().unwrap();
+                sim.proj.create("wide", None);
+                sim.proj.add_file(
+                    "io.map",
+                    format!(
+                        "device {LONG_NAME} modbus-tcp 10.0.0.5:502 unit=1\nin a bool {LONG_NAME} di:0\n"
+                    ),
+                );
+                h.wait(0.4);
+            };
+            at.push(row_with_buttons(
+                start,
+                right,
+                &set_up,
+                &format!("device {LONG_NAME}"),
+                [
+                    &format!("edit device {LONG_NAME}"),
+                    &format!("delete device {LONG_NAME}"),
+                ],
+                LONG_NAME,
+            ));
+        }
+        assert!(
+            (at[0].1 - at[1].1).abs() <= 2.0,
+            "right={right}: the snap follows where the pane started: {at:?}"
+        );
+    }
+}
+
+#[test]
+fn an_io_card_header_with_its_buttons_shows_its_whole_name_after_a_snap() {
+    for right in [false, true] {
+        let mut at = Vec::new();
+        for start in [200.0, 900.0] {
+            let set_up = |h: &mut Harness| {
+                if right {
+                    h.app.chrome.dock(Pane::Io, true);
+                    h.app.chrome.show(Pane::Io);
+                }
+                let src = format!("PROGRAM wide\nVAR_INPUT\n  {LONG_NAME} : BOOL;\nEND_VAR\nEND_PROGRAM\n");
+                h.app.sim.as_mut().unwrap().load(&src, "test");
+                h.wait(1.0);
+                resize(h, right, 1000.0);
+                let card = h.rect(&format!("io card {LONG_NAME}")).center();
+                h.click(card);
+                h.wait(0.4);
+            };
+            at.push(row_with_buttons(
+                start,
+                right,
+                &set_up,
+                &format!("input {LONG_NAME}"),
+                [
+                    &format!("io code {LONG_NAME}"),
+                    &format!("io diagram {LONG_NAME}"),
+                ],
+                LONG_NAME,
+            ));
+        }
+        assert!(
+            (at[0].1 - at[1].1).abs() <= 2.0,
+            "right={right}: the snap follows where the pane started: {at:?}"
+        );
+    }
+}
+
+#[test]
+fn the_describe_tabs_send_row_is_whole_after_a_snap_from_any_start() {
+    for right in [false, true] {
+        let mut at = Vec::new();
+        for start in [200.0, 900.0] {
+            let mut h = page(Pane::Claude, right);
+            fill(&mut h, Pane::Claude, MID);
+            let took = resize(&mut h, right, start);
+            snap(&mut h, right);
+            let w = width(&h, right);
+            let (lo, hi) = if right { (h.size.x - w, h.size.x) } else { (0.0, w) };
+            for key in ["agent instruction", "agent versions", "agent send"] {
+                let r = h.rect(key);
+                assert!(
+                    r.left() >= lo - 0.5 && r.right() <= hi + 0.5,
+                    "right={right} from {took}: {key} {r:?} is cut by the pane's edge ({lo}..{hi})"
+                );
+            }
+            let (v, s) = (h.rect("agent versions"), h.rect("agent send"));
+            assert!(
+                v.right() <= s.left() + 0.5,
+                "right={right} from {took}: the Send row's buttons overlap: {v:?} {s:?}"
+            );
+            at.push(w);
+        }
+        assert!(
+            (at[0] - at[1]).abs() <= 2.0,
+            "right={right}: the Describe snap follows where the pane started: {at:?}"
+        );
+    }
+}
+
+/// Finding 8. A floating window over the pane is in front of it: Space with
+/// the pointer on the window does nothing to the pane behind it.
+#[test]
+fn space_over_a_window_lying_over_the_pane_does_nothing_to_the_pane() {
+    let mut h = page(Pane::Devices, false);
+    fill(&mut h, Pane::Devices, "a");
+    let p = h.rect("devices blank").center();
+    h.right_click(p);
+    h.press("menu new device");
+    h.wait(0.4);
+    assert!(h.has("device form"), "setup: the form is open");
+    let was = width(&h, false);
+    let form = h.rect("device form");
+    let pane_right = h.app.chrome.diagram.left();
+    assert!(
+        form.left() < pane_right - 40.0,
+        "setup: the form {form:?} lies over the pane (to {pane_right})"
+    );
+    // A spot on the form that is also over the pane, off every field.
+    let at = Pos2::new(
+        f32::midpoint(form.left().max(0.0), form.right().min(pane_right)),
+        form.top() + 8.0,
+    );
+    h.click(at);
+    h.wait(0.3);
+    if h.ctx.egui_wants_keyboard_input() {
+        h.ctx.memory_mut(egui::Memory::stop_text_input);
+        h.ctx.memory_mut(|m| {
+            if let Some(id) = m.focused() {
+                m.surrender_focus(id);
+            }
+        });
+    }
+    assert!(
+        !h.ctx.egui_wants_keyboard_input(),
+        "setup: no field holds the keyboard"
+    );
+    hover(&mut h, at);
+    tap(&mut h);
+    assert!(
+        (width(&h, false) - was).abs() < 0.5,
+        "Space with the pointer on the form snapped the pane behind it: {was} -> {}",
+        width(&h, false)
+    );
+}
+
+/// Finding 9. A Space held on the Editor and let go on the Monitor does not
+/// snap the Editor's pane when the Editor comes back.
+#[test]
+fn a_space_pressed_over_the_pane_and_let_go_on_the_monitor_snaps_nothing_later() {
+    let mut h = page(Pane::Files, false);
+    fill(&mut h, Pane::Files, MID);
+    let was = width(&h, false);
+    let at = over(&h, false);
+    hover(&mut h, at);
+    h.frame(vec![space(true, false, Modifiers::NONE)]);
+    h.frame(vec![key_event(Key::M, true), key_event(Key::M, false)]);
+    assert_eq!(h.app.screen, super::Screen::Monitor, "setup: on the Monitor");
+    h.frame(vec![space(false, false, Modifiers::NONE)]);
+    h.wait(0.4);
+    h.frame(vec![key_event(Key::E, true), key_event(Key::E, false)]);
+    assert_eq!(h.app.screen, super::Screen::Editor, "setup: back on the Editor");
+    h.wait(0.6);
+    assert!(
+        (width(&h, false) - was).abs() < 0.5,
+        "the Space let go on the Monitor snapped the Editor's pane: {was} -> {}",
+        width(&h, false)
+    );
+}
+
+/// Every text a frame painted, with where.
+fn texts(s: &egui::Shape, out: &mut Vec<(String, Rect)>) {
+    match s {
+        egui::Shape::Vec(v) => v.iter().for_each(|s| texts(s, out)),
+        egui::Shape::Text(t) => out.push((t.galley.job.text.clone(), t.visual_bounding_rect())),
+        _ => {}
+    }
+}
+
+/// Finding 10. Show hotkeys: the right-pane toggle's chip is its own key,
+/// and the Space chip is a chip of its own.
+#[test]
+fn show_hotkeys_gives_the_right_pane_toggle_its_own_key_and_space_its_own_chip() {
+    let mut h = page(Pane::Io, false);
+    h.app.chrome.dock(Pane::Files, true);
+    h.wait(0.3);
+    h.app.sim.as_mut().unwrap().load(
+        "PROGRAM tiny\nVAR_INPUT\n  a : BOOL;\nEND_VAR\nEND_PROGRAM\n",
+        "test",
+    );
+    h.app.chrome.hotkeys = true;
+    h.wait(0.4);
+    let own = crate::hotkeys::short(&h.ctx, crate::hotkeys::Action::Panel);
+    assert!(
+        own.contains('3'),
+        "the right-pane toggle's own key ends in 3: {own:?}"
+    );
+    let badges = crate::glyphs::badges(&h.ctx);
+    let panel: Vec<_> = badges
+        .iter()
+        .filter(|(a, _, _)| *a == crate::hotkeys::Action::Panel)
+        .collect();
+    assert!(!panel.is_empty(), "the right-pane toggle has a chip: {badges:?}");
+    for (_, t, _) in &panel {
+        assert_eq!(
+            *t, own,
+            "a chip filed under the right-pane toggle reads {t:?}, not {own:?}"
+        );
+    }
+    let chevron = h.rect("right");
+    assert!(
+        panel
+            .iter()
+            .any(|(_, _, r)| r.intersects(chevron) && (r.right() - chevron.right()).abs() <= 4.0),
+        "the right-pane toggle's chip sits on its control {chevron:?}: {panel:?}"
+    );
+    let spaces: Vec<_> = badges
+        .iter()
+        .filter(|(_, t, _)| t.to_lowercase().contains("space"))
+        .collect();
+    assert!(spaces.len() >= 2, "a Space chip for each open pane: {badges:?}");
+    // The Space chip covers no text of the pane or the diagram.
+    let mut all = Vec::new();
+    for c in &h.shapes {
+        texts(&c.shape, &mut all);
+    }
+    for (_, chip, r) in &spaces {
+        for (t, tr) in &all {
+            let is_chip = badges.iter().any(|(_, bt, _)| bt == t);
+            assert!(
+                is_chip || t.trim().is_empty() || !r.intersects(*tr),
+                "the {chip:?} chip at {r:?} covers {t:?} at {tr:?}"
             );
         }
     }
