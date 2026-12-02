@@ -20,6 +20,7 @@
 mod common;
 
 use std::collections::BTreeSet;
+use std::fmt::Write as _;
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -94,7 +95,7 @@ END_FUNCTION
 const VARS: &str = "w, w2 : inc; s : swap; bm : bump; m : middle; rl : relay; x, y, z, i, k : INT; c : BOOL; \
                     r : rec; a : ARRAY[0..3] OF INT; \
                     tc2 : touch2; ta : toucharr; b4 : bump4; r2, r3 : rec2; rs : ARRAY[0..1] OF rec2; q, aa, zz : arr4; \
-                    iw : ARRAY[0..1] OF inc; ps : ARRAY[0..1] OF plain2; hp : holds_plain; hi : holds_inc; wa : myinc; ia : incs; hin : holder_in; hout : holder_out; hn : holder_n; r4, s2 : rec2; go : BOOL; tm : TON; zt : TIME; zb : BOOL; fa : ff2; f : flags4; pk : peek; r5 : rec2; p2 : ARRAY[0..1] OF INT;";
+                    iw : ARRAY[0..1] OF inc; ps : ARRAY[0..1] OF plain2; fi : inc; fs : ARRAY[0..1] OF inc; hp : holds_plain; hi : holds_inc; wa : myinc; ia : incs; hin : holder_in; hout : holder_out; hn : holder_n; r4, s2 : rec2; go : BOOL; tm : TON; zt : TIME; zb : BOOL; fa : ff2; f : flags4; pk : peek; r5 : rec2; p2 : ARRAY[0..1] OF INT;";
 
 fn lower_with(vars: &str, body: &str) -> Diagram {
     let src = format!("{DECLS}\n{}", prog(vars, body));
@@ -1079,6 +1080,29 @@ m(pair := p2); z := x + y;";
     }
 }
 
+/// The text of argument `param` in a call's source text
+/// (`W(STEP := 1, N := A[I MOD 4])`), split at the commas outside brackets.
+fn argument_text(call: &str, param: &str) -> Option<String> {
+    let inner = &call[call.find('(')? + 1..call.rfind(')')?];
+    let (mut depth, mut start, mut parts) = (0i32, 0, Vec::new());
+    for (k, c) in inner.char_indices() {
+        match c {
+            '(' | '[' => depth += 1,
+            ')' | ']' => depth -= 1,
+            ',' if depth == 0 => {
+                parts.push(inner[start..k].trim());
+                start = k + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(inner[start..].trim());
+    let key = format!("{param} := ");
+    parts
+        .iter()
+        .find_map(|p| p.strip_prefix(key.as_str()).map(str::to_string))
+}
+
 /// The in-out parameters of the blocks the generator calls.
 
 #[test]
@@ -1264,26 +1288,25 @@ mod explanation {
         (e.outline().join("\n"), phrase(&e, &Words::of(&module)).text())
     }
 
-    /// The call changed the variable through its in-out; the argument
-    /// binding is not quoted as the write and the block's parameter is not
-    /// made a value of its own.
-    fn says_the_call_changed_it(
-        what: &str,
-        texts: (String, String),
-        inst: &str,
-        binding: &str,
-        made_up: &[&str],
-    ) {
+    /// The text says the variable was passed to the instance, which MAY
+    /// change it (the diagram cannot tell more): never "changed" as a fact,
+    /// never the argument binding, never a made-up `INSTANCE.PARAM` value,
+    /// and no prose inside code backticks.
+    fn says_it_may_change(what: &str, texts: (String, String), inst: &str, binding: &str, made_up: &[&str]) {
         for (kind, text) in [("outline", texts.0), ("phrase", texts.1)] {
             let lower = text.to_lowercase();
             let tokens: Vec<&str> = lower.split(|c: char| !c.is_alphanumeric() && c != '_').collect();
             assert!(
                 tokens.contains(&inst),
-                "{what} {kind} names the call {inst}:\n{text}"
+                "{what} {kind} names the instance {inst}:\n{text}"
             );
             assert!(
-                lower.replace(['_', ' '], "-").contains("in-out"),
-                "{what} {kind} says it was changed through its in-out:\n{text}"
+                lower.contains("may change"),
+                "{what} {kind} says the call may change it:\n{text}"
+            );
+            assert!(
+                !tokens.contains(&"changed"),
+                "{what} {kind} states a change as fact:\n{text}"
             );
             assert!(
                 !lower.contains(&binding.to_lowercase()),
@@ -1295,30 +1318,66 @@ mod explanation {
                     "{what} {kind} makes up {m}:\n{text}"
                 );
             }
+            // Between backticks is code: the prose is not.
+            for code in lower.split('`').skip(1).step_by(2) {
+                for prose in ["may change", "changed", "passed", "in-out"] {
+                    assert!(
+                        !code.contains(prose),
+                        "{what} {kind} quotes prose as code ({code:?}):\n{text}"
+                    );
+                }
+            }
         }
     }
 
     #[test]
-    fn a_scalar_changed_by_a_call_is_explained_as_the_calls_doing() {
+    fn a_scalar_passed_to_a_call_is_explained_as_possibly_changed() {
         let t = texts(
             "w : inc; x : INT := 5; y : INT;",
             "w(step := 1, n := x);\ny := 1;",
             "x",
         );
-        says_the_call_changed_it("scalar", t, "w", "N := X", &["W.N"]);
+        says_it_may_change("scalar", t, "w", "N := X", &["W.N"]);
     }
 
     #[test]
-    fn a_whole_array_changed_by_a_call_is_explained_as_the_calls_doing() {
+    fn a_whole_array_passed_to_a_call_is_explained_as_possibly_changed() {
         let t = texts("b : bump4; aa : arr4;", "b(buf := aa);", "aa");
-        says_the_call_changed_it("array", t, "b", "BUF := AA", &["B.BUF"]);
+        says_it_may_change("array", t, "b", "BUF := AA", &["B.BUF"]);
     }
 
     #[test]
     fn a_block_that_does_not_write_its_in_out_is_explained_the_same_way() {
         // The diagram cannot tell, and says what the program declares.
         let t = texts("pk : peek; x : INT := 5;", "pk(n := x);", "x");
-        says_the_call_changed_it("peek", t, "pk", "N := X", &["PK.N"]);
+        says_it_may_change("peek", t, "pk", "N := X", &["PK.N"]);
+    }
+
+    #[test]
+    fn a_call_that_was_skipped_does_not_claim_to_have_changed_anything() {
+        let (outline, phrase) = texts(
+            "w : inc; x : INT := 5; c : BOOL;",
+            "IF c THEN w(step := 1, n := x); END_IF;",
+            "x",
+        );
+        for (kind, text) in [("outline", outline), ("phrase", phrase)] {
+            let lower = text.to_lowercase();
+            let tokens: Vec<&str> = lower.split(|c: char| !c.is_alphanumeric() && c != '_').collect();
+            assert!(
+                !tokens.contains(&"changed"),
+                "{kind} says a skipped call changed it:\n{text}"
+            );
+            assert!(
+                lower.contains("skipped"),
+                "{kind} says the call was skipped:\n{text}"
+            );
+            for code in lower.split('`').skip(1).step_by(2) {
+                assert!(
+                    !code.contains("change"),
+                    "{kind} quotes prose as code ({code:?}):\n{text}"
+                );
+            }
+        }
     }
 }
 
@@ -1572,9 +1631,10 @@ proptest! {
                 let Some((_, params)) = IN_OUTS.iter().find(|(t, _)| t == fb) else { continue };
                 for p in *params {
                     prop_assert!(call_reads(d, n.id, p), "{} {} is read\n{}\n{}", n.label, p, shape(d), src);
+                    let arg = argument_text(&n.text, p).unwrap_or_else(|| panic!("no argument {p} in {}", n.text));
                     prop_assert!(
-                        call_writes_somewhere(d, n.id, p),
-                        "{} {}: one direct wire to a write in the call's statement and region\n{}\n{}",
+                        call_writes(d, n.id, p, &arg),
+                        "{} {}: one direct wire to a write of {arg:?} in the call's statement and region\n{}\n{}",
                         n.label, p, shape(d), src
                     );
                 }
@@ -1705,6 +1765,163 @@ proptest! {
         let all = format!("{}\n{}", e.outline().join("\n"), helmsman_diagram::phrase(&e, &helmsman_diagram::Words::of(&m)).text()).to_lowercase();
         prop_assert!(!all.contains(&format!("{inst}.{param}")), "a made-up value: {all}");
         prop_assert!(!all.contains(&format!("{param} := {var}")), "the binding quoted: {all}");
-        prop_assert!(all.replace(['_', ' '], "-").contains("in-out"), "{all}");
+        prop_assert!(all.contains("may change"), "{all}");
+        let words: Vec<&str> = all.split(|c: char| !c.is_alphanumeric() && c != '_').collect();
+        prop_assert!(words.contains(&inst.as_str()), "the instance is named: {all}");
+        prop_assert!(!words.contains(&"changed"), "a change stated as fact: {all}");
     }
+}
+
+// ---- a block's input read after an in-out call wrote it (N1) ----
+
+/// (program, the variable the reading statement writes, which write, the
+/// path it reads.) A block's input passed in-out to another block is
+/// written by that call: a later read of it is a plain read.
+const INPUT_PASSED_IN_OUT: &[(&str, &str, usize, &str)] = &[
+    (
+        "fi(step := 1, n := x); w(step := 4, n := fi.step); y := fi.step;",
+        "Y",
+        0,
+        "FI.STEP",
+    ),
+    (
+        "fs[1](step := 1, n := x); w(step := 4, n := fs[1].step); y := fs[1].step;",
+        "Y",
+        0,
+        "FS[1].STEP",
+    ),
+    (
+        "fi(step := 1, n := x); FOR k := 0 TO 2 DO y := fi.step; w(step := 4, n := fi.step); END_FOR;",
+        "Y",
+        0,
+        "FI.STEP",
+    ),
+    (
+        "fi(step := 1, n := x); IF c THEN w(step := 4, n := fi.step); y := fi.step; END_IF;",
+        "Y",
+        0,
+        "FI.STEP",
+    ),
+    (
+        "fi(step := 1, n := x); IF c THEN w(step := 4, n := fi.step); END_IF; y := fi.step;",
+        "Y",
+        0,
+        "FI.STEP",
+    ),
+    (
+        "fi(step := 1, n := x); WHILE c DO w(step := 4, n := fi.step); y := fi.step; END_WHILE;",
+        "Y",
+        0,
+        "FI.STEP",
+    ),
+];
+
+#[test]
+fn a_block_input_passed_in_out_is_a_plain_read_afterwards() {
+    let mut bad = Vec::new();
+    for &(body, var, k, path) in INPUT_PASSED_IN_OUT {
+        let d = lower(body);
+        let s = source(&d, write_of(&d, var, k));
+        if !is_plain_read(&d, s, path) || has_call_upstream(&d, s) {
+            bad.push(format!(
+                "{body}\n  {var} #{k} should be a plain read of {path}, is {:?}",
+                d.node(s).kind
+            ));
+        }
+    }
+    assert!(
+        bad.is_empty(),
+        "{} of {} are not plain:\n{}",
+        bad.len(),
+        INPUT_PASSED_IN_OUT.len(),
+        bad.join("\n")
+    );
+}
+
+#[test]
+fn the_in_out_call_in_a_loop_reads_the_input_it_writes_as_a_plain_read() {
+    let d =
+        lower("fi(step := 1, n := x); FOR k := 0 TO 2 DO y := fi.step; w(step := 4, n := fi.step); END_FOR;");
+    let w = calls(&d, "W")[0];
+    assert!(
+        is_plain_read(&d, into_port(&d, w, "N").from, "FI.STEP"),
+        "{}",
+        shape(&d)
+    );
+    assert!(call_writes(&d, w, "N", "FI.STEP"), "{}", shape(&d));
+}
+
+#[test]
+fn the_other_ports_of_that_instance_keep_their_sources() {
+    // Before w writes fi.step, the read is the call's port; fi.o after
+    // both calls is still the call's output.
+    let d = lower("fi(step := 1, n := x); y := fi.step; w(step := 4, n := fi.step); z := fi.o;");
+    let fi = calls(&d, "FI")[0];
+    for (var, port) in [("Y", "STEP"), ("Z", "O")] {
+        let wire = d.inputs(write_of(&d, var, 0)).next().unwrap();
+        assert_eq!(
+            (wire.from, d.node(wire.from).outs[wire.out].as_str()),
+            (fi, port),
+            "{var} comes from the port {port} of the call\n{}",
+            shape(&d)
+        );
+    }
+}
+
+#[test]
+fn a_computed_index_input_passed_in_out_reads_without_a_call_upstream() {
+    let d = lower("fs[i](step := 1, n := x); w(step := 4, n := fs[i].step); y := fs[i].step;");
+    let s = source(&d, write_of(&d, "Y", 0));
+    assert!(!has_call_upstream(&d, s), "{}", shape(&d));
+    assert_eq!(
+        d.inputs(s).count(),
+        1,
+        "only the index is an input\n{}",
+        shape(&d)
+    );
+}
+
+// ---- layout speed ----
+
+fn chain(n: usize, calls: bool) -> String {
+    let mut b = String::from("IF c THEN y := 0;\n");
+    for k in 0..n {
+        let cond = if calls {
+            format!("split({k}, lo => x, hi => z) > 0")
+        } else {
+            format!("x > {k}")
+        };
+        writeln!(b, "ELSIF {cond} THEN y := {k};").unwrap();
+    }
+    b.push_str("END_IF;");
+    b
+}
+
+/// The best of three lowerings (with their layout) of an ELSIF chain.
+fn lowering_time(n: usize, calls: bool) -> Duration {
+    let src = format!("{DECLS}\n{}", prog(VARS, &chain(n, calls)));
+    let p = helmsman_iec::compile(&src, common::SIZES).unwrap();
+    let map = p.trace_map();
+    (0..3)
+        .map(|_| {
+            let t0 = std::time::Instant::now();
+            let m = helmsman_diagram::lower(&src, &map).unwrap();
+            let took = t0.elapsed();
+            drop(m);
+            took
+        })
+        .min()
+        .unwrap()
+}
+
+#[test]
+fn a_call_in_every_arm_of_a_long_elsif_chain_costs_no_more_than_three_times_the_plain_chain() {
+    // Measured against the same chain without the calls in the same test,
+    // best of three each. Today the cost grows with the square of the arms.
+    let plain = lowering_time(200, false);
+    let with_calls = lowering_time(200, true);
+    assert!(
+        with_calls <= plain * 3,
+        "200 arms with split(.., lo => x, hi => z) in every condition: {with_calls:?}, plain chain {plain:?}"
+    );
 }

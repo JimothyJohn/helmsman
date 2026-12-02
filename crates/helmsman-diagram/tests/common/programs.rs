@@ -52,6 +52,13 @@ pub fn stmt() -> impl Strategy<Value = String> {
         Just("x := tm.IN;".to_string()),
         Just("et := tm.PT;".to_string()),
         Just("y := f.in;".to_string()),
+        // A block's input passed in-out to another block, and read back.
+        Just("ic2(step := 1, n := ic.step);".to_string()),
+        Just("ic2(step := 1, n := iw[1].step); a := iw[1].step;".to_string()),
+        Just("ic2(step := 2, n := ic.step); b := ic.step + ic.o;".to_string()),
+        // An alias of a block and an instance that is another block's input.
+        Just("ia(step := 1, n := b);".to_string()),
+        Just("hd.t(step := 1, n := c);".to_string()),
         Just("sw(p := a, q := b);".to_string()),
         Just("sw(p := arr[0], q := arr[1]);".to_string()),
         Just("sw(p := arr[a MOD 4], q := c);".to_string()),
@@ -121,8 +128,14 @@ VAR_INPUT v : INT; END_VAR
 VAR_OUTPUT lo, hi : INT; END_VAR
 lo := v MOD 10; hi := v / 10; split := v;
 END_FUNCTION
+TYPE myinc : inc; END_TYPE
+FUNCTION_BLOCK holder
+VAR_INPUT t : inc; END_VAR
+VAR k : INT; END_VAR
+k := 1;
+END_FUNCTION_BLOCK
 PROGRAM t
-VAR ic, ic2 : inc; iw : ARRAY[0..1] OF inc; sw : swap; bm : bump;
+VAR ic, ic2 : inc; ia : myinc; hd : holder; iw : ARRAY[0..1] OF inc; sw : swap; bm : bump;
 inp AT %IB0 : BYTE; a, b, c, i, n : INT; x, y : BOOL; f : pulse; tm : TON; et : TIME;
 arr : ARRAY[0..3] OF INT; o AT %QW0 : INT; bs : ARRAY[0..3] OF BOOL; wd : WORD; END_VAR
 ",
