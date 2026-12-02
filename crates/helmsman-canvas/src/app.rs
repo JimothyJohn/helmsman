@@ -280,8 +280,8 @@ pub struct App {
 /// The keys on the Start/Stop question. Enter or Space answers it only
 /// once a person can have seen it: the question has been on screen for
 /// [`ConfirmKeys::WAIT`] by the page clock, and the key is pressed anew,
-/// after a real key-up (so a second quick tap, or a key held from
-/// before, never starts or stops a machine).
+/// with no modifier, after a real key-up (so a second quick tap, or a
+/// key held from before, never starts or stops a machine).
 #[derive(Default)]
 struct ConfirmKeys {
     /// Frames the question has been drawn in (0 while it is not up). The
@@ -334,10 +334,11 @@ impl ConfirmKeys {
                     key: key @ (egui::Key::Enter | egui::Key::Space),
                     pressed,
                     repeat,
+                    modifiers,
                     ..
                 } => {
                     let k = usize::from(*key == egui::Key::Space);
-                    yes |= ready && *pressed && !repeat && !self.held[k];
+                    yes |= ready && *pressed && !repeat && modifiers.is_none() && !self.held[k];
                     self.held[k] = *pressed;
                 }
                 egui::Event::WindowFocused(false) => self.held = [true; 2],
@@ -345,6 +346,17 @@ impl ConfirmKeys {
             }
         }
         yes
+    }
+
+    /// While the question is up and no key can answer it yet: how long
+    /// until one can (s). The page draws a frame then, so a page left
+    /// alone has a frame past the wait to judge the next key by.
+    fn left(&self, now: f64) -> Option<f64> {
+        if self.frames < Self::SHOWN {
+            return Some(0.0);
+        }
+        let left = self.since + Self::WAIT - now;
+        (left > 0.0).then_some(left)
     }
 }
 
@@ -1019,8 +1031,8 @@ impl App {
     }
 
     /// The question Space asks on a box: Enter or Space answers it once it
-    /// has been up a moment ([`ConfirmKeys`]); its buttons, Esc and a click
-    /// outside act at once. Only a yes does what the run glyph does.
+    /// has been up half a second ([`ConfirmKeys`]), also with its button
+    /// focused; its buttons' clicks, Esc and a click outside act at once. Only a yes does what the run glyph does.
     fn confirm_ui(&mut self, ctx: &egui::Context, now: f64) {
         // Every frame, so the keys' state is known when it asks.
         let asking = self.confirm.is_some();
@@ -1029,6 +1041,13 @@ impl App {
         let Some((stopping, targets)) = self.confirm.clone() else {
             return;
         };
+        if let Some(left) = self.confirm_keys.left(now) {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(left));
+        }
+        // egui clicks a focused button on Enter or Space (Tab reaches it):
+        // in a frame with either key down, the Start/Stop button takes
+        // only the pointer's click, and the key answers by the rule above.
+        let keyed = ctx.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Space));
         let (verb, title) = if stopping {
             ("Stop", "Stop the machine?")
         } else {
@@ -1049,12 +1068,12 @@ impl App {
             .tip("The programs on the box this acts on, the same ones the Run and Stop button takes.");
             ui.add_space(10.0);
             ui.horizontal_wrapped(|ui| {
-                yes |= ui
+                let b = ui
                     .button(RichText::new(verb).size(18.0))
                     .tip(format!(
-                        "{verb}s the programs above. Enter or Space does the same once the question has been up a moment."
-                    ))
-                    .clicked();
+                        "{verb}s the programs above. Enter or Space does the same once the question has been up half a second."
+                    ));
+                yes |= b.clicked_by(egui::PointerButton::Primary) || (b.clicked() && !keyed);
                 no |= ui
                     .button(RichText::new("Cancel").size(18.0))
                     .tip("Leaves the machine as it is. Esc does the same.")
