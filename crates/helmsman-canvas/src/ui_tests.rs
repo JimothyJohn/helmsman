@@ -8201,6 +8201,7 @@ mod label_overlap;
 mod lamp_colours;
 mod layouts;
 mod make_it_stick;
+mod menu_glyph_centre;
 mod multi_select;
 mod outputs;
 mod proposal;
