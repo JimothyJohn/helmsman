@@ -840,11 +840,14 @@ Each menu item prints its key. Reserved, not built (TODO card
   active pane to match the max width of the item inside the container."
   With the pointer over an open left or right pane, a Space (pressed and
   released with no modifier, no drag and no field holding the keyboard)
-  sets that pane's width to its shown tab's widest row on one line,
-  plus the pane's padding, never under 120 pt and never past the page
-  less 40 pt (less the other pane too, so the diagram keeps 40 pt). It
-  neither runs nor stops. A second Space while the pane still has that
-  width, on that tab, puts back the width it had; a drag of the edge or
+  sets that pane's width to its shown tab's widest row in view on one
+  line, plus the pane's padding, never under 120 pt and never past the
+  page less 40 pt (less the other pane too, so the diagram keeps 40 pt).
+  Prose counts for at most 480 pt, and a name cut inside a fixed-width
+  grid tile does not count. It neither runs nor stops. A second Space
+  while the pane still has that width, on that tab, puts back the width
+  it had, also when the snap moved the pane's edge out from under a
+  pointer that has since moved no more than 4 pt; a drag of the edge or
   another tab makes the next Space snap again. The width is saved like a
   dragged one. Elsewhere Space runs or stops as before. The row's width
   is read from the text the tab drew that frame, laid out again with no
