@@ -103,8 +103,79 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   apply`, `changes discard`), and beside the banner's Apply the same
   warning as the tab's for an output the instruction does not name
   (`changes warning`), inside the banner. The simulation or the box runs
-  the current program the whole time. Tests: `ui_tests::show_changes`,
-  `box_projects_tests::on_a_box_the_banner_shows_the_warning_beside_its_apply`.
+  the current program the whole time. The diagram outlines as new, and
+  draws as gone, only the blocks of the lines the change touches: a
+  block of an unchanged line that reads the same variable is not marked.
+  With another project open than the one the change is held for (a
+  project is told by its name, and on a box no project open counts as
+  another), Show Changes does not draw it as that project's file or
+  diagram: its control is off, with a tip naming the project to open,
+  inside the panel's default width, and a click does nothing; Apply is off
+  the same way and writes nothing, by click or by key; Discard drops the
+  change and writes nothing. Back in its own project it is held as it was,
+  with the same size and cap, and works again. A change held for a project
+  that was renamed or deleted is for a name nobody has open and is off the
+  same way. A project is known by its name, which another project can
+  take (renamed to it, uploaded under it, made after a delete). The page
+  counts, for each name, the times it asked the box to rename (both names),
+  delete or replace (a Replace upload) the project, and the replies to
+  those, whatever their status. A change made for an older count, or while
+  such a request has no reply yet, is off for good: it is not drawn, not
+  applied, not written, not sent along with an instruction, and it can only
+  be discarded. The tip says what the page asked for, not that it happened.
+  An instruction running for that name ends at its answer or at the
+  request's reply, whichever comes first, with nothing held or written, its
+  retries, question card, check and fallback included; one sent while such a
+  request waits ends the same way. Once the reply is in and the new project
+  is open, a new instruction in it works as usual. While such a request has
+  no reply, Send and Build are off for that project, with a reason the
+  engineer can read, and nothing goes to the Agent; they come back with the
+  reply. A request the page can refuse for itself is refused before it
+  asks, on a box too: a rename to the name the project already has (the
+  dialog starts with it, so Enter sends it) or to a name the page already
+  knows is taken, or to a name the box cannot accept (not 1 to 48 of a-z 0-9 _ -, so a space, a capital, a leading dash, a dot or an empty name), and says why. It changes nothing: the held change keeps working and a
+  running instruction keeps running. A refusal by the box itself, which the
+  page could not know in advance, still makes the change discard-only, and
+  so does a plain upload that finds the name free on the box though the page
+  listed it (the tip then says a project with that name was uploaded, not that a
+  request was asked). A plain zip upload that gets a 409 because the name exists
+  changes nothing: the held change still works. Acts on another project, a
+  file imported into the open one and going back in History leave a held
+  change alone. A name stays blocked until the request ends or the page is
+  reloaded (a held change is lost with the reload, and the waiting text says
+  so); the page sets no time limit.
+  An answer that arrives after a Replace, or a delete and an upload, of the
+  project it was asked in is not held: that run ends (card
+  `held-summary-wrong-project`, real when a different project ends up with
+  the same name).
+  Not shown to be safe, known gaps for the card `project-ids` (no test
+  covers them): a lost reply to a request the box carried out (the page
+  reads nothing again, so a new instruction is built from the old project's
+  files); a new program whose remembered name another project took
+  (simulation); a name taken again by an upload, a copy or a new project
+  (only a plain upload that finds the name still listed raises it); an Apply
+  followed by a delete or a Replace that the box carries out in the other
+  order (the page refuses a rename while a save is on its way, not those
+  two); a late history summary written into the project that took the name
+  (simulation); an old rename offer, which acts on whichever project is
+  open; an old "Offer: instead", which can go to whichever project is open;
+  and an Apply whose main file save the box refuses while its test file is
+  still saved, into the other project, with the page saying "Applied".
+  Tests:
+  `ui_tests::show_changes`, `ui_tests::held_change`, `ask_tests::page`,
+  `box_projects_tests::on_a_box_the_banner_shows_the_warning_beside_its_apply`,
+  `box_projects_tests::on_a_box_a_*`,
+  `box_projects_tests::on_a_box_an_*`,
+  `box_projects_tests::on_a_box_show_changes_is_off_*`,
+  `box_projects_tests::on_a_box_with_no_project_open_*`,
+  `box_projects_tests::on_a_box_replace_*`,
+  `box_projects_tests::on_a_box_after_discard_*`,
+  `box_projects_tests::on_a_box_acts_*`, `box_design_tests::on_a_box_build_is_off_*`.
+  A reconnect while a request waits
+  and a request that never gets a reply are each covered by one box test
+  (`on_a_box_a_reconnect_*`, `on_a_box_a_request_that_never_*`); the
+  reconnect is simulated by failing and opening the values stream, not a
+  real dropped connection.
 - **The Agent's question stays answerable, and Enter takes the first
   answer** (Nick, 2026-12-01). In the simulation, a small model may ask
   one question with two or three answers while the Agent works (card

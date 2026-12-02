@@ -15,7 +15,7 @@ use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -363,10 +363,16 @@ fn sim_http_port(sim: &Sim) -> u16 {
     sim.addr().rsplit(':').next().unwrap().parse().unwrap()
 }
 
-#[derive(Debug)]
 struct Resp {
     status: u16,
     body: Vec<u8>,
+}
+
+impl std::fmt::Debug for Resp {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let text: String = String::from_utf8_lossy(&self.body).chars().take(300).collect();
+        write!(f, "{} {text}", self.status)
+    }
 }
 
 impl Resp {
@@ -1311,4 +1317,1406 @@ fn the_device_list_names_each_configurator_without_touching_a_unit() {
         "the list made no request to the unit"
     );
     assert_eq!(b.sim.requests().len(), before);
+}
+
+// ---- a box that deploys: the running map changes through the API -------------
+//
+// The box as `helmsman-plc --projects` runs it (a scan thread serving the swap
+// channel, device links, a snapshot store, projects), with its console port
+// aimed at the simulator. A project is deployed through the API, so the
+// device list, the links and the running map change the way they do on a box.
+// Hosts are loopback names only: `127.0.0.1` is where the simulator listens,
+// `127.0.0.2` and `localhost` are other names for this machine.
+
+const PROG: &str = "PROGRAM counter\nVAR_INPUT go : BOOL; END_VAR\nVAR_OUTPUT lamp : BOOL; END_VAR\n  lamp := go;\nEND_PROGRAM\n";
+const PROG_MANIFEST: &str = "name counter\nauthor Test\nscan_ms 2\nreads go\ndrives lamp\n";
+
+/// A map with one device, `moxa`, from profile `profile`, at `endpoint`
+/// (`host` or `host:port`). `channel`: a module input reads one of its
+/// channels (so the box keeps a link to it).
+fn dev_map(profile: &str, endpoint: &str, channel: Option<u16>) -> String {
+    let input = if channel.is_some() {
+        "in go bool moxa ch:DI-00\n"
+    } else {
+        "in go bool box di:0\n"
+    };
+    let modbus = channel.unwrap_or(1);
+    format!(
+        "device moxa device:{profile} {endpoint} enip-io.port=1 modbus-tcp.port={modbus}\n{input}out lamp bool box do:0 safe=false\n"
+    )
+}
+
+/// A Modbus device on loopback for a link to read, and the port it is on.
+fn modbus_unit() -> (helmsman_io::sim::Sim, u16) {
+    let unit = helmsman_io::sim::Sim::start(helmsman_io::sim::State::new(16)).unwrap();
+    let port = unit.addr.port();
+    (unit, port)
+}
+
+/// The same with no device.
+const NO_DEVICE_MAP: &str = "in go bool box di:0\nout lamp bool box do:0 safe=false\n";
+
+struct Dep {
+    api: Option<Api>,
+    addr: SocketAddr,
+    stop: Arc<AtomicBool>,
+    scan: Option<thread::JoinHandle<()>>,
+    links: Arc<Mutex<helmsman_plc::link::LinkSet>>,
+    state: PathBuf,
+    sim: Arc<Sim>,
+    seen: Arc<Seen>,
+    projects: AtomicUsize,
+}
+
+impl Dep {
+    /// A box running `map`, whose profiles are the E1213's under `profiles`
+    /// (names without `.device`), on a new state directory.
+    fn boot(map: &str, profiles: &[&str], opts: Options) -> Self {
+        Self::boot_with(tmp("state"), Arc::new(Sim::start_with(opts)), map, profiles)
+    }
+
+    /// The same on `state` (a box restarted) with `sim` as the console.
+    fn boot_with(state: PathBuf, sim: Arc<Sim>, map: &str, profiles: &[&str]) -> Self {
+        let port = sim_http_port(&sim);
+        Self::boot_on(state, sim, port, map, profiles)
+    }
+
+    /// The same with the console reached on `http_port` (a relay in front of
+    /// `sim`, say). An empty `map` is a box that starts with no map.
+    fn boot_on(state: PathBuf, sim: Arc<Sim>, http_port: u16, map: &str, profiles: &[&str]) -> Self {
+        use helmsman_plc::api::swap::Scene;
+        use helmsman_plc::driver_dir::{self, DriverDir, Sources};
+        use helmsman_plc::link::LinkSet;
+        use helmsman_plc::project::Projects as P;
+        use helmsman_plc::record::{RecordConfig, Recorder};
+        use helmsman_plc::store::{Meta, Store};
+        std::fs::create_dir_all(state.join("drivers")).unwrap();
+        for p in profiles {
+            std::fs::write(state.join("drivers").join(format!("{p}.device")), E1213).unwrap();
+        }
+        let d = defaults();
+        let cs = ChangeSet {
+            modules: if map.is_empty() {
+                BTreeMap::new()
+            } else {
+                BTreeMap::from([("counter".to_string(), ModuleFiles::st(PROG_MANIFEST, PROG))])
+            },
+            io_map: (!map.is_empty()).then(|| map.to_string()),
+            calendar: None,
+        };
+        let store = tmp("store");
+        Store::open(&store)
+            .unwrap()
+            .commit(
+                &cs,
+                &Meta {
+                    author: "Test".into(),
+                    prompt: String::new(),
+                    approver: None,
+                    time_ms: 1,
+                },
+            )
+            .unwrap();
+        let mut a = Accounts::default();
+        a.add("alice", Role::Engineer, ALICE, 1, [1; 16]).unwrap();
+        a.save(&state).unwrap();
+        let projects = P::in_state_dir(&state).unwrap();
+        let sources = Sources {
+            project: projects
+                .running()
+                .and_then(|r| projects.folder(&r.name).map(|dir| (r.name, dir))),
+            boxed: Some(DriverDir::in_state_dir(&state).root().to_path_buf()),
+        };
+        let found = sources.find_text(cs.io_map.as_deref());
+        let layout = driver_dir::layout(cs.io_map.as_deref(), None, &found).unwrap();
+        let modules = swap::compile_set(&cs, &d).unwrap();
+        let mut rt = Runtime::with_signals(32, 32, modules, &layout.table).unwrap();
+        let catalog = swap::catalog_of(&rt, &layout.table, &cs);
+        let recorder = Recorder::new(&layout.table, RecordConfig::default(), None);
+        let table = Arc::new(Mutex::new(layout.table.clone()));
+        let devices = Arc::new(Devices::new(Vec::new()));
+        let dv = Arc::clone(&devices);
+        let mut set = LinkSet::new(
+            Arc::clone(&table),
+            Arc::new(helmsman_io::open),
+            Arc::new(|| Box::new(helmsman_io::local::Channels::new())),
+            Arc::new(move |r: &helmsman_plc::link::LinkReport| {
+                dv.set_found(&r.name, r.error.clone(), r.address.clone(), r.line.clone());
+            }),
+        );
+        if let Some(m) = layout.map.as_ref() {
+            let plan = set.plan_with(m, &found.drivers).unwrap();
+            let stopped = set.stop(&plan);
+            let started = set.finish(plan, stopped);
+            for n in &started.added {
+                devices.add(n);
+            }
+        }
+        let links = Arc::new(Mutex::new(set));
+        let (handle, swapper) = swap::channel(Duration::from_secs(5));
+        let handle = handle.with_links(Arc::clone(&links));
+        let t0 = Instant::now();
+        let now: helmsman_plc::policy::pin::Clock = Arc::new(move || t0);
+        let approval = Approval {
+            policy: FLOOR,
+            gate: Gate::new(Pins::default(), FLOOR.lockout, Arc::clone(&now)).with_logins(Logins::new(
+                state.clone(),
+                1,
+                FLOOR.lockout,
+                now,
+            )),
+            plant: Plant {
+                table: layout.table.clone(),
+                i_len: 32,
+                q_len: 32,
+                defaults: d,
+                record: Some(recorder.tap()),
+            },
+            swap: handle,
+        };
+        let live = Arc::new(Live::default());
+        let seen = Arc::new(Seen::default());
+        let log_seen = Arc::clone(&seen);
+        let cfg = Config {
+            bind: "127.0.0.1:0".parse().unwrap(),
+            token: TOKEN.into(),
+            limits: Limits {
+                deadline: Duration::from_secs(20),
+                ..Limits::default()
+            },
+            stream_every: Duration::from_millis(20),
+            memory: 16,
+            log: Arc::new(move |l: &str| {
+                log_seen
+                    .log
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push(l.into());
+            }),
+        };
+        let shared = Shared {
+            catalog,
+            live: Arc::clone(&live),
+            devices,
+            audit: Box::new(MemAudit::new(100_000)),
+            proposals: Box::new(MemProposals::new(10_000)),
+            running: Some(cs),
+            snapshots: Some(Mutex::new(Store::open(&store).unwrap())),
+            approval: Some(approval),
+            chat: None,
+        };
+        let more = More {
+            projects: Some(projects),
+            drivers: Some(DriverDir::in_state_dir(&state)),
+            running_drivers: found.drivers,
+            devconf: Some(Setup {
+                dir: state.join("devconf"),
+                http_port,
+                console: ConsoleConfig {
+                    gap: Duration::ZERO,
+                    retry_wait: Duration::ZERO,
+                    poll: Duration::from_millis(5),
+                    connect: Duration::from_secs(1),
+                    request: Duration::from_secs(5),
+                    restart_down: Duration::from_secs(5),
+                    restart_up: Duration::from_secs(20),
+                    modbus_port: sim.modbus_port(),
+                    ..ConsoleConfig::default()
+                },
+            }),
+            ..More::default()
+        };
+        let api = Api::start_box(cfg, shared, Extras::default(), None, more).unwrap();
+        let addr = api.addr();
+        let stop = Arc::new(AtomicBool::new(false));
+        let scan = {
+            let stop = Arc::clone(&stop);
+            let mut publisher = helmsman_plc::api::Publisher::new(live, Duration::from_millis(5));
+            let mut scene = Scene {
+                calendar: layout.calendar,
+                recorder: Some(recorder),
+                wall: None,
+            };
+            thread::spawn(move || {
+                while !stop.load(Ordering::Relaxed) {
+                    {
+                        let mut t = table.lock().unwrap_or_else(PoisonError::into_inner);
+                        swapper.serve_scene(&mut rt, &mut t, Some(&mut scene));
+                        let now = t0.elapsed();
+                        if let Some(r) = &mut scene.recorder {
+                            r.observe(now, &t);
+                        }
+                        rt.tick_with(now, &[], &mut t);
+                        publisher.publish(now, &rt, &t);
+                    }
+                    thread::sleep(Duration::from_millis(1));
+                }
+            })
+        };
+        Self {
+            api: Some(api),
+            addr,
+            stop,
+            scan: Some(scan),
+            links,
+            state,
+            sim,
+            seen,
+            projects: AtomicUsize::new(0),
+        }
+    }
+
+    fn call(&self, method: &str, path: &str, bearer: Option<&str>, body: &Json) -> Resp {
+        let r = send(
+            self.addr,
+            method,
+            path,
+            bearer,
+            "application/json",
+            body.to_string().as_bytes(),
+        );
+        self.seen
+            .bodies
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(String::from_utf8_lossy(&r.body).into_owned());
+        r
+    }
+
+    fn alice(&self) -> String {
+        let r = self.call(
+            "POST",
+            "/api/login",
+            None,
+            &json!({ "user": "alice", "password": ALICE }),
+        );
+        assert_eq!(r.status, 200, "{r:?}");
+        r.json()["token"].as_str().unwrap().to_string()
+    }
+
+    /// Deploys a new project holding `map` and `profiles` (file name, text)
+    /// as engineer session `s`, through the API.
+    fn deploy(&self, s: &str, map: &str, profiles: &[(&str, &str)]) -> Resp {
+        let name = format!("p{}", self.projects.fetch_add(1, Ordering::Relaxed));
+        let r = self.call("POST", "/api/projects", Some(s), &json!({ "name": name }));
+        assert_eq!(r.status, 201, "{r:?}");
+        self.deploy_into(s, &name, map, profiles)
+    }
+
+    /// Writes `map` and `profiles` into the existing project `name` and
+    /// deploys it again.
+    fn deploy_into(&self, s: &str, name: &str, map: &str, profiles: &[(&str, &str)]) -> Resp {
+        let mut files = vec![("main.st", PROG), ("io.map", map)];
+        files.extend_from_slice(profiles);
+        for (f, text) in files {
+            let r = self.call(
+                "PUT",
+                &format!("/api/projects/{name}/files/{f}"),
+                Some(s),
+                &json!({ "text": text }),
+            );
+            assert_eq!(r.status, 200, "{f}: {r:?}");
+        }
+        let r = self.call(
+            "POST",
+            &format!("/api/projects/{name}/replay"),
+            Some(s),
+            &json!({}),
+        );
+        assert_eq!(r.status, 201, "{r:?}");
+        let n = r.json()["replay"].as_u64().unwrap();
+        self.call(
+            "POST",
+            &format!("/api/projects/{name}/deploy"),
+            Some(s),
+            &json!({ "replay": n }),
+        )
+    }
+
+    fn deploy_ok(&self, s: &str, map: &str, profiles: &[(&str, &str)]) {
+        let r = self.deploy(s, map, profiles);
+        assert_eq!(r.status, 200, "{r:?}");
+    }
+
+    fn cfg(&self, s: &str) -> Resp {
+        self.call("GET", "/api/devices/moxa/config", Some(s), &Json::Null)
+    }
+
+    fn put_password(&self, s: &str, pw: &str) -> Resp {
+        self.put_password_of("moxa", s, pw)
+    }
+
+    fn put_password_of(&self, id: &str, s: &str, pw: &str) -> Resp {
+        self.call(
+            "PUT",
+            &format!("/api/devices/{id}/config/password"),
+            Some(s),
+            &json!({ "password": pw }),
+        )
+    }
+
+    fn cfg_of(&self, id: &str, s: &str) -> Resp {
+        self.call("GET", &format!("/api/devices/{id}/config"), Some(s), &Json::Null)
+    }
+
+    fn post(&self, s: &str, route: &str, body: &Json) -> Resp {
+        self.call(
+            "POST",
+            &format!("/api/devices/moxa/config/{route}"),
+            Some(s),
+            body,
+        )
+    }
+
+    /// How many requests the console has answered so far.
+    fn mark(&self) -> usize {
+        self.sim.requests().len()
+    }
+
+    /// Everything the box said or logged, and the audit log.
+    fn everything(&self) -> String {
+        let audit = self.call("GET", "/api/audit?limit=1000", Some(TOKEN), &Json::Null);
+        let mut all = String::from_utf8_lossy(&audit.body).into_owned();
+        for b in self
+            .seen
+            .bodies
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+        {
+            all.push_str(b);
+        }
+        for l in self
+            .seen
+            .log
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+        {
+            all.push_str(l);
+        }
+        all
+    }
+
+    /// The address the box has for device `moxa`, if its list shows one.
+    fn address(&self) -> Option<String> {
+        let list = self.call("GET", "/api/devices", Some(TOKEN), &Json::Null).json();
+        list.as_array()?
+            .iter()
+            .find(|d| d["name"] == "moxa")
+            .and_then(|d| d["address"].as_str().map(String::from))
+    }
+}
+
+impl Drop for Dep {
+    fn drop(&mut self) {
+        self.api.take();
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(t) = self.scan.take() {
+            let _ = t.join();
+        }
+        self.links
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .shutdown();
+    }
+}
+
+/// The reply for a console the saved password was not entered for: 409
+/// `password_required`, in words that say what was not done and why, and
+/// what to do (CLAUDE.md, "Errors a user meets").
+fn assert_asks_again(r: &Resp, what: &str) {
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (409, "password_required"),
+        "{what}: {r:?}"
+    );
+    let text = r.json()["error"].as_str().unwrap_or_default().to_lowercase();
+    assert!(text.contains("password"), "{what}: names the password: {text}");
+    assert!(
+        ["nothing", "not sent", "unchanged", "not changed"]
+            .iter()
+            .any(|w| text.contains(w)),
+        "{what}: says nothing was sent or changed: {text}"
+    );
+    assert!(
+        [
+            "different",
+            "changed",
+            "another",
+            "moved",
+            "no longer",
+            "new console"
+        ]
+        .iter()
+        .any(|w| text.contains(w)),
+        "{what}: says why the saved password is not used: {text}"
+    );
+    assert!(
+        ["enter", "set the", "again", "save"]
+            .iter()
+            .any(|w| text.contains(w)),
+        "{what}: says what to do: {text}"
+    );
+}
+
+/// The reply for a saved password the box cannot tie to any console: 409
+/// `password_required`, saying it cannot tell which console it was entered for,
+/// that nothing was sent, and to enter it again.
+fn assert_untied(r: &Resp, what: &str) {
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (409, "password_required"),
+        "{what}: {r:?}"
+    );
+    let text = r.json()["error"].as_str().unwrap_or_default().to_lowercase();
+    assert!(text.contains("password"), "{what}: names the password: {text}");
+    assert!(
+        ["nothing", "not sent"].iter().any(|w| text.contains(w)),
+        "{what}: says nothing was sent: {text}"
+    );
+    assert!(
+        ["cannot tell", "which console"].iter().any(|w| text.contains(w)),
+        "{what}: says it cannot tell which console: {text}"
+    );
+    assert!(
+        ["enter", "again"].iter().any(|w| text.contains(w)),
+        "{what}: says what to do: {text}"
+    );
+}
+
+/// A box whose console wants `SECRET`, running device `moxa` at `endpoint`
+/// with the password entered for it and used once.
+fn bound_box(endpoint: &str) -> (Dep, String) {
+    let b = Dep::boot(
+        &dev_map("moxa-e1200", endpoint, None),
+        &["moxa-e1200"],
+        Options {
+            password: Some(SECRET.into()),
+            ..Options::default()
+        },
+    );
+    let s = b.alice();
+    assert_eq!(b.put_password(&s, SECRET).status, 200);
+    let r = b.cfg(&s);
+    assert_eq!(r.status, 200, "{r:?}");
+    assert!(b.sim.count("/home.htm") >= 1, "the first read logged in");
+    (b, s)
+}
+
+const PLAIN: &str = "plain.device";
+
+fn plain_profile() -> String {
+    E1213.replace("configure moxa-e1200\n", "")
+}
+
+// ---- settings reach only the unit the running map names ----------------------
+
+#[test]
+fn a_device_removed_and_deployed_again_elsewhere_is_reached_only_where_the_map_says() {
+    // The unit is read through a link at 127.0.0.1 (so the box has learned
+    // where it is), the device leaves the map, and the same id comes back at
+    // 127.0.0.2 with no channel mapped.
+    let (_unit, mp) = modbus_unit();
+    let b = Dep::boot(
+        &dev_map("moxa-e1200", "127.0.0.1", Some(mp)),
+        &["moxa-e1200"],
+        Options::default(),
+    );
+    let s = b.alice();
+    wait("the link to the unit", || b.address().is_some());
+    assert_eq!(b.cfg(&s).status, 200);
+    b.deploy_ok(&s, NO_DEVICE_MAP, &[]);
+    let at = b.mark();
+    let r = b.cfg(&s);
+    assert_eq!((r.status, r.code().as_str()), (404, "no_device"), "{r:?}");
+    assert_eq!(
+        b.mark(),
+        at,
+        "a device that is not in the running map is not contacted"
+    );
+    b.deploy_ok(&s, &dev_map("moxa-e1200", "127.0.0.2", None), &[]);
+    let r = b.cfg(&s);
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (502, "unreachable"),
+        "the console is looked for at 127.0.0.2: {r:?}"
+    );
+    assert_eq!(b.mark(), at, "nothing reached the unit the map no longer names");
+}
+
+#[test]
+fn a_device_moved_to_another_host_with_a_channel_is_reached_only_where_the_map_says() {
+    // As above, with a channel mapped at the new host, whose link cannot come
+    // up: the box has no address for it from a link.
+    let (_unit, mp) = modbus_unit();
+    let b = Dep::boot(
+        &dev_map("moxa-e1200", "127.0.0.1", Some(mp)),
+        &["moxa-e1200"],
+        Options::default(),
+    );
+    let s = b.alice();
+    wait("the link to the unit", || b.address().is_some());
+    assert_eq!(b.cfg(&s).status, 200);
+    let at = b.mark();
+    b.deploy_ok(&s, NO_DEVICE_MAP, &[]);
+    b.deploy_ok(&s, &dev_map("moxa-e1200", "127.0.0.2", Some(mp)), &[]);
+    let r = b.cfg(&s);
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (502, "unreachable"),
+        "the console is looked for at 127.0.0.2: {r:?}"
+    );
+    assert_eq!(b.mark(), at, "nothing reached the unit the map no longer names");
+}
+
+#[test]
+fn a_device_moved_without_leaving_the_map_is_reached_only_where_the_map_says() {
+    // The same id, replaced in one deploy (never absent from a running map).
+    let (_unit, mp) = modbus_unit();
+    let b = Dep::boot(
+        &dev_map("moxa-e1200", "127.0.0.1", Some(mp)),
+        &["moxa-e1200"],
+        Options::default(),
+    );
+    let s = b.alice();
+    wait("the link to the unit", || b.address().is_some());
+    assert_eq!(b.cfg(&s).status, 200);
+    let at = b.mark();
+    b.deploy_ok(&s, &dev_map("moxa-e1200", "127.0.0.2", None), &[]);
+    let r = b.cfg(&s);
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (502, "unreachable"),
+        "the console is looked for at 127.0.0.2: {r:?}"
+    );
+    assert_eq!(b.mark(), at, "nothing reached the unit the map no longer names");
+}
+
+// ---- a saved password is used only for the console it was entered for ---------
+
+#[test]
+fn a_saved_password_is_not_used_after_the_device_changes_host() {
+    let (b, s) = bound_box("127.0.0.1");
+    b.deploy_ok(&s, &dev_map("moxa-e1200", "localhost", None), &[]);
+    let at = b.mark();
+    assert_asks_again(&b.cfg(&s), "read");
+    assert_eq!(b.mark(), at, "nothing was sent to the console");
+    // Entered again for this console, it is used.
+    assert_eq!(b.put_password(&s, SECRET).status, 200);
+    let r = b.cfg(&s);
+    assert_eq!(r.status, 200, "{r:?}");
+    assert!(b.mark() > at);
+}
+
+#[test]
+fn a_saved_password_is_not_used_after_the_endpoint_changes() {
+    let (b, s) = bound_box("127.0.0.1");
+    b.deploy_ok(&s, &dev_map("moxa-e1200", "127.0.0.1:503", None), &[]);
+    let at = b.mark();
+    assert_asks_again(&b.cfg(&s), "read");
+    assert_eq!(b.mark(), at, "nothing was sent to the console");
+    assert_eq!(b.put_password(&s, SECRET).status, 200);
+    assert_eq!(b.cfg(&s).status, 200);
+}
+
+#[test]
+fn a_saved_password_is_not_used_after_the_device_takes_another_profile() {
+    let (b, s) = bound_box("127.0.0.1");
+    b.deploy_ok(
+        &s,
+        &dev_map("moxa-e1200b", "127.0.0.1", None),
+        &[("moxa-e1200b.device", E1213)],
+    );
+    let at = b.mark();
+    assert_asks_again(&b.cfg(&s), "read");
+    assert_eq!(b.mark(), at, "nothing was sent to the console");
+    assert_eq!(b.put_password(&s, SECRET).status, 200);
+    assert_eq!(b.cfg(&s).status, 200);
+}
+
+#[test]
+fn after_a_console_changes_no_settings_route_sends_anything_to_it() {
+    let (b, s) = bound_box("127.0.0.1");
+    b.deploy_ok(&s, &dev_map("moxa-e1200", "localhost", None), &[]);
+    let at = b.mark();
+    let staged = b.sim.staged();
+    for (route, body) in [
+        (
+            "set",
+            json!({ "page": "04_1.htm", "changes": { "MOD_LOC": "x" } }),
+        ),
+        ("restart", json!({})),
+        ("restart", json!({ "interrupts": true })),
+        ("import", json!({ "from": "snapshot", "interrupts": true })),
+        (
+            "import",
+            json!({ "text": "[System Information]\r\nMODEL=x\r\n<END>\r\n" }),
+        ),
+        ("password", json!({ "new": NEW_SECRET })),
+        ("snapshot", json!({})),
+    ] {
+        let r = b.post(&s, route, &body);
+        assert_asks_again(&r, route);
+    }
+    assert_eq!(b.mark(), at, "nothing was sent to the console");
+    assert_eq!(
+        b.sim.password().as_deref(),
+        Some(SECRET),
+        "its password is as it was"
+    );
+    assert_eq!(b.sim.staged(), staged);
+    assert_eq!(b.sim.reboots(), 0);
+}
+
+#[test]
+fn a_device_that_leaves_the_map_and_returns_to_the_same_console_keeps_its_password() {
+    // The password was entered for this console; the console is the same
+    // after the device was removed, so the box asks for nothing new. While the
+    // device is out of the map nothing reaches it.
+    let (b, s) = bound_box("127.0.0.1");
+    b.deploy_ok(&s, NO_DEVICE_MAP, &[]);
+    let at = b.mark();
+    assert_eq!(b.cfg(&s).status, 404);
+    b.deploy_ok(&s, &dev_map("moxa-e1200", "127.0.0.1", None), &[]);
+    let r = b.cfg(&s);
+    assert_eq!(r.status, 200, "{r:?}");
+    assert!(b.mark() > at);
+    // And a deploy that changes nothing about the device keeps it too.
+    b.deploy_ok(&s, &dev_map("moxa-e1200", "127.0.0.1", None), &[]);
+    assert_eq!(b.cfg(&s).status, 200);
+}
+
+#[test]
+fn a_device_that_returns_at_another_endpoint_gets_no_password_it_was_not_entered_for() {
+    let (b, s) = bound_box("127.0.0.1");
+    b.deploy_ok(&s, NO_DEVICE_MAP, &[]);
+    b.deploy_ok(&s, &dev_map("moxa-e1200", "localhost", None), &[]);
+    let at = b.mark();
+    assert_asks_again(&b.cfg(&s), "read");
+    assert_eq!(b.mark(), at, "nothing was sent to the console");
+}
+
+#[test]
+fn a_device_without_a_configurator_for_a_while_keeps_its_password_for_the_console_it_returns_to() {
+    let (b, s) = bound_box("127.0.0.1");
+    let plain = plain_profile();
+    b.deploy_ok(&s, &dev_map("plain", "127.0.0.1", None), &[(PLAIN, &plain)]);
+    let at = b.mark();
+    assert_eq!(b.cfg(&s).status, 404, "no configurator, no settings routes");
+    assert_eq!(b.mark(), at);
+    b.deploy_ok(&s, &dev_map("moxa-e1200", "127.0.0.1", None), &[]);
+    assert_eq!(b.cfg(&s).status, 200);
+}
+
+// ---- a password kept before the box knew which console it belonged to ---------
+
+/// What the box wrote for `SECRET` before a password was tied to a console:
+/// the file `<state>/devconf/ID.password`, the password and a newline (the
+/// bytes a `PUT /api/devices/ID/config/password` leaves there).
+const LEGACY_FILE: &[u8] = b"hunter-two-sec\n";
+
+fn legacy_state(ids: &[&str]) -> PathBuf {
+    let state = tmp("state");
+    let dir = state.join("devconf");
+    std::fs::create_dir_all(&dir).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    for id in ids {
+        let f = dir.join(format!("{id}.password"));
+        std::fs::write(&f, LEGACY_FILE).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+    }
+    state
+}
+
+fn console_wanting_secret() -> Arc<Sim> {
+    Arc::new(Sim::start_with(Options {
+        password: Some(SECRET.into()),
+        ..Options::default()
+    }))
+}
+
+#[test]
+fn an_unchanged_device_keeps_the_password_saved_before_the_upgrade() {
+    assert_eq!(LEGACY_FILE, format!("{SECRET}\n").as_bytes());
+    let state = legacy_state(&["moxa"]);
+    let b = Dep::boot_with(
+        state,
+        console_wanting_secret(),
+        &dev_map("moxa-e1200", "127.0.0.1", None),
+        &["moxa-e1200"],
+    );
+    let s = b.alice();
+    // No new prompt: the saved password is used.
+    let r = b.cfg(&s);
+    assert_eq!(r.status, 200, "{r:?}");
+    assert_eq!(r.json()["password_stored"], true);
+    assert!(
+        b.sim.count("/home.htm") >= 1,
+        "it logged in with the saved password"
+    );
+    // After that use it belongs to this console.
+    b.deploy_ok(&s, &dev_map("moxa-e1200", "localhost", None), &[]);
+    let at = b.mark();
+    assert_asks_again(&b.cfg(&s), "read after a move");
+    assert_eq!(b.mark(), at, "nothing was sent to the console");
+}
+
+#[test]
+fn a_password_saved_before_the_upgrade_is_tied_to_the_console_the_box_started_with() {
+    // The device moves before the saved password was ever used: it was
+    // entered for the console the box started with, not for this one.
+    let state = legacy_state(&["moxa"]);
+    let b = Dep::boot_with(
+        state,
+        console_wanting_secret(),
+        &dev_map("moxa-e1200", "127.0.0.1", None),
+        &["moxa-e1200"],
+    );
+    let s = b.alice();
+    b.deploy_ok(&s, &dev_map("moxa-e1200", "localhost", None), &[]);
+    let at = b.mark();
+    assert_asks_again(&b.cfg(&s), "read");
+    assert_eq!(b.mark(), at, "nothing was sent to the console");
+}
+
+// ---- ids that differ only in case ---------------------------------------------
+
+const TWO_CASES: &str = "device Rio device:moxa-e1200 127.0.0.1\ndevice rio device:moxa-e1200 127.0.0.1\nin go bool box di:0\nout lamp bool box do:0 safe=false\n";
+
+#[test]
+fn ids_that_differ_only_in_case_keep_separate_passwords() {
+    let b = Dep::boot(
+        TWO_CASES,
+        &["moxa-e1200"],
+        Options {
+            password: Some(SECRET.into()),
+            ..Options::default()
+        },
+    );
+    let s = b.alice();
+    // Both ids are in the running map and have their routes.
+    for id in ["Rio", "rio"] {
+        assert_eq!(
+            b.call("GET", &format!("/api/devices/{id}/config"), Some(&s), &Json::Null)
+                .code(),
+            "password_required",
+            "{id}"
+        );
+    }
+    assert_eq!(b.put_password_of("Rio", &s, SECRET).status, 200);
+    // Nothing saved for Rio is used for rio.
+    let at = b.mark();
+    assert_eq!(b.cfg_of("rio", &s).code(), "password_required");
+    assert_eq!(b.mark(), at);
+    assert_eq!(b.put_password_of("rio", &s, "wrong-pw").status, 200);
+    // Each id has its own: Rio logs in, rio is refused by the console.
+    assert_eq!(b.cfg_of("Rio", &s).status, 200);
+    let r = b.cfg_of("rio", &s);
+    assert_eq!((r.status, r.code().as_str()), (409, "login_refused"), "{r:?}");
+    // The two passwords are in two files whose names differ even where
+    // upper and lower case are one letter.
+    let mut names: Vec<String> = std::fs::read_dir(b.state.join("devconf"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().to_lowercase())
+        .collect();
+    let n = names.len();
+    names.sort();
+    names.dedup();
+    assert_eq!(
+        names.len(),
+        n,
+        "no two saved files share a name when case is ignored: {names:?}"
+    );
+    let holding = |pw: &str| {
+        std::fs::read_dir(b.state.join("devconf"))
+            .unwrap()
+            .filter(|e| std::fs::read_to_string(e.as_ref().unwrap().path()).is_ok_and(|t| t.contains(pw)))
+            .count()
+    };
+    assert_eq!(holding(SECRET), 1);
+    assert_eq!(holding("wrong-pw"), 1);
+}
+
+#[test]
+fn a_password_saved_before_the_upgrade_is_asked_for_again_when_a_case_sibling_is_in_the_map() {
+    // Two ids in the map that are one name when case is ignored: the old
+    // file cannot be said to belong to either, so neither gets it.
+    let state = legacy_state(&["Rio"]);
+    let b = Dep::boot_with(state, console_wanting_secret(), TWO_CASES, &["moxa-e1200"]);
+    let s = b.alice();
+    let at = b.mark();
+    assert_untied(&b.cfg_of("Rio", &s), "Rio");
+    // The other id has no password of its own: it is asked for one, in words
+    // that say nothing was sent and what to enter.
+    let r = b.cfg_of("rio", &s);
+    assert_eq!((r.status, r.code().as_str()), (409, "password_required"), "{r:?}");
+    let text = r.json()["error"].as_str().unwrap_or_default().to_lowercase();
+    assert!(
+        text.contains("nothing") && text.contains("enter") && text.contains("password"),
+        "{text}"
+    );
+    assert_eq!(b.mark(), at, "nothing was sent for either id");
+    // Entered again for one id, it serves that id and never the other.
+    assert_eq!(b.put_password_of("Rio", &s, SECRET).status, 200);
+    assert_eq!(b.cfg_of("Rio", &s).status, 200);
+    let at = b.mark();
+    assert_eq!(b.cfg_of("rio", &s).code(), "password_required");
+    assert_eq!(b.mark(), at, "nothing was sent for the other id");
+}
+
+#[test]
+fn a_password_saved_before_the_upgrade_for_a_capitalised_id_with_no_sibling_keeps_working() {
+    let state = legacy_state(&["Rio"]);
+    let map =
+        "device Rio device:moxa-e1200 127.0.0.1\nin go bool box di:0\nout lamp bool box do:0 safe=false\n";
+    let b = Dep::boot_with(state, console_wanting_secret(), map, &["moxa-e1200"]);
+    let s = b.alice();
+    let r = b.cfg_of("Rio", &s);
+    assert_eq!(r.status, 200, "{r:?}");
+    assert!(
+        b.sim.count("/home.htm") >= 1,
+        "it logged in with the saved password"
+    );
+}
+
+// ---- untied old files, restarts and lost records ---------------------------------
+
+#[test]
+fn an_untied_old_file_is_still_asked_for_after_a_restart_when_its_device_joins_the_map() {
+    let state = legacy_state(&["moxa", "other"]);
+    let sim = console_wanting_secret();
+    let b = Dep::boot_with(state.clone(), Arc::clone(&sim), ONE_DEVICE, &["moxa-e1200"]);
+    assert!(
+        state.join("devconf.tied").exists(),
+        "the first map with devices was recorded"
+    );
+    drop(b);
+    let b = Dep::boot_with(state, sim, TWO_DEVICES, &["moxa-e1200"]);
+    let s = b.alice();
+    let at = b.mark();
+    assert_untied(&b.cfg_of("other", &s), "other");
+    assert_eq!(b.mark(), at, "nothing was sent for it");
+    assert_eq!(b.cfg(&s).status, 200, "the tied one keeps working");
+}
+
+#[test]
+fn a_device_whose_host_changed_is_asked_again_even_if_the_first_map_record_is_gone() {
+    let (b, _s) = bound_box("127.0.0.1");
+    let (state, sim) = (b.state.clone(), Arc::clone(&b.sim));
+    drop(b);
+    let _ = std::fs::remove_file(state.join("devconf.tied"));
+    let b = Dep::boot_with(
+        state,
+        sim,
+        &dev_map("moxa-e1200", "localhost", None),
+        &["moxa-e1200"],
+    );
+    let s = b.alice();
+    let at = b.mark();
+    assert_asks_again(&b.cfg(&s), "read");
+    assert_eq!(b.mark(), at, "nothing was sent to the console");
+}
+
+#[test]
+fn password_files_with_no_console_records_are_asked_for_again_after_a_restart() {
+    let state = legacy_state(&["moxa"]);
+    let sim = console_wanting_secret();
+    let b = Dep::boot_with(state.clone(), Arc::clone(&sim), ONE_DEVICE, &["moxa-e1200"]);
+    assert!(state.join("devconf.tied").exists());
+    drop(b);
+    for e in std::fs::read_dir(state.join("devconf")).unwrap().flatten() {
+        if e.file_name().to_string_lossy().ends_with(".console") {
+            std::fs::remove_file(e.path()).unwrap();
+        }
+    }
+    let b = Dep::boot_with(state, sim, ONE_DEVICE, &["moxa-e1200"]);
+    let s = b.alice();
+    let at = b.mark();
+    assert_untied(&b.cfg(&s), "read");
+    assert_eq!(b.mark(), at, "nothing was sent to the console");
+}
+
+#[test]
+fn a_binding_that_cannot_be_written_leaves_the_device_asking_for_its_password() {
+    let (b, s) = bound_box("127.0.0.1");
+    b.deploy_ok(&s, &dev_map("moxa-e1200", "localhost", None), &[]);
+    // Whatever is where the binding goes cannot be replaced by a file.
+    let dir = b.state.join("devconf");
+    for (n, _) in kept(&b).iter().filter(|(n, _)| n.ends_with(".console")) {
+        std::fs::remove_file(dir.join(n)).unwrap();
+        std::fs::create_dir(dir.join(n)).unwrap();
+    }
+    let r = b.put_password(&s, SECRET);
+    assert!(r.status >= 400, "the failed write is an error: {r:?}");
+    let at = b.mark();
+    let r = b.cfg(&s);
+    assert_eq!((r.status, r.code().as_str()), (409, "password_required"), "{r:?}");
+    assert_eq!(b.mark(), at, "nothing was sent to the console");
+    assert_eq!(b.sim.password().as_deref(), Some(SECRET));
+}
+
+// ---- a deploy while a settings request is under way ----------------------------
+
+#[test]
+fn a_deploy_while_a_restart_is_under_way_leaves_the_next_request_to_the_map_it_landed() {
+    let (b, s) = bound_box("127.0.0.1");
+    let b = Arc::new(b);
+    b.sim.set_restart(Restart {
+        down1: 100,
+        up1: 3,
+        down2: 100,
+    });
+    let runner = {
+        let (b, s) = (Arc::clone(&b), s.clone());
+        thread::spawn(move || b.post(&s, "restart", &json!({})))
+    };
+    wait("the unit to be rebooting", || {
+        b.sim.reboots() == 1 && !b.sim.is_up()
+    });
+    // The deploy lands while the unit is down: the device is now at another
+    // host. The device has no link, so nothing holds the deploy back.
+    let r = b.deploy(&s, &dev_map("moxa-e1200", "localhost", None), &[]);
+    assert_eq!(r.status, 200, "{r:?}");
+    // The request that was under way finishes: the unit came back.
+    let first = runner.join().unwrap();
+    assert_eq!(first.status, 200, "{first:?}");
+    assert_eq!(first.json()["restarted"], true, "{first:?}");
+    wait("the unit to be up", || b.sim.is_up());
+    // A request made now is the new console's: it asks for its password and
+    // sends nothing, and the console's password is as it was.
+    let at = b.mark();
+    assert_asks_again(&b.cfg(&s), "read after the deploy");
+    assert_eq!(b.mark(), at, "nothing was sent to the console");
+    assert_eq!(b.sim.password().as_deref(), Some(SECRET));
+}
+
+// ---- no password in what the box says or keeps -----------------------------------
+
+#[test]
+fn no_password_appears_in_a_reply_a_log_line_or_the_audit_log_when_a_console_changes() {
+    let (b, s) = bound_box("127.0.0.1");
+    b.deploy_ok(&s, &dev_map("moxa-e1200", "localhost", None), &[]);
+    assert_asks_again(&b.cfg(&s), "read");
+    assert_asks_again(&b.post(&s, "password", &json!({ "new": NEW_SECRET })), "change");
+    assert_asks_again(&b.post(&s, "restart", &json!({})), "restart");
+    assert_eq!(b.put_password(&s, SECRET).status, 200);
+    assert_eq!(b.cfg(&s).status, 200);
+    assert_eq!(b.post(&s, "password", &json!({ "new": NEW_SECRET })).status, 200);
+    b.deploy_ok(&s, &dev_map("moxa-e1200", "127.0.0.2", None), &[]);
+    assert_asks_again(&b.cfg(&s), "read after another move");
+    let all = b.everything();
+    for secret in [SECRET, NEW_SECRET] {
+        assert!(
+            !all.contains(secret),
+            "{secret} appeared in a reply, the audit log or a log line"
+        );
+    }
+    // The password is in the one file made for it and in no other.
+    let mut keepers = 0;
+    for dir in [b.state.clone(), b.state.join("devconf")] {
+        for e in std::fs::read_dir(dir).unwrap().flatten() {
+            let path = e.path();
+            if path.is_file() {
+                let text = std::fs::read(&path).unwrap();
+                let text = String::from_utf8_lossy(&text);
+                if text.contains(SECRET) || text.contains(NEW_SECRET) {
+                    keepers += 1;
+                    assert_eq!(path.file_name().unwrap(), "moxa.password", "{path:?}");
+                }
+            }
+        }
+    }
+    assert_eq!(keepers, 1, "one file holds the password");
+}
+
+// ---- the address a link found, stamped with the device line ----------------------
+
+#[test]
+fn an_address_a_link_found_is_not_used_after_the_device_line_changes() {
+    // The links report through the box's own path (the address with the
+    // device line it was found for). The line changes: the endpoint, and
+    // then the profile; the unit's old address serves neither.
+    for (what, endpoint, profile, files) in [
+        ("endpoint", "127.0.0.2", "moxa-e1200", vec![]),
+        (
+            "profile",
+            "127.0.0.2",
+            "moxa-e1200b",
+            vec![("moxa-e1200b.device", E1213)],
+        ),
+    ] {
+        let (_unit, mp) = modbus_unit();
+        let b = Dep::boot(
+            &dev_map("moxa-e1200", "127.0.0.1", Some(mp)),
+            &["moxa-e1200"],
+            Options::default(),
+        );
+        let s = b.alice();
+        wait("the link to the unit", || b.address().is_some());
+        assert_eq!(b.cfg(&s).status, 200);
+        let at = b.mark();
+        b.deploy_ok(&s, &dev_map(profile, endpoint, None), &files);
+        let r = b.cfg(&s);
+        assert_eq!(
+            (r.status, r.code().as_str()),
+            (502, "unreachable"),
+            "{what}: {r:?}"
+        );
+        assert_eq!(b.mark(), at, "{what}: nothing reached the old address");
+    }
+}
+
+#[test]
+fn a_device_whose_link_found_it_is_still_reached_while_its_line_is_unchanged() {
+    let (_unit, mp) = modbus_unit();
+    let (b, s) = {
+        let b = Dep::boot(
+            &dev_map("moxa-e1200", "127.0.0.1", Some(mp)),
+            &["moxa-e1200"],
+            Options::default(),
+        );
+        let s = b.alice();
+        (b, s)
+    };
+    wait("the link to the unit", || b.address().is_some());
+    let r = b.cfg(&s);
+    assert_eq!(r.status, 200, "{r:?}");
+    // A deploy that leaves the device's line alone changes nothing for it.
+    b.deploy_ok(&s, &dev_map("moxa-e1200", "127.0.0.1", Some(mp)), &[]);
+    let r = b.cfg(&s);
+    assert_eq!(r.status, 200, "{r:?}");
+}
+
+// ---- a password saved before the upgrade, on a box with no running map --------
+
+const TWO_DEVICES: &str = "device moxa device:moxa-e1200 127.0.0.1\ndevice other device:moxa-e1200 127.0.0.1\nin go bool box di:0\nout lamp bool box do:0 safe=false\n";
+const ONE_DEVICE: &str =
+    "device moxa device:moxa-e1200 127.0.0.1\nin go bool box di:0\nout lamp bool box do:0 safe=false\n";
+
+#[test]
+fn an_old_password_is_tied_when_the_first_map_runs_and_only_for_a_device_in_it() {
+    let state = legacy_state(&["moxa", "other"]);
+    let b = Dep::boot_with(state, console_wanting_secret(), "", &["moxa-e1200"]);
+    let s = b.alice();
+    assert_eq!(b.cfg(&s).status, 404, "no map, no device");
+    b.deploy_ok(&s, ONE_DEVICE, &[]);
+    // The device the first map names keeps its password with no prompt.
+    let r = b.cfg(&s);
+    assert_eq!(r.status, 200, "{r:?}");
+    assert!(
+        b.sim.count("/home.htm") >= 1,
+        "it logged in with the saved password"
+    );
+    // The id that was not in that map had no console to be tied to: when it
+    // joins later, the password is asked for again and nothing is sent.
+    b.deploy_ok(&s, TWO_DEVICES, &[]);
+    let at = b.mark();
+    let r = b.cfg_of("other", &s);
+    assert_eq!((r.status, r.code().as_str()), (409, "password_required"), "{r:?}");
+    assert_eq!(b.mark(), at, "nothing was sent for it");
+    // And the first one still works.
+    assert_eq!(b.cfg(&s).status, 200);
+}
+
+// ---- a snapshot taken while a deploy lands ------------------------------------
+
+/// A relay in front of the simulator that can hold the answer to the
+/// request for the unit's export until the test lets it go.
+struct Relay {
+    port: u16,
+    armed: Arc<AtomicBool>,
+    holding: Arc<AtomicBool>,
+    release: Arc<AtomicBool>,
+    stop: Arc<AtomicBool>,
+}
+
+fn relay(to: SocketAddr, hold_on: &'static str) -> Relay {
+    use std::net::TcpListener;
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    l.set_nonblocking(true).unwrap();
+    let port = l.local_addr().unwrap().port();
+    let r = Relay {
+        port,
+        armed: Arc::new(AtomicBool::new(true)),
+        holding: Arc::new(AtomicBool::new(false)),
+        release: Arc::new(AtomicBool::new(false)),
+        stop: Arc::new(AtomicBool::new(false)),
+    };
+    let armed = Arc::clone(&r.armed);
+    let (holding, release, stop) = (
+        Arc::clone(&r.holding),
+        Arc::clone(&r.release),
+        Arc::clone(&r.stop),
+    );
+    thread::spawn(move || {
+        while !stop.load(Ordering::Relaxed) {
+            let Ok((client, _)) = l.accept() else {
+                thread::sleep(Duration::from_millis(2));
+                continue;
+            };
+            client.set_nonblocking(false).unwrap();
+            let up = TcpStream::connect(to).unwrap();
+            let asked = Arc::new(AtomicBool::new(false));
+            {
+                let (mut from, mut into, asked, armed) = (
+                    client.try_clone().unwrap(),
+                    up.try_clone().unwrap(),
+                    Arc::clone(&asked),
+                    Arc::clone(&armed),
+                );
+                thread::spawn(move || {
+                    let mut buf = [0u8; 4096];
+                    while let Ok(n) = from.read(&mut buf) {
+                        if n == 0 {
+                            break;
+                        }
+                        if armed.load(Ordering::SeqCst)
+                            && String::from_utf8_lossy(&buf[..n]).contains(hold_on)
+                        {
+                            asked.store(true, Ordering::SeqCst);
+                        }
+                        if into.write_all(&buf[..n]).is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+            let (mut from, mut into) = (up, client);
+            let (holding, release, stop) = (Arc::clone(&holding), Arc::clone(&release), Arc::clone(&stop));
+            thread::spawn(move || {
+                let mut buf = [0u8; 4096];
+                while let Ok(n) = from.read(&mut buf) {
+                    if n == 0 {
+                        break;
+                    }
+                    if asked.load(Ordering::SeqCst) {
+                        holding.store(true, Ordering::SeqCst);
+                        while !release.load(Ordering::SeqCst) && !stop.load(Ordering::Relaxed) {
+                            thread::sleep(Duration::from_millis(2));
+                        }
+                    }
+                    if into.write_all(&buf[..n]).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+    });
+    r
+}
+
+#[test]
+fn a_snapshot_is_refused_when_a_deploy_lands_while_the_unit_is_read() {
+    let sim = console_wanting_secret();
+    let rl = relay(sim.addr().parse().unwrap(), "ik1213");
+    let b = Dep::boot_on(
+        tmp("state"),
+        sim,
+        rl.port,
+        &dev_map("moxa-e1200", "127.0.0.1", None),
+        &["moxa-e1200"],
+    );
+    let s = b.alice();
+    // A project must be running to hold the saved configuration.
+    b.deploy_ok(&s, &dev_map("moxa-e1200", "127.0.0.1", None), &[]);
+    assert_eq!(b.put_password(&s, SECRET).status, 200);
+    let b = Arc::new(b);
+    let runner = {
+        let (b, s) = (Arc::clone(&b), s.clone());
+        thread::spawn(move || b.post(&s, "snapshot", &json!({})))
+    };
+    wait("the export to be under way", || rl.holding.load(Ordering::SeqCst));
+    b.deploy_ok(
+        &s,
+        &(dev_map("moxa-e1200", "127.0.0.1", None) + "# a later deploy\n"),
+        &[],
+    );
+    rl.release.store(true, Ordering::SeqCst);
+    let r = runner.join().unwrap();
+    rl.stop.store(true, Ordering::Relaxed);
+    assert_eq!((r.status, r.code().as_str()), (409, "stale"), "{r:?}");
+    let text = r.json()["error"].as_str().unwrap_or_default().to_lowercase();
+    assert!(
+        text.contains("nothing") || text.contains("not saved"),
+        "says nothing was saved: {text}"
+    );
+    // Nothing was saved to any project.
+    for p in ["p0", "p1"] {
+        let f = b.call("GET", &format!("/api/projects/{p}/files"), Some(&s), &Json::Null);
+        assert!(
+            !String::from_utf8_lossy(&f.body).contains(".devconf"),
+            "{p}: {f:?}"
+        );
+    }
+}
+
+#[test]
+fn a_snapshot_is_refused_when_the_same_project_is_deployed_again_with_the_device_moved() {
+    let sim = console_wanting_secret();
+    let rl = relay(sim.addr().parse().unwrap(), "ik1213");
+    let b = Dep::boot_on(
+        tmp("state"),
+        sim,
+        rl.port,
+        &dev_map("moxa-e1200", "127.0.0.1", None),
+        &["moxa-e1200"],
+    );
+    let s = b.alice();
+    b.deploy_ok(&s, &dev_map("moxa-e1200", "127.0.0.1", None), &[]);
+    assert_eq!(b.put_password(&s, SECRET).status, 200);
+    let b = Arc::new(b);
+    let runner = {
+        let (b, s) = (Arc::clone(&b), s.clone());
+        thread::spawn(move || b.post(&s, "snapshot", &json!({})))
+    };
+    wait("the export to be under way", || rl.holding.load(Ordering::SeqCst));
+    let r = b.deploy_into(&s, "p0", &dev_map("moxa-e1200", "localhost", None), &[]);
+    assert_eq!(r.status, 200, "{r:?}");
+    rl.release.store(true, Ordering::SeqCst);
+    let r = runner.join().unwrap();
+    rl.stop.store(true, Ordering::Relaxed);
+    assert_eq!((r.status, r.code().as_str()), (409, "stale"), "{r:?}");
+    let f = b.call("GET", "/api/projects/p0/files", Some(&s), &Json::Null);
+    assert!(
+        !String::from_utf8_lossy(&f.body).contains(".devconf"),
+        "nothing was saved: {f:?}"
+    );
+}
+
+#[test]
+fn an_import_from_the_saved_configuration_is_refused_when_a_deploy_lands_while_it_is_read() {
+    let sim = console_wanting_secret();
+    let rl = relay(sim.addr().parse().unwrap(), "GET / HTTP");
+    rl.armed.store(false, Ordering::SeqCst);
+    let b = Dep::boot_on(
+        tmp("state"),
+        Arc::clone(&sim),
+        rl.port,
+        &dev_map("moxa-e1200", "127.0.0.1", None),
+        &["moxa-e1200"],
+    );
+    let s = b.alice();
+    b.deploy_ok(&s, &dev_map("moxa-e1200", "127.0.0.1", None), &[]);
+    assert_eq!(b.put_password(&s, SECRET).status, 200);
+    let r = b.post(&s, "snapshot", &json!({}));
+    assert_eq!(r.status, 200, "{r:?}");
+    let (staged, running) = (sim.staged(), sim.running());
+    rl.armed.store(true, Ordering::SeqCst);
+    let b = Arc::new(b);
+    let runner = {
+        let (b, s) = (Arc::clone(&b), s.clone());
+        thread::spawn(move || b.post(&s, "import", &json!({ "from": "snapshot", "interrupts": true })))
+    };
+    wait("the import to be under way", || rl.holding.load(Ordering::SeqCst));
+    let r = b.deploy_into(&s, "p0", &dev_map("moxa-e1200", "localhost", None), &[]);
+    assert_eq!(r.status, 200, "{r:?}");
+    rl.release.store(true, Ordering::SeqCst);
+    let r = runner.join().unwrap();
+    rl.stop.store(true, Ordering::Relaxed);
+    assert_eq!((r.status, r.code().as_str()), (409, "stale"), "{r:?}");
+    assert_eq!(sim.staged(), staged, "nothing was imported");
+    assert_eq!(sim.running(), running);
+    assert_eq!(sim.reboots(), 0);
+    assert_eq!(sim.count("/set.htm"), 0);
+}
+
+// ---- the files the box keeps ----------------------------------------------------
+
+fn kept(b: &Dep) -> Vec<(String, String)> {
+    let mut v: Vec<(String, String)> = std::fs::read_dir(b.state.join("devconf"))
+        .map(|d| {
+            d.flatten()
+                .map(|e| {
+                    (
+                        e.file_name().to_string_lossy().into_owned(),
+                        String::from_utf8_lossy(&std::fs::read(e.path()).unwrap()).into_owned(),
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    v.sort();
+    v
+}
+
+#[test]
+fn ids_with_capitals_get_their_own_files_that_survive_a_restart_and_go_on_delete() {
+    let state = tmp("state");
+    let sim = console_wanting_secret();
+    let b = Dep::boot_with(state.clone(), Arc::clone(&sim), TWO_CASES, &["moxa-e1200"]);
+    let s = b.alice();
+    assert_eq!(b.put_password_of("Rio", &s, SECRET).status, 200);
+    assert_eq!(b.put_password_of("rio", &s, "other-pw").status, 200);
+    let files = kept(&b);
+    let lower: Vec<String> = files.iter().map(|(n, _)| n.to_lowercase()).collect();
+    let mut uniq = lower.clone();
+    uniq.sort();
+    uniq.dedup();
+    assert_eq!(uniq.len(), lower.len(), "{lower:?}");
+    assert_eq!(
+        files.iter().filter(|(n, _)| n.ends_with(".password")).count(),
+        2,
+        "{lower:?}"
+    );
+    // A binding never holds a password.
+    for (n, text) in files.iter().filter(|(n, _)| n.ends_with(".console")) {
+        assert!(!text.contains(SECRET) && !text.contains("other-pw"), "{n}");
+        let j: Json = serde_json::from_str(text).unwrap();
+        assert!(j["device"] == "Rio" || j["device"] == "rio", "{j}");
+    }
+    assert_eq!(files.iter().filter(|(n, _)| n.ends_with(".console")).count(), 2);
+    drop(b);
+    // The box started again finds each one, with no prompt.
+    let b = Dep::boot_with(state, sim, TWO_CASES, &["moxa-e1200"]);
+    let s = b.alice();
+    assert_eq!(b.cfg_of("Rio", &s).status, 200);
+    assert_eq!(b.cfg_of("rio", &s).code(), "login_refused");
+    // Forgetting one removes its files and leaves the other's.
+    for id in ["Rio", "rio"] {
+        let r = b.call(
+            "DELETE",
+            &format!("/api/devices/{id}/config/password"),
+            Some(&s),
+            &json!({}),
+        );
+        assert_eq!(r.json(), json!({ "password_stored": false }), "{id}");
+        let left = kept(&b);
+        assert!(
+            left.iter()
+                .all(|(_, t)| !t.contains(&format!("\"device\":\"{id}\""))),
+            "{id}: its binding is gone: {left:?}"
+        );
+    }
+    assert!(kept(&b).is_empty(), "{:?}", kept(&b));
+    assert_eq!(b.cfg_of("Rio", &s).code(), "password_required");
+}
+
+#[test]
+fn changing_the_password_keeps_the_binding_for_the_console_it_was_made_on() {
+    let (b, s) = bound_box("127.0.0.1");
+    b.deploy_ok(&s, &dev_map("moxa-e1200", "localhost", None), &[]);
+    assert_eq!(b.put_password(&s, SECRET).status, 200);
+    let r = b.post(&s, "password", &json!({ "new": NEW_SECRET }));
+    assert_eq!(r.status, 200, "{r:?}");
+    let files = kept(&b);
+    let (_, binding) = files.iter().find(|(n, _)| n.ends_with(".console")).unwrap();
+    let j: Json = serde_json::from_str(binding).unwrap();
+    assert_eq!(j["endpoint"], "localhost", "{j}");
+    assert!(!binding.contains(SECRET) && !binding.contains(NEW_SECRET));
+    // The new password is the kept one and is used on this console.
+    let r = b.cfg(&s);
+    assert_eq!(r.status, 200, "{r:?}");
+    assert_eq!(b.sim.password().as_deref(), Some(NEW_SECRET));
+    // And it is not offered where the device was before.
+    b.deploy_ok(&s, &dev_map("moxa-e1200", "127.0.0.1", None), &[]);
+    assert_asks_again(&b.cfg(&s), "read");
 }

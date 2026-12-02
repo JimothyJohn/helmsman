@@ -502,6 +502,132 @@ pub struct Pending {
     pub summary: crate::change::Summary,
     /// Show Changes is on: the proposed program is on screen.
     pub showing: bool,
+    /// The generation its project had when the instruction that made it was
+    /// sent ([`Instruct::run_era`]).
+    pub era: u64,
+}
+
+/// What this page has asked to do to each project name: rename it, delete
+/// it or replace it. A project is known by its name, which another can
+/// take, so a run or a held change is made for a name *and* the generation
+/// the name had then ([`Instruct::run_era`], [`Pending::era`]). A generation only goes
+/// up: when this page asks for the act and again on every reply to it,
+/// whatever the reply. While an act has no reply yet, nothing made for that
+/// name before is current, and nothing made meanwhile. It is shared (a
+/// handle) by the projects, which raise it, and by the tab, which reads it.
+#[derive(Clone, Default)]
+pub struct Gens(std::rc::Rc<std::cell::RefCell<GensInner>>);
+
+#[derive(Default)]
+struct GensInner {
+    /// The generation of each name; none is generation 0.
+    era: std::collections::BTreeMap<String, u64>,
+    /// Acts asked and not answered, per name.
+    waiting: std::collections::BTreeMap<String, u32>,
+    /// The last thing that raised each name: the act this page asked of
+    /// it, or `None` for a project of that name uploaded.
+    act: std::collections::BTreeMap<String, Option<String>>,
+    /// The act last asked of each name, whatever raised it since: what its
+    /// waiting is for.
+    asked: std::collections::BTreeMap<String, String>,
+}
+
+impl std::fmt::Debug for Gens {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Gens")
+    }
+}
+
+// The handle is no part of what the tab holds: two tabs are equal
+// whatever projects they look at.
+impl PartialEq for Gens {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+impl Eq for Gens {}
+
+impl Gens {
+    /// The generation `name` has now.
+    #[must_use]
+    pub fn now(&self, name: &str) -> u64 {
+        self.0.borrow().era.get(name).copied().unwrap_or(0)
+    }
+
+    /// Whether what was made for `name` at generation `era` is still for
+    /// the project of that name: no act has been asked of the name since,
+    /// and none is waiting for its reply.
+    #[must_use]
+    pub fn alive(&self, name: &str, era: u64) -> bool {
+        let g = self.0.borrow();
+        g.era.get(name).copied().unwrap_or(0) == era && g.waiting.get(name).is_none_or(|n| *n == 0)
+    }
+
+    /// Whether no act has been asked of `name` since generation `era`,
+    /// whether or not one is waiting for its reply ([`Self::alive`]).
+    #[must_use]
+    pub fn same_era(&self, name: &str, era: u64) -> bool {
+        self.0.borrow().era.get(name).copied().unwrap_or(0) == era
+    }
+
+    /// This page asks to do `act` (`rename a`, `delete a`) to `names`; the
+    /// reply is to come ([`Self::answered`]).
+    pub fn asked(&self, names: &[&str], act: &str) {
+        let mut g = self.0.borrow_mut();
+        for n in names {
+            *g.era.entry((*n).to_string()).or_default() += 1;
+            *g.waiting.entry((*n).to_string()).or_default() += 1;
+            g.act.insert((*n).to_string(), Some(act.to_string()));
+            g.asked.insert((*n).to_string(), act.to_string());
+        }
+    }
+
+    /// A reply to an act asked of `names`, of whatever status.
+    pub fn answered(&self, names: &[&str]) {
+        let mut g = self.0.borrow_mut();
+        for n in names {
+            *g.era.entry((*n).to_string()).or_default() += 1;
+            let w = g.waiting.entry((*n).to_string()).or_default();
+            *w = w.saturating_sub(1);
+        }
+    }
+
+    /// `act` was done to `names` here and now (the simulation's projects
+    /// answer at once).
+    pub fn done(&self, names: &[&str], act: &str) {
+        self.asked(names, act);
+        self.answered(names);
+    }
+
+    /// What happened to `name` since what was made for it, in words that
+    /// start in lower case: "this page asked to rename a to b", or that a
+    /// project of that name was uploaded.
+    #[must_use]
+    pub fn what(&self, name: &str) -> String {
+        match self.0.borrow().act.get(name) {
+            Some(Some(act)) => format!("this page asked to {act}"),
+            Some(None) => format!("a project named {name} was uploaded"),
+            None => format!("the project named {name} changed"),
+        }
+    }
+
+    /// The act this page asked of `name` and has no reply to yet.
+    #[must_use]
+    pub fn waiting_for(&self, name: &str) -> Option<String> {
+        let g = self.0.borrow();
+        g.waiting.get(name).filter(|n| **n > 0)?;
+        g.asked.get(name).cloned()
+    }
+
+    /// `names` were taken by an upload: nothing made for them before is
+    /// current.
+    pub fn raise(&self, names: &[&str]) {
+        let mut g = self.0.borrow_mut();
+        for n in names {
+            *g.era.entry((*n).to_string()).or_default() += 1;
+            g.act.insert((*n).to_string(), None);
+        }
+    }
 }
 
 impl Pending {
@@ -532,6 +658,8 @@ pub const HELD_BLOCKS_BUILD: &str = "Apply or discard the held change first.";
 const WAITS: &str = "Apply waits for the answer to the instruction under way.";
 
 /// The tab's state.
+// The tab's flags are independent facts of the page, not a state machine.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Instruct {
     /// The change waiting for Apply or Discard.
@@ -539,6 +667,19 @@ pub struct Instruct {
     /// The project open on the page, as the page last said
     /// ([`Self::held_elsewhere`]).
     pub here: Option<String>,
+    /// What this page has asked to do to project names, shared with the
+    /// projects that raise it.
+    pub gens: Gens,
+    /// The generation the project of the run under way had when its
+    /// instruction was sent, as [`Gens`] numbers them; everything the run
+    /// makes is for that and no later one. Set where a run begins and
+    /// nowhere else.
+    pub run_era: u64,
+    /// No project is open on the page.
+    pub nothing_open: bool,
+    /// Why nothing can be sent while this page waits for the box to rename,
+    /// delete or replace the open project, if it waits.
+    pub waits_for: Option<String>,
     /// The label of the design batch last built, as its change carries it.
     pub batch_label: String,
     /// A hash of the file the instruction under way changes, as it was at
@@ -601,6 +742,15 @@ pub struct Instruct {
 }
 
 impl Instruct {
+    /// An empty tab that reads `gens`, the projects' generations.
+    #[must_use]
+    pub fn with_gens(gens: Gens) -> Self {
+        Self {
+            gens,
+            ..Self::default()
+        }
+    }
+
     /// Collects `chip` for the next instruction (nothing is sent).
     pub fn add_chip(&mut self, chip: crate::chat_about::Chip) -> crate::chat_about::Taken {
         crate::chat_about::add(&mut self.chips, chip)
@@ -630,14 +780,53 @@ impl Instruct {
     #[must_use]
     pub fn held_elsewhere(&self) -> Option<&str> {
         let p = self.pending.as_ref()?;
+        if self.nothing_open {
+            return Some(p.apply.project.as_str());
+        }
         let here = self.here.as_deref()?;
         (p.apply.project != here).then_some(p.apply.project.as_str())
+    }
+
+    /// Whether the held change is still for the project that has its name
+    /// ([`Gens`]).
+    #[must_use]
+    pub fn pending_alive(&self) -> bool {
+        self.pending
+            .as_ref()
+            .is_none_or(|p| self.gens.alive(&p.apply.project, p.era))
+    }
+
+    /// Why the held change can never be shown or applied: this page has
+    /// asked to rename, delete or replace a project of its name since it
+    /// was made, and whether that was done is not known here.
+    #[must_use]
+    pub fn gone(&self) -> Option<String> {
+        let p = self.pending.as_ref()?;
+        if self.pending_alive() {
+            return None;
+        }
+        let a = &p.apply.project;
+        let what = capital(&self.gens.what(a));
+        Some(format!(
+            "This change is for {a}. {what} after it was made: it can only be discarded. Discard it and describe the change again."
+        ))
+    }
+
+    /// Why Show Changes is off for a reason of the page, if it is.
+    #[must_use]
+    pub fn show_off(&self) -> Option<String> {
+        self.gone().or_else(|| {
+            self.held_elsewhere()
+                .map(|a| format!("This change is for {a}: open {a} to show it."))
+        })
     }
 
     /// Why Apply is off for a reason of the page, if it is.
     #[must_use]
     pub fn apply_off(&self) -> Option<String> {
-        if self.busy() {
+        if let Some(why) = self.gone() {
+            Some(why)
+        } else if self.busy() {
             Some(WAITS.to_string())
         } else {
             self.held_elsewhere()
@@ -671,6 +860,10 @@ impl Instruct {
         let n = self.draft.trim().chars().count();
         if self.busy() {
             Some("Still working on the last instruction.".into())
+        } else if let Some(why) = &self.waits_for {
+            Some(why.clone())
+        } else if let Some(why) = self.gone() {
+            Some(why)
         } else if let Some(a) = self.held_elsewhere() {
             Some(format!(
                 "A change is held for {a}: open {a} and Apply it, or Discard it, first."
@@ -748,7 +941,11 @@ impl Instruct {
         all.extend(self.talk.iter().map(Said::entry));
         // A change still held stays held until a new one takes its place;
         // the request says it was proposed, with what the page showed on it.
-        if let Some(p) = self.pending.as_ref().filter(|p| p.apply.project == env.project) {
+        if let Some(p) = self
+            .pending
+            .as_ref()
+            .filter(|p| p.apply.project == env.project && self.gens.alive(&p.apply.project, p.era))
+        {
             all.push(p.entry());
         }
         let earlier: Vec<String> = fit(&all, HISTORY_TOKENS);
@@ -773,6 +970,7 @@ impl Instruct {
         }
         let message = env.message(text, &earlier, self.edits, &self.about);
         self.outcome = None;
+        self.run_era = self.gens.now(env.project);
         self.run = Some(Run {
             instruction,
             project: env.project.to_string(),
@@ -928,6 +1126,7 @@ impl Instruct {
         // What was collected with "Chat about this" goes with the batch's
         // steps, as it does with an instruction.
         self.about = self.take_about();
+        self.run_era = self.gens.now(env.project);
         let mut run = Run {
             instruction: label.to_string(),
             project: env.project.to_string(),
@@ -1492,6 +1691,7 @@ impl Instruct {
             apply,
             summary,
             showing: false,
+            era: self.run_era,
         });
     }
 
@@ -3612,12 +3812,12 @@ fn answer_area(
         // A change held beside the request: Apply waits, Discard does not.
         if let Some(p) = &s.pending {
             ui.add_space(8.0);
-            act = pending_ui(ui, chrome, p, s.apply_off().as_deref()).or(act);
+            act = pending_ui(ui, chrome, p, s.apply_off().as_deref(), s.show_off().as_deref()).or(act);
         }
         return act;
     }
     if let Some(p) = &s.pending {
-        act = pending_ui(ui, chrome, p, s.apply_off().as_deref()).or(act);
+        act = pending_ui(ui, chrome, p, s.apply_off().as_deref(), s.show_off().as_deref()).or(act);
         // The answer to a later instruction, while the change stays held.
         if let Some(o) = &s.outcome {
             ui.add_space(8.0);
@@ -3677,6 +3877,7 @@ fn pending_ui(
     chrome: &mut crate::editor::Chrome,
     p: &Pending,
     off: Option<&str>,
+    elsewhere: Option<&str>,
 ) -> Option<Act> {
     use egui::RichText;
 
@@ -3735,13 +3936,16 @@ fn pending_ui(
     let wide = ((ui.available_width() - 2.0 * ui.spacing().item_spacing.x) / 3.0)
         .clamp(30.0, crate::glyphs::ACTION_W);
     ui.horizontal(|ui| {
-        let r = crate::glyphs::action_wide(ui, crate::glyphs::Icon::Find, true, p.showing, wide).tip(if p.showing {
-            "Show current: puts the running program back on screen."
+        let shown = p.showing && elsewhere.is_none();
+        let r = crate::glyphs::action_wide(ui, crate::glyphs::Icon::Find, elsewhere.is_none(), shown, wide).tip(if let Some(why) = elsewhere {
+            why.to_string()
+        } else if p.showing {
+            "Show current: puts the running program back on screen.".to_string()
         } else {
-            "Show Changes: draws the proposed program, marked, not running. The machine runs the current one."
+            "Show Changes: draws the proposed program, marked, not running. The machine runs the current one.".to_string()
         });
         chrome.hit("agent show changes", r.rect);
-        if r.clicked() {
+        if r.clicked() && elsewhere.is_none() {
             act = Some(Act::ShowChanges);
         }
         let on = refusal.is_none() && off.is_none();

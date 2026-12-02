@@ -958,17 +958,23 @@ pub(super) fn apply(req: &Request, ctx: &Ctx, target_ref: Target<'_>) -> Respons
         );
         return Response::json(500, &json!({ "error": why, "changed": back.is_err() }));
     }
-    ctx.set_running(target, catalog);
-    if let Some(d) = loaded_drivers {
-        ctx.set_running_drivers(d);
-    }
-    let project = match target_ref {
-        Target::Project(name) => {
-            super::forces::release_all(ctx, "a project was deployed");
-            Some(super::projects::deployed(ctx, name, content))
+    let project = {
+        // The running map, its drivers and the running project change as
+        // one for whoever reads them together.
+        let _view = ctx.view.write().unwrap_or_else(PoisonError::into_inner);
+        ctx.set_running(target, catalog);
+        if let Some(d) = loaded_drivers {
+            ctx.set_running_drivers(d);
         }
-        _ => None,
+        match target_ref {
+            Target::Project(name) => {
+                super::forces::release_all(ctx, "a project was deployed");
+                Some(super::projects::deployed(ctx, name, content))
+            }
+            _ => None,
+        }
     };
+    ctx.bind_saved_passwords();
     let reload = reloaded.map(|(table, record, links)| {
         if let Some(table) = table {
             ctx.set_shape(Shape { table, record });

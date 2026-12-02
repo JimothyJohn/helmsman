@@ -1186,4 +1186,75 @@ mod page {
             o.status
         );
     }
+
+    /// `mine.zip` uploaded with `main`, and Replace pressed for the name it
+    /// takes.
+    fn replace_mine(v: &mut PlaygroundView, main: &str) {
+        let zip = helmsman_project::Files([("main.st".to_string(), main.to_string())].into())
+            .to_zip()
+            .unwrap();
+        v.proj.upload("mine.zip", &zip);
+        if v.proj.pending.is_some() {
+            v.proj.replace();
+        }
+        v.tick(&egui::Context::default());
+    }
+
+    /// The project replaced while the check on the change still runs (or
+    /// while the Agent is sent round again with the engineer's answer): the
+    /// verdict, the wait running out, the corrections: none of them holds or
+    /// writes a change for the project that took the name.
+    #[test]
+    fn a_check_or_a_correction_running_when_the_project_is_replaced_holds_and_writes_nothing() {
+        let mut wrong = Vec::new();
+        for text in [
+            LAMP,
+            "PROGRAM tank\nVAR_OUTPUT\n  pump : BOOL;\nEND_VAR\npump := TRUE;\nEND_PROGRAM\n",
+        ] {
+            for route in ["agrees", "patience", "differs, then corrections that fail"] {
+                let what = format!("{route}, {:?}", text.lines().next());
+                let mut v = free(&["ask", "check", "edits"]);
+                send(&mut v, INSTRUCTION);
+                side_reply(&mut v, QUESTION);
+                let rest = begin_draft(&mut v, &answer(&latched()));
+                click(
+                    &mut v,
+                    usize::from(route != "differs, then corrections that fail"),
+                );
+                finish(&mut v, rest);
+                if route == "differs, then corrections that fail" {
+                    side_reply(&mut v, "DIFFERS");
+                }
+                let asked = v.link.sent.len();
+                replace_mine(&mut v, text);
+                match route {
+                    "agrees" => side_reply(&mut v, "AGREES"),
+                    "patience" => tick_at(&mut v, CHECK_PATIENCE + 1.0),
+                    _ => {
+                        let broken = answer("PROGRAM lamp\nlamp := ;\nEND_PROGRAM\n");
+                        let mut guard = 0;
+                        while v.instruct.busy() && guard < 6 {
+                            reply(&mut v, &broken);
+                            guard += 1;
+                        }
+                    }
+                }
+                if v.instruct.pending.is_some() {
+                    wrong.push(format!(
+                        "{what}: a change is held for the project that took the name"
+                    ));
+                }
+                if v.proj.files["main.st"] != text {
+                    wrong.push(format!("{what}: written into the project that took the name"));
+                }
+                if v.link.sent.len() > asked {
+                    wrong.push(format!("{what}: the Agent was asked again for the new project"));
+                }
+                if v.instruct.busy() {
+                    wrong.push(format!("{what}: the instruction is still running"));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
 }

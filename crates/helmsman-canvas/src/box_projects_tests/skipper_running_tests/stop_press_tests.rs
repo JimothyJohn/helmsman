@@ -2963,6 +2963,14 @@ fn a_press_on_something_lying_over_the_stop_control_sends_no_stop() {
         r.tick(vec![button(o, true)]);
         r.tick(vec![button(o, false)]);
         r.go(0.3);
+        // The menu's items are 22 pt rows 8 pt apart, so Stop's centre can
+        // fall in the gap between two of them (the popup's own background
+        // still lies over it): press where View itself covers Stop.
+        let at = if monitor && r.has("bar view") {
+            r.rect("bar view").intersect(r.rect(STOP)).center()
+        } else {
+            at
+        };
         assert_ne!(
             r.h.ctx.layer_id_at(at),
             bare,
@@ -3003,10 +3011,16 @@ fn a_press_on_something_lying_over_the_stop_control_sends_no_stop() {
     let b = Bench::new();
     let jar = Jar::default();
     let mut h = box_page(&b, &jar, true);
-    let at = h.rect(STOP).center();
     let o = h.rect("bar menu").center();
+    let stop = h.rect(STOP);
     h.click(o);
     h.wait(0.3);
+    // Where View itself covers Stop (not the gap between two items).
+    let at = h
+        .app
+        .chrome
+        .rect("bar view")
+        .map_or(stop.center(), |v| v.intersect(stop).center());
     assert!(
         h.app.chrome.rect("bar view").is_some_and(|v| v.contains(at)),
         "box: setup"
