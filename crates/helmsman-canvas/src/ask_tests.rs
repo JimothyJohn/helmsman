@@ -705,28 +705,58 @@ mod page {
         resent_with_first_answer(&v, before);
     }
 
+    fn named_chip(name: &str) -> crate::chat_about::Chip {
+        crate::chat_about::Chip {
+            name: name.into(),
+            kind: crate::chat_about::Kind::Output,
+            file: "main.st".into(),
+            line: 1,
+            text: String::new(),
+            driven_by: Vec::new(),
+            drives: Vec::new(),
+        }
+    }
+
     #[test]
-    fn what_was_collected_for_the_next_instruction_survives_the_resend() {
-        use crate::chat_about::{Chip, Kind as ChipKind};
+    fn a_resend_carries_the_chips_of_the_first_request_and_keeps_the_new_ones_for_the_next_instruction() {
         let mut v = free(&["ask", "check", "edits"]);
+        v.instruct.chips.push(named_chip("firstchipzz"));
         send(&mut v, INSTRUCTION);
+        let first = v.link.sent.last().unwrap().1.body.clone();
+        assert!(first.contains("firstchipzz"), "the first request had it");
         side_reply(&mut v, QUESTION);
         run_unreachable(&mut v);
         settle_frames(&mut v);
-        let chip = Chip {
-            name: "lamp".into(),
-            kind: ChipKind::Output,
-            file: "main.st".into(),
-            line: 1,
-            text: "lamp := start;".into(),
-            driven_by: Vec::new(),
-            drives: Vec::new(),
-        };
-        v.instruct.chips.push(chip.clone());
+        // Collected since, for the next instruction.
+        v.instruct.chips.push(named_chip("nextchipzz"));
         let before = v.link.sent.len();
         click(&mut v, 0);
         resent_with_first_answer(&v, before);
-        assert_eq!(v.instruct.chips, vec![chip], "kept for the next instruction");
+        let again = v.link.sent.last().unwrap().1.body.clone();
+        assert!(
+            again.contains("firstchipzz"),
+            "the resend has the first request's context: {again}"
+        );
+        assert!(
+            !again.contains("nextchipzz"),
+            "what was collected since is for the next instruction: {again}"
+        );
+        assert_eq!(
+            v.instruct
+                .chips
+                .iter()
+                .map(|c| c.name.as_str())
+                .collect::<Vec<_>>(),
+            ["nextchipzz"],
+            "kept, and only that one"
+        );
+        // The next instruction takes it, once.
+        run_unreachable(&mut v);
+        send(&mut v, "Make the lamp blink.");
+        let next = v.link.sent.last().unwrap().1.body.clone();
+        assert!(next.contains("nextchipzz"), "{next}");
+        assert!(!next.contains("firstchipzz"), "{next}");
+        assert!(v.instruct.chips.is_empty(), "spent");
     }
 
     #[test]
@@ -951,60 +981,129 @@ mod page {
             "the question is still there with the change held: {:?}",
             v.card
         );
-        // The answer is not lost: it goes to the Agent with the instruction
-        // again, or to the `check` agent with the held change.
+        // The answer is not lost: the instruction goes to the Agent again
+        // with it (a new run; the held change stays held until the new one
+        // takes its place). It is not sent to the `check` agent.
         let (agent, side_n) = (v.link.sent.len(), v.side.sent.len());
         click(&mut v, 1);
-        let to_agent = v.link.sent.len() == agent + 1
-            && v.link
-                .sent
-                .last()
-                .unwrap()
-                .1
-                .body
-                .contains("Comes back on by itself");
-        let to_check = v.side.sent.len() == side_n + 1
-            && side(&v)["agent"] == "check"
-            && side(&v)["messages"][0]["content"]
-                .as_str()
-                .unwrap()
-                .contains("<answer>\nComes back on by itself\n</answer>");
+        assert_eq!(v.link.sent.len(), agent + 1, "one more request to the Agent");
+        let said = v.link.sent.last().unwrap().1.body.clone();
         assert!(
-            to_agent || to_check,
-            "the answer went nowhere: agent {} -> {}, side {side_n} -> {}, card {:?}",
-            agent,
-            v.link.sent.len(),
-            v.side.sent.len(),
-            v.card
+            said.contains("the engineer answered: \\\"Comes back on by itself\\\""),
+            "{said}"
         );
+        assert_eq!(v.side.sent.len(), side_n, "nothing goes to the check agent");
+        assert!(v.instruct.busy());
         assert_eq!(v.card.as_ref().unwrap().picked, Some(1));
         // Nothing is written behind the engineer's back.
         assert_eq!(v.proj.files["main.st"], LAMP);
     }
 
+    /// The run ended with no change after an answer picked while the
+    /// Agent was writing: nothing is sent behind the engineer's back, the
+    /// card is open and unpicked, and one more click sends the instruction
+    /// with the answer.
+    fn reopened_not_resent(v: &mut PlaygroundView, requests: usize, why: &str) {
+        settle_frames(v);
+        assert_eq!(v.link.sent.len(), requests, "{why}: nothing was sent by itself");
+        assert!(!v.instruct.busy(), "{why}");
+        assert!(
+            open_question(v),
+            "{why}: the card is open and unpicked: {:?}",
+            v.card
+        );
+        let before = v.link.sent.len();
+        click(v, 0);
+        resent_with_first_answer(v, before);
+    }
+
     #[test]
-    fn an_answer_picked_while_a_retry_runs_is_not_left_waiting_for_a_change_that_never_comes() {
+    fn an_answer_picked_while_a_retry_runs_reopens_the_question_when_the_retries_run_out() {
         let mut v = free(&["ask", "check", "edits"]);
         send(&mut v, INSTRUCTION);
         side_reply(&mut v, QUESTION);
         // The first try is red: a retry is under way, which cannot be sent
         // again with the answer.
-        reply(&mut v, &answer("PROGRAM lamp\nlamp := ;\nEND_PROGRAM\n"));
+        let broken = answer("PROGRAM lamp\nlamp := ;\nEND_PROGRAM\n");
+        reply(&mut v, &broken);
         assert!(v.instruct.busy());
         click(&mut v, 0);
-        // The retries run out.
-        let broken = answer("PROGRAM lamp\nlamp := ;\nEND_PROGRAM\n");
         let mut guard = 0;
         while v.instruct.busy() {
             reply(&mut v, &broken);
             guard += 1;
             assert!(guard < 8, "it must end");
         }
+        let o = v.instruct.outcome.clone().unwrap();
+        assert_eq!(o.kind, Kind::Refused);
+        assert!(!o.problems.is_empty(), "the refusal's problems stay on the page");
+        let n = v.link.sent.len();
+        reopened_not_resent(&mut v, n, "refused");
+    }
+
+    #[test]
+    fn an_answer_picked_while_the_agent_writes_reopens_the_question_when_it_only_replies_in_words() {
+        let mut v = free(&["ask", "check", "edits"]);
+        send(&mut v, INSTRUCTION);
+        side_reply(&mut v, QUESTION);
+        let rest = begin_draft(
+            &mut v,
+            "Which output is the lamp on, Q1 or Q2? Tell me and I will write it.",
+        );
+        click(&mut v, 0);
+        assert_eq!(v.card.as_ref().unwrap().state, State::Waiting);
+        finish(&mut v, rest);
+        assert_eq!(v.link.sent.len(), 1, "nothing was sent by itself");
+        let o = v.instruct.outcome.clone().expect("the reply is on the page");
+        assert_eq!(o.kind, Kind::Said);
+        assert!(o.status.contains("Which output"), "{}", o.status);
+        reopened_not_resent(&mut v, 1, "said");
+    }
+
+    #[test]
+    fn an_answer_picked_while_the_agent_writes_reopens_the_question_when_the_relay_fails() {
+        let mut v = free(&["ask", "check", "edits"]);
+        send(&mut v, INSTRUCTION);
+        side_reply(&mut v, QUESTION);
+        let _rest = begin_draft(&mut v, &answer(&latched()));
+        click(&mut v, 0);
+        run_unreachable(&mut v);
+        assert_eq!(v.link.sent.len(), 1, "nothing was sent by itself");
+        assert_eq!(v.instruct.outcome.as_ref().unwrap().kind, Kind::Failed);
+        reopened_not_resent(&mut v, 1, "failed relay");
+    }
+
+    #[test]
+    fn a_sent_card_does_not_go_on_saying_the_agent_is_working_once_the_run_is_over() {
+        const WORKING: &str = "Working with your answer.";
+        // The Agent replies in words.
+        let mut v = free(&["ask", "check", "edits"]);
+        send(&mut v, INSTRUCTION);
+        side_reply(&mut v, QUESTION);
+        click(&mut v, 0);
+        assert_eq!(v.card.as_ref().and_then(crate::ask::Card::status), Some(WORKING));
+        reply(&mut v, "Which output is the lamp on, Q1 or Q2?");
         settle_frames(&mut v);
-        let card = v.card.clone().expect("the card stays: the answer was never used");
-        assert!(
-            !matches!(card.state, State::Waiting | State::Checking),
-            "the card says the answer is checked when the change is ready, and no change is coming: {card:?}"
+        assert!(!v.instruct.busy());
+        assert_ne!(
+            v.card.as_ref().and_then(crate::ask::Card::status),
+            Some(WORKING),
+            "the run is over: {:?}",
+            v.card
+        );
+        // The change is held for Apply.
+        let mut v = free(&["ask", "check", "edits"]);
+        send(&mut v, INSTRUCTION);
+        side_reply(&mut v, QUESTION);
+        click(&mut v, 0);
+        reply(&mut v, &answer(&latched()));
+        assert!(v.instruct.pending.is_some(), "{:?}", v.instruct.outcome);
+        settle_frames(&mut v);
+        assert_ne!(
+            v.card.as_ref().and_then(crate::ask::Card::status),
+            Some(WORKING),
+            "the change is held, nothing is working: {:?}",
+            v.card
         );
     }
 
@@ -1078,5 +1177,13 @@ mod page {
         );
         assert_eq!(v.proj.open, "other");
         assert_eq!(v.card, None);
+        // The engineer is told, as for a switch during a run.
+        let o = v.instruct.outcome.as_ref().expect("an outcome");
+        assert_eq!(o.kind, Kind::Failed);
+        assert!(
+            o.status.to_lowercase().contains("project"),
+            "the page says why the question went: {}",
+            o.status
+        );
     }
 }

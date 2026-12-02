@@ -127,7 +127,17 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   and never the press that sent the instruction), with no modifier, the
   instruction field empty and no other field, menu or dialog holding the
   keyboard. With text in the field Enter sends the text as it always did
-  and answers nothing. The card and its symbol stay inside the panel at
+  and answers nothing. Enter answers only when the keyboard was not in
+  another field or menu at the start of the frame (also one in another
+  pane or opened later in the frame), not in the first half second after
+  the question shows (a click answers at any time), and not for a key
+  that has been down since before the question or since the window
+  regained the focus (the first Enter key-down after a regain never
+  answers, however late it comes; once it is seen up the next press does). An answer picked while the Agent was writing, when
+  the run then ends with no change (a reply in words, a refusal, a failed
+  relay), reopens the question and sends nothing by itself. A resend
+  carries the first request's chips, and chips collected since wait for
+  the next instruction. The card and its symbol stay inside the panel at
   its default width, with answers of 80 characters, and at a phone's
   width. Tests: `ask_tests::page::*` (the run's ends, Stop, a held
   change, a new instruction, a project switch) and `ui_tests::ask_enter`.

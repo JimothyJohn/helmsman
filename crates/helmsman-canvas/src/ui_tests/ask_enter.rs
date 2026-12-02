@@ -11,6 +11,8 @@
 
 use eframe::egui::{self, Event, Key, Modifiers, Rect, Shape, Vec2};
 
+use super::sim_view;
+
 use super::{App, Harness};
 use crate::ask::{Card, MAX_ANSWER, MAX_QUESTION, Question, State};
 use crate::claude::{Free, Incoming, Takes};
@@ -20,24 +22,32 @@ use crate::playground_view::PlaygroundView;
 const INSTRUCTION: &str = "Keep the lamp on once start was pressed.";
 const QUESTION: &str = "Q: After a power loss, does the lamp come back on by itself?\nA: Stays off until start is pressed\nA: Comes back on by itself";
 const FIRST: &str = "Stays off until start is pressed";
+/// A card that has just shown takes no Enter for this long, in page
+/// seconds (Nick's rule, 2026-12-01); a click answers at any time.
+const ARM: f64 = 0.5;
 
 /// The page on project `mine`, a free chat serving `ask`, the Agent tab at
 /// the right pane's default width.
 fn page() -> Harness {
+    page_at(true)
+}
+
+/// [`page`], the Agent docked in the right pane (`true`) or the left.
+fn page_at(agent_right: bool) -> Harness {
     let mut v = mine();
     v.chat.receive(Incoming::Proxy(false));
     v.chat.set_free_base("https://relay.example");
     v.chat.receive(Incoming::Takes(Takes {
         thinking_off: true,
-        agents: ["ask", "check", "edits"].map(String::from).to_vec(),
+        agents: ["ask", "check", "edits", "start"].map(String::from).to_vec(),
     }));
     v.chat.receive(Incoming::Free(Free::Open));
     let mut app = App::sim();
     app.sim = Some(v);
     let mut h = Harness::new(app);
-    h.app.chrome.dock(crate::editor::Pane::Claude, true);
+    h.app.chrome.dock(crate::editor::Pane::Claude, agent_right);
     if !h.has("agent instruction") {
-        h.press("tab claude");
+        h.press(if agent_right { "tab claude" } else { "pane claude" });
     }
     h.wait(0.3);
     h
@@ -108,12 +118,17 @@ fn last_request(h: &mut Harness) -> String {
 /// A question is under way and open, the Enter that sent the instruction
 /// released: the state in which an Enter can answer.
 fn open_card() -> Harness {
-    let mut h = page();
+    open_card_at(true)
+}
+
+fn open_card_at(agent_right: bool) -> Harness {
+    let mut h = page_at(agent_right);
     send_with_enter_held(&mut h);
     h.frame(vec![enter(false, false, Modifiers::NONE)]);
     h.wait(0.1);
     question_arrives(&mut h, QUESTION, vec![]);
-    h.wait(0.2);
+    // Past the half second in which Enter does not answer yet (ARM).
+    h.wait(ARM + 0.2);
     assert!(open(&mut h));
     h
 }
@@ -121,7 +136,11 @@ fn open_card() -> Harness {
 /// The run failed (the Agent cannot be reached) and the question is still
 /// open: the state after the card's bug of 2026-12-01.
 fn failed_with_open_card() -> Harness {
-    let mut h = open_card();
+    failed_with_open_card_at(true)
+}
+
+fn failed_with_open_card_at(agent_right: bool) -> Harness {
+    let mut h = open_card_at(agent_right);
     let (seq, _) = sim(&mut h).link.sent.last().cloned().unwrap();
     sim(&mut h).link.inbox.push(Incoming::Unreachable {
         seq,
@@ -175,7 +194,8 @@ fn the_enter_that_sent_the_instruction_never_answers_the_question_that_comes_aft
     h.wait(0.3);
     assert!(open(&mut h), "{:?}", card(&mut h));
     assert_eq!(sim(&mut h).link.sent.len(), 1);
-    // A new press is.
+    // A new press is, once the card has been up for a while.
+    h.wait(ARM + 0.1);
     tap(&mut h);
     assert_eq!(card(&mut h).picked, Some(0));
     assert_eq!(sim(&mut h).link.sent.len(), 2);
@@ -220,6 +240,7 @@ fn a_key_pressed_before_the_question_came_and_held_while_it_does_is_not_an_answe
     h.wait(0.2);
     assert!(open(&mut h), "{:?}", card(&mut h));
     assert_eq!(sim(&mut h).link.sent.len(), 1);
+    h.wait(ARM + 0.1);
     tap(&mut h);
     assert_eq!(
         card(&mut h).picked,
@@ -759,4 +780,302 @@ fn the_note_shows_only_once_the_run_has_ended_and_fits_the_panel_at_its_default_
     assert!(card_r.contains_rect(note) && card_r.width() <= 236.0);
     let grew = right.left() - h.rect("right").left();
     assert!((0.0..=8.0).contains(&grew), "the right panel grew {grew} pt");
+}
+
+// ---- whoever had the keyboard at the start of the frame keeps the Enter ----
+
+/// Types `text` into the field `key` and taps Enter; `Some` when the
+/// field is on screen.
+fn enter_in(h: &mut Harness, key: &str, text: &str) -> Option<()> {
+    if !h.has(key) {
+        return None;
+    }
+    let r = h.rect(key);
+    h.click(r.center());
+    h.frame(vec![Event::Text(text.into())]);
+    h.wait(0.1);
+    tap(h);
+    Some(())
+}
+
+#[test]
+fn enter_in_a_field_of_the_other_pane_does_that_fields_own_thing_and_answers_nothing() {
+    use crate::editor::Pane;
+    let mut reached = Vec::new();
+    for agent_right in [true, false] {
+        // The field's tab goes in the pane the Agent is not in.
+        let pane = !agent_right;
+        for (which, field, own_action) in [
+            (Pane::Io, "start field", true),
+            (Pane::Devices, "io search", false),
+        ] {
+            let mut h = failed_with_open_card_at(agent_right);
+            let src = sim(&mut h).session.src.clone();
+            sim(&mut h).load(&src, "test");
+            h.app.chrome.dock(which, pane);
+            h.wait(0.3);
+            let tab_key = if which == Pane::Io {
+                "tab io"
+            } else {
+                "pane devices"
+            };
+            if h.has(tab_key) {
+                h.press(tab_key);
+            }
+            h.wait(0.5);
+            assert!(
+                open(&mut h),
+                "{field}: the card is open to start with: {:?}",
+                sim(&mut h).card
+            );
+            let (agent, start) = (sim(&mut h).link.sent.len(), sim(&mut h).start_link.sent.len());
+            if enter_in(&mut h, field, "all inputs off").is_none() {
+                continue;
+            }
+            reached.push((agent_right, field));
+            let what = format!(
+                "{field}, the Agent docked {}",
+                if agent_right { "right" } else { "left" }
+            );
+            assert!(
+                open(&mut h),
+                "{what}: Enter in it answered: {:?}",
+                sim(&mut h).card
+            );
+            assert_eq!(sim(&mut h).link.sent.len(), agent, "{what}: a paid run went out");
+            if own_action {
+                assert_eq!(
+                    sim(&mut h).start_link.sent.len(),
+                    start + 1,
+                    "{what}: the field's own Enter happened"
+                );
+            }
+        }
+    }
+    assert!(
+        reached.contains(&(true, "start field")) && reached.contains(&(false, "start field")),
+        "the start-state field is reached on both sides: {reached:?}"
+    );
+}
+
+#[test]
+fn enter_with_a_menu_opened_later_in_the_frame_does_not_answer() {
+    for agent_right in [true, false] {
+        let mut h = failed_with_open_card_at(agent_right);
+        let n = sim_view(&h).diagram().nodes.first().expect("a block").id;
+        {
+            let v = sim(&mut h).viewer.as_mut().expect("a diagram");
+            v.reveal(n);
+            v.refit();
+        }
+        h.frame(vec![]);
+        h.frame(vec![]);
+        let at = sim_view(&h)
+            .block_on_screen(n)
+            .expect("the block is drawn")
+            .center();
+        h.right_click(at);
+        h.frame(vec![]);
+        assert!(sim(&mut h).dmenu.is_open(), "the diagram's menu is open");
+        let before = sim(&mut h).link.sent.len();
+        tap(&mut h);
+        assert!(
+            open(&mut h),
+            "Enter with the diagram's menu open answered (Agent {}): {:?}",
+            if agent_right { "right" } else { "left" },
+            sim(&mut h).card
+        );
+        assert_eq!(sim(&mut h).link.sent.len(), before);
+    }
+}
+
+// ---- the half second ----
+
+/// The question has just arrived (the run is under way, the sending
+/// Enter released); no time has passed since.
+fn just_arrived() -> Harness {
+    let mut h = page();
+    send_with_enter_held(&mut h);
+    h.frame(vec![enter(false, false, Modifiers::NONE)]);
+    h.wait(0.1);
+    question_arrives(&mut h, QUESTION, vec![]);
+    assert!(open(&mut h));
+    h
+}
+
+#[test]
+fn enter_does_not_answer_in_the_first_half_second_and_does_after() {
+    let mut h = just_arrived();
+    let side_n = sim(&mut h).side.sent.len();
+    let (draft, outcome) = (
+        sim(&mut h).instruct.draft.clone(),
+        sim(&mut h).instruct.outcome.clone(),
+    );
+    h.wait(0.1);
+    tap(&mut h);
+    assert!(open(&mut h), "Enter at 0.1 s answered: {:?}", card(&mut h));
+    h.wait(0.1);
+    tap(&mut h);
+    assert!(open(&mut h), "Enter at 0.35 s answered: {:?}", card(&mut h));
+    // Nothing else came of those presses.
+    assert_eq!(sim(&mut h).link.sent.len(), 1);
+    assert_eq!(sim(&mut h).side.sent.len(), side_n);
+    assert_eq!(sim(&mut h).instruct.draft, draft);
+    assert_eq!(sim(&mut h).instruct.outcome, outcome);
+    assert!(sim(&mut h).instruct.busy(), "the run goes on");
+    // Past the half second a new press answers.
+    h.wait(0.4);
+    tap(&mut h);
+    assert_eq!(
+        card(&mut h).picked,
+        Some(0),
+        "Enter at 0.75 s: {:?}",
+        card(&mut h)
+    );
+}
+
+#[test]
+fn a_click_answers_at_any_time() {
+    let mut h = just_arrived();
+    h.press("agent answer 1");
+    assert_eq!(card(&mut h).picked, Some(1), "{:?}", card(&mut h));
+}
+
+#[test]
+fn in_the_first_half_second_enter_with_edited_text_still_sends_the_text() {
+    let mut h = page();
+    send_with_enter_held(&mut h);
+    h.frame(vec![enter(false, false, Modifiers::NONE)]);
+    h.wait(0.1);
+    // The question and the run's failure arrive together.
+    let (seq, _) = sim(&mut h).link.sent.last().cloned().unwrap();
+    sim(&mut h).link.inbox.push(Incoming::Unreachable {
+        seq,
+        why: "offline".into(),
+    });
+    question_arrives(&mut h, QUESTION, vec![]);
+    h.wait(0.05);
+    assert!(open(&mut h) && !sim(&mut h).instruct.busy());
+    sim(&mut h).instruct.draft = "Make the lamp blink.".into();
+    h.frame(vec![]);
+    focus_field(&mut h);
+    let before = sim(&mut h).link.sent.len();
+    tap(&mut h);
+    assert_eq!(sim(&mut h).link.sent.len(), before + 1, "the text was sent");
+    let said = last_request(&mut h);
+    assert!(said.contains("Make the lamp blink."), "{said}");
+    assert!(!said.contains("the engineer answered"), "{said}");
+}
+
+// ---- a key that is held, as the platforms really report it ----
+
+/// `n` frames of a held Enter as eframe delivers it: key-down events with
+/// `repeat: false` and no release between them.
+fn held(h: &mut Harness, n: usize) {
+    for _ in 0..n {
+        h.frame(vec![enter(true, false, Modifiers::NONE)]);
+    }
+}
+
+#[test]
+fn an_enter_held_since_the_send_never_answers_however_long_it_is_held() {
+    for focus_lost in [false, true] {
+        let what = if focus_lost {
+            "focus lost and regained"
+        } else {
+            "held"
+        };
+        let mut h = page();
+        send_with_enter_held(&mut h);
+        if focus_lost {
+            h.frame(vec![Event::WindowFocused(false)]);
+            h.frame(vec![Event::WindowFocused(true)]);
+        }
+        // The question arrives with the key down, and the key goes on
+        // arriving as fresh presses for well over the half second.
+        question_arrives(&mut h, QUESTION, vec![enter(true, false, Modifiers::NONE)]);
+        held(&mut h, 60);
+        assert!(open(&mut h), "{what}: a held key answered: {:?}", card(&mut h));
+        assert_eq!(sim(&mut h).link.sent.len(), 1, "{what}");
+        // Let go, and press again: that answers.
+        h.frame(vec![enter(false, false, Modifiers::NONE)]);
+        h.wait(0.1);
+        assert!(open(&mut h), "{what}: the release answered");
+        tap(&mut h);
+        assert_eq!(
+            card(&mut h).picked,
+            Some(0),
+            "{what}: a press after the release answers"
+        );
+    }
+}
+
+#[test]
+fn a_key_that_comes_back_down_after_the_window_regained_focus_is_not_an_answer() {
+    // The card is up and armed, Enter was released, the window loses and
+    // regains the focus, and a key that was down meanwhile arrives as a
+    // press again and again with no release seen since.
+    let mut h = open_card();
+    h.frame(vec![enter(false, false, Modifiers::NONE)]);
+    h.frame(vec![Event::WindowFocused(false)]);
+    h.frame(vec![Event::WindowFocused(true)]);
+    // It is down when the window comes back: the OS reports it down, then
+    // it keeps arriving. None of these is a new press by the engineer:
+    // only after a release has been seen since the window gained the
+    // focus does a press count.
+    held(&mut h, 1);
+    assert!(
+        open(&mut h),
+        "the first key-down after the focus came back answered: {:?}",
+        card(&mut h)
+    );
+    held(&mut h, 30);
+    assert!(open(&mut h), "a held key went on answering: {:?}", card(&mut h));
+    assert_eq!(sim(&mut h).link.sent.len(), 1);
+    // Seen up, then down again: that is a press.
+    h.frame(vec![enter(false, false, Modifiers::NONE)]);
+    tap(&mut h);
+    assert_eq!(card(&mut h).picked, Some(0));
+}
+
+#[test]
+fn the_first_enter_after_the_window_regains_focus_never_answers_and_the_next_press_does() {
+    // A held key and a fresh press look the same after a regain, so the
+    // first key-down never answers, however long after the regain it comes
+    // (the safe side; one extra press after an alt-tab is the cost). Once
+    // that key has been seen up, the next press answers.
+    let mut h = open_card();
+    h.frame(vec![Event::WindowFocused(false)]);
+    h.frame(vec![Event::WindowFocused(true)]);
+    h.wait(ARM + 0.5);
+    assert!(open(&mut h));
+    let before = sim(&mut h).link.sent.len();
+    tap(&mut h);
+    assert!(
+        open(&mut h),
+        "the first Enter after the regain answered: {:?}",
+        card(&mut h)
+    );
+    assert_eq!(sim(&mut h).link.sent.len(), before, "nothing was sent");
+    tap(&mut h);
+    assert_eq!(
+        card(&mut h).picked,
+        Some(0),
+        "the next press answers: {:?}",
+        card(&mut h)
+    );
+    assert_eq!(sim(&mut h).link.sent.len(), before + 1);
+}
+
+// ---- the first answer's words ----
+
+#[test]
+fn after_the_run_ended_the_first_answers_tip_does_not_claim_the_change_is_checked() {
+    let mut h = failed_with_open_card();
+    let tip = tip_of(&mut h, "agent answer 0").join(" | ");
+    assert!(
+        !tip.contains("checked against it before it is written"),
+        "no change is being made, so none is checked: {tip}"
+    );
+    assert!(tip.contains("Enter"), "it still says Enter picks it: {tip}");
 }
