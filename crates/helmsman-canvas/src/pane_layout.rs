@@ -113,6 +113,7 @@ impl Chrome {
         self.trend = l.trend;
         self.msgs = l.msgs;
         self.tidy();
+        self.snapped = [None; 2];
         self.resize = Some(Sizes {
             left: Some(l.sizes.left.unwrap_or(LEFT_W)),
             right: Some(l.sizes.right.unwrap_or(RIGHT_W)),

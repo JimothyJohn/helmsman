@@ -412,6 +412,13 @@ impl FilesUi {
                 // long one cannot widen the pane.
                 ui.horizontal(|ui| {
                     let room = ui.available_width() - glyphs::ROW - ui.spacing().item_spacing.x;
+                    // A snap leaves the name whole beside the arrow. The label
+                    // pads its text by the button padding on both sides.
+                    crate::editor::snap_wants(
+                        ui,
+                        text.clone(),
+                        room.max(40.0) - 2.0 * ui.spacing().button_padding.x,
+                    );
                     let r = ui
                         .scope(|ui| {
                             ui.set_max_width(room.max(40.0));

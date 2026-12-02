@@ -1300,6 +1300,7 @@ impl DevicesUi {
                         |ui| {
                             let g = crate::glyph_lib::for_device(&n.driver);
                             crate::glyph_lib::show(ui, g, crate::glyphs::ROW, t.fg, crate::glyph_lib::tip(g));
+                            crate::editor::snap_wants(ui, RichText::new(head.as_str()).strong(), ui.available_width());
                             ui.add(
                                 egui::Label::new(RichText::new(head.as_str()).strong())
                                     .truncate()
