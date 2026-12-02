@@ -44,6 +44,19 @@ fn spawn_with(peer_io_port: u16, extra: &[&str]) -> (Running, SocketAddrV4, Sock
     (Running(child), addrs[0], addrs[1])
 }
 
+/// Exclusive owner, 32 bytes each way at a 10 ms RPI, with an inactivity
+/// timeout of RPI x 2^(7+2), about 5 s. The default multiplier of 1 gives
+/// 80 ms, and `close` stops the scanner's output before the `Forward_Close`
+/// goes out: a runner that stalls this process for 80 ms in between finds
+/// the connection already dropped and the close refused, 0x0107 (macOS CI,
+/// 2026-12-02; the same on 2026-11-23 in e2e.rs). No test here is about the
+/// timeout; `e2e.rs` is.
+fn echo_config() -> IoConfig {
+    let mut cfg = IoConfig::exclusive_owner(151, 150, 100, 32, 32, Duration::from_millis(10));
+    cfg.timeout_multiplier = 7;
+    cfg
+}
+
 /// Waits for `expected` to arrive as input. A wait that runs out fails the
 /// test saying it timed out, what each side did and the last input seen,
 /// so the failure shows which side went quiet.
@@ -66,7 +79,7 @@ fn output_comes_back_as_input() {
     let scanner_sock = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let (_bin, encap, io) = spawn(scanner_sock.local_addr().unwrap().port());
     let mut s = Session::connect(encap, Duration::from_secs(2)).unwrap();
-    let cfg = IoConfig::exclusive_owner(151, 150, 100, 32, 32, Duration::from_millis(10));
+    let cfg = echo_config();
     let conn = IoConnection::open(&mut s, &scanner_sock, io, cfg).unwrap();
 
     let pattern: Vec<u8> = (1..=32).collect();
@@ -88,7 +101,7 @@ fn a_wait_for_input_that_never_matches_does_not_return_other_input() {
     let scanner_sock = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let (_bin, encap, io) = spawn(scanner_sock.local_addr().unwrap().port());
     let mut s = Session::connect(encap, Duration::from_secs(2)).unwrap();
-    let cfg = IoConfig::exclusive_owner(151, 150, 100, 32, 32, Duration::from_millis(10));
+    let cfg = echo_config();
     let conn = IoConnection::open(&mut s, &scanner_sock, io, cfg).unwrap();
 
     // The adapter is up and echoing: zeros do arrive.
@@ -105,6 +118,27 @@ fn a_wait_for_input_that_never_matches_does_not_return_other_input() {
         got.map(|i| i.data)
     );
     conn.close(&mut s).unwrap();
+    s.close();
+}
+
+/// A close for a connection the adapter no longer has is refused with
+/// extended status 0x0107, "connection not found": the answer a scanner
+/// gets when its connection timed out first. A refusal on `close` is
+/// therefore a real finding, and the tests above keep their `unwrap`.
+#[test]
+fn a_close_for_a_connection_the_adapter_no_longer_has_is_not_found() {
+    let scanner_sock = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let (_bin, encap, io) = spawn(scanner_sock.local_addr().unwrap().port());
+    let mut s = Session::connect(encap, Duration::from_secs(2)).unwrap();
+    let conn = IoConnection::open(&mut s, &scanner_sock, io, echo_config()).unwrap();
+    let again = conn.closer();
+    conn.close(&mut s).unwrap();
+    match again.send(&mut s) {
+        Err(helmsman_proto::scanner::Error::Refused(r)) => {
+            assert_eq!(r.extended_code(), Some(0x0107), "{r:?}");
+        }
+        other => panic!("expected a refusal, got {other:?}"),
+    }
     s.close();
 }
 

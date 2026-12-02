@@ -40,6 +40,16 @@ pub use export::{Diff, Entry, Export, MAX_EXPORT, Section};
 pub use form::{Field, Form, Kind, encode, query};
 pub use password::MAX_PASSWORD;
 
+/// Whether `password` can be sent to a console's login: at most 24 of
+/// printable ASCII. Nothing is sent to find out, and the error never
+/// carries the password.
+///
+/// # Errors
+/// [`Error::Refused`] with what is wrong.
+pub fn check_login_password(password: &str) -> Result<(), Error> {
+    password::check_max(password, password::MAX_LOGIN)
+}
+
 use http::Http;
 
 /// Pages that act when fetched. Nothing but the named operation may GET
@@ -261,16 +271,45 @@ impl Console {
     /// [`Error::Refused`] for a bad address, otherwise the transport's.
     pub fn connect(addr: &str, cfg: Config) -> Result<Self, Error> {
         let (host, port) = http::parse_addr(addr)?;
+        Self::open(host, port, cfg).map_err(|(e, _)| e)
+    }
+
+    /// Like [`Console::connect`], for a console at an IP address, which
+    /// may be IPv6 (the text form takes no IPv6).
+    ///
+    /// # Errors
+    /// As [`Console::connect`].
+    pub fn connect_ip(ip: std::net::IpAddr, port: u16, cfg: Config) -> Result<Self, Error> {
+        Self::connect_ip_noting(ip, port, cfg).map_err(|(e, _)| e)
+    }
+
+    /// [`Console::connect_ip`], and a failure says whether any request had
+    /// reached the console (`true`: it may have seen a read or the login).
+    /// `false` means no connection was made, so another address is safe to
+    /// try.
+    ///
+    /// # Errors
+    /// As [`Console::connect`], with that flag.
+    pub fn connect_ip_noting(ip: std::net::IpAddr, port: u16, cfg: Config) -> Result<Self, (Error, bool)> {
+        if port == 0 {
+            return Err((Error::Refused("the console port is 1 to 65535".into()), false));
+        }
+        Self::open(ip.to_string(), port, cfg)
+    }
+
+    fn open(host: String, port: u16, cfg: Config) -> Result<Self, (Error, bool)> {
         if let Some(p) = &cfg.password {
-            password::check_max(&p.0, password::MAX_LOGIN)?;
+            password::check_max(&p.0, password::MAX_LOGIN).map_err(|e| (e, false))?;
         }
         let mut c = Self {
             password: cfg.password.clone(),
             http: Http::new(host, port, cfg),
             login_refused: false,
         };
-        c.fetch("/")?;
-        Ok(c)
+        match c.fetch("/") {
+            Ok(_) => Ok(c),
+            Err(e) => Err((e, c.http.contacted())),
+        }
     }
 
     fn fetch_raw(&mut self, path: &str) -> Result<String, Error> {
