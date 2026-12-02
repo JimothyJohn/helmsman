@@ -1152,7 +1152,23 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   asked: 2026-12-02
   by: claude-session (board run)
 
-- [ ] **The browser smoke run shows a found device the library does not know** — Why it matters: the Devices tab's row for such a device, with its "Build from vendor file…" button, the notes beside it and the Add it offers after a profile is saved (#452, 2026-11-15), has only ever been drawn by the headless UI tests, which check geometry and text and not what a browser shows. `scripts/canvas-smoke.py` never scans a device the library lacks, so no screenshot holds that row. Give the box page's smoke run (`make canvas-smoke BOX=1`) a found device with no library profile (a scripted scan answer or a loopback device the smoke box can find, never a bench device), and take a screenshot of the row, of the note after a file is picked, and of the row once a profile is saved.
+- [ ] **The question card's closing sentences say the wrong thing in four places** — Why it matters: left over from the 2026-12-02 work that keeps a question answerable. (1) Deleting or replacing the file while a question is up shows a red Failed "The question was closed because mine was deleted. Nothing was sent and nothing was changed." even when a change is waiting for approval. (2) A run ended by a delete, a replace or a project switch does not say the instruction was stopped, and names "main.st" without its project after a switch. (3) A rename during a run says "the answer is not used" beside a question that can still be answered. (4) Space with nothing focused while the card is up starts or stops the program, which the card's keys should not reach. Each text has to follow the errors rule of 2026-12-01: what was not done, and whether anything changed.
+  result: each of the four says what happened and whether anything changed, and Space on the card never reaches Start/Stop
+  est: 3h
+  difficulty: med
+  id: ask-close-wording
+  asked: 2026-12-02
+  by: claude-session (board run)
+
+- [ ] **The adapter's cyclic-data test failed once on the macOS runner** — Why it matters: `class1_both_directions_then_timeout` failed on PR #707's macOS job on 2026-12-02 ("assembly 150 never got the scanner's output"), on a change that touches only the canvas. The macOS job is not a required check, so the PR could merge red. Third failure of this family; the two before were a stalled runner outliving an 80 ms connection watchdog. With the tester for a root cause.
+  result: the test survives a stalled runner and still pins the timeout, or the cause is named
+  est: 2h
+  difficulty: med
+  id: adapter-e2e-class1-flake
+  asked: 2026-12-02
+  by: claude-session (board run)
+
+- [x] **The browser smoke run shows a found device the library does not know** — Why it matters: the Devices tab's row for such a device, with its "Build from vendor file…" button, the notes beside it and the Add it offers after a profile is saved (#452, 2026-11-15), has only ever been drawn by the headless UI tests, which check geometry and text and not what a browser shows. `scripts/canvas-smoke.py` never scans a device the library lacks, so no screenshot holds that row. Give the box page's smoke run (`make canvas-smoke BOX=1`) a found device with no library profile (a scripted scan answer or a loopback device the smoke box can find, never a bench device), and take a screenshot of the row, of the note after a file is picked, and of the row once a profile is saved.
   result: the vendor-file path is looked at in a real browser on every smoke run, at the panel's default width
   est: 3h
   difficulty: low
