@@ -310,3 +310,22 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   goes when a deploy succeeds or another project opens. Describe's
   refusals offer the same button (`agent refused help`). Nothing opens by
   itself. Tests: `box_projects_tests::skipper_running_tests`.
+- **Space over a side pane snaps it.** With the pointer over the left or
+  the right pane, Space (pressed and let go, no drag, no modifier, no
+  field or question holding the keyboard) sets that pane's width to its
+  widest row at its natural width, plus the pane's padding and scroll
+  bar, no narrower than the pane's minimum (120 pt) and no wider than
+  leaves the diagram 40 pt (the window less 40 pt). A second Space on the
+  same pane while it is still at that width puts back the width it had;
+  dragging its edge or showing another tab first makes the next Space snap
+  again, to the new content. It never runs or stops the program, never
+  asks "Stop the machine?" and sends nothing to a box. Space with the
+  pointer anywhere else (the diagram, the bottom panel, the header, a
+  collapsed pane's strip) runs or stops as before, and moves no pane. The
+  snapped width is the pane's size in a saved layout (`pane_layout`), kept
+  and restored as a dragged width is. Help > Show hotkeys and the hotkey
+  table (the keyboard page in Help) say both jobs of Space. Where a
+  pane's widest row is a row of buttons that wraps, Space fits the pane to
+  that row either on one line or wrapped, depending on how wide the pane
+  was. Tests:
+  `ui_tests::space_snap`, `box_projects_tests::space_snap_tests`.

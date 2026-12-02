@@ -6930,3 +6930,7 @@ fn the_sheet_names_the_outputs_whose_logic_changes() {
 // ---- What the Skipper runs, beside the open project (2026-11-29) ----
 
 mod skipper_running_tests;
+
+// ---- Space over a side pane on a box (Nick, 2026-12-01) ----
+
+mod space_snap_tests;
