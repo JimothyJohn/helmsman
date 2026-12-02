@@ -1435,8 +1435,8 @@ fn a_held_enter_never_answers_with_a_real_initial_delay_and_repeat_rate_and_a_pr
     }
 }
 
-/// One frame carrying two Tab presses and their releases.
-fn tab(h: &mut Harness, shift: bool) {
+/// One frame carrying `n` Tab presses and their releases.
+fn tab(h: &mut Harness, shift: bool, n: usize) {
     let modifiers = if shift { Modifiers::SHIFT } else { Modifiers::NONE };
     let ev = |pressed| Event::Key {
         key: Key::Tab,
@@ -1445,7 +1445,7 @@ fn tab(h: &mut Harness, shift: bool) {
         repeat: false,
         modifiers,
     };
-    h.frame(vec![ev(true), ev(false), ev(true), ev(false)]);
+    h.frame((0..n).flat_map(|_| [ev(true), ev(false)]).collect());
 }
 
 /// The answer button the keyboard is on, if it is on one.
@@ -1470,16 +1470,34 @@ fn tab_onto_answer(h: &mut Harness, k: usize, from_field: bool, early: bool) -> 
             .memory_mut(|m| m.surrender_focus(m.focused().unwrap_or(egui::Id::NULL)));
         h.frame(vec![]);
     }
-    let mut tabs = 0;
+    // Coarse: two moves a frame until the keyboard is on an answer. A move
+    // is applied at the next frame's start, so one may still be queued.
+    for _ in 0..40 {
+        if focused_answer(h).is_some() {
+            break;
+        }
+        tab(h, true, 2);
+    }
+    // Settle: an idle frame, so nothing is queued, then one move at a time
+    // (each followed by an idle frame) until the keyboard is on `k`.
+    h.frame(vec![]);
     for _ in 0..40 {
         if focused_answer(h) == Some(k) {
             break;
         }
-        tab(h, true);
-        tabs += 1;
+        // One answer short of `k`: forward; otherwise back.
+        let forward = focused_answer(h).is_some_and(|on| on < k);
+        tab(h, !forward, 1);
+        h.frame(vec![]);
     }
-    let _ = tabs;
     assert_eq!(focused_answer(h), Some(k), "Shift+Tab reached answer {k}");
+    // Nothing queued: another idle frame leaves it there.
+    h.frame(vec![]);
+    assert_eq!(
+        focused_answer(h),
+        Some(k),
+        "the keyboard stays on answer {k} while nothing is pressed"
+    );
     let age = h.time - shown;
     assert!(
         !early || age < 0.4,
@@ -1539,26 +1557,20 @@ fn a_key_held_on_a_focused_answer_never_answers_and_a_fresh_press_after_the_rele
                 }
                 assert!(open(&mut h), "{what}: a held key answered: {:?}", card(&mut h));
                 assert_eq!(sim(&mut h).link.sent.len(), 1, "{what}");
+                assert!(sim(&mut h).instruct.busy(), "{what}: the hold ended the run");
                 h.frame(vec![key_event(key, false, false)]);
                 h.wait(0.1);
                 assert!(open(&mut h), "{what}: the release answered");
                 // The card is more than half a second old, the key was let
-                // go: a new press answers, once. Space acts on the option
-                // the keyboard is on, so a Space that lost it is put back
-                // by hand: where the keyboard sits after a long Space hold
-                // is not what this test is about (ruled 2026-12-02: Nick's
-                // ask is Enter; the fresh-Space case is pinned in
-                // a_fresh_key_with_the_keyboard_on_an_answer_takes_that_answer_once).
-                if key == Key::Space && focused_answer(&mut h) != Some(k) {
-                    tab_onto_answer(&mut h, k, false, false);
-                }
+                // go: a new press takes the answer the keyboard is on, once.
                 h.frame(vec![key_event(key, true, false)]);
                 h.frame(vec![key_event(key, false, false)]);
                 h.wait(0.3);
-                let picked = card(&mut h).picked;
-                // Which answer the key takes is not asked here, only that it
-                // answers (once).
-                assert!(picked.is_some(), "{what}: the fresh press: {picked:?}");
+                assert_eq!(
+                    card(&mut h).picked,
+                    Some(k),
+                    "{what}: the fresh press takes the focused answer"
+                );
                 assert_eq!(sim(&mut h).link.sent.len(), 2, "{what}: one more request");
             }
         }
@@ -1574,8 +1586,7 @@ fn a_key_on_a_focused_answer_after_half_a_second_answers_once() {
         h.frame(vec![key_event(key, true, false)]);
         h.frame(vec![key_event(key, false, false)]);
         h.wait(0.3);
-        let picked = card(&mut h).picked;
-        assert!(picked.is_some(), "{key:?}: {picked:?}");
+        assert_eq!(card(&mut h).picked, Some(1), "{key:?}: the focused answer");
         assert_eq!(sim(&mut h).link.sent.len(), 2, "{key:?}: one more request");
     }
 }
@@ -1824,4 +1835,71 @@ fn a_question_closed_by_the_engineers_own_switch_with_no_outcome_is_not_shown_as
         "{:?}",
         texts(&h)
     );
+}
+
+// ---- the keyboard stays on its answer when the run ends ----
+
+/// The run under way ends: "fail" (the Agent cannot be reached) or "said"
+/// (a plain reply).
+fn the_run_ends(h: &mut Harness, how: &str) {
+    let (seq, _) = sim(h).link.sent.last().cloned().expect("the run's request");
+    match how {
+        "fail" => sim(h).link.inbox.push(Incoming::Unreachable {
+            seq,
+            why: "could not reach the API".into(),
+        }),
+        _ => {
+            sim(h).link.inbox.push(Incoming::Chunk {
+                seq,
+                text: stream("Nothing needs changing in this program."),
+            });
+            sim(h).link.inbox.push(Incoming::End { seq });
+        }
+    }
+    h.frame(vec![]);
+    h.wait(0.2);
+}
+
+#[test]
+fn the_keyboard_stays_on_its_answer_when_the_run_ends_and_a_fresh_key_takes_that_answer_once() {
+    for how in ["fail", "said"] {
+        for key in [Key::Enter, Key::Space] {
+            for k in [0usize, 1] {
+                let what = format!("{key:?} on answer {k}, the run ends: {how}");
+                let mut h = just_arrived();
+                h.wait(ARM + 0.2);
+                assert!(sim(&mut h).instruct.busy(), "{what}: the run is under way");
+                tab_onto_answer(&mut h, k, false, false);
+                let running = sim(&mut h).session.running;
+                the_run_ends(&mut h, how);
+                assert!(!sim(&mut h).instruct.busy(), "{what}: the run ended");
+                assert!(open(&mut h), "{what}: the question is still up");
+                assert_eq!(
+                    focused_answer(&mut h),
+                    Some(k),
+                    "{what}: the keyboard moved off the answer when the run ended"
+                );
+                let sent = sim(&mut h).link.sent.len();
+                h.frame(vec![key_event(key, true, false)]);
+                h.frame(vec![key_event(key, false, false)]);
+                h.wait(0.1);
+                assert_eq!(
+                    card(&mut h).picked,
+                    Some(k),
+                    "{what}: the fresh key took another answer: {:?}",
+                    card(&mut h)
+                );
+                assert_eq!(
+                    sim(&mut h).link.sent.len(),
+                    sent + 1,
+                    "{what}: the answer goes once"
+                );
+                assert_eq!(
+                    sim(&mut h).session.running,
+                    running,
+                    "{what}: the program's run state changed"
+                );
+            }
+        }
+    }
 }
