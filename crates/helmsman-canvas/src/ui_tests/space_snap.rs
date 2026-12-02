@@ -1722,12 +1722,29 @@ fn show_hotkeys_gives_the_right_pane_toggle_its_own_key_and_space_its_own_chip()
         );
     }
     let chevron = h.rect("right");
+    let pane_left = h.size.x - width(&h, true);
+    for (_, _, r) in &panel {
+        assert!(
+            r.left() >= pane_left - 0.5 && r.right() <= h.size.x + 0.5,
+            "the right-pane toggle's chip {r:?} is cut by the pane's edge ({pane_left}..{}) or the window",
+            h.size.x
+        );
+    }
     assert!(
-        panel
-            .iter()
-            .any(|(_, _, r)| r.intersects(chevron) && (r.right() - chevron.right()).abs() <= 4.0),
-        "the right-pane toggle's chip sits on its control {chevron:?}: {panel:?}"
+        panel.iter().any(|(_, _, r)| r.expand(1.0).intersects(chevron)),
+        "the right-pane toggle's chip does not touch its control {chevron:?}: {panel:?}"
     );
+    for (a, t, r) in &badges {
+        if *a == crate::hotkeys::Action::Panel {
+            continue;
+        }
+        for (_, _, pr) in &panel {
+            assert!(
+                !r.intersects(*pr),
+                "the right-pane toggle's chip {pr:?} covers the {t:?} chip at {r:?}"
+            );
+        }
+    }
     let spaces: Vec<_> = badges
         .iter()
         .filter(|(_, t, _)| t.to_lowercase().contains("space"))
@@ -1790,19 +1807,26 @@ fn a_snap_in_the_io_grid_with_a_long_name_settles_in_one_space_and_leaves_the_di
                 width(&h, false)
             );
         }
-        // A snap from the settled width does not grow it.
-        resize(&mut h, false, settled);
+        // A new snap from the settled width does not grow it. (A second
+        // Space with nothing changed is the put-back, FEATURES.md line 451;
+        // dragging the edge makes the next Space snap again, line 457.)
+        edge_drag(&mut h, false, 40.0);
+        assert!(
+            width(&h, false) > settled + 20.0,
+            "setup: the drag moved the pane {settled} -> {}",
+            width(&h, false)
+        );
         snap(&mut h, false);
         let again = width(&h, false);
         assert!(
-            again <= settled + 2.0,
-            "from {took}: a second snap from {settled} grew the pane to {again}"
+            (again - settled).abs() <= 2.0,
+            "from {took}: a new snap after a drag from {settled} left the pane at {again}"
         );
         for i in 0..30 {
             h.wait(0.1);
             assert!(
                 (width(&h, false) - again).abs() <= 1.5,
-                "from {took}: after the second snap, frame {i}: {again} -> {}",
+                "from {took}: after the new snap, frame {i}: {again} -> {}",
                 width(&h, false)
             );
         }
@@ -1844,7 +1868,7 @@ fn a_snap_counts_its_own_panes_rows_whatever_the_other_pane_holds() {
             let mut h = two_panes(!files_right, devices_at, 300.0);
             snap(&mut h, files_right);
             snapped.push((devices_at, width(&h, files_right)));
-            diagram_ok(&mut h, "two panes");
+            diagram_ok(&h, "two panes");
         }
         assert!(
             (snapped[0].1 - snapped[1].1).abs() <= 2.0,
@@ -1896,6 +1920,53 @@ fn a_pointer_nudge_of_three_points_after_a_narrowing_snap_still_puts_back_ten_do
                     width(&h, right)
                 );
             }
+        }
+    }
+}
+
+/// Round 4. The Files tab with an example open and running: its row, the
+/// name, the dot and "running" beside the arrow, is whole after a Space,
+/// whichever side and whatever width the pane started at.
+#[test]
+fn space_on_the_files_tab_leaves_the_running_projects_row_whole() {
+    for right in [false, true] {
+        for start in [300.0, 200.0, 700.0] {
+            let mut h = page(Pane::Files, right);
+            let took = resize(&mut h, right, start);
+            snap(&mut h, right);
+            let w = width(&h, right);
+            let (lo, hi) = if right { (h.size.x - w, h.size.x) } else { (0.0, w) };
+            let mut all = Vec::new();
+            for c in &h.shapes {
+                texts(&c.shape, &mut all);
+            }
+            let mut seen = false;
+            for c in &h.shapes {
+                fn rows(s: &egui::Shape, out: &mut Vec<(String, Rect)>) {
+                    match s {
+                        egui::Shape::Vec(v) => v.iter().for_each(|s| rows(s, out)),
+                        egui::Shape::Text(t) if t.galley.job.text.contains("\u{25cf} running") => {
+                            let shown: String = t.galley.rows.iter().map(|r| r.text()).collect();
+                            out.push((shown, t.visual_bounding_rect()));
+                        }
+                        _ => {}
+                    }
+                }
+                let mut v = Vec::new();
+                rows(&c.shape, &mut v);
+                for (shown, r) in v {
+                    seen = true;
+                    assert!(
+                        shown.contains("running") && !shown.contains('\u{2026}'),
+                        "right={right} from {took}: the running row reads {shown:?} at {w} pt"
+                    );
+                    assert!(
+                        r.left() >= lo - 0.5 && r.right() <= hi + 0.5,
+                        "right={right} from {took}: the running row {r:?} is cut by the pane ({lo}..{hi})"
+                    );
+                }
+            }
+            assert!(seen, "setup: right={right}: no running row on the Files tab");
         }
     }
 }
