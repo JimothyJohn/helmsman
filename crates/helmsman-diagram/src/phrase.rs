@@ -449,9 +449,9 @@ impl Phraser<'_> {
     ) {
         let mut s = Say::default();
         self.is(&mut s, &b.path, b.value);
-        if text.starts_with(crate::explain::PASSED) {
+        if let Some(to) = text.strip_prefix(crate::explain::PASSED) {
             // A block call, in words: not source text.
-            let _ = write!(s.text, " because line {line}: {text}");
+            let _ = write!(s.text, " because line {line} passed it to {to}");
         } else {
             let _ = write!(s.text, " because line {line} set it: `{text}`");
         }
