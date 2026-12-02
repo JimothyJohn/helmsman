@@ -268,11 +268,84 @@ pub struct App {
     /// The Start/Stop question on a box (Space): whether it stops, and the
     /// targets it names.
     confirm: Option<(bool, Vec<String>)>,
+    /// What the keys did while that question was up ([`ConfirmKeys`]).
+    confirm_keys: ConfirmKeys,
     /// The question Run asks when the Skipper runs another program than
     /// the open project: the Skipper's module and the project's name.
     run_ask: Option<(Vec<String>, String, bool)>,
     /// The guided tour, while it runs (`?tour`, Help › Take the tour).
     pub tour: Option<crate::tour::Tour>,
+}
+
+/// The keys on the Start/Stop question. Enter or Space answers it only
+/// once a person can have seen it: the question has been on screen for
+/// [`ConfirmKeys::WAIT`] by the page clock, and the key is pressed anew,
+/// after a real key-up (so a second quick tap, or a key held from
+/// before, never starts or stops a machine).
+#[derive(Default)]
+struct ConfirmKeys {
+    /// Frames the question has been drawn in (0 while it is not up). The
+    /// frame that opens it takes the release that asked, and it is on
+    /// screen from the second, where the clock starts.
+    frames: u8,
+    /// The page time of the second frame, where the clock starts.
+    since: f64,
+    /// The page time of the frame before this one. A key in a frame's
+    /// input was pressed while the frame before it was on screen, at any
+    /// time after it was drawn, so the wait is judged at that frame's time
+    /// (a slow frame never stretches it).
+    last: f64,
+    /// Enter, Space: held, or not known to be up. Kept on every frame,
+    /// question or not, from the key events in the order they came; only
+    /// a real key-up clears it. egui forgets the keys held when the window
+    /// loses focus, so a key still held reads as a new press when it comes
+    /// back: a focus loss sets it.
+    held: [bool; 2],
+}
+
+impl ConfirmKeys {
+    /// How long the question is up before a key answers it (s).
+    const WAIT: f64 = 0.5;
+    /// The frame the clock starts at ([`Self::frames`]).
+    const SHOWN: u8 = 2;
+
+    /// The question opens this frame: its clock starts over.
+    const fn opened(&mut self) {
+        self.frames = 0;
+    }
+
+    /// Takes this frame's input, in the order it came; whether a key
+    /// answered the question (`asking`: whether it is up).
+    fn answer(&mut self, events: &[egui::Event], now: f64, asking: bool) -> bool {
+        let last = std::mem::replace(&mut self.last, now);
+        if !asking {
+            self.frames = 0;
+        } else if self.frames <= Self::SHOWN {
+            self.frames += 1;
+            if self.frames == Self::SHOWN {
+                self.since = now;
+            }
+        }
+        let ready = self.frames > Self::SHOWN && last - self.since >= Self::WAIT;
+        let mut yes = false;
+        for e in events {
+            match e {
+                egui::Event::Key {
+                    key: key @ (egui::Key::Enter | egui::Key::Space),
+                    pressed,
+                    repeat,
+                    ..
+                } => {
+                    let k = usize::from(*key == egui::Key::Space);
+                    yes |= ready && *pressed && !repeat && !self.held[k];
+                    self.held[k] = *pressed;
+                }
+                egui::Event::WindowFocused(false) => self.held = [true; 2],
+                _ => {}
+            }
+        }
+        yes
+    }
 }
 
 /// A click this frame that lets the diagram's selection go (Nick,
@@ -376,6 +449,7 @@ impl App {
             ctl: None,
             space: None,
             confirm: None,
+            confirm_keys: ConfirmKeys::default(),
             run_ask: None,
             space_stops: false,
             run_armed: false,
@@ -873,6 +947,9 @@ impl App {
     /// Space and drag moves the diagram) does nothing. Ignored while a
     /// field has the keyboard or the question is up. In the simulation it
     /// is the run glyph; on a box it asks first ([`Self::confirm_ui`]).
+    /// Only a plain Space down and a plain Space up act: a modifier at
+    /// either end, or a focus loss between them, forgets the press. The
+    /// frame's keys are taken in the order they came.
     fn space_key(&mut self, ctx: &egui::Context) {
         if ctx.egui_wants_keyboard_input()
             || self.confirm.is_some()
@@ -882,45 +959,73 @@ impl App {
             self.space = None;
             return;
         }
-        let (pressed, released, down) = ctx.input(|i| {
-            let space = |down: bool| {
-                i.events.iter().any(|e| {
-                    matches!(e, egui::Event::Key { key: egui::Key::Space, pressed, repeat: false, modifiers, .. }
-                        if *pressed == down && modifiers.is_none())
+        // Space's own keys (down, repeat, plain) in order, and `None` for a
+        // focus loss, which ends a held key without a key-up.
+        let (keys, down, now) = ctx.input(|i| {
+            let keys: Vec<_> = i
+                .events
+                .iter()
+                .filter_map(|e| match e {
+                    egui::Event::Key {
+                        key: egui::Key::Space,
+                        pressed,
+                        repeat,
+                        modifiers,
+                        ..
+                    } => Some(Some((*pressed, *repeat, modifiers.is_none()))),
+                    egui::Event::WindowFocused(false) => Some(None),
+                    _ => None,
                 })
-            };
-            (space(true), space(false), i.pointer.any_down())
+                .collect();
+            (keys, i.pointer.any_down(), i.time)
         });
-        if pressed {
-            self.space = Some(false);
-            let now = ctx.input(|i| i.time);
-            self.space_stops = self.shown_stop
-                || self.boxv.as_ref().is_some_and(|b| {
-                    let targets = self.monitor.targets(&b.state.modules);
-                    Self::stop_face(b, &targets, now)
-                });
-        }
         if down && let Some(panned) = &mut self.space {
             *panned = true;
         }
-        if released && self.space.take() == Some(false) {
-            match self.source {
-                Source::Sim => self.act(Action::RunStop, ctx),
-                Source::Box => {
-                    let Some(b) = &self.boxv else { return };
-                    let targets = self.monitor.targets(&b.state.modules);
-                    if targets.is_empty() {
-                        return;
+        for k in keys {
+            match k {
+                None | Some((true, false, false)) => self.space = None,
+                Some((true, true, _)) => {}
+                Some((true, false, true)) => {
+                    self.space = Some(down);
+                    self.space_stops = self.shown_stop
+                        || self.boxv.as_ref().is_some_and(|b| {
+                            let targets = self.monitor.targets(&b.state.modules);
+                            Self::stop_face(b, &targets, now)
+                        });
+                }
+                Some((false, _, plain)) => {
+                    if self.space.take() != Some(false) || !plain {
+                        continue;
                     }
-                    self.confirm = Some((self.space_stops, targets));
+                    match self.source {
+                        Source::Sim => self.act(Action::RunStop, ctx),
+                        Source::Box => {
+                            let Some(b) = &self.boxv else { return };
+                            let targets = self.monitor.targets(&b.state.modules);
+                            if targets.is_empty() {
+                                return;
+                            }
+                            self.confirm = Some((self.space_stops, targets));
+                            self.confirm_keys.opened();
+                            // The rest of the frame's keys came before the
+                            // question was on screen: none of them answers.
+                            return;
+                        }
+                    }
                 }
             }
         }
     }
 
-    /// The question Space asks on a box: Enter or Space confirms, Esc (or
-    /// a click outside) cancels. Only a yes does what the run glyph does.
+    /// The question Space asks on a box: Enter or Space answers it once it
+    /// has been up a moment ([`ConfirmKeys`]); its buttons, Esc and a click
+    /// outside act at once. Only a yes does what the run glyph does.
     fn confirm_ui(&mut self, ctx: &egui::Context, now: f64) {
+        // Every frame, so the keys' state is known when it asks.
+        let asking = self.confirm.is_some();
+        let keys = &mut self.confirm_keys;
+        let mut yes = ctx.input(|i| keys.answer(&i.events, now, asking));
         let Some((stopping, targets)) = self.confirm.clone() else {
             return;
         };
@@ -929,20 +1034,6 @@ impl App {
         } else {
             ("Start", "Start the machine?")
         };
-        // A key held down is not an answer: only a new press is.
-        let mut yes = ctx.input(|i| {
-            i.events.iter().any(|e| {
-                matches!(
-                    e,
-                    egui::Event::Key {
-                        key: egui::Key::Enter | egui::Key::Space,
-                        pressed: true,
-                        repeat: false,
-                        ..
-                    }
-                )
-            })
-        });
         let mut no = false;
         let m = egui::Modal::new(egui::Id::unique("confirm run stop")).show(ctx, |ui| {
             let t = theme(ui);
@@ -960,7 +1051,9 @@ impl App {
             ui.horizontal_wrapped(|ui| {
                 yes |= ui
                     .button(RichText::new(verb).size(18.0))
-                    .tip("Does it now. Enter or Space does the same.")
+                    .tip(format!(
+                        "{verb}s the programs above. Enter or Space does the same once the question has been up a moment."
+                    ))
                     .clicked();
                 no |= ui
                     .button(RichText::new("Cancel").size(18.0))
