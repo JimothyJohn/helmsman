@@ -12,7 +12,7 @@ use helmsman_adapter::device::lock_ref;
 use helmsman_adapter::{Adapter, Device, DeviceConfig, ServerConfig};
 use helmsman_proto::endpoint::IoEndpoint;
 use helmsman_proto::io::IoPacket;
-use helmsman_proto::scanner::{IoConfig, IoConnection};
+use helmsman_proto::scanner::{Input, IoConfig, IoConnection};
 use helmsman_proto::session::Session;
 
 const RPI: Duration = Duration::from_millis(10);
@@ -138,6 +138,23 @@ impl Plant {
     }
 }
 
+/// Waits for `expected` to arrive as input. A wait that runs out fails the
+/// test saying it timed out, what each side did and the last input seen,
+/// so the failure shows which side went quiet.
+fn wait_for_echo(conn: &IoConnection, expected: &[u8], timeout: Duration) -> Input {
+    match conn.wait_for_input_eq(expected, timeout) {
+        Some(i) if i.data == expected => i,
+        _ => panic!(
+            "timed out after {timeout:?}: the input {expected:?} never arrived. \
+             Packets sent {}, received {}, ignored {}; last input seen {:?}",
+            conn.packets_sent(),
+            conn.packets_received(),
+            conn.packets_ignored(),
+            conn.latest_input().map(|i| i.data),
+        ),
+    }
+}
+
 #[test]
 fn adapter_and_originator_flow_on_one_port() {
     let p = Plant::new();
@@ -155,16 +172,8 @@ fn adapter_and_originator_flow_on_one_port() {
     // Device -> box originator (T->O), box adapter -> scanner (T->O).
     lock_ref(&dev).write_assembly(100, &[0x33; 32]).unwrap();
     lock_ref(&box_dev).write_assembly(100, &[0x44; 32]).unwrap();
-    assert!(
-        p.master
-            .wait_for_input_eq(&[0x33; 32], Duration::from_secs(3))
-            .is_some_and(|i| i.data == [0x33; 32])
-    );
-    assert!(
-        p.scanner
-            .wait_for_input_eq(&[0x44; 32], Duration::from_secs(3))
-            .is_some_and(|i| i.data == [0x44; 32])
-    );
+    wait_for_echo(&p.master, &[0x33; 32], Duration::from_secs(3));
+    wait_for_echo(&p.scanner, &[0x44; 32], Duration::from_secs(3));
 
     // One port: the device sees the box's O->T come from the shared
     // endpoint, the box's adapter sees the scanner's from its socket.
@@ -367,11 +376,8 @@ fn a_moved_endpoint_names_its_port_in_the_forward_open() {
         .unwrap();
     let mut s = Session::connect(device.encap_addr(), Duration::from_secs(2)).unwrap();
     let conn = IoConnection::open_on(&mut s, &ep, device.io_addr(), io_cfg(), &[0; 32]).unwrap();
-    assert!(
-        conn.wait_for_input_eq(&[0x5C; 32], Duration::from_secs(3))
-            .is_some_and(|i| i.data == [0x5C; 32]),
-        "T->O never reached the endpoint's port"
-    );
+    // T->O reaching the endpoint's port, not the default one.
+    wait_for_echo(&conn, &[0x5C; 32], Duration::from_secs(3));
     black_hole.set_nonblocking(true).unwrap();
     let mut buf = [0u8; 128];
     assert!(

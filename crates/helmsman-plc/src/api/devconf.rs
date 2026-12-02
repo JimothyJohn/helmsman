@@ -35,8 +35,20 @@
 //! `Debug` prints nothing). It is set by `PUT`, never returned by any
 //! route, and is in no project, snapshot, export, log line, audit entry,
 //! event or error: the configurator's errors never carry one, and the
-//! one place it is read is [`State::connect`], which hands it to the
+//! one place it is read is [`State::connect`], which passes it to the
 //! client. A change through the box updates the kept one.
+//!
+//! A kept password belongs to the console it was entered for: the
+//! device's configurator, its profile and its endpoint as the map writes
+//! it, recorded in `ID.console` beside `ID.password` (which holds the
+//! password and nothing else). Before any connection for any route the box
+//! compares that record with the running map; when they differ nothing is
+//! sent and the answer is 409 `password_required`. A device that leaves the
+//! map and comes back to the same console keeps its password. A password
+//! saved before this record existed is tied, when the box starts or the
+//! first map runs, to the console the running map names for that id then;
+//! one whose id is not in the map stays untied and is asked for again.
+//! Ids that differ only in case never share a file: see [`State::stem`].
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -86,15 +98,15 @@ impl Setup {
         }
     }
 
-    /// The loopback address a console is reached at, when `t` is on this
+    /// The loopback addresses a console is reached at, when `t` is on this
     /// machine: the host the map names and the host the link found must
     /// each be an address, or a name every address of which is loopback.
-    /// The connection then goes to the address found here, so a second
-    /// lookup cannot answer differently. `None` is any other console, on
+    /// The connection then goes to the addresses found here, tried in
+    /// order, so a second lookup cannot answer differently. `None` is any other console, on
     /// port 80.
-    fn loopback(t: &Target) -> Option<std::net::IpAddr> {
+    fn loopback(t: &Target) -> Option<Vec<std::net::IpAddr>> {
         use std::net::{IpAddr, ToSocketAddrs as _};
-        let all_loopback = |host: &str| -> Option<IpAddr> {
+        let all_loopback = |host: &str| -> Option<Vec<IpAddr>> {
             let bare = host
                 .strip_prefix('[')
                 .and_then(|h| h.strip_suffix(']'))
@@ -106,10 +118,9 @@ impl Setup {
                     .map(|a| a.map(|a| a.ip()).collect())
                     .unwrap_or_default(),
             };
-            let first = *addrs.first()?;
-            addrs.iter().all(IpAddr::is_loopback).then_some(first)
+            (!addrs.is_empty() && addrs.iter().all(IpAddr::is_loopback)).then_some(addrs)
         };
-        all_loopback(&t.declared)?;
+        all_loopback(host_of(&t.endpoint))?;
         all_loopback(&t.host)
     }
 
@@ -186,12 +197,35 @@ fn from_console(e: &moxa::Error) -> Failure {
 
 /// A device that can be configured: its id, profile, and where its
 /// console is.
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct Target {
     id: String,
     configurator: String,
+    /// The device's driver text in the map (`device:NAME`).
+    profile: String,
+    /// The endpoint as the map writes it.
+    endpoint: String,
     host: String,
-    /// The host the map's endpoint names.
-    declared: String,
+}
+
+impl Target {
+    /// What a kept password is tied to.
+    fn console(&self) -> Json {
+        json!({
+            "device": self.id,
+            "configurator": self.configurator,
+            "profile": self.profile,
+            "endpoint": self.endpoint,
+        })
+    }
+}
+
+/// A console session and what was used to open it.
+struct Session {
+    target: Target,
+    console: moxa::Console,
+    /// The kept password the session logged in with, if there is one.
+    password: Option<Secret>,
 }
 
 /// A device id the password store can use as a file name.
@@ -271,23 +305,76 @@ impl State {
         })
     }
 
-    fn secret_path(&self, id: &str) -> PathBuf {
-        self.setup.dir.join(format!("{id}.password"))
+    /// The names in the password directory.
+    fn names(&self) -> Vec<String> {
+        fs::read_dir(&self.setup.dir)
+            .map(|d| {
+                d.filter_map(Result::ok)
+                    .filter_map(|e| e.file_name().into_string().ok())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// The file stem device `id` keeps its password under. An id keeps a
+    /// file that exists under exactly its name (an id in lower case has
+    /// always been `ID.password`); otherwise a stem made of the lower-case
+    /// id and, for each capital, its place (`Rio` is `rio~1`), so ids that
+    /// differ only in case never share a file, on a disk that folds case
+    /// too. A new lower-case id takes its plain name unless a file that
+    /// differs only in case is there.
+    fn stem(&self, id: &str, writing: bool) -> Option<String> {
+        if !id_ok(id) {
+            return None;
+        }
+        let names = self.names();
+        let has = |stem: &str| names.iter().any(|n| *n == format!("{stem}.password"));
+        let capitals = id
+            .bytes()
+            .enumerate()
+            .filter(|(_, b)| b.is_ascii_uppercase())
+            .fold(0u64, |m, (i, _)| m | (1 << i));
+        let escaped = format!("{}~{capitals:x}", id.to_ascii_lowercase());
+        if has(id) {
+            Some(id.to_string())
+        } else if has(&escaped) {
+            Some(escaped)
+        } else if !writing {
+            None
+        } else if capitals == 0
+            && !names
+                .iter()
+                .any(|n| n.eq_ignore_ascii_case(&format!("{id}.password")))
+        {
+            Some(id.to_string())
+        } else {
+            Some(escaped)
+        }
+    }
+
+    fn file(&self, stem: &str, ext: &str) -> PathBuf {
+        self.setup.dir.join(format!("{stem}.{ext}"))
     }
 
     /// The kept password of device `id`, if there is one.
     fn kept(&self, id: &str) -> Option<Secret> {
-        if !id_ok(id) {
-            return None;
-        }
-        let text = fs::read_to_string(self.secret_path(id)).ok()?;
+        let stem = self.stem(id, false)?;
+        let text = fs::read_to_string(self.file(&stem, "password")).ok()?;
         let pw = text.strip_suffix('\n').unwrap_or(&text);
         (!pw.is_empty()).then(|| Secret::new(pw.to_string()))
     }
 
-    /// Keeps `password` for device `id`: directory 0700, file 0600,
-    /// written whole beside the old one and renamed over it.
-    fn keep(&self, id: &str, password: &str) -> io::Result<()> {
+    /// The temporary name a write to `path` uses: its own, so no two
+    /// targets share one.
+    fn temp(path: &Path) -> PathBuf {
+        let mut name = path.file_name().unwrap_or_default().to_os_string();
+        name.push(".tmp");
+        path.with_file_name(name)
+    }
+
+    /// Writes `bytes` whole beside `path` and renames them over it:
+    /// directory 0700, file 0600.
+    fn write(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
         // Windows has no mode bits: the directory and file take the ACL of
         // the account's profile directory they sit in.
         let mut dir = fs::DirBuilder::new();
@@ -295,43 +382,283 @@ impl State {
         #[cfg(unix)]
         std::os::unix::fs::DirBuilderExt::mode(&mut dir, 0o700);
         dir.create(&self.setup.dir)?;
-        let path = self.secret_path(id);
-        let tmp = path.with_extension("password.tmp");
+        let tmp = Self::temp(path);
         let _ = fs::remove_file(&tmp);
         let mut opts = fs::OpenOptions::new();
         opts.write(true).create_new(true);
         #[cfg(unix)]
         std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
         let mut f = opts.open(&tmp)?;
-        f.write_all(password.as_bytes())?;
-        f.write_all(b"\n")?;
+        f.write_all(bytes)?;
         f.sync_all()?;
-        fs::rename(&tmp, &path)
+        fs::rename(&tmp, path)
+    }
+
+    /// Keeps `password` for device `t.id`, tied to the console `t` names.
+    fn keep(&self, t: &Target, password: &str) -> io::Result<()> {
+        let stem = self
+            .stem(&t.id, true)
+            .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
+        // Untied first: whatever stops the writes below leaves a password
+        // that is asked for again, never a new one with an old console.
+        match fs::remove_file(self.file(&stem, "console")) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+            _ => {}
+        }
+        self.write(&self.file(&stem, "password"), format!("{password}\n").as_bytes())?;
+        self.write(&self.file(&stem, "console"), t.console().to_string().as_bytes())
     }
 
     fn forget(&self, id: &str) -> io::Result<()> {
-        match fs::remove_file(self.secret_path(id)) {
-            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
-            _ => Ok(()),
+        let Some(stem) = self.stem(id, false) else {
+            return Ok(());
+        };
+        for ext in ["console", "password"] {
+            match fs::remove_file(self.file(&stem, ext)) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether a record of the console `id`'s kept password is for exists.
+    fn has_console(&self, id: &str) -> bool {
+        self.stem(id, false)
+            .is_some_and(|stem| self.file(&stem, "console").is_file())
+    }
+
+    /// Whether the kept password of `t.id` was entered for the console `t`
+    /// names.
+    fn tied_to(&self, t: &Target) -> bool {
+        let Some(stem) = self.stem(&t.id, false) else {
+            return false;
+        };
+        fs::read_to_string(self.file(&stem, "console"))
+            .ok()
+            .and_then(|text| serde_json::from_str::<Json>(&text).ok())
+            .is_some_and(|j| j == t.console())
+    }
+
+    /// The id of the stem a password file is kept under.
+    fn id_of(stem: &str) -> String {
+        stem.split_once('~').map_or_else(
+            || stem.to_string(),
+            |(lower, capitals)| {
+                let mask = u64::from_str_radix(capitals, 16).unwrap_or(0);
+                lower
+                    .bytes()
+                    .enumerate()
+                    .map(|(i, b)| {
+                        char::from(if mask >> i & 1 == 1 {
+                            b.to_ascii_uppercase()
+                        } else {
+                            b
+                        })
+                    })
+                    .collect()
+            },
+        )
+    }
+
+    /// An id that differs from `id` only in case and has a kept password.
+    fn other_case(&self, id: &str) -> Option<String> {
+        self.names()
+            .iter()
+            .filter_map(|n| n.strip_suffix(".password"))
+            .map(Self::id_of)
+            .find(|other| other != id && other.eq_ignore_ascii_case(id))
+    }
+
+    /// The device `id` as the running map names it now and the password to
+    /// log in with, when the kept one was entered for this console. When
+    /// it was entered for another, or for an id that differs only in case,
+    /// nothing may be sent.
+    fn check(&self, ctx: &Ctx, id: &str) -> Result<(Target, Option<Secret>), Failure> {
+        let target = resolve(ctx, id)?;
+        let password = self.kept(id);
+        let refuse = |why: String| Err(Failure::new(409, "password_required", why));
+        if password.is_some() && !self.tied_to(&target) {
+            if !self.has_console(id) {
+                return refuse(format!(
+                    "The box cannot tell which console the saved password for {id} was entered for. Nothing was sent to the device. Enter the password again."
+                ));
+            }
+            return refuse(format!(
+                "The password saved for {id} was entered for a different console than the one this device has now (another address, endpoint or profile). Nothing was sent to the device. Enter the password again for this one."
+            ));
+        }
+        if password.is_none()
+            && let Some(other) = self.other_case(id)
+        {
+            return refuse(format!(
+                "A password is saved for {other}, whose id differs from {id} only in capital letters, and none for {id}. Nothing was sent to the device. Enter the password for {id}."
+            ));
+        }
+        Ok((target, password))
+    }
+
+    /// Opens a session on device `id` ([`State::check`]).
+    fn open(&self, ctx: &Ctx, id: &str) -> Result<Session, Failure> {
+        let (target, password) = self.check(ctx, id)?;
+        let mut cfg = self.setup.console.clone();
+        cfg.password = password.as_ref().map(|s| moxa::Secret::new(s.expose()));
+        // Only after the check: nothing is sent before it passes.
+        let console = match Setup::loopback(&target) {
+            Some(ips) => {
+                let mut last = None;
+                let mut found = None;
+                for ip in ips {
+                    match moxa::Console::connect_ip(ip, self.setup.http_port, cfg.clone()) {
+                        Ok(c) => {
+                            found = Some(c);
+                            break;
+                        }
+                        // Not there on this address: the next one.
+                        Err(
+                            e @ (moxa::Error::Unreachable(_) | moxa::Error::Io(_) | moxa::Error::Timeout),
+                        ) => {
+                            last = Some(e);
+                        }
+                        Err(e) => return Err(from_console(&e)),
+                    }
+                }
+                found.ok_or_else(|| {
+                    last.map_or_else(
+                        || Failure::new(502, "unreachable", "no address"),
+                        |e| from_console(&e),
+                    )
+                })?
+            }
+            None => {
+                moxa::Console::connect(&format!("{}:80", target.host), cfg).map_err(|e| from_console(&e))?
+            }
+        };
+        Ok(Session {
+            target,
+            console,
+            password,
+        })
+    }
+
+    /// Ties each password saved before passwords were tied to a console to
+    /// the console the running map names for its id now. A file whose id is
+    /// not in the map stays untied.
+    ///
+    /// This happens once for a box's state directory: the first time a
+    /// running map names any device (the box starts with one, or the first
+    /// deploy brings one), after which `devconf.tied` beside the directory
+    /// records it (written only where saved passwords exist).
+    /// A later map never ties an old file, so an old file whose device has
+    /// moved is asked for again.
+    /// An old file is also left untied when the map holds another id that
+    /// equals its id when case is ignored.
+    pub(super) fn bind_saved(&self, ctx: &Ctx) {
+        let done = self.setup.dir.with_file_name("devconf.tied");
+        if done.exists() {
+            return;
+        }
+        let (units, ids) = {
+            let _view = ctx.view.read().unwrap_or_else(PoisonError::into_inner);
+            let Some(map) = ctx
+                .running()
+                .and_then(|cs| cs.io_map)
+                .and_then(|t| helmsman_io::text::parse(&t).ok())
+            else {
+                return;
+            };
+            let drivers = ctx.running_drivers();
+            let units = map
+                .map
+                .devices
+                .iter()
+                .filter_map(|d| target_of(ctx, d, &drivers).ok())
+                .collect::<Vec<_>>();
+            let ids = map.map.devices.iter().map(|d| d.id.clone()).collect::<Vec<_>>();
+            (units, ids)
+        };
+        if ids.is_empty() {
+            return;
+        }
+        for t in units {
+            let stem = t.id.as_str();
+            if ids.iter().any(|o| o != stem && o.eq_ignore_ascii_case(stem)) {
+                continue;
+            }
+            // A save in progress ties its own password; leave it be.
+            let Ok(_busy) = self.acquire(stem, "password") else {
+                continue;
+            };
+            let names = self.names();
+            let has = |ext: &str| names.iter().any(|n| *n == format!("{stem}.{ext}"));
+            if id_ok(stem) && has("password") && !has("console") {
+                let _ = Self::write_new(&self.file(stem, "console"), t.console().to_string().as_bytes());
+            }
+        }
+        if self.setup.dir.is_dir() {
+            let _ = self.write(&done, b"tied\n");
         }
     }
 
-    /// A console session for `t`, logged in with the kept password if the
-    /// console asks for one.
-    fn connect(&self, t: &Target) -> Result<moxa::Console, Failure> {
-        let mut cfg = self.setup.console.clone();
-        cfg.password = self.kept(&t.id).map(|s| moxa::Secret::new(s.expose()));
-        match Setup::loopback(t) {
-            Some(ip) => moxa::Console::connect_ip(ip, self.setup.http_port, cfg),
-            None => moxa::Console::connect(&format!("{}:80", t.host), cfg),
-        }
-        .map_err(|e| from_console(&e))
+    /// Like [`State::write`], but gives way to a file that is already there.
+    fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
+        let tmp = Self::temp(path);
+        let _ = fs::remove_file(&tmp);
+        let mut opts = fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
+        opts.open(&tmp)?.write_all(bytes)?;
+        let made = fs::hard_link(&tmp, path);
+        let _ = fs::remove_file(&tmp);
+        made
     }
 }
 
-/// Device `id` of the running map, with a configurator.
-fn resolve(ctx: &Ctx, id: &str) -> Result<Target, Failure> {
+/// The target of device `d` of the running map: its configurator from its
+/// profile, and the host of its console. Where its link found it counts
+/// only for the line (driver and endpoint) the link was built for.
+fn target_of(
+    ctx: &Ctx,
+    d: &helmsman_io::Device,
+    drivers: &crate::drivers::Drivers,
+) -> Result<Target, Failure> {
     let none = |why: &str| Failure::new(404, "not_configurable", why);
+    let name = profile_name(&d.driver)
+        .ok_or_else(|| none("this device is not reached by a profile, so it names no configurator"))?;
+    let bytes = drivers
+        .get(&profile_file(name))
+        .ok_or_else(|| none("this device's profile is not loaded"))?;
+    let profile = std::str::from_utf8(bytes)
+        .ok()
+        .and_then(|t| Profile::parse(t).ok())
+        .ok_or_else(|| none("this device's profile does not read"))?;
+    let configurator = profile
+        .configure
+        .ok_or_else(|| none("this device's profile has no configure line"))?;
+    let host = ctx
+        .box_
+        .devices
+        .address_for(&d.id, &crate::link::line(d))
+        .map_or_else(|| host_of(&d.endpoint).to_string(), |a| host_of(&a).to_string());
+    Ok(Target {
+        id: d.id.clone(),
+        configurator,
+        profile: d.driver.clone(),
+        endpoint: d.endpoint.clone(),
+        host,
+    })
+}
+
+/// Device `id` of the running map, with a configurator: the map, its
+/// drivers and the link's address read as one.
+fn resolve(ctx: &Ctx, id: &str) -> Result<Target, Failure> {
+    let _view = ctx.view.read().unwrap_or_else(PoisonError::into_inner);
+    resolve_unlocked(ctx, id)
+}
+
+/// [`resolve`] for a caller that holds `ctx.view` already.
+fn resolve_unlocked(ctx: &Ctx, id: &str) -> Result<Target, Failure> {
     let map = ctx
         .running()
         .and_then(|cs| cs.io_map)
@@ -343,31 +670,7 @@ fn resolve(ctx: &Ctx, id: &str) -> Result<Target, Failure> {
         .iter()
         .find(|d| d.id == id)
         .ok_or_else(|| Failure::new(404, "no_device", "no such device in the running map"))?;
-    let name = profile_name(&d.driver)
-        .ok_or_else(|| none("this device is not reached by a profile, so it names no configurator"))?;
-    let drivers = ctx.running_drivers();
-    let bytes = drivers
-        .get(&profile_file(name))
-        .ok_or_else(|| none("this device's profile is not loaded"))?;
-    let profile = std::str::from_utf8(bytes)
-        .ok()
-        .and_then(|t| Profile::parse(t).ok())
-        .ok_or_else(|| none("this device's profile does not read"))?;
-    let configurator = profile
-        .configure
-        .ok_or_else(|| none("this device's profile has no configure line"))?;
-    // Where its link found it, else the map's endpoint.
-    let host = ctx
-        .box_
-        .devices
-        .address(id)
-        .map_or_else(|| host_of(&d.endpoint).to_string(), |a| host_of(&a).to_string());
-    Ok(Target {
-        id: id.to_string(),
-        configurator,
-        host,
-        declared: host_of(&d.endpoint).to_string(),
-    })
+    target_of(ctx, d, &ctx.running_drivers())
 }
 
 /// The configurator each device of the running map names, by device id:
@@ -611,9 +914,14 @@ pub(super) fn config_view(ctx: &Ctx, device: &str) -> Result<ConfigView, Failure
         .devconf
         .as_ref()
         .ok_or_else(|| Failure::new(404, "no_devconf", "this box does not configure devices"))?;
-    let t = resolve(ctx, device)?;
+    resolve(ctx, device)?;
     let _busy = st.acquire(device, "read")?;
-    let mut c = st.connect(&t)?;
+    let Session {
+        target: t,
+        mut console,
+        ..
+    } = st.open(ctx, device)?;
+    let c = &mut console;
     let export = c.export().map_err(|e| from_console(&e))?;
     let (snapshot, drift) = match saved(ctx, device) {
         Some((file, text)) => {
@@ -762,7 +1070,9 @@ fn put_password(
         ));
     }
     let _busy = st.acquire(id, "password")?;
-    st.keep(id, pw)
+    // Tied to the console the map names now, not the one it named a moment ago.
+    let t = resolve(ctx, id)?;
+    st.keep(&t, pw)
         .map_err(|_| Failure::new(500, "store", "the box could not keep the password"))?;
     Ok((json!({ "password_stored": true }), "password kept".into()))
 }
@@ -792,9 +1102,9 @@ fn set(
             ));
         }
     };
-    let t = resolve(ctx, id)?;
+    resolve(ctx, id)?;
     let _busy = st.acquire(id, "set")?;
-    let mut c = st.connect(&t)?;
+    let mut c = st.open(ctx, id)?.console;
     let refs: Vec<(&str, &str)> = changes.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
     let diff = c.set(page, &refs).map_err(|e| from_console(&e))?;
     Ok((
@@ -820,11 +1130,11 @@ fn restart(
 ) -> Result<(Json, String), Failure> {
     only(m, &["interrupts"])?;
     let interrupts = flag(m, "interrupts")?;
-    let t = resolve(ctx, id)?;
+    resolve(ctx, id)?;
     gate(ctx, id, "a restart", interrupts)?;
     let _busy = st.acquire(id, "restart")?;
+    let mut c = st.open(ctx, id)?.console;
     let _hold = held(ctx, id);
-    let mut c = st.connect(&t)?;
     c.restart().map_err(|e| from_console(&e))?;
     let ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     Ok((json!({ "restarted": true, "took_ms": ms }), "restarted".into()))
@@ -840,7 +1150,16 @@ fn import(
     only(m, &["from", "text", "overwrite_network", "interrupts"])?;
     let overwrite = flag(m, "overwrite_network")?;
     let interrupts = flag(m, "interrupts")?;
-    let t = resolve(ctx, id)?;
+    resolve(ctx, id)?;
+    st.check(ctx, id)?;
+    let basis = || {
+        let _view = ctx.view.read().unwrap_or_else(PoisonError::into_inner);
+        (
+            ctx.projects.as_ref().and_then(|p| p.running().map(|r| r.name)),
+            resolve_unlocked(ctx, id).ok(),
+        )
+    };
+    let before = basis();
     let (file, source) = match (m.get("from"), m.get("text")) {
         (Some(Json::String(f)), None) if f == "snapshot" => {
             let (_, text) = saved(ctx, id).ok_or_else(|| {
@@ -861,10 +1180,23 @@ fn import(
             ));
         }
     };
+    let file_is_saved = source == "the saved configuration";
     gate(ctx, id, "an import", interrupts)?;
     let _busy = st.acquire(id, "import")?;
+    let Session {
+        target, mut console, ..
+    } = st.open(ctx, id)?;
+    // A saved configuration read before a deploy landed is not imported
+    // into the unit the new map names.
+    if file_is_saved && (basis() != before || before.1.as_ref() != Some(&target)) {
+        return Err(Failure::new(
+            409,
+            "stale",
+            "A deploy changed the running project or this device while the saved configuration was being read. Nothing was imported. Try again.",
+        ));
+    }
+    let c = &mut console;
     let _hold = held(ctx, id);
-    let mut c = st.connect(&t)?;
     let diff = c
         .import(file.as_bytes(), overwrite)
         .map_err(|e| from_console(&e))?;
@@ -891,14 +1223,18 @@ fn change_password(
     only(m, &["new"])?;
     let new = string(m, "new")?;
     password_ok(new, 16)?;
-    let t = resolve(ctx, id)?;
+    resolve(ctx, id)?;
     let _busy = st.acquire(id, "password")?;
-    let old = st.kept(id);
-    let mut c = st.connect(&t)?;
-    c.change_password(old.as_ref().map_or("", Secret::expose), new)
+    let Session {
+        target: t,
+        mut console,
+        password: old,
+    } = st.open(ctx, id)?;
+    console
+        .change_password(old.as_ref().map_or("", Secret::expose), new)
         .map_err(|e| from_console(&e))?;
     // The unit has it now: what the box keeps follows.
-    st.keep(id, new).map_err(|_| {
+    st.keep(&t, new).map_err(|_| {
         Failure::new(
             500,
             "store",
@@ -922,7 +1258,7 @@ fn snapshot(
         Some(Json::String(v)) => Some(Some(v.as_str())),
         Some(_) => return Err(Failure::new(400, "malformed", "version is text or null")),
     };
-    let t = resolve(ctx, id)?;
+    resolve(ctx, id)?;
     let no_project = || {
         Failure::new(
             409,
@@ -931,7 +1267,12 @@ fn snapshot(
         )
     };
     let p = ctx.projects.as_ref().ok_or_else(no_project)?;
-    let run = p.running().ok_or_else(no_project)?;
+    // The running project and the unit the running map names for the
+    // device, read as one.
+    let (run, unit) = {
+        let _view = ctx.view.read().unwrap_or_else(PoisonError::into_inner);
+        (p.running().ok_or_else(no_project)?, resolve_unlocked(ctx, id)?)
+    };
     let file = format!("{id}.devconf");
     if helmsman_project::file_name(&file) != Some(helmsman_project::FileKind::Devconf) {
         return Err(Failure::new(
@@ -941,8 +1282,24 @@ fn snapshot(
         ));
     }
     let _busy = st.acquire(id, "snapshot")?;
-    let mut c = st.connect(&t)?;
-    let text = c.export().map_err(|e| from_console(&e))?.to_text();
+    let Session {
+        target, mut console, ..
+    } = st.open(ctx, id)?;
+    let text = console.export().map_err(|e| from_console(&e))?.to_text();
+    // A deploy that landed while the unit was read: what was read may be
+    // another project's, so none of it is saved.
+    let still = {
+        let _view = ctx.view.read().unwrap_or_else(PoisonError::into_inner);
+        p.running().is_some_and(|r| r.name == run.name)
+            && resolve_unlocked(ctx, id).is_ok_and(|n| n == target)
+    };
+    if target != unit || !still {
+        return Err(Failure::new(
+            409,
+            "stale",
+            "A deploy changed the running project or this device while its configuration was being read. Nothing was saved. Read it again.",
+        ));
+    }
     let version = p.save(&run.name, &file, text.as_bytes(), if_match).map_err(|r| {
         Failure::new(
             if r.status == 409 { 409 } else { r.status },

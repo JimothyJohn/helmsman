@@ -4145,8 +4145,11 @@ unknown name is a profile error naming the line (`configure web-console: not a
 configurator this box has (one of moxa-e1200)`); a profile without the line has
 no configuration routes: they answer 404 for its devices. The routes are for a
 device of the **running map** whose driver is `device:NAME`; the profile is
-the one the box loaded with that map. The console is at the device's host (the
-address its link resolved, else the map's device endpoint), port 80.
+the one the box loaded with that map. The console is at the device's host in
+the running map, port 80. The address a link resolved for an identity endpoint
+(`mac=`, `cip=`, `modbus=`) is used only while it was found for the device's
+current driver and endpoint, and is dropped when the device leaves the map.
+The map, its profiles, the running project and that address are read as one.
 
 **Routes.** `{id}` is the device id in the running I/O map. Every write is
 audited. Reads need what `GET /api/devices` needs (any session or the box
@@ -4179,7 +4182,9 @@ fetch simply waits; it must not time out under 150 s.
 **Errors** are `{"error": text, "code": word}` with the statuses above plus: 400
 `malformed` body; 401 no credential; 403 not an engineer; 404 `no_device`,
 `not_configurable`, `no_devconf`, `no_snapshot`; 409 `busy`, `interrupts`,
-`password_required` (the console asks for a password and none is kept),
+`password_required` (the console asks for a password and none is kept, or the
+kept one was entered for another console, another id that differs only in case,
+or an unknown one: nothing was sent to the device),
 `login_refused` (the kept one was refused; it is not tried again by that
 session), `login_before_write` (the write met the login page: logged in again,
 **nothing was written**, run it again), `no_project`, `stale`; 422 `refused`
@@ -4195,10 +4200,19 @@ audit entry carries a password.
 keeps for a third party, and nothing existing fits it: the box token and the
 accounts are the box's own, and the sinks' `Secret` type holds a header value in
 memory. So `<state-dir>/devconf/ID.password` (directory 0700, file 0600,
-written beside the old one and renamed over it, one line) holds it, and in
+written beside the old one and renamed over it, one line) holds it, beside
+`ID.console`, which records the console it was entered for (the configurator,
+the profile and the map's endpoint as written; it holds no password), and in
 memory it is only a `sink::Secret` (whose `Debug` prints nothing) on its way to
-the configurator's own redacted `Secret`. It is set by `PUT` with an engineer
-session, replaced when `POST .../password` succeeds, removed by `DELETE`, and
+the configurator's own redacted `Secret`. Every route compares that record with
+the running map before it connects. Files saved before the record existed are
+tied once, to the console the running map names for their id, the first time a
+running map names a device; `devconf.tied`, beside the directory, records that
+it happened. An id with capitals is kept under an escaped name (`Rio` is
+`rio~1.password`) so ids that differ only in case never share a file; a file
+that already exists under an id's exact name keeps serving that id. It is set by `PUT` with an engineer
+session, replaced when `POST .../password` succeeds, removed by `DELETE` (with
+its `ID.console`), and
 returned by no route: not in `GET .../config` (only `password_stored`), nor in
 a project, a snapshot, an export (the unit's export does not hold it), an
 error, an event, an audit entry or a log line; `tests/devconf.rs` searches
