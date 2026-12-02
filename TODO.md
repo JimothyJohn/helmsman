@@ -1193,6 +1193,22 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   asked: 2026-12-02
   by: claude-session (board run)
 
+- [ ] **With Show hotkeys on, the right pane's toggle chip covers the heading beside it** — Why it matters: since the Space snap work the chip on the right pane's toggle is drawn whole inside the pane ("⇧Option+3"), where before it was cut at the pane's edge. At the pane's default width it now sits over the toggle and the first letters of the heading on that line ("Outputs" reads "puts"). Only while Show hotkeys is on. Move the chip clear of the pane's content (above the toggle, or outside the pane when there is room) and keep it whole.
+  result: every chip on the right pane reads whole and covers no text at the pane's default width
+  est: 1h
+  difficulty: low
+  id: right-toggle-chip-covers-heading
+  asked: 2026-12-02
+  by: claude-session (board run)
+
+- [ ] **The Space snap has not been seen in a browser on the Help tab or on a box's page** — Why it matters: the snap was driven in the playground page, which has no Help tab and no Describe field, so two of its rules are held by the headless UI tests alone: prose counts for at most 480 pt of width, and Space typed in the Describe field is typed. Drive both on a box-served page (`make canvas-smoke BOX=1`, loopback only) and keep a screenshot of each.
+  result: a screenshot of the Help tab snapped to its reading width and of a space typed in Describe, on a box's page
+  est: 1h
+  difficulty: low
+  id: space-snap-box-page-run
+  asked: 2026-12-02
+  by: claude-session (board run)
+
 - [x] **The browser smoke run shows a found device the library does not know** — Why it matters: the Devices tab's row for such a device, with its "Build from vendor file…" button, the notes beside it and the Add it offers after a profile is saved (#452, 2026-11-15), has only ever been drawn by the headless UI tests, which check geometry and text and not what a browser shows. `scripts/canvas-smoke.py` never scans a device the library lacks, so no screenshot holds that row. Give the box page's smoke run (`make canvas-smoke BOX=1`) a found device with no library profile (a scripted scan answer or a loopback device the smoke box can find, never a bench device), and take a screenshot of the row, of the note after a file is picked, and of the row once a profile is saved.
   result: the vendor-file path is looked at in a real browser on every smoke run, at the panel's default width
   est: 3h
