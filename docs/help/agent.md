@@ -60,7 +60,7 @@ When Helmsman has a question about what you asked, it appears as a
 card in the accent colour between the buttons and the answer, with a
 button for each reply. The first reply is the one Helmsman suggests: it
 wears the Enter symbol, and pressing <kbd>Enter</kbd> picks it. The question
-stays until you answer it, send a new instruction or open another project,
+stays until you answer it, send a new instruction, Apply or Discard the held change, or open another project,
 even if the change fails, is stopped, or is held for Apply. Answering after
 that sends your instruction again with the answer.
 

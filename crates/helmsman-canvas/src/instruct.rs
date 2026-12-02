@@ -3014,6 +3014,33 @@ pub fn ui(ui: &mut egui::Ui, chrome: &mut crate::editor::Chrome, s: &mut Instruc
     pick.map(Act::Answer).or(act)
 }
 
+/// Whether the input of the pass held an Enter press the platform did not
+/// call a repeat, before egui relabels events ([`enter_pick`]).
+#[derive(Default)]
+struct EnterWatch {
+    genuine: bool,
+}
+
+impl egui::Plugin for EnterWatch {
+    fn debug_name(&self) -> &'static str {
+        "enter-watch"
+    }
+
+    fn input_hook(&mut self, _ctx: &egui::Context, input: &mut egui::RawInput) {
+        self.genuine = input.events.iter().any(|e| {
+            matches!(
+                e,
+                egui::Event::Key {
+                    key: egui::Key::Enter,
+                    pressed: true,
+                    repeat: false,
+                    ..
+                }
+            )
+        });
+    }
+}
+
 /// A new press of Enter while a question is open picks its first answer
 /// (Nick, 2026-12-01). New: not a repeat, no modifier, and the key was up
 /// at the frame before, so the press that sent the instruction (consumed
@@ -3033,21 +3060,30 @@ fn enter_pick(ui: &egui::Ui, s: &Instruct, v: &View) -> Option<usize> {
     if card.state != crate::ask::State::Open || card.picked.is_some() || card.shown().is_none() {
         return None;
     }
-    let fresh = ui.input(|i| {
-        i.events.iter().any(|e| {
-            matches!(e, egui::Event::Key { key: egui::Key::Enter, pressed: true, repeat: false, modifiers, .. }
-                if modifiers.is_none())
-        })
-    });
+    // egui calls the first press after the key was up a press even when
+    // the browser said repeat (the key was down as the window got focus):
+    // the watch saw the event as it came.
+    let genuine = ctx.plugin_or_default::<EnterWatch>().lock().genuine;
+    let fresh = genuine
+        && ui.input(|i| {
+            i.events.iter().any(|e| {
+                matches!(e, egui::Event::Key { key: egui::Key::Enter, pressed: true, repeat: false, modifiers, .. }
+                    if modifiers.is_none())
+            })
+        });
     if !fresh || before || ctx.any_popup_open() {
         return None;
     }
     let field = ctx.data(|d| d.get_temp::<egui::Id>(egui::Id::unique("agent-field-id")));
     let keyboard = ctx.memory(|m| (m.focused(), m.top_modal_layer().is_some()));
+    // The box holds nothing, or only the instruction put back after a run
+    // that ended, untouched: that Enter answers. Any other text is the
+    // engineer's, and Enter in the box sends it.
+    let text_ok = s.draft.trim().is_empty() || (!s.last.is_empty() && s.draft == s.last);
     let ours = match keyboard {
         (_, true) => false,
-        (None, _) => true,
-        (Some(f), _) => Some(f) == field && s.draft.trim().is_empty(),
+        (None, _) => text_ok,
+        (Some(f), _) => Some(f) == field && text_ok,
     };
     if !ours {
         return None;
@@ -3099,7 +3135,7 @@ fn question_ui(ui: &mut egui::Ui, chrome: &mut crate::editor::Chrome, s: &Instru
         if s.outcome.as_ref().is_some_and(|o| matches!(o.kind, Kind::Failed | Kind::Refused)) {
             "The change was not made. You can still answer: your instruction is sent again with your answer."
         } else if s.pending.is_some() {
-            "You can still answer: your instruction is sent again with your answer. The held change stays until the new one replaces it."
+            "You can still answer: your instruction is sent again with your answer. The held change stays until the new one replaces it. Apply or Discard closes this question."
         } else {
             "You can still answer: your instruction is sent again with your answer."
         }

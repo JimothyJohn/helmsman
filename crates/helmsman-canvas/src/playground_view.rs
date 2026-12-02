@@ -1136,6 +1136,14 @@ impl PlaygroundView {
         self.reopen_question();
     }
 
+    /// Apply or Discard of a held change: a question nobody answered goes
+    /// with it, the engineer chose to go on without answering.
+    fn close_unanswered(&mut self) {
+        if self.card.as_ref().is_some_and(|c| c.picked.is_none()) {
+            self.drop_question();
+        }
+    }
+
     /// An answer that went nowhere is not one: the card asks again.
     fn reopen_question(&mut self) {
         use crate::ask::State;
@@ -1386,6 +1394,7 @@ impl PlaygroundView {
                     Ok(apply) => {
                         self.shown_change = None;
                         self.write(apply);
+                        self.close_unanswered();
                     }
                     Err(_) => self.log_outcome(),
                 }
@@ -1393,6 +1402,7 @@ impl PlaygroundView {
             A::DiscardChange => {
                 self.instruct.discard();
                 self.shown_change = None;
+                self.close_unanswered();
             }
             _ => {}
         }

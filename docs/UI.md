@@ -385,10 +385,12 @@ The canvas must feel alive and professionally built. The theme basics stay
   run has ended is shown. While the instruction is not under way the card
   says the question can still be answered; the answer then sends the
   instruction again with it, as a new run (a change held for Apply stays
-  held until the new one takes its place). The first answer is the one to
+  held until the new one takes its place; Apply or Discard of that change
+  closes a question nobody answered). The first answer is the one to
   take: it wears the Enter symbol, and a new press of Enter (no modifier,
-  not a repeat, the key up before it) picks it while the box is empty or
-  nothing has the keyboard. The press that sent the instruction never
+  not a repeat, the key up before it; a key that was already down is not) picks it while
+  the box is empty or holds only the instruction put back after a failed
+  run, untouched. The press that sent the instruction never
   answers a question that comes after it; with text in the box Enter sends
   the text. No example prompts in the empty tab (he found them
   confusing). The output can be selected. The arrows restore the prompt and the output of the step
