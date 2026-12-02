@@ -179,14 +179,15 @@ pub fn annotate(d: &Diagram, t: &dyn Scan, prefix: &str) -> Live {
             NodeKind::Read { path } | NodeKind::Write { path } => vec![get(path)],
             NodeKind::For { var } => vec![get(var)],
             NodeKind::Const { value } => vec![*value],
-            // A port that is also an input is a `VAR_IN_OUT`: the program
-            // has no `INSTANCE.PORT` for it (a reference, not a slot), so it
+            // A `VAR_IN_OUT` port (marked by the lowering) has no
+            // `INSTANCE.PORT` in the program (a reference, not a slot), so it
             // has no value here; the write it feeds shows the variable's own.
             NodeKind::Fb { instance, .. } => n
                 .outs
                 .iter()
-                .map(|o| {
-                    if n.ins.contains(o) {
+                .enumerate()
+                .map(|(k, o)| {
+                    if n.in_out.contains(&k) {
                         None
                     } else {
                         get(&format!("{instance}.{o}"))

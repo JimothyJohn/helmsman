@@ -53,7 +53,9 @@ pub enum NodeKind {
     /// A function: `ABS`, `SEL`, `INT_TO_REAL`, a user FUNCTION.
     Func { name: String },
     /// A function block instance called: its inputs as written, its outputs
-    /// as the POU reads them (`t.Q`) or assigns them (`Q => x`).
+    /// as the POU reads them (`t.Q`) or assigns them (`Q => x`), and for each
+    /// `VAR_IN_OUT` an output of the same name feeding a write of the
+    /// caller's variable.
     Fb {
         instance: String,
         /// Its type, upper-cased (`TON`, `MOTOR`); empty if not resolvable.
@@ -100,6 +102,10 @@ pub struct Node {
     pub ins: Vec<String>,
     /// Output port names, in order.
     pub outs: Vec<String>,
+    /// Which of `outs` (indices) are the write-back of a `VAR_IN_OUT` of a
+    /// function block call: the port shares its name with an input, and the
+    /// program has no `INSTANCE.PORT` for it. Empty for every other block.
+    pub in_out: Vec<usize>,
     /// The statement this node was lowered from.
     pub stmt: StmtId,
     /// Where its expression (or statement) starts in the source.

@@ -208,7 +208,7 @@ impl Explainer<'_> {
         let why = match ran {
             Some(w) => {
                 let n = d.node(w);
-                let (stmt, region, text) = (n.stmt, n.region, n.text.clone());
+                let (stmt, region, text) = (n.stmt, n.region, write_text(d, n));
                 let gates = self.gates(pou, prefix, region, depth);
                 let inputs = self.upstream(pou, prefix, w, depth);
                 Why::Assigned {
@@ -229,7 +229,7 @@ impl Explainer<'_> {
                         Blocked {
                             stmt: n.stmt,
                             line: self.line(n.stmt),
-                            text: n.text.clone(),
+                            text: write_text(d, n),
                             gate: closed.map(|r| self.step(pou, prefix, r, depth)),
                         }
                     })
@@ -415,6 +415,19 @@ impl Explainer<'_> {
     }
 }
 
+/// What the assignment `n` says it did. The write of a `VAR_IN_OUT` is the
+/// call's, not an assignment in the source: it says the block changed the
+/// variable through its in-out, never the argument binding.
+fn write_text(d: &Diagram, n: &crate::model::Node) -> String {
+    if let Some(w) = d.inputs(n.id).next()
+        && let NodeKind::Fb { instance, .. } = &d.node(w.from).kind
+        && d.node(w.from).in_out.contains(&w.out)
+    {
+        return format!("{instance} changed it through its in-out");
+    }
+    n.text.clone()
+}
+
 /// What region `r`'s gate tests, as text (`NOT JAM` for a negated gate),
 /// and the node it reads. `r` has a gate.
 fn gate_text(d: &Diagram, r: RegionId) -> (String, NodeId) {
@@ -480,6 +493,13 @@ fn collect(d: &Diagram, n: NodeId, port: usize, out: &mut Vec<String>) {
     let path = match &node.kind {
         NodeKind::Read { path } | NodeKind::Write { path } => Some(path.clone()),
         NodeKind::For { var } => Some(var.clone()),
+        // A VAR_IN_OUT port is no value of the block: what the call read.
+        NodeKind::Fb { .. } if node.in_out.contains(&port) => {
+            for w in d.inputs(n) {
+                collect(d, w.from, w.out, out);
+            }
+            None
+        }
         NodeKind::Fb { instance, .. } => node.outs.get(port).map(|o| format!("{instance}.{o}")),
         NodeKind::Const { .. } | NodeKind::Jump => None,
         NodeKind::Op { .. } | NodeKind::Func { .. } | NodeKind::Access { .. } | NodeKind::Fold { .. } => {
