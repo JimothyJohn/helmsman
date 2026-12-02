@@ -18,7 +18,7 @@
 
 use std::ffi::OsString;
 use std::io::Read;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
@@ -61,10 +61,15 @@ fn http_port(sim: &Console) -> u16 {
 }
 
 /// A listener that counts connections and says nothing: what a box contacts
-/// is what it counts.
+/// is what it counts. It records the peer of every accepted connection;
+/// `hits()` first makes a connection of its own and waits until that one is
+/// recorded, so every connection made before the call has been accepted
+/// (the queue is first in, first out), and does not count its own.
 struct Recorder {
     port: u16,
-    hits: Arc<AtomicUsize>,
+    ip: IpAddr,
+    peers: Arc<std::sync::Mutex<Vec<SocketAddr>>>,
+    own: AtomicUsize,
     stop: Arc<AtomicBool>,
 }
 
@@ -72,31 +77,61 @@ impl Recorder {
     /// On `ip`, a port the OS gives (or `port`); `None` if the address
     /// cannot be bound here.
     fn bind(ip: IpAddr, port: u16) -> Option<Self> {
-        let l = TcpListener::bind(SocketAddr::new(ip, port)).ok()?;
-        l.set_nonblocking(true).unwrap();
-        let bound = l.local_addr().unwrap().port();
-        let (hits, stop) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicBool::new(false)));
-        let (h, s) = (Arc::clone(&hits), Arc::clone(&stop));
+        let listener = TcpListener::bind(SocketAddr::new(ip, port)).ok()?;
+        listener.set_nonblocking(true).unwrap();
+        let bound = listener.local_addr().unwrap().port();
+        let peers: Arc<std::sync::Mutex<Vec<SocketAddr>>> = Arc::default();
+        let stop = Arc::new(AtomicBool::new(false));
+        let (seen, stopped) = (Arc::clone(&peers), Arc::clone(&stop));
         thread::spawn(move || {
-            while !s.load(Ordering::Relaxed) {
-                match l.accept() {
-                    Ok((c, _)) => {
-                        h.fetch_add(1, Ordering::Relaxed);
-                        drop(c);
+            while !stopped.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((conn, peer)) => {
+                        seen.lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .push(peer);
+                        drop(conn);
                     }
-                    Err(_) => thread::sleep(Duration::from_millis(5)),
+                    Err(_) => thread::yield_now(),
                 }
             }
         });
         Some(Self {
             port: bound,
-            hits,
+            ip,
+            peers,
+            own: AtomicUsize::new(0),
             stop,
         })
     }
 
     fn hits(&self) -> usize {
-        self.hits.load(Ordering::Relaxed)
+        let to = if self.ip.is_unspecified() {
+            IpAddr::V4(Ipv4Addr::LOCALHOST)
+        } else {
+            self.ip
+        };
+        if let Ok(conn) = TcpStream::connect_timeout(&SocketAddr::new(to, self.port), Duration::from_secs(2))
+        {
+            self.own.fetch_add(1, Ordering::Relaxed);
+            let me = conn.local_addr().unwrap();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !self
+                .peers
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .contains(&me)
+                && Instant::now() < deadline
+            {
+                thread::yield_now();
+            }
+        }
+        let all = self
+            .peers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .len();
+        all.saturating_sub(self.own.load(Ordering::Relaxed))
     }
 }
 
@@ -369,7 +404,7 @@ fn a_missing_value_stops_the_box_and_says_so() {
     Bench::start("missing-control", &[PORT_OPTION, "8080"]);
     let err = refused(&[PORT_OPTION]);
     assert!(
-        err.contains(PORT_OPTION) && err.contains("needs a value"),
+        err.contains(PORT_OPTION) && err.contains("needs a value") && err.contains("1 to 65535"),
         "{err}"
     );
 }
@@ -460,16 +495,70 @@ fn a_console_anywhere_in_127_8_is_reached_at_the_options_port() {
 // ---- without the option, or for any other host, port 80 ---------------------------------
 
 /// Whether port 80 of `ip` can be listened on here (macOS lets a user bind
-/// it; Linux does not).
-fn port_80(ip: IpAddr) -> Option<(Recorder, std::sync::MutexGuard<'static, ()>)> {
-    // One test at a time owns port 80 of this machine.
+/// One test at a time owns port 80 of this machine: a test that asserts on
+/// the reply to a refused connection holds this, so another test's listener
+/// on 80 never turns "refused" into "accepted and dropped".
+fn lock_80() -> Port80 {
     static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let g = LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    Recorder::bind(ip, 80).map(|r| (r, g))
+    let guard = LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    // Other copies of this suite (other worktrees, a second run) share this
+    // machine's port 80 too: a lock file in the system's temp directory.
+    let file = std::env::temp_dir().join("helmsman-console-port-80.lock");
+    let deadline = Instant::now() + Duration::from_secs(300);
+    loop {
+        let made = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&file);
+        if made.is_ok() {
+            break;
+        }
+        // A lock a crashed run left behind is older than any test.
+        let stale = std::fs::metadata(&file)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.elapsed().ok())
+            .is_some_and(|age| age > Duration::from_secs(600));
+        if stale {
+            let _ = std::fs::remove_file(&file);
+        }
+        assert!(
+            Instant::now() < deadline,
+            "port 80 lock {} not free in 300 s",
+            file.display()
+        );
+        thread::sleep(Duration::from_millis(100));
+    }
+    Port80 { file, _guard: guard }
+}
+
+struct Port80 {
+    file: PathBuf,
+    _guard: std::sync::MutexGuard<'static, ()>,
+}
+
+impl Drop for Port80 {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.file);
+    }
+}
+
+/// A listener on port 80 of `ip`, where this machine lets a user have one
+/// (macOS on 0.0.0.0; never Linux CI). An extra proof, never the only one.
+fn bind_80(ip: IpAddr) -> Option<Recorder> {
+    Recorder::bind(ip, 80)
+}
+
+/// What a failed console connection says to a user: the address and port
+/// the box tried, as in "... at 127.0.0.1:8123: connection refused".
+fn named(reply: &Json, host: &str, port: u16) -> bool {
+    let said = reply.to_string();
+    said.contains(&format!("{host}:{port}"))
 }
 
 #[test]
 fn without_the_option_a_loopback_console_is_reached_at_port_80_and_never_elsewhere() {
+    let _own = lock_80();
     let console = Console::start();
     let decoy = Recorder::bind(Ipv4Addr::LOCALHOST.into(), 0).unwrap();
     let b = Bench::start("default", &[]);
@@ -482,11 +571,29 @@ fn without_the_option_a_loopback_console_is_reached_at_port_80_and_never_elsewhe
     );
     assert_eq!(decoy.hits(), 0);
     assert_ne!(st, 200, "nothing answers a console at port 80 here: {j}");
-    // With port 80 ours to listen on, the box is seen asking there.
-    if let Some((on_80, _own)) = port_80(Ipv4Addr::UNSPECIFIED.into()) {
+    // On every OS: the failure names the port it asked, 80.
+    assert!(
+        named(&j, "127.0.0.1", 80),
+        "no option: the failure must name 127.0.0.1:80 as the address tried: {j}"
+    );
+    // Where this machine lets a user listen on port 80, the box is also seen asking there.
+    if let Some(on_80) = bind_80(Ipv4Addr::UNSPECIFIED.into()) {
         let _ = b.config("rio");
         assert!(on_80.hits() > 0, "no option: the box did not ask port 80");
     }
+}
+
+#[test]
+fn a_failed_console_connection_names_the_address_and_port_tried() {
+    let closed = closed_port();
+    let b = Bench::start("named", &[PORT_OPTION, &closed.to_string()]);
+    b.deploy("pn", &bare_map("127.0.0.1"));
+    let (st, j) = b.config("rio");
+    assert_eq!(st, 502, "{j}");
+    assert!(
+        named(&j, "127.0.0.1", closed) && j.to_string().contains("refused"),
+        "the failure names 127.0.0.1:{closed} and says it was refused: {j}"
+    );
 }
 
 /// Addresses of this machine that are not loopback and are not on a wire:
@@ -505,33 +612,154 @@ fn own_non_loopback() -> Vec<String> {
     v
 }
 
+/// Opens a connection from this process to `host:port` and waits for the
+/// recorder to count it: a control that a connection to that address WOULD
+/// be counted. `false` when the connection itself cannot be made here (a
+/// firewall that drops a connection to this machine's own address): then
+/// only the reply proves anything for that host.
+fn control_counts(host: &str, rec: &Recorder) -> bool {
+    let Ok(addr) = format!("{host}:{}", rec.port).parse::<SocketAddr>() else {
+        return false;
+    };
+    let before = rec.hits();
+    let Ok(_c) = TcpStream::connect_timeout(&addr, Duration::from_secs(2)) else {
+        return false;
+    };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while rec.hits() == before {
+        if Instant::now() >= deadline {
+            // Made, and never delivered to the listener: this machine's
+            // firewall held it. Only the reply proves anything then.
+            return false;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    true
+}
+
 #[test]
 fn a_console_on_any_other_host_gets_port_80_whatever_the_option_says() {
     // Listeners on every interface of this machine, on the port the option
     // names. A box that used the option for these hosts would connect to
     // them. The hosts are this machine's own, so no packet leaves it.
+    let _own = lock_80();
     let decoy = Recorder::bind(Ipv4Addr::UNSPECIFIED.into(), 0).unwrap();
     let b = Bench::start("other", &[PORT_OPTION, &decoy.port.to_string()]);
     for host in own_non_loopback() {
-        let on_80 = port_80(Ipv4Addr::UNSPECIFIED.into());
+        // Control: a connection to this host on the decoy's port is counted,
+        // so "0 hits" below says the box did not connect.
+        let counted = control_counts(&host, &decoy);
+        let base = decoy.hits();
         b.deploy(&format!("o-{}", host.replace('.', "-")), &bare_map(&host));
         let (st, j) = b.config("rio");
         assert_ne!(st, 200, "{host}: {j}");
         assert_eq!(
             decoy.hits(),
-            0,
-            "{host}: the box used the option's port for a console that is not on loopback"
+            base,
+            "{host}: the box used the option's port for a console that is not on loopback (control counted: {counted})"
         );
-        if let Some((l, _own)) = on_80.as_ref() {
-            assert!(l.hits() > 0, "{host}: the box did not ask port 80");
-        }
-        // Say it again, the way a user reads it: the failure names the port it tried.
-        let said = j.to_string();
+        // On every OS: the failure names port 80, never the option's port.
         assert!(
-            said.contains(&format!("{host}:80")) || !said.contains(&decoy.port.to_string()),
-            "{host}: the failure points at the option's port: {said}"
+            named(&j, &host, 80),
+            "{host}: the failure must name {host}:80 as the address tried: {j}"
         );
+        assert!(
+            !named(&j, &host, decoy.port),
+            "{host}: the failure points at the option's port: {j}"
+        );
+        // Where this machine lets a user listen on port 80, also see the box asking there.
+        // A connection to this machine's own LAN address on port 80 timed
+        // out on the Mac this was written on even with a listener on
+        // 0.0.0.0:80 (the system's firewall; the decoy's own port was
+        // reachable): the reply above names {host}:80 and is the proof on
+        // every machine. The listener is an extra for the unspecified host,
+        // which the kernel delivers to this machine.
+        if host == "0.0.0.0"
+            && let Some(l) = bind_80(Ipv4Addr::UNSPECIFIED.into())
+        {
+            b.deploy(&format!("o2-{}", host.replace('.', "-")), &bare_map(&host));
+            let (st, j) = b.config("rio");
+            assert!(
+                l.hits() > 0,
+                "{host}: the box did not ask port 80 (reply {st} {j})"
+            );
+        }
     }
+}
+
+#[test]
+fn an_ipv4_mapped_loopback_host_is_not_loopback_and_gets_port_80() {
+    // `::ffff:127.0.0.1` is an IPv6 spelling the rule does not list (127/8
+    // and ::1): the box takes the safe side and uses port 80, whatever the
+    // option says. A listener on 127.0.0.1 at the option's port would be
+    // reached by a dual-stack connect to that address.
+    let _own = lock_80();
+    let decoy = Recorder::bind(Ipv4Addr::LOCALHOST.into(), 0).unwrap();
+    let b = Bench::start("mapped", &[PORT_OPTION, &decoy.port.to_string()]);
+    b.deploy("pm", &bare_map("::ffff:127.0.0.1"));
+    let (st, j) = b.config("rio");
+    assert_ne!(st, 200, "{j}");
+    assert_eq!(
+        decoy.hits(),
+        0,
+        "the option's port was used for ::ffff:127.0.0.1: {j}"
+    );
+    // Either the box tries port 80 and says so, or it refuses the spelling
+    // before sending anything (as it does today): never the option's port.
+    assert!(
+        j.to_string().contains(":80") || (j["code"] == "refused" && j.to_string().contains("nothing sent")),
+        "the failure names port 80 as the one tried, or refuses with nothing sent: {j}"
+    );
+}
+
+// ---- without the option, nothing changes ------------------------------------------------
+
+/// A name endpoint (`localhost`, from the hosts file: no DNS server) and an
+/// identity endpoint (`mac=`, a locally administered address no ARP table
+/// holds) with NO option. The box connects exactly as dev did: the replies
+/// below are what dev gives (a console on port 80 of the name's address is
+/// refused: 502 `unreachable`; an identity that was never found cannot be
+/// reached: also an error, never a 200, never a name lookup or an option).
+/// The identity is never turned into an address for the console.
+#[test]
+fn without_the_option_a_name_and_an_identity_endpoint_behave_as_on_dev() {
+    let _own = lock_80();
+    let console = Console::start();
+    let b = Bench::start("asdev", &[]);
+    b.deploy("pa", &bare_map("localhost"));
+    let (st, j) = b.config("rio");
+    assert_eq!(
+        st, 502,
+        "a name endpoint with no option, console port 80 refused: {j}"
+    );
+    assert_eq!(j["code"], "unreachable", "{j}");
+    assert!(named(&j, "localhost", 80) || j.to_string().contains(":80"), "{j}");
+    b.deploy("pb", &bare_map("mac=02-00-00-00-00-01"));
+    let (st2, j2) = b.config("rio");
+    assert_ne!(st2, 200, "an identity nobody holds cannot answer: {j2}");
+    assert!(
+        (400..600).contains(&st2),
+        "an identity endpoint with no option is an error reply: {st2} {j2}"
+    );
+    assert_eq!(console.requests().len(), 0);
+}
+
+/// With the option, an identity endpoint is never resolved to find a
+/// console: the reply is the same kind of refusal, and the option's port is
+/// never tried at any address (the listener on the option's port stays 0).
+#[test]
+fn an_identity_endpoint_is_never_resolved_for_a_console() {
+    let decoy = Recorder::bind(Ipv4Addr::UNSPECIFIED.into(), 0).unwrap();
+    let b = Bench::start("ident", &[PORT_OPTION, &decoy.port.to_string()]);
+    b.deploy("pi", &bare_map("mac=02-00-00-00-00-01"));
+    let (st, j) = b.config("rio");
+    assert_ne!(st, 200, "{j}");
+    assert!(!named(&j, "127.0.0.1", decoy.port), "{j}");
+    assert_eq!(
+        decoy.hits(),
+        0,
+        "the option's port was tried for an identity endpoint: {j}"
+    );
 }
 
 // ---- nothing a caller sends moves the port ----------------------------------------------
@@ -726,11 +954,11 @@ fn a_deploy_cannot_move_the_port_a_second_deploy_to_another_host_still_uses_port
     assert!(before > 0, "a loopback console is asked at the option's port");
     for host in own_non_loopback() {
         b.deploy(&format!("rd-{}", host.replace('.', "-")), &bare_map(&host));
-        let _ = b.config("rio");
+        let (st, j) = b.config("rio");
         assert_eq!(
             decoy.hits(),
             before,
-            "{host}: the option's port was used for a host that is not loopback"
+            "{host}: the option's port was used for a host that is not loopback (reply {st} {j})"
         );
     }
     assert_eq!(console.requests().len(), 0);

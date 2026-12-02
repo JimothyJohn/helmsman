@@ -53,25 +53,29 @@ No route or tab of its own: it is read by the Device settings row above and
 walked by its journey (`device-config`). Tests: helmsman-plc
 `tests/devconf_console_port.rs`.
 
-- **A console on this machine, on another port.** `helmsman-plc
-  --devconf-console-port PORT` (1 to 65535) names the port of a device's web
-  console. It is for a console on the same machine, such as the console
-  simulator the parity run starts on a port the OS gave. It applies only
-  when both the host in the map's endpoint and the address the link found
-  are loopback (127.0.0.0/8, `::1`, or a name whose every address is
+- **A console on this machine, on another port (for test runs).**
+  `helmsman-plc --devconf-console-port PORT` (1 to 65535) names the port of
+  a device's web console. It is for test runs with a console on this same
+  machine, such as the console simulator the parity run starts on a port the
+  OS gave, and is not for a unit on a network. It applies only when both
+  the host in the map's endpoint and the address the link found are
+  loopback (127.0.0.0/8, `::1`, or a name whose every address is
   loopback). For any other host the box uses port 80, whatever the option
   says, and without the option it uses port 80 for every host. A value that
   is not a port (0, 65536, a negative number, text, nothing at all) and the
-  option given twice stop the box at start, with a
-  message that names the option and says a port is 1 to 65535. No request,
-  I/O map, project or deploy can change the port: there is no `console=`
-  key in io.map, and a request that carries a port or a host is refused or
-  ignored, never obeyed. The journey starts the simulator before the box and
-  starts the box with the option, only when the box's `--help` lists it; on
-  a box that does not (an older one), the journey is reported as not run,
-  neither a pass nor a failure. It reads the unit's settings, sets a harmless one
-  (`MOD_LOC`), takes a snapshot and reads again with no drift. It fails when
-  any step is skipped.
+  option given twice stop the box at start, with a message that names the
+  option and says a port is 1 to 65535. A console that cannot be reached is
+  reported with the address and port the box tried. No request, I/O map,
+  project or deploy can change the port: there is no `console=` key in
+  io.map, and a request that carries a port or a host is refused or
+  ignored, never obeyed. A restart or an import through the option is not
+  supported: the box then waits for the unit on its Modbus port, not on the
+  console's. The journey starts the simulator before the box and starts the
+  box with the option, only when the box's `--help` lists it; on a box that
+  does not (an older one), the journey is reported as not run. It deploys a
+  device whose map names no default protocol port (not 502 or 44818), reads
+  the unit's settings, sets a harmless one (`MOD_LOC`), takes a snapshot
+  and reads again with no drift. It fails when any step is skipped.
 
 ## On the page alone
 

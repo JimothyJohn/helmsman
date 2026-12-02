@@ -160,6 +160,82 @@ fn every_written_journey_passes_on_this_box() {
     }
 }
 
+/// A manifest of one row, Device settings, copied from docs/FEATURES.md, so
+/// a run walks only `device-config` and starts nothing else.
+fn device_config_manifest(dir: &Path) -> PathBuf {
+    let text = std::fs::read_to_string(root().join(FILE)).unwrap();
+    let row = text
+        .lines()
+        .find(|l| l.starts_with('|') && l.contains("`device-config`"))
+        .expect("docs/FEATURES.md has the device-config row");
+    let path = dir.join("one-row.md");
+    std::fs::write(
+        &path,
+        format!("| Feature | Journey | Surfaces |\n|---|---|---|\n{row}\n"),
+    )
+    .unwrap();
+    path
+}
+
+/// Every file called `name` under `dir`.
+fn files_named(dir: &Path, name: &str, out: &mut Vec<PathBuf>) {
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    for e in rd.flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            files_named(&p, name, out);
+        } else if p.file_name().is_some_and(|n| n == name) {
+            out.push(p);
+        }
+    }
+}
+
+/// The `device-config` journey touches only what it started: the map it
+/// deploys names the simulator's own ports and none of the protocol ports a
+/// real unit (or anything else on this machine) could be listening on, 502
+/// (Modbus TCP) and 44818 (EtherNet/IP). Read from the project the journey
+/// left in the box's state directory; nothing here binds those ports.
+#[test]
+fn the_device_config_journey_names_no_default_protocol_port() {
+    use helmsman_compat::parity::{self, Outcome};
+    let bin = Path::new(env!("CARGO_BIN_EXE_helmsman-plc"));
+    let dir = work("journey-map");
+    let manifest = device_config_manifest(&dir);
+    let run = dir.join("run");
+    let outcomes = parity::check(bin, &manifest, &run, &[]).unwrap();
+    assert!(
+        matches!(outcomes.as_slice(), [(id, Outcome::Pass(_))] if id == "device-config"),
+        "the one-row run passes: {outcomes:?}"
+    );
+    let mut maps = Vec::new();
+    files_named(&run, "io.map", &mut maps);
+    let mut lines = Vec::new();
+    for m in &maps {
+        for l in std::fs::read_to_string(m).unwrap().lines() {
+            if l.trim_start().starts_with("device ") {
+                lines.push(l.to_string());
+            }
+        }
+    }
+    assert!(!lines.is_empty(), "the journey deployed a device line: {maps:?}");
+    for l in &lines {
+        for tok in l.split_whitespace().skip(3) {
+            let port = tok.rsplit([':', '=']).next().unwrap_or_default();
+            let names_port = tok.contains(':') || tok.to_ascii_lowercase().contains("port=");
+            assert!(
+                !(names_port && (port == "502" || port == "44818")),
+                "the journey's device line names a default protocol port ({tok}): {l}"
+            );
+        }
+        // The endpoint (third word) too, with or without a port.
+        let endpoint = l.split_whitespace().nth(3).unwrap_or_default();
+        assert!(
+            !endpoint.ends_with(":502") && !endpoint.ends_with(":44818"),
+            "endpoint {endpoint}: {l}"
+        );
+    }
+}
+
 /// A box older than the start option (the live one before it ships): its
 /// `--help` does not list `--devconf-console-port` and it refuses the
 /// option as an unknown flag. The parity run walks it, and Device settings
@@ -185,7 +261,8 @@ fn a_box_without_the_console_option_reports_device_config_as_not_run() {
         "the stand-in is an old box:\n{help}"
     );
 
-    let outcomes = parity::check(&old, &root().join(FILE), &dir.join("run"), &[]).unwrap();
+    let manifest = device_config_manifest(&dir);
+    let outcomes = parity::check(&old, &manifest, &dir.join("run"), &[]).unwrap();
     let o = outcomes
         .iter()
         .find(|(id, _)| id == "device-config")
@@ -202,6 +279,8 @@ fn a_box_without_the_console_option_reports_device_config_as_not_run() {
         found.iter().all(|f| !f.check.contains("device-config")),
         "device-config is no finding on an old box (not a pass, not a failure): {found:?}"
     );
+    // Only the one journey was walked: no other journey ran again.
+    assert_eq!(outcomes.len(), 1, "{outcomes:?}");
     let failed: Vec<_> = outcomes
         .iter()
         .filter(|(_, o)| matches!(o, Outcome::Fail(_)))
