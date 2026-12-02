@@ -66,6 +66,9 @@ pub enum Icon {
     History,
     /// i in a ring: an info message (Nick, 2026-11-13: levels as icons).
     Info,
+    /// The Enter key's return arrow: down, then left (Nick, 2026-12-01:
+    /// the question's first answer is the one Enter picks).
+    Enter,
     /// ! in a triangle: a warning.
     Warning,
     /// × in a ring: an error.
@@ -931,6 +934,18 @@ fn draw(p: &egui::Painter, b: Rect, icon: Icon, color: Color32) {
                 ],
                 stroke,
             ));
+        }
+        Icon::Enter => {
+            // Down from the right edge, along the bottom to the left, an
+            // open arrowhead at its end.
+            let inset = w * 0.7;
+            let y = c.y + b.height() * 0.12;
+            let to = Pos2::new(l + inset, y);
+            p.add(egui::Shape::line(
+                vec![Pos2::new(r - inset, t + inset), Pos2::new(r - inset, y), to],
+                stroke,
+            ));
+            head(p, to, Vec2::new(-1.0, 0.0), b.width() * 0.3, stroke);
         }
         Icon::Info => {
             p.circle_stroke(c, b.width() * 0.5 - w * 0.5, stroke);

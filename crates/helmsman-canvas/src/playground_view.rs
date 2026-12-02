@@ -138,6 +138,14 @@ impl Link {
     }
 }
 
+/// The instruction a question card belongs to, kept when its run is gone.
+#[derive(Clone, Debug)]
+struct CardRun {
+    instruction: String,
+    project: String,
+    scope: crate::scope::Scope,
+}
+
 pub struct PlaygroundView {
     pub session: Session,
     /// The Messages tab's log.
@@ -233,6 +241,9 @@ pub struct PlaygroundView {
     /// The question that goes with the instruction under way or just
     /// done.
     pub card: Option<crate::ask::Card>,
+    /// What the card's instruction was, kept after its run is gone so an
+    /// answer can send it again (Nick, 2026-12-01).
+    card_run: Option<CardRun>,
     /// The I/O tab's field for a start state in words, and its own way to
     /// the relay (`crate::start_state`): it never shares the question
     /// card's link, so neither drops the other's answer.
@@ -368,6 +379,7 @@ impl PlaygroundView {
             side: Link::default(),
             side_answer: crate::claude::Side::default(),
             card: None,
+            card_run: None,
             start: crate::start_state::Card::default(),
             start_link: Link::default(),
             start_answer: crate::claude::Side::default(),
@@ -1076,6 +1088,11 @@ impl PlaygroundView {
             self.session.src.as_str()
         };
         let message = crate::ask::message(&run.instruction, program);
+        self.card_run = Some(CardRun {
+            instruction: run.instruction.clone(),
+            project: run.project.clone(),
+            scope: run.scope.clone(),
+        });
         self.side_send(crate::ask::AGENT, &message, ctx);
         self.card = Some(crate::ask::Card::default());
     }
@@ -1097,8 +1114,80 @@ impl PlaygroundView {
         self.side_answer.stop();
         self.side.abort();
         self.card = None;
+        self.card_run = None;
         self.held = None;
         self.fallback = None;
+    }
+
+    /// The instruction was stopped: what waited on its change is let go,
+    /// and an answer already picked is the engineer's to give again. The
+    /// question stays.
+    fn release_question(&mut self) {
+        self.held = None;
+        self.fallback = None;
+        if self
+            .card
+            .as_ref()
+            .is_some_and(|c| matches!(c.state, crate::ask::State::Checking | crate::ask::State::Amending))
+        {
+            self.side_answer.stop();
+            self.side.abort();
+        }
+        self.reopen_question();
+    }
+
+    /// An answer that went nowhere is not one: the card asks again.
+    fn reopen_question(&mut self) {
+        use crate::ask::State;
+        if let Some(card) = &mut self.card
+            && matches!(
+                card.state,
+                State::Sent | State::Waiting | State::Checking | State::Amending
+            )
+        {
+            card.picked = None;
+            card.state = State::Open;
+        }
+    }
+
+    /// The instruction of the card sent again with the answer picked,
+    /// as a new run, when none is under way. Says whether it went.
+    fn resend_with_answer(&mut self, ctx: &egui::Context) -> bool {
+        let Some(of) = self.card_run.clone() else {
+            return false;
+        };
+        if self.instruct.busy() || of.project != self.proj.open {
+            return false;
+        }
+        let Some((q, k)) = self.card.as_ref().and_then(|c| c.question.clone().zip(c.picked)) else {
+            return false;
+        };
+        let text = crate::ask::with_answer(&of.instruction, &q, k);
+        let file = crate::instruct::target(&of.scope);
+        let log = self.proj.log();
+        let earlier = crate::instruct::history(log.iter().map(String::as_str), &file);
+        let (diags, devices, settings) = self.agent_env();
+        self.instruct.edits = self.chat.serves(crate::instruct::AGENT);
+        let env = crate::instruct::Env {
+            project: &self.proj.open,
+            scope: of.scope.clone(),
+            files: &self.proj.files,
+            source: &self.session.src,
+            diagnostics: &diags,
+            devices: &devices,
+            settings,
+        };
+        let Ok(ask) = self.instruct.restart(&env, &earlier, &of.instruction, &text) else {
+            return false;
+        };
+        if let Some(card) = &mut self.card {
+            card.state = crate::ask::State::Sent;
+        }
+        self.chat.stop();
+        self.link.abort();
+        self.asked_at = ctx.input(|i| i.time);
+        self.send_ask(&ask, ctx);
+        true
     }
 
     /// The instruction's environment for the run under way, as
@@ -1132,8 +1221,21 @@ impl PlaygroundView {
                 .answer
                 .as_ref()
                 .is_none_or(|a| !a.running() || !a.text.trim().is_empty());
+        let over = !self.instruct.busy();
+        if over && self.card_run.as_ref().is_none_or(|r| r.project != self.proj.open) {
+            // Another project's question: nothing goes out.
+            return;
+        }
         let Some(card) = &mut self.card else { return };
-        if !card.pick(k, drafted) {
+        if !card.pick(k, drafted && !over) {
+            return;
+        }
+        if over {
+            // The run ended (failed, stopped, refused, or its change is
+            // held): the instruction goes out again with the answer.
+            if !self.resend_with_answer(ctx) {
+                self.reopen_question();
+            }
             return;
         }
         let Some((q, k)) = card.question.clone().zip(card.picked) else {
@@ -1357,12 +1459,14 @@ impl PlaygroundView {
         } else if let Some(text) = done
             && let Some(card) = &mut self.card
         {
-            match text {
-                Ok(text) => card.asked(&text),
-                Err(_) => self.card = None,
+            if let Ok(text) = text {
+                card.asked(&text);
+            } else {
+                self.card = None;
+                self.card_run = None;
             }
         }
-        self.tidy_question();
+        self.tidy_question(ctx);
     }
 
     /// Whether the I/O tab offers a start state in words: only on the free
@@ -1683,16 +1787,45 @@ impl PlaygroundView {
         }
     }
 
-    /// A card with nothing on it, and one nobody answered once its
-    /// instruction is over, go.
-    fn tidy_question(&mut self) {
-        let unanswered = self.card.as_ref().is_some_and(|c| c.picked.is_none());
+    /// A card with nothing on it, and one of another project than the one
+    /// open, go. A question stays until it is answered, replaced by a new
+    /// instruction's or left with its project (Nick, 2026-12-01); an
+    /// answer that no change can come for (the run is over without one)
+    /// is given again, or asked for again.
+    fn tidy_question(&mut self, ctx: &egui::Context) {
+        use crate::ask::State;
         let no_question = self
             .card
             .as_ref()
-            .is_some_and(|c| c.state != crate::ask::State::Asking && c.shown().is_none());
-        if no_question || (unanswered && !self.instruct.busy()) {
+            .is_some_and(|c| c.state != State::Asking && c.shown().is_none());
+        let elsewhere = self
+            .card_run
+            .as_ref()
+            .is_some_and(|r| r.project != self.proj.open);
+        if no_question || elsewhere {
             self.drop_question();
+            return;
+        }
+        if self.instruct.busy() {
+            return;
+        }
+        match self.card.as_ref().map(|c| c.state.clone()) {
+            Some(State::Waiting) => {
+                if !self.resend_with_answer(ctx) {
+                    self.reopen_question();
+                }
+            }
+            Some(State::Sent | State::Checking | State::Amending)
+                if self.instruct.outcome.as_ref().is_some_and(|o| {
+                    matches!(
+                        o.kind,
+                        crate::instruct::Kind::Failed | crate::instruct::Kind::Refused
+                    )
+                }) =>
+            {
+                self.reopen_question();
+            }
+            _ => {}
         }
     }
 
@@ -2053,7 +2186,7 @@ impl PlaygroundView {
 
     /// [`Self::stop_answer`], saying `why` in the instruction's outcome.
     fn stop_answer_with(&mut self, why: &str) {
-        self.drop_question();
+        self.release_question();
         self.chat.stop();
         self.link.abort();
         if self.instruct.busy() {
@@ -3397,7 +3530,7 @@ impl PlaygroundView {
         self.summary_settle();
         self.settle(ctx);
         self.design_count();
-        self.tidy_question();
+        self.tidy_question(ctx);
         let t = ctx.input(|i| i.time);
         self.check_due(t, false);
         self.arrange();

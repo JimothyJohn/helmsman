@@ -341,13 +341,90 @@ impl Card {
     }
 }
 
+/// What the first answer's tooltip says besides what every answer's does.
+const ENTER_TIP: &str = "Pick this answer, the one suggested first. Enter picks it. The change is checked against it before it is written.";
+/// The other answers' tooltip.
+const PICK_TIP: &str = "Pick this answer. The change is checked against it before it is written.";
+/// The symbol's own tooltip.
+const ENTER_SYMBOL_TIP: &str = "Enter picks the first answer.";
+/// The side of the Enter symbol, points.
+const ENTER_SIDE: f32 = 18.0;
+
+/// An answer as a button: the text wraps, a word too long for the row
+/// breaks, and the row is as tall as the text needs. With `enter` the
+/// Enter symbol sits at its right end, reported as `agent answer enter`
+/// (the first answer, while the question is open).
+fn answer_button(
+    ui: &mut egui::Ui,
+    chrome: &mut crate::editor::Chrome,
+    answer: &str,
+    enter: bool,
+) -> egui::Response {
+    use egui::text::LayoutJob;
+    let pad = ui.spacing().button_padding;
+    let width = ui.available_width();
+    // In a column too narrow for the usual margins they close up, and the
+    // symbol shrinks to what is left, never under 8 pt.
+    let side = if enter {
+        (width - 4.0).clamp(8.0, ENTER_SIDE)
+    } else {
+        0.0
+    };
+    let px = pad.x.min(((width - side) / 2.0).max(2.0));
+    let wrap = (width - side - 2.0 * px - if enter { 2.0 } else { 0.0 }).max(6.0);
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let color = ui.visuals().widgets.inactive.fg_stroke.color;
+    let mut job = LayoutJob::simple(answer.to_string(), font, color, wrap);
+    job.wrap.break_anywhere = true;
+    let galley = ui.fonts_mut(|f| f.layout_job(job));
+    let high = (galley.size().y.max(side) + 2.0 * pad.y).max(ui.spacing().interact_size.y);
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, high), egui::Sense::click());
+    let response = response.tip(if enter { ENTER_TIP } else { PICK_TIP });
+    if ui.is_rect_visible(rect) {
+        let v = *ui.style().interact(&response);
+        let painter = ui.painter();
+        painter.rect(
+            rect.expand(v.expansion),
+            v.corner_radius,
+            v.weak_bg_fill,
+            v.bg_stroke,
+            egui::StrokeKind::Inside,
+        );
+        let text_at = egui::pos2(rect.left() + px, rect.center().y - galley.size().y / 2.0);
+        painter.galley(text_at, galley, color);
+    }
+    if !enter {
+        return response;
+    }
+    let symbol = egui::Rect::from_center_size(
+        egui::pos2(rect.right() - px - side / 2.0, rect.center().y),
+        egui::Vec2::splat(side),
+    );
+    let ink = ui.style().interact(&response).fg_stroke.color;
+    crate::glyphs::paint(ui.painter(), symbol, crate::glyphs::Icon::Enter, ink);
+    ui.interact(symbol, response.id.with("enter"), egui::Sense::hover())
+        .tip(ENTER_SYMBOL_TIP);
+    chrome.hit("agent answer enter", symbol);
+    response
+}
+
 /// The card: the question, then a button for each answer; once one is
 /// picked, that answer and what became of it. Returns the answer clicked.
 /// Every row wraps inside the tab's width (a row that does not would
 /// widen the panel every frame), and the card is never taller than the
 /// room left in the tab: a long question scrolls inside it, so an answer
 /// is never pushed off the screen.
-pub fn ui(ui: &mut egui::Ui, chrome: &mut crate::editor::Chrome, card: &Card) -> Option<usize> {
+/// With `note` under the question while it is open: a line for when the
+/// instruction is over and the answer sends it again. `leave` points of
+/// the tab's height stay for what is under the card (a held change's
+/// buttons), and the card scrolls inside the rest.
+pub fn ui(
+    ui: &mut egui::Ui,
+    chrome: &mut crate::editor::Chrome,
+    card: &Card,
+    note: Option<&str>,
+    leave: f32,
+) -> Option<usize> {
     use egui::RichText;
     let q = card.shown()?;
     let t = crate::theme::theme(ui);
@@ -359,7 +436,7 @@ pub fn ui(ui: &mut egui::Ui, chrome: &mut crate::editor::Chrome, card: &Card) ->
         .stroke(egui::Stroke::new(2.0, t.accent))
         .corner_radius(6.0)
         .inner_margin(8.0);
-    let room = (ui.available_height() - 16.0).max(120.0);
+    let room = (ui.available_height() - 16.0 - leave).max(96.0);
     let r = frame
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -374,12 +451,16 @@ pub fn ui(ui: &mut egui::Ui, chrome: &mut crate::editor::Chrome, card: &Card) ->
                         .add(egui::Label::new(RichText::new(&q.text).strong()).wrap())
                         .tip("A question about how the machine should behave, asked while the change is made. Answer it with one click, or leave it: the change goes on either way.");
                     chrome.hit("agent question", r.rect);
+                    if let Some(note) = note.filter(|_| card.state == State::Open) {
+                        let r = ui
+                            .add(egui::Label::new(RichText::new(note).color(t.muted)).wrap())
+                            .tip("Why the question is still here: it can still be answered.");
+                        chrome.hit("agent card note", r.rect);
+                    }
                     match card.picked {
                         None => {
                             for (k, answer) in q.answers.iter().enumerate() {
-                                let r = ui
-                                    .add(egui::Button::new(RichText::new(answer)).wrap())
-                                    .tip("Pick this answer. The change is checked against it before it is written.");
+                                let r = answer_button(ui, chrome, answer, k == 0 && card.state == State::Open);
                                 chrome.hit(format!("agent answer {k}"), r.rect);
                                 if r.clicked() {
                                     clicked = Some(k);

@@ -522,6 +522,9 @@ impl Pending {
     }
 }
 
+/// Height kept under a question for a held change's buttons, pt.
+const HELD_ROOM: f32 = 240.0;
+
 /// Why Build is off while a change is held.
 pub const HELD_BLOCKS_BUILD: &str = "Apply or discard the held change first.";
 
@@ -977,6 +980,45 @@ impl Instruct {
             context: Vec::new(),
             retry: false,
         })
+    }
+
+    /// `instruction`, whose run is over, sent again as `text` (the
+    /// instruction with the engineer's answer in it, `crate::ask::with_answer`),
+    /// as a new run: no outcome of the old one is left, a change still
+    /// held stays held, and what was collected for the next instruction
+    /// is not spent.
+    ///
+    /// # Errors
+    /// A run is under way, or another project's change is held.
+    pub fn restart(
+        &mut self,
+        env: &Env<'_>,
+        earlier: &[String],
+        instruction: &str,
+        text: &str,
+    ) -> Result<Ask, String> {
+        if self.busy() {
+            return Err("Still working on the last instruction.".into());
+        }
+        if let Some(a) = self.held_elsewhere() {
+            return Err(format!("A change is held for {a}."));
+        }
+        let (about, chips, draft) = (self.about.clone(), self.chips.clone(), self.draft.clone());
+        let named = self.named.clone();
+        self.held = None;
+        let ask = self.begin(env, earlier, instruction.to_string(), text, false);
+        // The first send spent them; the next instruction's are still its own.
+        self.about = about;
+        self.named = named;
+        self.chips = chips;
+        // The box showed the instruction again after the failure: it is
+        // sent, so it is not in the box twice.
+        self.draft = if draft.trim() == instruction {
+            String::new()
+        } else {
+            draft
+        };
+        Ok(ask)
     }
 
     /// A change that passed its checks ([`Step::Apply`]) but does not do
@@ -2967,6 +3009,54 @@ fn box_height(ui: &egui::Ui, text_empty: bool) -> f32 {
 /// of it. Idle, it offers examples in the program's own names and the
 /// fixes for names the draft spells another way ([`crate::phrasing`]).
 pub fn ui(ui: &mut egui::Ui, chrome: &mut crate::editor::Chrome, s: &mut Instruct, v: &View) -> Option<Act> {
+    let pick = enter_pick(ui, s, v);
+    let act = tab_ui(ui, chrome, s, v);
+    pick.map(Act::Answer).or(act)
+}
+
+/// A new press of Enter while a question is open picks its first answer
+/// (Nick, 2026-12-01). New: not a repeat, no modifier, and the key was up
+/// at the frame before, so the press that sent the instruction (consumed
+/// by the box, and still down when the question comes) never answers it.
+/// Not while another field, a menu or a modal has the keyboard, nor in a
+/// box that has text: that Enter sends the text.
+fn enter_pick(ui: &egui::Ui, s: &Instruct, v: &View) -> Option<usize> {
+    let ctx = ui.ctx();
+    let key = egui::Id::unique("agent-enter-down");
+    let now = ctx.cumulative_pass_nr();
+    let down = ui.input(|i| i.key_down(egui::Key::Enter));
+    let before = ctx
+        .data(|d| d.get_temp::<(u64, bool)>(key))
+        .is_some_and(|(at, was)| was && at + 2 >= now);
+    ctx.data_mut(|d| d.insert_temp(key, (now, down)));
+    let card = v.card.as_ref()?;
+    if card.state != crate::ask::State::Open || card.picked.is_some() || card.shown().is_none() {
+        return None;
+    }
+    let fresh = ui.input(|i| {
+        i.events.iter().any(|e| {
+            matches!(e, egui::Event::Key { key: egui::Key::Enter, pressed: true, repeat: false, modifiers, .. }
+                if modifiers.is_none())
+        })
+    });
+    if !fresh || before || ctx.any_popup_open() {
+        return None;
+    }
+    let field = ctx.data(|d| d.get_temp::<egui::Id>(egui::Id::unique("agent-field-id")));
+    let keyboard = ctx.memory(|m| (m.focused(), m.top_modal_layer().is_some()));
+    let ours = match keyboard {
+        (_, true) => false,
+        (None, _) => true,
+        (Some(f), _) => Some(f) == field && s.draft.trim().is_empty(),
+    };
+    if !ours {
+        return None;
+    }
+    ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+    Some(0)
+}
+
+fn tab_ui(ui: &mut egui::Ui, chrome: &mut crate::editor::Chrome, s: &mut Instruct, v: &View) -> Option<Act> {
     // The chips take their rows first (the selection can fill several).
     chips_ui(ui, chrome, s);
     let Some(below) = v.room_below else {
@@ -2978,7 +3068,7 @@ pub fn ui(ui: &mut egui::Ui, chrome: &mut crate::editor::Chrome, s: &mut Instruc
         {
             act = big_ui(ui, chrome, estimate).or(act);
         }
-        act = question_ui(ui, chrome, v).or(act);
+        act = question_ui(ui, chrome, s, v).or(act);
         return area_ui(ui, chrome, s, v, None).or(act);
     };
     // Top down: the box, its buttons, a question when there is one, and
@@ -2992,7 +3082,7 @@ pub fn ui(ui: &mut egui::Ui, chrome: &mut crate::editor::Chrome, s: &mut Instruc
     {
         act = big_ui(ui, chrome, estimate).or(act);
     }
-    act = question_ui(ui, chrome, v).or(act);
+    act = question_ui(ui, chrome, s, v).or(act);
     let fill = (ui.available_height() - 2.0 * ANSWER_MARGIN - 2.0 - below).max(0.0);
     area_ui(ui, chrome, s, v, Some(fill)).or(act)
 }
@@ -3001,9 +3091,26 @@ pub fn ui(ui: &mut egui::Ui, chrome: &mut crate::editor::Chrome, s: &mut Instruc
 /// buttons and the answer area (Nick, 2026-11-23: "the questions should
 /// pop up distinctly"): [`crate::ask::ui`] draws it as a card in the
 /// accent colour.
-fn question_ui(ui: &mut egui::Ui, chrome: &mut crate::editor::Chrome, v: &View) -> Option<Act> {
+fn question_ui(ui: &mut egui::Ui, chrome: &mut crate::editor::Chrome, s: &Instruct, v: &View) -> Option<Act> {
     let card = v.card.as_ref()?;
-    let k = crate::ask::ui(ui, chrome, card);
+    // Once the instruction is over the question can still be answered:
+    // the card says so, and that it sends the instruction again.
+    let note = (!s.busy()).then(|| {
+        if s.outcome.as_ref().is_some_and(|o| matches!(o.kind, Kind::Failed | Kind::Refused)) {
+            "The change was not made. You can still answer: your instruction is sent again with your answer."
+        } else if s.pending.is_some() {
+            "You can still answer: your instruction is sent again with your answer. The held change stays until the new one replaces it."
+        } else {
+            "You can still answer: your instruction is sent again with your answer."
+        }
+    });
+    let k = crate::ask::ui(
+        ui,
+        chrome,
+        card,
+        note,
+        if s.pending.is_some() { HELD_ROOM } else { 0.0 },
+    );
     ui.add_space(4.0);
     k.map(Act::Answer)
 }
@@ -3053,6 +3160,7 @@ fn box_ui(
         .inner
     } else {
         let out = chat_box_sized(ui, &mut s.draft, "agent-instruction", hint, tip, height);
+        ui.data_mut(|d| d.insert_temp(egui::Id::unique("agent-field-id"), out.0.id));
         if std::mem::take(&mut chrome.focus_describe) {
             out.0.request_focus();
         }
