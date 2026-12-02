@@ -1168,6 +1168,22 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   asked: 2026-12-02
   by: claude-session (board run)
 
+- [ ] **The Windows job fails on a different test file each run** — Why it matters: `box (windows-latest)` is not a required check, and it has been red on dev and on PRs with tests the change never touched: `devconf_console_port.rs` three tests on 2026-11-30 and 2026-12-01 ("the console answered 404" where the address tried should be named), and four of eight in `dhcp.rs` on PR #708 on 2026-12-02 (no answer from the box's server). A job that is usually red tells nobody anything, and a real Windows break would hide in it. With the tester: find out whether these are the runner (ports 80 and 67 in use or refused there) or the box on Windows.
+  result: the Windows job is green on dev three runs in a row, or each failing test names a cause and is fixed or documented as not run on Windows
+  est: 4h
+  difficulty: med
+  id: windows-box-job-red
+  asked: 2026-12-02
+  by: claude-session (board run)
+
+- [ ] **A canvas test's trace stream was refused with 503 on the macOS runner** — Why it matters: `ui_tests::help_tab::a_click_on_an_error_in_the_messages_opens_help_and_asks_about_it` failed once on PR #708's macOS job on 2026-12-02: the test box answered `/api/modules/cell/trace/events` with 503 (box_tests.rs:285), on a change that does not touch tracing. Either the box runs out of stream slots when the suite runs in parallel on a slow runner, or the test asks before the module is up. With the tester for a root cause.
+  result: the cause is named and the test waits for it or the box's limit is raised for it
+  est: 2h
+  difficulty: med
+  id: canvas-trace-503-flake
+  asked: 2026-12-02
+  by: claude-session (board run)
+
 - [x] **The browser smoke run shows a found device the library does not know** — Why it matters: the Devices tab's row for such a device, with its "Build from vendor file…" button, the notes beside it and the Add it offers after a profile is saved (#452, 2026-11-15), has only ever been drawn by the headless UI tests, which check geometry and text and not what a browser shows. `scripts/canvas-smoke.py` never scans a device the library lacks, so no screenshot holds that row. Give the box page's smoke run (`make canvas-smoke BOX=1`) a found device with no library profile (a scripted scan answer or a loopback device the smoke box can find, never a bench device), and take a screenshot of the row, of the note after a file is picked, and of the row once a profile is saved.
   result: the vendor-file path is looked at in a real browser on every smoke run, at the panel's default width
   est: 3h
