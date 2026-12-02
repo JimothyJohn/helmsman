@@ -817,7 +817,7 @@ impl BoxView {
         let o = self.projects.open.as_ref()?;
         let act = self.projects.gens.waiting_for(&o.name)?;
         Some(format!(
-            "This page asked to {act} and the box has not answered yet. Try again when it has."
+            "This page asked to {act} and the box has not answered yet. Try again when it has. If it does not answer, reload the page: a held change is lost then."
         ))
     }
 

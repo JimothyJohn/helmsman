@@ -1552,6 +1552,13 @@ impl BoxProjects {
             );
             return;
         }
+        if !helmsman_project::project_name(to) {
+            self.note(
+                format!("{to:?} is not a project name: use 1 to 48 of a-z 0-9 _ -. Nothing was renamed."),
+                true,
+            );
+            return;
+        }
         if self.projects.iter().any(|p| p.name == to) {
             self.note(
                 format!("{to} is already a project here. Nothing was renamed: pick another name."),

@@ -635,7 +635,7 @@ staged and slowly implemented specs.
 - **A change can become discard-only.** A change is made for a project by
   its name, and a name can be taken by another project. When this page asks
   to rename, delete or replace a project (a Replace of an upload, or a
-  rename to or from its name), or a plain upload takes its name, a change
+  rename to or from its name), or a plain upload takes its name while the page still listed it, a change
   held for that name can never be shown or applied again, even if the
   request is refused, never answered, or the name is given back. Show
   Changes and Apply go off, the change stays held, and Discard still works;

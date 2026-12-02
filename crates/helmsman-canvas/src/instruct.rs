@@ -527,6 +527,9 @@ struct GensInner {
     /// The last thing that raised each name: the act this page asked of
     /// it, or `None` for a project of that name uploaded.
     act: std::collections::BTreeMap<String, Option<String>>,
+    /// The act last asked of each name, whatever raised it since: what its
+    /// waiting is for.
+    asked: std::collections::BTreeMap<String, String>,
 }
 
 impl std::fmt::Debug for Gens {
@@ -575,6 +578,7 @@ impl Gens {
             *g.era.entry((*n).to_string()).or_default() += 1;
             *g.waiting.entry((*n).to_string()).or_default() += 1;
             g.act.insert((*n).to_string(), Some(act.to_string()));
+            g.asked.insert((*n).to_string(), act.to_string());
         }
     }
 
@@ -612,7 +616,7 @@ impl Gens {
     pub fn waiting_for(&self, name: &str) -> Option<String> {
         let g = self.0.borrow();
         g.waiting.get(name).filter(|n| **n > 0)?;
-        g.act.get(name).cloned().flatten()
+        g.asked.get(name).cloned()
     }
 
     /// `names` were taken by an upload: nothing made for them before is
