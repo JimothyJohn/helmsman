@@ -524,8 +524,9 @@ struct GensInner {
     era: std::collections::BTreeMap<String, u64>,
     /// Acts asked and not answered, per name.
     waiting: std::collections::BTreeMap<String, u32>,
-    /// The words of the last act asked of each name.
-    act: std::collections::BTreeMap<String, String>,
+    /// The last thing that raised each name: the act this page asked of
+    /// it, or `None` for a project of that name uploaded.
+    act: std::collections::BTreeMap<String, Option<String>>,
 }
 
 impl std::fmt::Debug for Gens {
@@ -573,7 +574,7 @@ impl Gens {
         for n in names {
             *g.era.entry((*n).to_string()).or_default() += 1;
             *g.waiting.entry((*n).to_string()).or_default() += 1;
-            g.act.insert((*n).to_string(), act.to_string());
+            g.act.insert((*n).to_string(), Some(act.to_string()));
         }
     }
 
@@ -594,18 +595,33 @@ impl Gens {
         self.answered(names);
     }
 
-    /// The words of the last act asked of `name`.
+    /// What happened to `name` since what was made for it, in words that
+    /// start in lower case: "this page asked to rename a to b", or that a
+    /// project of that name was uploaded.
     #[must_use]
-    pub fn act(&self, name: &str) -> Option<String> {
-        self.0.borrow().act.get(name).cloned()
+    pub fn what(&self, name: &str) -> String {
+        match self.0.borrow().act.get(name) {
+            Some(Some(act)) => format!("this page asked to {act}"),
+            Some(None) => format!("a project named {name} was uploaded"),
+            None => format!("the project named {name} changed"),
+        }
     }
 
-    /// Raises `names` without an act: something made it unsafe to trust
-    /// what was made for them.
+    /// The act this page asked of `name` and has no reply to yet.
+    #[must_use]
+    pub fn waiting_for(&self, name: &str) -> Option<String> {
+        let g = self.0.borrow();
+        g.waiting.get(name).filter(|n| **n > 0)?;
+        g.act.get(name).cloned().flatten()
+    }
+
+    /// `names` were taken by an upload: nothing made for them before is
+    /// current.
     pub fn raise(&self, names: &[&str]) {
         let mut g = self.0.borrow_mut();
         for n in names {
             *g.era.entry((*n).to_string()).or_default() += 1;
+            g.act.insert((*n).to_string(), None);
         }
     }
 }
@@ -654,6 +670,9 @@ pub struct Instruct {
     pub run_era: u64,
     /// No project is open on the page.
     pub nothing_open: bool,
+    /// Why nothing can be sent while this page waits for the box to rename,
+    /// delete or replace the open project, if it waits.
+    pub waits_for: Option<String>,
     /// The label of the design batch last built, as its change carries it.
     pub batch_label: String,
     /// A hash of the file the instruction under way changes, as it was at
@@ -780,9 +799,9 @@ impl Instruct {
             return None;
         }
         let a = &p.apply.project;
-        let act = self.gens.act(a).unwrap_or_else(|| format!("change {a}"));
+        let what = capital(&self.gens.what(a));
         Some(format!(
-            "This change is for {a}. This page asked to {act} after it was made: it can only be discarded."
+            "This change is for {a}. {what} after it was made: it can only be discarded. Discard it and describe the change again."
         ))
     }
 
@@ -834,6 +853,8 @@ impl Instruct {
         let n = self.draft.trim().chars().count();
         if self.busy() {
             Some("Still working on the last instruction.".into())
+        } else if let Some(why) = &self.waits_for {
+            Some(why.clone())
         } else if let Some(why) = self.gone() {
             Some(why)
         } else if let Some(a) = self.held_elsewhere() {

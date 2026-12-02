@@ -1259,13 +1259,9 @@ impl PlaygroundView {
         if self.proj.gens.alive(name, era) {
             return None;
         }
-        let act = self
-            .proj
-            .gens
-            .act(name)
-            .unwrap_or_else(|| format!("change {name}"));
         Some(format!(
-            "this page asked to {act} before the answer came, so the answer is not used"
+            "{} before the answer came, so the answer is not used",
+            self.proj.gens.what(name)
         ))
     }
 

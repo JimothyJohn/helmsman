@@ -811,6 +811,16 @@ impl BoxView {
         Some((o.name.clone(), crate::scope::Scope::File(file), files))
     }
 
+    /// Why nothing can be sent for the open project while this page waits
+    /// for the box to rename, delete or replace it, if it waits.
+    fn act_waits(&self) -> Option<String> {
+        let o = self.projects.open.as_ref()?;
+        let act = self.projects.gens.waiting_for(&o.name)?;
+        Some(format!(
+            "This page asked to {act} and the box has not answered yet. Try again when it has."
+        ))
+    }
+
     /// Why an instruction cannot go to the box's agent now, if it cannot.
     fn agent_blocked(&self) -> Option<String> {
         if let Err(why) = self.writable() {
@@ -906,7 +916,7 @@ impl BoxView {
     /// ([`crate::instruct::BOX_RULES`]) and then the same message the page
     /// sends, in a new conversation on the box.
     pub fn send_instruction(&mut self, ctx: &egui::Context) {
-        if let Some(why) = self.agent_blocked() {
+        if let Some(why) = self.agent_blocked().or_else(|| self.act_waits()) {
             self.instruct.failed(&why);
             return;
         }
@@ -1159,6 +1169,7 @@ impl BoxView {
     fn sync_open(&mut self) {
         self.instruct.here = self.projects.open.as_ref().map(|o| o.name.clone());
         self.instruct.nothing_open = self.projects.open.is_none();
+        self.instruct.waits_for = self.act_waits();
     }
 
     /// Why what was made for `name` at generation `era` is no longer for
@@ -1168,13 +1179,9 @@ impl BoxView {
         if self.projects.gens.alive(name, era) {
             return None;
         }
-        let act = self
-            .projects
-            .gens
-            .act(name)
-            .unwrap_or_else(|| format!("change {name}"));
         Some(format!(
-            "this page asked to {act} before the answer came, so the answer is not used"
+            "{} before the answer came, so the answer is not used",
+            self.projects.gens.what(name)
         ))
     }
 
@@ -1386,6 +1393,9 @@ impl BoxView {
                 _ => why,
             });
         }
+        if let Some(why) = self.act_waits() {
+            return Some(why);
+        }
         if !self.agent.status.can_send() {
             return Some(self.agent.status.line());
         }
@@ -1535,7 +1545,7 @@ impl BoxView {
             .filter(|b| b.loaded)
             .map(|b| b.text.clone())?;
         let built = self.design_built.get(&o.name).copied().unwrap_or(0);
-        let blocked = self.agent_blocked().or_else(|| {
+        let blocked = self.agent_blocked().or_else(|| self.act_waits()).or_else(|| {
             if self.instruct.busy() {
                 Some("Still working on the last instruction.".to_string())
             } else {
@@ -1553,7 +1563,11 @@ impl BoxView {
     /// steps run on this box's Agent, `Design::step_brief` as each step's
     /// instruction.
     pub fn build_design(&mut self, ctx: &egui::Context) {
-        if self.agent_blocked().is_some() || self.instruct.busy() || self.instruct.pending.is_some() {
+        if self.agent_blocked().is_some()
+            || self.act_waits().is_some()
+            || self.instruct.busy()
+            || self.instruct.pending.is_some()
+        {
             return;
         }
         let Some((project, text)) = self.projects.open.as_ref().and_then(|o| {

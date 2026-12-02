@@ -1545,6 +1545,20 @@ impl BoxProjects {
             );
             return;
         }
+        if to == from {
+            self.note(
+                format!("{from} already has that name. Type a different name to rename it."),
+                true,
+            );
+            return;
+        }
+        if self.projects.iter().any(|p| p.name == to) {
+            self.note(
+                format!("{to} is already a project here. Nothing was renamed: pick another name."),
+                true,
+            );
+            return;
+        }
         self.gens.asked(&[from, to], &format!("rename {from} to {to}"));
         self.queue.push(PReq::json(
             PCall::Rename {
