@@ -127,6 +127,17 @@ by name. Claims must be true of what is built. Write like an engineer, with
 no AI tells: no "you don't X, you Y", "X, not Y" contrasts used as flourish,
 staccato fragments ("On purpose."), triplets or semicolon-chained slogans.
 
+## Errors a user meets (Nick, 2026-12-01)
+
+Every failure the box, the Skipper or the page reports says what happened
+in plain words, so the engineer understands it: what was not done, and
+whether anything was changed. A wait that runs out says it timed out; it
+never looks like a result, and never like "nothing changed" unless that is
+known. When the cause is in the software, a fault the Agent can reach, the
+Agent tries to fix it. When it is not (wiring, power, an address, a device
+that will not answer), the error says what to check, so the engineer can
+help the Agent or fix it at the machine. Text follows the Voice section above.
+
 ## Checkouts and services (Nick, 2026-11-06)
 
 - **The main checkout stays on `dev`.** No feature work in
