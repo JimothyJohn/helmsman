@@ -8191,6 +8191,7 @@ mod diagram_menu;
 mod files_tab;
 mod find_replace;
 mod first_visit;
+mod held_change;
 mod help_tab;
 mod hotkeys;
 mod io_card_hover;
