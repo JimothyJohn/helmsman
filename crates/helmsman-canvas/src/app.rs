@@ -1578,7 +1578,21 @@ impl App {
         let color = if r.hovered() { theme(ui).fg } else { color };
         let p = ui.painter();
         glyphs::paint_mark(p, Rect::from_min_size(rect.min, Vec2::splat(side)), color);
-        let at = egui::pos2(rect.min.x + side + gap, rect.center().y - galley.size().y / 2.0);
+        // The name has no descender, so the galley's box sits low on its ink:
+        // put the middle of the name's ink on the row's centre, from the
+        // face's own ink at this size: the midpoint of the capital band and
+        // the x-height band, leaning most of the way to the capitals
+        // (the name opens with one, and the other header glyphs are centred
+        // on a capital-high line, so the two must stay within half a point).
+        let band = |s: &str| {
+            let g = p.layout_no_wrap(s.to_string(), egui::FontId::proportional(22.0), color);
+            g.rows
+                .first()
+                .map_or(g.size().y / 2.0, |r| r.visuals.mesh_bounds.center().y)
+        };
+        let (cap, x) = (band("H"), band("x"));
+        let ink_mid = 0.4 * f32::midpoint(cap, x) + 0.6 * cap;
+        let at = egui::pos2(rect.min.x + side + gap, rect.center().y - ink_mid);
         p.galley(at, galley, color);
         r
     }
@@ -1597,7 +1611,9 @@ impl App {
         // never overlap; the title takes what is left and elides.
         let narrow = ui.ctx().content_rect().width() < NARROW;
         let panel = egui::Panel::top("header")
-            .frame(crate::theme::float_frame(ui))
+            // No list scrolls under the header, so no room for a corner's
+            // curve below the row: the margin is the same on both sides.
+            .frame(crate::theme::float_frame(ui).inner_margin(egui::Margin::same(8)))
             .show(ui, |ui| {
                 let size = Vec2::new(ui.available_width(), HEADER_H);
                 let t = theme(ui);

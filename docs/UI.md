@@ -123,7 +123,8 @@ The canvas must feel alive and professionally built. The theme basics stay
 
 ## Editor (desktop and tablet; a phone opens the Monitor)
 
-- **One header row (48 pt):** on the left the brand wordmark (the
+- **One header row (48 pt, in a card with 8 pt above and below it, so
+  the row's middle is the card's middle):** on the left the brand wordmark (the
   stencil encoder mark and "Helmsman", a link to the site; the name is in
   the canvas's own text face until the brand's face is bundled) and one
   menu, a three-line glyph (Nick, 2026-11-23): File (New project, Copy
