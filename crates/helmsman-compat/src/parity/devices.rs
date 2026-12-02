@@ -182,7 +182,7 @@ fn device_profile(c: &Ctx) -> Result<String, String> {
 fn device_config(c: &Ctx) -> Result<String, String> {
     let p = "parity-config";
     expect(c, "POST", "/api/projects", Some(&json!({ "name": p })), 201)?;
-    let map = format!("device moxa device:moxa-e1200 127.0.0.1:502\n{MAP}");
+    let map = format!("device moxa device:moxa-e1200 127.0.0.1:1 enip-io.port=1 modbus-tcp.port=1\n{MAP}");
     for (file, text) in [
         ("main.st", COUNTER),
         ("moxa-e1200.device", E1213_PROFILE),

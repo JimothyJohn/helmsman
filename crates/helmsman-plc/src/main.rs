@@ -160,10 +160,12 @@ usage: helmsman-plc [PROGRAM.st|PROJECT.xml ...] [--module SPEC ...] [--module-d
                        agent look a found device up in (default the public
                        library's, see docs/devices/; `off` for none)
   --devconf-console-port N
-                       the TCP port of a device's web console when that console
-                       is on this machine (127.0.0.1, ::1), 1..=65535 (default
-                       80): a console simulator cannot bind 80 unprivileged.
-                       A device anywhere else is always reached on port 80
+                       for test runs, not a production box: the TCP port of
+                       a device's web console when that console is on this
+                       same machine (127.0.0.1, ::1), 1..=65535 (default
+                       80). A console simulator started without privileges
+                       cannot bind port 80 on Linux or macOS. A device
+                       anywhere else is always reached on port 80
   --node URL           the Skipper this box programs (http://IP:PORT): the
                        canvas this box serves watches that node, as its
                        ?box= would, and deploys to it. Needs --ui
@@ -376,7 +378,13 @@ fn parse(args: &[String]) -> Result<Opts, String> {
             i += 1;
             continue;
         }
-        let v = args.get(i + 1).ok_or_else(|| format!("{flag} needs a value"))?;
+        let v = args.get(i + 1).ok_or_else(|| {
+            if flag == "--devconf-console-port" {
+                format!("{flag} needs a value: a port number from 1 to 65535")
+            } else {
+                format!("{flag} needs a value")
+            }
+        })?;
         let port = || v.parse::<u16>().map_err(|_| format!("{flag}: not a port: {v:?}"));
         match flag {
             "--scan-ms" => match v.parse::<u64>() {
@@ -1495,7 +1503,6 @@ fn start_opcua(
     ))
 }
 
-/// The chat route's relay, from `--relay` and `--relay-token`.
 /// The device-configuration setup: the kept passwords under `dir`, and
 /// `--devconf-console-port` for a console on this machine.
 fn devconf_setup(o: &Opts, dir: &Path) -> api::devconf::Setup {
@@ -1506,6 +1513,7 @@ fn devconf_setup(o: &Opts, dir: &Path) -> api::devconf::Setup {
     setup
 }
 
+/// The chat route's relay, from `--relay` and `--relay-token`.
 fn chat_setup(o: &Opts) -> Result<Option<api::chat::Setup>, String> {
     let (Some(url), Some(path)) = (&o.relay, &o.relay_token) else {
         return Ok(None);

@@ -51,9 +51,8 @@ make ship ARGS=--live-only                    # the live half again
     the run starts it and starts the box with `--devconf-console-port` set to
     its port. The box uses that port only for a console on this machine
     (127.0.0.0/8, `::1`); any other device's console is on port 80 whatever
-    the option says. A box that does not list the option in `--help` (live's,
-    until promoted) is started without it, and the journey is NOT RUN on it (no finding,
-    and `make ship` does not count it against the candidate). The
+    the option says. A box that does not list the option in `--help` is started without it,
+    and the journey is reported as not run on it (no finding). The
     simulator is linked into `helmsman-compat` only, which is why
     `make parity` builds the box and the checker in two commands.
   - `tests/features.rs` runs every written journey on this checkout's box in
