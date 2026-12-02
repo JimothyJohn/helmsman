@@ -322,14 +322,15 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   modifier held (Ctrl, Alt, Shift or Command) answers nothing; the plain
   key after it does. Moving the keyboard focus onto the question's Stop
   or Start button with Tab changes none of this, and Enter or Space on its
-  Cancel never sends. A page left alone with the question up (no input,
-  so it draws nothing) takes the first press after the half second; two
-  taps that a slow page takes in one frame are still not an answer. Its
-  buttons (Stop or Start, and Cancel) answer at once by click; Esc and a
-  click outside cancel at once and send nothing. The question says that a key answers
-  it once it has been up a moment. The page's own Stop control is never
-  held up by it. In the simulation Space runs or stops at once with no
-  question, and in a text field Space types a space. Tests:
+  Cancel never sends. A page left alone with the question up (no input)
+  takes the first press after the half second, also one that comes just
+  after it; two taps that a slow page takes in one frame are still not an
+  answer. Its buttons (Stop or Start, and Cancel) answer at once by click;
+  Esc and a click outside cancel at once and send nothing. The question
+  says that a key answers it once it has been up half a second. The
+  page's own Stop control is never held up by it. In the simulation Space
+  runs or stops at once with no question, and in a text field Space types
+  a space. Tests:
   `stop_press_tests::space_confirm_tests` (Q1 to Q8),
   `box_projects_tests::space_on_a_box_*`, `ui_tests::hotkeys`.
 - **A Stop press never becomes a Run.** After one, `run` shows Stop and
