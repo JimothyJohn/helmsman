@@ -387,7 +387,7 @@ fn answer_button(
     let wrap = (width - side - 2.0 * px - if enter { 2.0 } else { 0.0 }).max(6.0);
     let font = egui::TextStyle::Button.resolve(ui.style());
     let color = ui.visuals().widgets.inactive.fg_stroke.color;
-    let mut job = LayoutJob::simple(answer.to_string(), font, color, wrap);
+    let job = LayoutJob::simple(answer.to_string(), font, color, wrap);
     let galley = ui.fonts_mut(|f| f.layout_job(job));
     let high = (galley.size().y.max(side) + 2.0 * pad.y).max(ui.spacing().interact_size.y);
     // The id is given, not taken from the position: a note drawn above must
