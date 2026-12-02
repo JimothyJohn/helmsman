@@ -499,7 +499,9 @@ fn a_console_anywhere_in_127_8_is_reached_at_the_options_port() {
 /// on 80 never turns "refused" into "accepted and dropped". Other copies of
 /// the suite are not excluded: every assertion on a reply holds whether port
 /// 80 refuses the connection or accepts and drops it (the reply names
-/// `host:80` either way).
+/// `host:80` either way). A web server of the machine's own on port 80 (the
+/// Windows CI runner has one, answering 404 on 127.0.0.1 and on its own
+/// address) is found by `at_80` and the assertions follow what it found.
 fn lock_80() -> std::sync::MutexGuard<'static, ()> {
     static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
     LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -518,6 +520,70 @@ fn named(reply: &Json, host: &str, port: u16) -> bool {
     said.contains(&format!("{host}:{port}"))
 }
 
+/// What port 80 of `host` says to this test, asked just before the box is:
+/// nothing listens there on the Linux and macOS runners, and a web server
+/// does on the Windows runner.
+#[derive(Debug)]
+enum At80 {
+    /// No connection could be made (refused, timed out, or an address that
+    /// cannot be connected to).
+    Nothing,
+    /// A web server answered a plain `GET /` with this status.
+    Http(u16),
+    /// A connection was accepted, and then closed or answered with
+    /// something that is not HTTP.
+    Other,
+}
+
+fn at_80(host: &str) -> At80 {
+    use std::io::Write;
+    use std::net::ToSocketAddrs;
+    let Ok(addrs) = (host, 80).to_socket_addrs() else {
+        return At80::Nothing;
+    };
+    for addr in addrs {
+        let Ok(mut conn) = TcpStream::connect_timeout(&addr, Duration::from_secs(2)) else {
+            continue;
+        };
+        let _ = conn.set_read_timeout(Some(Duration::from_secs(3)));
+        let _ = conn.set_write_timeout(Some(Duration::from_secs(3)));
+        if conn
+            .write_all(format!("GET / HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n").as_bytes())
+            .is_err()
+        {
+            return At80::Other;
+        }
+        let mut head = Vec::new();
+        let mut buf = [0u8; 256];
+        while !head.contains(&b'\n') && head.len() < 1024 {
+            match conn.read(&mut buf) {
+                Ok(n) if n > 0 => head.extend_from_slice(&buf[..n]),
+                _ => break,
+            }
+        }
+        let line = String::from_utf8_lossy(&head);
+        let mut words = line.split_whitespace();
+        return match (words.next(), words.next().map(str::parse::<u16>)) {
+            (Some(v), Some(Ok(status))) if v.starts_with("HTTP/1.") => At80::Http(status),
+            _ => At80::Other,
+        };
+    }
+    At80::Nothing
+}
+
+/// The reply proves the box asked `host:80`: it names that address, or,
+/// where a web server holds port 80 of this machine, it reports the very
+/// status that server gave this test (no other listener here speaks HTTP to
+/// the box: the console simulator and the recorders count what reaches them).
+fn proves_80(reply: &Json, host: &str, found: &At80) -> bool {
+    named(reply, host, 80)
+        || matches!(found, At80::Http(status) if reply["error"]
+            .as_str()
+            .unwrap_or_default()
+            .split(|c: char| !c.is_ascii_digit())
+            .any(|w| w == status.to_string()))
+}
+
 #[test]
 fn without_the_option_a_loopback_console_is_reached_at_port_80_and_never_elsewhere() {
     let _own = lock_80();
@@ -525,6 +591,7 @@ fn without_the_option_a_loopback_console_is_reached_at_port_80_and_never_elsewhe
     let decoy = Recorder::bind(Ipv4Addr::LOCALHOST.into(), 0).unwrap();
     let b = Bench::start("default", &[]);
     b.deploy("pd", &bare_map("127.0.0.1"));
+    let found = at_80("127.0.0.1");
     let (st, j) = b.config("rio");
     assert_eq!(
         console.requests().len(),
@@ -532,11 +599,12 @@ fn without_the_option_a_loopback_console_is_reached_at_port_80_and_never_elsewhe
         "the simulator is on another port: {st} {j}"
     );
     assert_eq!(decoy.hits(), 0);
-    assert_ne!(st, 200, "nothing answers a console at port 80 here: {j}");
-    // On every OS: the failure names the port it asked, 80.
+    assert_ne!(st, 200, "no console answers at port 80 here: {j}");
+    // On every OS: the failure names the port it asked, 80, or reports what
+    // this machine's own web server on port 80 answers.
     assert!(
-        named(&j, "127.0.0.1", 80),
-        "no option: the failure must name 127.0.0.1:80 as the address tried: {j}"
+        proves_80(&j, "127.0.0.1", &found),
+        "no option: the reply must show 127.0.0.1:80 was asked (port 80 here: {found:?}): {j}"
     );
     // Where this machine lets a user listen on port 80, the box is also seen asking there.
     if let Some(on_80) = bind_80(Ipv4Addr::UNSPECIFIED.into()) {
@@ -613,6 +681,7 @@ fn a_console_on_any_other_host_gets_port_80_whatever_the_option_says() {
         let counted = control_counts(&host, &decoy);
         let base = decoy.hits();
         b.deploy(&format!("o-{}", host.replace('.', "-")), &bare_map(&host));
+        let found = at_80(&host);
         let (st, j) = b.config("rio");
         assert_ne!(st, 200, "{host}: {j}");
         assert_eq!(
@@ -620,10 +689,11 @@ fn a_console_on_any_other_host_gets_port_80_whatever_the_option_says() {
             base,
             "{host}: the box used the option's port for a console that is not on loopback (control counted: {counted})"
         );
-        // On every OS: the failure names port 80, never the option's port.
+        // On every OS: the failure names port 80 or reports what this
+        // machine's own web server there answers, never the option's port.
         assert!(
-            named(&j, &host, 80),
-            "{host}: the failure must name {host}:80 as the address tried: {j}"
+            proves_80(&j, &host, &found),
+            "{host}: the reply must show {host}:80 was asked (port 80 here: {found:?}): {j}"
         );
         assert!(
             !named(&j, &host, decoy.port),
@@ -680,22 +750,33 @@ fn an_ipv4_mapped_loopback_host_is_not_loopback_and_gets_port_80() {
 /// identity endpoint (`mac=`, a locally administered address no ARP table
 /// holds) with NO option. The box connects exactly as dev did: the replies
 /// below are what dev gives (a console on port 80 of the name's address is
-/// refused: 502 `unreachable`; an identity that was never found cannot be
-/// reached: also an error, never a 200, never a name lookup or an option).
-/// The identity is never turned into an address for the console.
+/// refused: 502 `unreachable`; where this machine's own web server holds
+/// port 80, 502 with the status it answered; an identity that was never
+/// found cannot be reached: also an error, never a 200, never a name lookup
+/// or an option). The identity is never turned into an address for the
+/// console.
 #[test]
 fn without_the_option_a_name_and_an_identity_endpoint_behave_as_on_dev() {
     let _own = lock_80();
     let console = Console::start();
     let b = Bench::start("asdev", &[]);
     b.deploy("pa", &bare_map("localhost"));
+    let found = at_80("localhost");
     let (st, j) = b.config("rio");
     assert_eq!(
         st, 502,
-        "a name endpoint with no option, console port 80 refused: {j}"
+        "a name endpoint with no option, console port 80 refused or not a console (port 80 here: {found:?}): {j}"
     );
-    assert_eq!(j["code"], "unreachable", "{j}");
-    assert!(named(&j, "localhost", 80) || j.to_string().contains(":80"), "{j}");
+    if !matches!(found, At80::Http(_)) {
+        assert_eq!(
+            j["code"], "unreachable",
+            "nothing answers HTTP at localhost:80 here ({found:?}): {j}"
+        );
+    }
+    assert!(
+        proves_80(&j, "localhost", &found) || j.to_string().contains(":80"),
+        "the reply must show port 80 of localhost was asked (port 80 here: {found:?}): {j}"
+    );
     b.deploy("pb", &bare_map("mac=02-00-00-00-00-01"));
     let (st2, j2) = b.config("rio");
     assert_ne!(st2, 200, "an identity nobody holds cannot answer: {j2}");
