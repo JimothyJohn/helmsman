@@ -503,6 +503,36 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   goes when a deploy succeeds or another project opens. Describe's
   refusals offer the same button (`agent refused help`). Nothing opens by
   itself. Tests: `box_projects_tests::skipper_running_tests`.
+- **Space over a side pane snaps it.** With the pointer over the left or
+  the right pane (and not over a floating window lying on it), Space
+  (pressed and let go, no drag, no modifier, no field or question holding
+  the keyboard) sets that pane's width to the widest row in view at its
+  natural width, plus the pane's padding and scroll bar, no narrower than
+  the pane's minimum (120 pt) and no wider than leaves the diagram 40 pt
+  (the window less 40 pt). A row that ends in buttons (a device with its
+  edit and delete, an I/O card header, Describe's Send row) is shown in
+  full with its buttons, in a pane no wider than that needs. Wrapping
+  prose (Help, an answer in Describe) counts for at most a reading width
+  of 480 pt. A second Space on the same pane while it is still at that
+  width puts back the width it had, and when the snap narrowed the pane
+  that Space is the pane's even though the pointer is now over the
+  diagram, for as long as the pointer has not moved since the snap; once
+  it moves, Space over the diagram runs or stops as before. Dragging the
+  pane's edge or showing another tab first makes the next Space snap
+  again, to the new content. A Space pressed over a pane and let go on
+  another screen snaps nothing. It never runs or stops the program, never
+  asks "Stop the machine?" and sends nothing to a box. Space with the
+  pointer anywhere else (the diagram, the bottom panel, the header, a
+  collapsed pane's strip) runs or stops as before, and moves no pane. The
+  snapped width is the pane's size in a saved layout (`pane_layout`), kept
+  and restored as a dragged width is. Help > Show hotkeys and the hotkey
+  table (the keyboard page in Help) say both jobs of Space; with Show
+  hotkeys on, the right-pane toggle's chip reads its own key
+  (Alt+Shift+3) and each open pane's Space chip is an entry of its own.
+  Where a pane's widest row is a row of buttons that wraps, Space fits the
+  pane to that row either on one line or wrapped, depending on how wide
+  the pane was. Tests:
+  `ui_tests::space_snap`, `box_projects_tests::space_snap_tests`.
 - **A file Helmsman does not use stays in the project, shown and
   shut.** A box project can hold a file Helmsman has no use for
   (`pump-curves.json`, `main.st.bak`, `README.md`, a newer release's

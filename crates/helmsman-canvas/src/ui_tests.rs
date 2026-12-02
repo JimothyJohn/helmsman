@@ -8215,6 +8215,7 @@ mod show_changes;
 mod sim_points;
 mod sim_popup;
 mod skipper_clock;
+mod space_snap;
 mod start_state;
 mod tank_example;
 mod trend_bool_lane;

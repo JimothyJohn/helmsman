@@ -417,12 +417,32 @@ pub fn badges(ctx: &egui::Context) -> Vec<(Action, String, Rect)> {
 /// one that gains a shortcut shows it with no new code. Painted over, on
 /// an opaque chip, and no widget: nothing moves and no click is eaten.
 pub fn badge(ui: &egui::Ui, rect: Rect, action: Option<Action>) {
-    let ctx = ui.ctx();
     let Some(action) = action else { return };
+    badge_text(ui, rect, action, &crate::hotkeys::short(ui.ctx(), action));
+}
+
+/// [`badge`] with the chip's left edge at `rect`'s, for a control at the
+/// left edge of its pane, where a chip hung off its right corner would
+/// run out of the pane.
+pub fn badge_inside(ui: &egui::Ui, rect: Rect, action: Action) {
+    let text = crate::hotkeys::short(ui.ctx(), action);
+    let w = ui
+        .painter()
+        .layout_no_wrap(text.clone(), egui::FontId::proportional(BADGE), theme(ui).accent)
+        .size()
+        .x;
+    let at = Rect::from_min_size(rect.min, Vec2::new(w + 6.0, rect.height()));
+    badge_text(ui, at, action, &text);
+}
+
+/// [`badge`] with the text given: for a key the table has more than one
+/// meaning for (Space over a side pane sets its width).
+pub fn badge_text(ui: &egui::Ui, rect: Rect, action: Action, text: &str) {
+    let ctx = ui.ctx();
     if !ctx.data(|d| d.get_temp::<bool>(flag())).unwrap_or(false) {
         return;
     }
-    let text = crate::hotkeys::short(ctx, action);
+    let text = text.to_string();
     if text.is_empty() {
         return;
     }

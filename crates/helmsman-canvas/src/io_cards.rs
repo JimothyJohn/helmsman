@@ -51,6 +51,22 @@ pub fn strip_width() -> f32 {
     3.0 * crate::glyphs::ROW * 0.85 + 2.0 * 2.0
 }
 
+fn strip_id() -> egui::Id {
+    egui::Id::NULL.with("io card open strip")
+}
+
+/// The room a name in an open card's head leaves to the glyph strip, which
+/// overlays its end: `room` less the strip, or `room` in a card at rest or
+/// outside any card. None in a tile: a wider pane adds columns to the grid
+/// and never widens a tile, so a tile's name cannot ask a snap for room.
+#[must_use]
+pub fn clear_of_strip(ui: &egui::Ui, room: f32) -> Option<f32> {
+    match ui.data(|d| d.get_temp::<f32>(strip_id())) {
+        Some(s) if s < 0.0 => None,
+        s => Some(room - s.unwrap_or(0.0)),
+    }
+}
+
 fn reserve_id() -> egui::Id {
     egui::Id::NULL.with("io card head reserve")
 }
@@ -397,6 +413,15 @@ pub fn show<R>(
         .inner_margin(Margin::same(margin));
     let out = frame.show(ui, |ui| {
         ui.set_width(inner);
+        // Negative marks a tile; the mark ends with the card.
+        let held = if row.tile {
+            -1.0
+        } else if row.open {
+            strip_width()
+        } else {
+            0.0
+        };
+        ui.data_mut(|d| d.insert_temp(strip_id(), held));
         if row.tile {
             // A snapshot: nothing grows under the pointer.
             let w = &mut ui.visuals_mut().widgets;
@@ -547,7 +572,11 @@ pub fn show<R>(
         }
         r
     });
+    ui.data_mut(|d| d.remove::<f32>(strip_id()));
     let rect = out.response.rect;
+    if row.tile {
+        crate::editor::snap_fixed(ui, rect);
+    }
     ui.data_mut(|d| d.insert_temp(id, rect));
     chrome.hit(format!("io card {name}"), rect);
     if sim {
