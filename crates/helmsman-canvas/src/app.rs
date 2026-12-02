@@ -926,6 +926,7 @@ impl App {
             // Over a side pane Space sets its width, and runs nothing.
             if let Some(right) = self.space_over.take() {
                 self.chrome.snap_ask = Some(right);
+                self.chrome.snap_pass = 0;
                 ctx.request_repaint();
                 return;
             }
