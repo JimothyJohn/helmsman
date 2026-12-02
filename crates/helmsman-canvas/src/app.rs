@@ -355,8 +355,10 @@ impl ConfirmKeys {
         if self.frames < Self::SHOWN {
             return Some(0.0);
         }
-        let left = self.since + Self::WAIT - now;
-        (left > 0.0).then_some(left)
+        // The same subtraction `answer` judges by, so the two cannot
+        // disagree at the threshold.
+        let up = now - self.since;
+        (up < Self::WAIT).then_some(Self::WAIT - up)
     }
 }
 
