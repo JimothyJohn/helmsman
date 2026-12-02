@@ -1589,6 +1589,137 @@ END_PROGRAM
     assert_eq!(b.head(), head);
 }
 
+/// One file holding the RETAIN function block and the program that uses
+/// it: a module's whole source, and a project's `main.st`.
+const RETAIN_MODULE: &str = "\
+FUNCTION_BLOCK Latch
+VAR_INPUT set : BOOL; reset : BOOL; END_VAR
+VAR_OUTPUT q : BOOL; END_VAR
+VAR RETAIN kept : INT; END_VAR
+  q := (q OR set) AND NOT reset;
+  kept := kept + 1;
+END_FUNCTION_BLOCK
+
+PROGRAM conveyor
+VAR_INPUT start : BOOL; END_VAR
+VAR_OUTPUT lamp : BOOL; END_VAR
+VAR l : Latch; END_VAR
+  l(set := start, reset := FALSE);
+  lamp := l.q;
+END_PROGRAM
+";
+
+/// A draft's check lists the warnings the project's check lists for the
+/// same source, a clean source lists none, and an error is a refusal.
+#[test]
+fn a_drafts_check_lists_the_same_warnings_as_the_projects_check() {
+    let b = Bench::new();
+    let s = b.alice();
+    b.project(&s, "same", &[("main.st", RETAIN_MODULE), ("io.map", MAP)]);
+    let project = post_json(b.addr, "/api/projects/same/check", Some(&s), &json!({})).json();
+    let pw = project["warnings"].as_array().unwrap();
+    assert_eq!(pw.len(), 1, "{project}");
+
+    let draft = |source: &str| {
+        post_json(
+            b.addr,
+            "/api/proposals/check",
+            Some(&s),
+            &json!({ "kind": "module", "manifest": MANIFEST, "source": source }),
+        )
+    };
+    let r = draft(RETAIN_MODULE);
+    assert_eq!(r.status, 200, "{r:?}");
+    let j = r.json();
+    let dw = j["warnings"].as_array().expect("a warnings list");
+    assert_eq!(dw.len(), 1, "{j}");
+    assert_eq!(dw[0]["severity"], "warning", "{j}");
+    assert_eq!(dw[0]["line"], pw[0]["line"], "{j} vs {project}");
+    assert_eq!(dw[0]["message"], pw[0]["message"], "{j} vs {project}");
+    assert!(
+        dw[0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("RETAIN inside a function block"),
+        "{j}"
+    );
+
+    // A clean source lists none, and the field is still there.
+    let r = draft(SOURCE);
+    assert_eq!(r.status, 200, "{r:?}");
+    assert_eq!(r.json()["warnings"], json!([]), "{:?}", r.json());
+
+    // An error is a refusal, not a warning.
+    let broken = RETAIN_MODULE.replace("lamp := l.q;", "lamp := undefined_thing;");
+    let r = draft(&broken);
+    assert_eq!(r.status, 422, "{r:?}");
+    assert!(r.json().get("ok").is_none_or(|ok| ok != &json!(true)), "{r:?}");
+}
+
+/// The deploy route's own answer lists the warnings, not only the check
+/// before it, and a clean project lists none.
+#[test]
+fn a_projects_deploy_answer_lists_its_warnings() {
+    let b = Bench::new();
+    let s = b.alice();
+    b.project(&s, "warned", &[("main.st", RETAIN_MODULE), ("io.map", MAP)]);
+    let check = post_json(b.addr, "/api/projects/warned/check", Some(&s), &json!({})).json();
+    let r = b.deploy(&s, "warned");
+    assert_eq!(r.status, 200, "{r:?}");
+    let j = r.json();
+    assert_eq!(j["warnings"], check["warnings"], "{j}");
+    let w = j["warnings"].as_array().unwrap();
+    assert_eq!(w.len(), 1, "{j}");
+    assert_eq!(w[0]["severity"], "warning", "{j}");
+    assert_eq!(w[0]["file"], "main.st", "{j}");
+    wait("the module running", || b.modules() == ["conveyor"]);
+
+    b.project(
+        &s,
+        "clean",
+        &[("main.st", MAIN), ("blocks.st", BLOCKS), ("io.map", MAP)],
+    );
+    let r = b.deploy(&s, "clean");
+    assert_eq!(r.status, 200, "{r:?}");
+    assert_eq!(r.json()["warnings"], json!([]), "{:?}", r.json());
+}
+
+/// #345 and #346 together: a file kept from a newer release arrives in
+/// the check answer's `warnings` and in the deploy's.
+#[test]
+fn a_kept_file_is_listed_as_not_used_by_the_check_and_the_deploy() {
+    let b = Bench::new();
+    let s = b.alice();
+    b.project(
+        &s,
+        "orig",
+        &[("main.st", MAIN), ("blocks.st", BLOCKS), ("io.map", MAP)],
+    );
+    std::fs::write(
+        b.projects_root().join("orig/pump-curves.json"),
+        "{\"curve\": [0.0, 1.5]}\n",
+    )
+    .unwrap();
+    let check = post_json(b.addr, "/api/projects/orig/check", Some(&s), &json!({})).json();
+    assert_eq!(check["ok"], true, "{check}");
+    let kept = |j: &Json| -> Vec<Json> {
+        j["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|w| w["file"] == "pump-curves.json")
+            .cloned()
+            .collect()
+    };
+    let k = kept(&check);
+    assert_eq!(k.len(), 1, "{check}");
+    assert_eq!(k[0]["severity"], "warning", "{check}");
+    assert!(k[0]["message"].as_str().unwrap().contains("not used"), "{check}");
+    let r = b.deploy(&s, "orig");
+    assert_eq!(r.status, 200, "{r:?}");
+    assert_eq!(kept(&r.json()), k, "{:?}", r.json());
+}
+
 #[test]
 fn concurrent_saves_never_tear_a_file() {
     let b = Arc::new(Bench::new());
