@@ -643,7 +643,7 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   by: claude-session
   audit: 2026-11-25 closed, stale: nothing says "From a spec" any more (#603). A zip made by Design is still recorded as "uploaded a zip"; a label for it is a new card if wanted.
 
-- [ ] **A starter io.map a box loads: no screen tile for a number input** — `sim_projects::example_io_map` writes `in NAME int screen NAME` for a numeric input, and a box refuses that map (`IoMap::validate`: "a screen tile is something the box shows: an out signal"). Nothing loads io.map in the page, so it shows only when such a project reaches a box: an example with a numeric input copied by "Use this device", a download and upload. Spec mode on a box avoids it (`sim_projects::box_io_map` writes no line and the review lists the inputs that need a device); the page's examples and its spec mode still write the bad line.
+- [x] **A starter io.map a box loads: no screen tile for a number input** — `sim_projects::example_io_map` writes `in NAME int screen NAME` for a numeric input, and a box refuses that map (`IoMap::validate`: "a screen tile is something the box shows: an out signal"). Nothing loads io.map in the page, so it shows only when such a project reaches a box: an example with a numeric input copied by "Use this device", a download and upload. Spec mode on a box avoids it (`sim_projects::box_io_map` writes no line and the review lists the inputs that need a device); the page's examples and its spec mode still write the bad line.
   needs: nothing
   result: every io.map the page writes loads on a box, checked in a test with `helmsman_io::text::parse` and `validate`
   est: 3h
