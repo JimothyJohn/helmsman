@@ -267,14 +267,44 @@ impl Layout<'_> {
             self.shift(&members, x0, y0);
             return (w, h);
         }
-        // Gates first, at the origin, to learn their sizes.
-        let mut gates: Vec<Option<(Vec<NodeId>, f32, f32)>> = Vec::new();
+        // Gates first, at the origin, to learn their sizes. What else the
+        // statement ends in (the writes of a call made inside a condition, a
+        // selector or a bound) goes with the gate whose blocks it reads.
+        let gate_nodes: Vec<NodeId> = st
+            .arms
+            .iter()
+            .filter_map(|&r| self.d.region(r).gate.map(|g| g.0))
+            .collect();
+        let mut loose: Vec<NodeId> = st
+            .roots
+            .iter()
+            .copied()
+            .filter(|n| !gate_nodes.contains(n))
+            .collect();
+        let mut plan: Vec<Option<Vec<NodeId>>> = Vec::new();
+        let mut seen: Vec<NodeId> = Vec::new();
         for &r in &st.arms {
-            let g = self.d.region(r).gate.map(|(n, _)| n);
-            gates.push(match g {
-                Some(n) if !self.placed.contains(&n) => Some(self.group(&[n], st.id, st.region)),
+            plan.push(match self.d.region(r).gate {
+                Some((n, _)) if !self.placed.contains(&n) && !seen.contains(&n) => {
+                    seen.push(n);
+                    let cone = self.cone(n, st.id, st.region);
+                    let (mine, other): (Vec<NodeId>, Vec<NodeId>) = loose
+                        .iter()
+                        .partition(|&&w| self.d.inputs(w).any(|i| cone.contains(&i.from)));
+                    loose = other;
+                    let mut roots = vec![n];
+                    roots.extend(mine);
+                    Some(roots)
+                }
                 _ => None,
             });
+        }
+        if let Some(Some(roots)) = plan.iter_mut().find(|p| p.is_some()) {
+            roots.append(&mut loose);
+        }
+        let mut gates: Vec<Option<(Vec<NodeId>, f32, f32)>> = Vec::new();
+        for roots in plan {
+            gates.push(roots.map(|roots| self.group(&roots, st.id, st.region)));
         }
         let gate_w = gates.iter().flatten().map(|g| g.1).fold(0.0f32, f32::max);
         let bx = if gate_w > 0.0 { x0 + gate_w + COL_GAP } else { x0 };
@@ -304,6 +334,30 @@ impl Layout<'_> {
             y += band;
         }
         (w, y - y0)
+    }
+
+    /// `n` and the blocks of statement `stmt` in `region` it reads from,
+    /// directly or not.
+    fn cone(
+        &self,
+        n: NodeId,
+        stmt: helmsman_iec::trace::StmtId,
+        region: Option<RegionId>,
+    ) -> HashSet<NodeId> {
+        let mut seen = HashSet::new();
+        let mut stack = vec![n];
+        while let Some(m) = stack.pop() {
+            if !seen.insert(m) {
+                continue;
+            }
+            for w in self.d.inputs(m) {
+                let src = self.d.node(w.from);
+                if src.stmt == stmt && src.region == region {
+                    stack.push(w.from);
+                }
+            }
+        }
+        seen
     }
 
     /// The nodes of one statement part reachable backwards from `roots`
