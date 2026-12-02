@@ -160,6 +160,55 @@ fn every_written_journey_passes_on_this_box() {
     }
 }
 
+/// A box older than the start option (the live one before it ships): its
+/// `--help` does not list `--devconf-console-port` and it refuses the
+/// option as an unknown flag. The parity run walks it, and Device settings
+/// comes back as not run on it, with the reason: neither a failure nor a
+/// pass, so `make ship` reads a gap and never a regression (docs/PARITY.md).
+#[cfg(unix)]
+#[test]
+fn a_box_without_the_console_option_reports_device_config_as_not_run() {
+    use helmsman_compat::parity::{self, Outcome};
+    use std::os::unix::fs::PermissionsExt as _;
+    let real = Path::new(env!("CARGO_BIN_EXE_helmsman-plc"));
+    let dir = work("old-box");
+    let old = dir.join("old-helmsman-plc");
+    let script = format!(
+        "#!/bin/sh\nfor a in \"$@\"; do\n  if [ \"$a\" = --devconf-console-port ]; then echo \"unknown flag $a\" >&2; exit 2; fi\ndone\nif [ \"$1\" = --help ]; then \"{real}\" --help 2>&1 | grep -v devconf-console-port; exit 0; fi\nexec \"{real}\" \"$@\"\n",
+        real = real.display()
+    );
+    std::fs::write(&old, script).unwrap();
+    std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let help = boxp::help_text(&old).unwrap();
+    assert!(
+        !help.contains("devconf-console-port"),
+        "the stand-in is an old box:\n{help}"
+    );
+
+    let outcomes = parity::check(&old, &root().join(FILE), &dir.join("run"), &[]).unwrap();
+    let o = outcomes
+        .iter()
+        .find(|(id, _)| id == "device-config")
+        .map(|(_, o)| o);
+    match o {
+        Some(Outcome::NotRun(why)) => assert!(
+            why.contains("--devconf-console-port"),
+            "the reason names the option the box lacks: {why}"
+        ),
+        other => panic!("device-config on a box without the option must be NotRun, not {other:?}"),
+    }
+    let (found, _) = parity::findings(&outcomes);
+    assert!(
+        found.iter().all(|f| !f.check.contains("device-config")),
+        "device-config is no finding on an old box (not a pass, not a failure): {found:?}"
+    );
+    let failed: Vec<_> = outcomes
+        .iter()
+        .filter(|(_, o)| matches!(o, Outcome::Fail(_)))
+        .collect();
+    assert!(failed.is_empty(), "no journey fails on an old box: {failed:?}");
+}
+
 const AGENT: [&str; 5] = ["explain", "requirements", "chat", "design", "help"];
 
 /// `agent-relay-local`, only as `COMPAT_RELAY_BIN` names it. Never a
