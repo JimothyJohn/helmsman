@@ -51,6 +51,18 @@ pub fn strip_width() -> f32 {
     3.0 * crate::glyphs::ROW * 0.85 + 2.0 * 2.0
 }
 
+fn strip_id() -> egui::Id {
+    egui::Id::NULL.with("io card open strip")
+}
+
+/// The room a name in an open card's head leaves to the glyph strip, which
+/// overlays its end: `room` less the strip, or `room` in a tile or a card at
+/// rest.
+#[must_use]
+pub fn clear_of_strip(ui: &egui::Ui, room: f32) -> f32 {
+    room - ui.data(|d| d.get_temp::<f32>(strip_id())).unwrap_or(0.0)
+}
+
 fn reserve_id() -> egui::Id {
     egui::Id::NULL.with("io card head reserve")
 }
@@ -397,6 +409,8 @@ pub fn show<R>(
         .inner_margin(Margin::same(margin));
     let out = frame.show(ui, |ui| {
         ui.set_width(inner);
+        let held = if row.open && !row.tile { strip_width() } else { 0.0 };
+        ui.data_mut(|d| d.insert_temp(strip_id(), held));
         if row.tile {
             // A snapshot: nothing grows under the pointer.
             let w = &mut ui.visuals_mut().widgets;

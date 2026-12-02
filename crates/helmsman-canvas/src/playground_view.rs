@@ -6142,6 +6142,7 @@ fn input_ui(ui: &mut egui::Ui, p: &Point, place: &str, tile: bool) -> (Option<Va
                 } else if r.clicked() {
                     out = Some(Value::Bool(!on));
                 }
+                wants_clear_of_glyphs(ui, &label, ui.available_width());
                 let name = egui::Label::new(
                     RichText::new(&label)
                         .size(crate::theme::BODY)
@@ -6236,11 +6237,22 @@ fn input_ui(ui: &mut egui::Ui, p: &Point, place: &str, tile: bool) -> (Option<Va
                     out = Some(Value::Int(i128::from(ms) * 1_000_000));
                 }
             }
-            None => anchor = Some(row_label(ui, &label, place, beside)),
+            None => {
+                wants_clear_of_glyphs(ui, &label, beside);
+                anchor = Some(row_label(ui, &label, place, beside));
+            }
         }
     });
     let anchor = anchor.unwrap_or_else(|| row_label(ui, &label, place, beside));
     (out, anchor)
+}
+
+/// A name with no control beside it is laid out in `room`, and an open
+/// card's glyphs overlay its end: a snap leaves room for the whole name
+/// clear of them.
+fn wants_clear_of_glyphs(ui: &egui::Ui, label: &str, room: f32) {
+    let room = crate::io_cards::clear_of_strip(ui, room);
+    crate::editor::snap_wants(ui, RichText::new(label).size(crate::theme::BODY), room);
 }
 
 /// A row's name, where a right-click lands, `w` wide and cut to it: its
