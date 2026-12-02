@@ -2058,8 +2058,14 @@ deploy. `--projects` takes no PROGRAM, `--module`, `--module-dir`,
   underline and no red ground, and logs them as one Messages warning;
   the browser simulation does the same from `Session::warnings`. A
   deploy takes no warnings into account, except a blocking lint (below),
-  and the deploy route's answer does not list them (the check before it
-  does). `POST /api/proposals/check` (a draft) does not list them yet.
+  but its answer lists them like the check does. `POST /api/proposals/check`
+  (a draft) lists those of a module's ST source, built by the same
+  `build::warning_diags` as the project check, and the stored proposal
+  carries the list. `POST /api/proposals/{id}/apply` answers with the
+  stored proposal's list (a clean one `[]`, a proposal stored without the
+  field no key). A rollback answers no `warnings` key: it replays a
+  snapshot nobody built or checked this time, so it claims no list. The
+  field is additive on every answer: an older box has none.
 - **The lint pass** (`st-lints`, `helmsman_iec::lint`, docs/help/lints.md):
   a pass over the parsed syntax tree, apart from the checker (so a source
   that does not compile still lists what it can), that gives each finding
@@ -2135,7 +2141,7 @@ Endpoints (also in `api/projects.rs` and `GET /api`):
 | `POST /api/projects/{p}/tests` | token or session | `{ok, red: [line], untested, tests: [{file, requirement, state, passed, why, scans, elapsed_ms}]}`; `state` is `passed`, `failed` or `untested` (never red) |
 | `POST /api/projects/{p}/requirements` | engineer | `{text, name?}`; an event stream: the agent writes the requirement's test (see Requirement tests) |
 | `POST /api/projects/{p}/replay` | engineer | sim replay evidence, as `POST /api/proposals/{id}/replay` |
-| `POST /api/projects/{p}/deploy` | engineer | `{replay?}`; as apply, plus `project: {name, recorded}` |
+| `POST /api/projects/{p}/deploy` | engineer | `{replay?}`; as apply, plus `project: {name, recorded}` and `warnings: [{file, line, col, message, severity: "warning"}]` (the check's list; an older box has none) |
 | `GET /api/projects/{p}/zip` | session | `application/zip` |
 | `POST /api/projects/{p}/zip[?replace=true]` | engineer | `application/zip` body; 201 new, 200 replaced |
 | `POST /api/projects/{p}/import?file=F[&replace=true]` | engineer | the file's bytes; 201 `{name, version, bytes}` |

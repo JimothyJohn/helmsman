@@ -233,8 +233,11 @@ struct Start<'c> {
     red: Vec<String>,
     /// A project's lint overrides, as an audit line's tail.
     overrides: String,
-    /// A project's non-blocking problems, as the check lists them.
-    warnings: Vec<Json>,
+    /// The non-blocking problems the answer lists: a project's, as the
+    /// check lists them, or a stored proposal's own. `None` when the target
+    /// has no list (a rollback, a proposal stored without one): the answer
+    /// then leaves the key out rather than claim none.
+    warnings: Option<Vec<Json>>,
 }
 
 /// The refusal of a deploy of project build `b` that a blocking lint
@@ -306,7 +309,7 @@ fn prelude<'c>(
 ) -> Result<Start<'c>, Response> {
     let mut red = Vec::new();
     let mut overrides = String::new();
-    let mut warnings = Vec::new();
+    let mut warnings = None;
     let (cs, proposal) = match target_ref {
         Target::Proposal(id) => {
             let Some(p) = super::proposal_id(id).and_then(|id| ctx.box_.proposals.get(id)) else {
@@ -328,6 +331,7 @@ fn prelude<'c>(
             {
                 return Err(r);
             }
+            warnings = p.json["warnings"].as_array().cloned();
             (p.change.clone(), Some(p))
         }
         Target::Snapshot(id) => match super::snapshot(ctx, id) {
@@ -357,7 +361,7 @@ fn prelude<'c>(
                         return Err(r);
                     }
                     overrides = super::projects::override_note(&b);
-                    warnings = super::projects::diags_json(&b.problems, "warning");
+                    warnings = Some(super::projects::diags_json(&b.problems, "warning"));
                     red = r;
                     (Some(b.change), None)
                 }
@@ -1023,9 +1027,7 @@ pub(super) fn apply(req: &Request, ctx: &Ctx, target_ref: Target<'_>) -> Respons
     detail.push_str(&overrides);
     detail.push_str(&review_note);
     let _ = record(ctx, req, 200, &detail, note);
-    Response::json(
-        200,
-        &json!({
+    let mut answer = json!({
             "applied": true,
             "red": red,
             "tier": tier.as_str(),
@@ -1038,9 +1040,11 @@ pub(super) fn apply(req: &Request, ctx: &Ctx, target_ref: Target<'_>) -> Respons
             "reload": reload,
             "project": project,
             "state": state,
-            "warnings": warnings,
-        }),
-    )
+    });
+    if let Some(w) = warnings {
+        answer["warnings"] = Json::Array(w);
+    }
+    Response::json(200, &answer)
 }
 
 /// The red requirement tests a project was deployed with, for an audit

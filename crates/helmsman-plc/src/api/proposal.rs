@@ -311,7 +311,6 @@ fn module(new: &New, catalog: &Catalog, memory: usize) -> Result<(Json, Files), 
 /// `severity: "warning"`): the compiler's notes and the lint findings of
 /// its ST source, none of which stops a proposal. A WASM module has none.
 fn warnings(code: &Code, m: &Manifest, memory: usize) -> Vec<Json> {
-    use crate::project::build::Diag;
     let Code::St(source) = code else {
         return Vec::new();
     };
@@ -320,31 +319,13 @@ fn warnings(code: &Code, m: &Manifest, memory: usize) -> Vec<Json> {
         q: m.q.map_or(0, |w| w.len),
         m: m.m.unwrap_or(memory),
     };
-    let mut found: Vec<Diag> = Vec::new();
     let (_, notes) = compile_warned(source, sizes);
-    for w in notes {
-        found.push(Diag {
-            file: manifest::SOURCE.to_string(),
-            line: w.pos.line,
-            col: w.pos.col,
-            message: w.msg,
-            ..Diag::default()
-        });
-    }
-    for l in helmsman_iec::lint::lints(source) {
-        found.push(Diag {
-            file: manifest::SOURCE.to_string(),
-            line: l.pos.line,
-            col: l.pos.col,
-            message: match &l.overridden {
-                Some(r) => format!("{} (overridden: {r})", l.msg),
-                None => l.msg.clone(),
-            },
-            id: Some(l.id.to_string()),
-            blocking: l.blocking,
-            overridden: l.overridden.clone(),
-        });
-    }
+    let found = crate::project::build::warning_diags(
+        source,
+        notes,
+        |l| (manifest::SOURCE.to_string(), l),
+        &mut std::collections::BTreeSet::new(),
+    );
     super::projects::diags_json(&found, "warning")
 }
 
