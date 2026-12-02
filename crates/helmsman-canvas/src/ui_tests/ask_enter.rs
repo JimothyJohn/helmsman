@@ -1011,63 +1011,6 @@ fn an_enter_held_since_the_send_never_answers_however_long_it_is_held() {
 }
 
 #[test]
-fn a_key_that_comes_back_down_after_the_window_regained_focus_is_not_an_answer() {
-    // The card is up and armed, Enter was released, the window loses and
-    // regains the focus, and a key that was down meanwhile arrives as a
-    // press again and again with no release seen since.
-    let mut h = open_card();
-    h.frame(vec![enter(false, false, Modifiers::NONE)]);
-    h.frame(vec![Event::WindowFocused(false)]);
-    h.frame(vec![Event::WindowFocused(true)]);
-    // It is down when the window comes back: the OS reports it down, then
-    // it keeps arriving. None of these is a new press by the engineer:
-    // only after a release has been seen since the window gained the
-    // focus does a press count.
-    held(&mut h, 1);
-    assert!(
-        open(&mut h),
-        "the first key-down after the focus came back answered: {:?}",
-        card(&mut h)
-    );
-    held(&mut h, 30);
-    assert!(open(&mut h), "a held key went on answering: {:?}", card(&mut h));
-    assert_eq!(sim(&mut h).link.sent.len(), 1);
-    // Seen up, then down again: that is a press.
-    h.frame(vec![enter(false, false, Modifiers::NONE)]);
-    tap(&mut h);
-    assert_eq!(card(&mut h).picked, Some(0));
-}
-
-#[test]
-fn the_first_enter_after_the_window_regains_focus_never_answers_and_the_next_press_does() {
-    // A held key and a fresh press look the same after a regain, so the
-    // first key-down never answers, however long after the regain it comes
-    // (the safe side; one extra press after an alt-tab is the cost). Once
-    // that key has been seen up, the next press answers.
-    let mut h = open_card();
-    h.frame(vec![Event::WindowFocused(false)]);
-    h.frame(vec![Event::WindowFocused(true)]);
-    h.wait(ARM + 0.5);
-    assert!(open(&mut h));
-    let before = sim(&mut h).link.sent.len();
-    tap(&mut h);
-    assert!(
-        open(&mut h),
-        "the first Enter after the regain answered: {:?}",
-        card(&mut h)
-    );
-    assert_eq!(sim(&mut h).link.sent.len(), before, "nothing was sent");
-    tap(&mut h);
-    assert_eq!(
-        card(&mut h).picked,
-        Some(0),
-        "the next press answers: {:?}",
-        card(&mut h)
-    );
-    assert_eq!(sim(&mut h).link.sent.len(), before + 1);
-}
-
-#[test]
 fn enter_sends_nothing_into_a_project_that_was_replaced_under_the_question() {
     // The same text, so only the generation tells it from the project the
     // question was asked in.
@@ -1092,6 +1035,347 @@ fn enter_sends_nothing_into_a_project_that_was_replaced_under_the_question() {
         );
         assert_eq!(sim(&mut h).side.sent.len(), side_n);
         assert!(!sim(&mut h).instruct.busy());
+    }
+}
+
+// ---- focus: a fresh press answers, a held key never does (Nick's
+// decision of round 2: the first Enter after the window regained the focus
+// answers when no Enter key-down was seen in the 0.25 s before it) ----
+
+/// The window loses the focus and gets it back, as the web build reports
+/// the canvas and a text field handing the focus to each other.
+fn focus_change(h: &mut Harness) {
+    h.frame(vec![Event::WindowFocused(false)]);
+    h.frame(vec![Event::WindowFocused(true)]);
+}
+
+/// A held Enter as the platforms report it: a key-down every `gap` frames
+/// (1 frame is 1/60 s, so 2 to 6 is 33 to 100 ms), no release between.
+fn held_every(h: &mut Harness, downs: usize, gap: usize) {
+    for _ in 0..downs {
+        h.frame(vec![enter(true, false, Modifiers::NONE)]);
+        for _ in 1..gap {
+            h.frame(vec![]);
+        }
+    }
+}
+
+#[test]
+fn a_fresh_enter_after_the_focus_came_back_answers_the_first_time() {
+    for (gone, after) in [(0.0, 0.0), (0.0, 0.3), (0.0, 2.0), (3.0, 0.0), (30.0, 0.0)] {
+        let mut h = open_card();
+        h.frame(vec![Event::WindowFocused(false)]);
+        h.wait(gone);
+        h.frame(vec![Event::WindowFocused(true)]);
+        h.wait(after);
+        assert!(open(&mut h), "gone {gone} s, back {after} s");
+        let before = sim(&mut h).link.sent.len();
+        tap(&mut h);
+        assert_eq!(
+            card(&mut h).picked,
+            Some(0),
+            "gone {gone} s, back {after} s: the first Enter after the regain did not answer: {:?}",
+            card(&mut h)
+        );
+        assert_eq!(
+            sim(&mut h).link.sent.len(),
+            before + 1,
+            "gone {gone} s, back {after} s"
+        );
+    }
+}
+
+#[test]
+fn a_fresh_enter_answers_after_the_focus_moved_between_the_canvas_and_a_field() {
+    // Both ways, with the field empty (the recalled instruction is what a
+    // failed run leaves, so the failed state is tried too).
+    for failed in [false, true] {
+        for to_field in [true, false] {
+            let what = format!("failed {failed}, to the field {to_field}");
+            let mut h = if failed {
+                failed_with_open_card()
+            } else {
+                open_card()
+            };
+            if !to_field {
+                focus_field(&mut h);
+            }
+            if to_field {
+                focus_field(&mut h);
+            } else {
+                click_away(&mut h);
+            }
+            focus_change(&mut h);
+            assert!(open(&mut h), "{what}");
+            let before = sim(&mut h).link.sent.len();
+            tap(&mut h);
+            assert_eq!(
+                card(&mut h).picked,
+                Some(0),
+                "{what}: the first Enter after the move did not answer: {:?}",
+                card(&mut h)
+            );
+            assert_eq!(sim(&mut h).link.sent.len(), before + 1, "{what}");
+        }
+    }
+}
+
+#[test]
+fn an_enter_held_across_a_focus_change_never_answers_however_long_and_the_next_press_does() {
+    // The key goes down to send the instruction and stays down; the focus
+    // changes before or after the question comes; key-downs 33, 50 and
+    // 100 ms apart go on for four seconds.
+    for gap in [2, 3, 6] {
+        for focus_before_question in [true, false] {
+            let what = format!("gap {gap} frames, focus change before the question {focus_before_question}");
+            let mut h = page();
+            send_with_enter_held(&mut h);
+            held_every(&mut h, 2, gap);
+            if focus_before_question {
+                focus_change(&mut h);
+                held_every(&mut h, 2, gap);
+            }
+            question_arrives(&mut h, QUESTION, vec![enter(true, false, Modifiers::NONE)]);
+            held_every(&mut h, 2, gap);
+            if !focus_before_question {
+                focus_change(&mut h);
+            }
+            held_every(&mut h, 240 / gap, gap);
+            assert!(open(&mut h), "{what}: a held key answered: {:?}", card(&mut h));
+            assert_eq!(sim(&mut h).link.sent.len(), 1, "{what}");
+            // The focus changes again in the middle of a long hold.
+            focus_change(&mut h);
+            held_every(&mut h, 240 / gap, gap);
+            assert!(
+                open(&mut h),
+                "{what}: a held key answered after a second change: {:?}",
+                card(&mut h)
+            );
+            h.frame(vec![enter(false, false, Modifiers::NONE)]);
+            h.wait(0.1);
+            assert!(open(&mut h), "{what}: the release answered");
+            tap(&mut h);
+            assert_eq!(card(&mut h).picked, Some(0), "{what}: the next press answers");
+        }
+    }
+}
+
+// ---- a new program named after the question (round 2, C) ----
+
+/// `blink` open, an instruction sent, the question shown, the Agent's
+/// program in and the name dialog open.
+fn new_program_with_question() -> Harness {
+    let mut h = page();
+    sim(&mut h).open_project("blink");
+    h.wait(0.2);
+    assert_eq!(sim(&mut h).scope(), crate::scope::Scope::NewProject);
+    sim(&mut h).instruct.draft = "make a lamp that follows start".into();
+    h.press("agent send");
+    h.frame(vec![]);
+    assert_eq!(
+        sim(&mut h).link.sent.len(),
+        1,
+        "{:?}",
+        sim(&mut h).instruct.outcome
+    );
+    question_arrives(&mut h, QUESTION, vec![]);
+    h.wait(0.2);
+    assert!(sim(&mut h).card.as_ref().is_some_and(|c| c.shown().is_some()));
+    let answer = format!(
+        "Why: as asked.\n\n```st\n{}```\n\n{}",
+        crate::instruct_tests::LAMP,
+        crate::instruct_tests::follows()
+    );
+    for _ in 0..5 {
+        let n = sim(&mut h).link.sent.len();
+        crate::instruct_tests::reply(sim(&mut h), &answer);
+        h.wait(0.2);
+        if !sim(&mut h).instruct.busy() || sim(&mut h).link.sent.len() == n {
+            break;
+        }
+    }
+    assert!(
+        sim(&mut h).program_name.is_some(),
+        "{:?}",
+        sim(&mut h).instruct.outcome
+    );
+    h
+}
+
+#[test]
+fn a_new_program_whose_instruction_drew_a_question_is_written_and_not_reported_failed() {
+    let mut h = new_program_with_question();
+    sim(&mut h).program_name.as_mut().unwrap().input = "follower".into();
+    h.frame(vec![]);
+    h.press("program ok");
+    h.wait(0.5);
+    let o = sim(&mut h).instruct.outcome.clone().expect("an outcome");
+    assert_eq!(
+        o.kind,
+        crate::instruct::Kind::Applied,
+        "the program was written: {o:?}"
+    );
+    assert_eq!(sim(&mut h).proj.open, "follower");
+    assert!(
+        !o.status.to_lowercase().contains("question was closed"),
+        "a failure shown beside a program that was written: {}",
+        o.status
+    );
+    h.wait(1.0);
+    let o = sim(&mut h).instruct.outcome.clone().expect("an outcome");
+    assert_ne!(o.kind, crate::instruct::Kind::Failed, "later: {o:?}");
+}
+
+#[test]
+fn cancelling_the_name_of_a_new_program_writes_nothing_and_claims_no_failure() {
+    let mut h = new_program_with_question();
+    let files = sim(&mut h).proj.files.clone();
+    h.press("program cancel");
+    h.wait(0.5);
+    let seen = (
+        sim(&mut h).proj.open.clone(),
+        sim(&mut h).instruct.outcome.clone(),
+        sim(&mut h).card.clone(),
+    );
+    eprintln!("OBSERVED after Cancel: {seen:?}");
+    assert!(sim(&mut h).program_name.is_none(), "the dialog closed");
+    assert_eq!(sim(&mut h).proj.open, "blink", "nothing was opened");
+    assert_eq!(sim(&mut h).proj.files, files, "nothing was written");
+    if let Some(o) = sim(&mut h).instruct.outcome.clone() {
+        assert_ne!(
+            o.kind,
+            crate::instruct::Kind::Failed,
+            "the tab claims a failure for something that did not fail: {}",
+            o.status
+        );
+    }
+}
+
+// ---- round 2, adversarial: the 0.25 s rule at its edge ----
+
+/// A card that has been up for about 0.35 s (Enter does not answer yet):
+/// the first Enter key-down of the test goes in now, then `gap` frames
+/// pass (1 frame is 1/60 s) and a second goes in. Returns the card.
+fn two_downs(gap_frames: usize, release_between: bool) -> Harness {
+    let mut h = page();
+    send_with_enter_held(&mut h);
+    h.frame(vec![enter(false, false, Modifiers::NONE)]);
+    h.wait(0.1);
+    question_arrives(&mut h, QUESTION, vec![]);
+    h.wait(0.35);
+    h.frame(vec![enter(true, false, Modifiers::NONE)]);
+    assert!(open(&mut h), "inside the first half second");
+    if release_between {
+        h.frame(vec![enter(false, false, Modifiers::NONE)]);
+        for _ in 1..gap_frames - 1 {
+            h.frame(vec![]);
+        }
+    } else {
+        for _ in 1..gap_frames {
+            h.frame(vec![]);
+        }
+    }
+    h.frame(vec![enter(true, false, Modifiers::NONE)]);
+    h
+}
+
+#[test]
+fn a_down_still_held_blocks_a_second_one_for_0_25_s_and_a_seen_release_does_not() {
+    // 14 frames are 0.233 s, 16 are 0.267 s (15, the edge, is not tried).
+    // No release seen between the downs: the first key may still be down
+    // (held, or auto-repeating with its state unknown), so a down under
+    // 0.25 s after it is not a press, and one after it is.
+    let mut h = two_downs(14, false);
+    assert!(
+        open(&mut h),
+        "no release: a down 0.233 s after another answered: {:?}",
+        card(&mut h)
+    );
+    assert_eq!(sim(&mut h).link.sent.len(), 1);
+    let mut h = two_downs(16, false);
+    assert_eq!(
+        card(&mut h).picked,
+        Some(0),
+        "no release: a down 0.267 s after another did not answer"
+    );
+    // A release that was seen ends the first press at once: down, up,
+    // down is a fresh press however short the gap, once the card is armed
+    // (Enter, Enter, Enter rushes through the recommended options).
+    // 4 frames (0.07 s) leave the card inside its first half second, so
+    // that one stays open because of ENTER_ARM and for no other reason.
+    let mut h = two_downs(4, true);
+    assert!(open(&mut h), "inside the first half second: {:?}", card(&mut h));
+    for gap in [14, 16] {
+        let mut h = two_downs(gap, true);
+        assert_eq!(
+            card(&mut h).picked,
+            Some(0),
+            "a release was seen and the card was armed: a press {gap} frames after the first did not answer"
+        );
+    }
+}
+
+#[test]
+fn a_release_that_happens_while_the_window_is_unfocused_does_not_leave_the_next_press_ignored() {
+    // The key goes down, the window loses the focus, the release is never
+    // seen (the page is not told), the window comes back a second later,
+    // and a new press is a press.
+    let mut h = open_card();
+    let before = sim(&mut h).link.sent.len();
+    held_every(&mut h, 3, 3);
+    // That hold was a press and answered; reopen the case on a new card.
+    assert_eq!(card(&mut h).picked, Some(0));
+    assert_eq!(sim(&mut h).link.sent.len(), before + 1);
+
+    let mut h = page();
+    send_with_enter_held(&mut h);
+    held_every(&mut h, 3, 3);
+    h.frame(vec![Event::WindowFocused(false)]);
+    h.wait(1.0);
+    h.frame(vec![Event::WindowFocused(true)]);
+    question_arrives(&mut h, QUESTION, vec![]);
+    h.wait(ARM + 0.3);
+    assert!(open(&mut h));
+    tap(&mut h);
+    assert_eq!(
+        card(&mut h).picked,
+        Some(0),
+        "a press after an unseen release did not answer: {:?}",
+        card(&mut h)
+    );
+}
+
+#[test]
+fn a_repeat_with_no_key_down_before_it_never_answers_and_a_press_after_it_does() {
+    let mut h = open_card();
+    focus_change(&mut h);
+    for _ in 0..40 {
+        h.frame(vec![enter(true, true, Modifiers::NONE)]);
+        h.frame(vec![]);
+    }
+    assert!(open(&mut h), "a repeat answered: {:?}", card(&mut h));
+    assert_eq!(sim(&mut h).link.sent.len(), 1);
+    h.frame(vec![enter(false, false, Modifiers::NONE)]);
+    h.wait(0.3);
+    tap(&mut h);
+    assert_eq!(card(&mut h).picked, Some(0));
+}
+
+#[test]
+fn a_modified_enter_is_not_an_answer_and_a_plain_press_after_it_is() {
+    for (name, mods) in [
+        ("Shift", Modifiers::SHIFT),
+        ("Alt", Modifiers::ALT),
+        ("Command", Modifiers::COMMAND),
+    ] {
+        let mut h = open_card();
+        focus_change(&mut h);
+        h.frame(vec![enter(true, false, mods)]);
+        h.frame(vec![enter(false, false, mods)]);
+        assert!(open(&mut h), "{name}+Enter answered after a focus change");
+        h.wait(0.5);
+        tap(&mut h);
+        assert_eq!(card(&mut h).picked, Some(0), "{name}: the plain press after it");
     }
 }
 

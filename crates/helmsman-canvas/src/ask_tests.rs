@@ -1552,4 +1552,183 @@ mod page {
             );
         }
     }
+
+    // ---- round 2: what the page says when the question goes ----
+
+    /// A failed run with its question open, the first answer clicked: the
+    /// instruction went out again and the card is answered.
+    fn answered_after_a_failed_run(v: &mut PlaygroundView) {
+        send(v, INSTRUCTION);
+        side_reply(v, QUESTION);
+        run_unreachable(v);
+        settle_frames(v);
+        assert!(open_question(v), "{:?}", v.card);
+        let before = v.link.sent.len();
+        click(v, 0);
+        resent_with_first_answer(v, before);
+        assert!(v.instruct.busy());
+    }
+
+    fn says(v: &PlaygroundView) -> String {
+        v.instruct
+            .outcome
+            .as_ref()
+            .map(|o| o.status.to_lowercase())
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn a_project_lost_after_the_answer_was_sent_does_not_say_nothing_was_sent() {
+        for how in Lose::ALL {
+            let (mut v, other) = two_projects();
+            answered_after_a_failed_run(&mut v);
+            lose(&mut v, how, &other);
+            v.tick(&egui::Context::default());
+            settle_frames(&mut v);
+            let said = says(&v);
+            assert!(
+                !said.contains("nothing was sent"),
+                "{how:?}: the answer did go out, the page says it did not: {said}"
+            );
+            assert!(
+                !said.contains("nothing was changed") || !said.contains("nothing was sent"),
+                "{how:?}: {said}"
+            );
+            assert!(said.contains(how.words()), "{how:?}: the page says why: {said}");
+            assert!(!v.instruct.busy(), "{how:?}: the resend ended with its project");
+        }
+    }
+
+    #[test]
+    fn a_said_outcome_of_an_answered_question_stays_when_the_project_is_lost() {
+        for how in Lose::ALL {
+            let (mut v, other) = two_projects();
+            answered_after_a_failed_run(&mut v);
+            // The resend ends with words only.
+            reply(
+                &mut v,
+                "Which output is the lamp, Q1 or Q2? Tell me and I will write it.",
+            );
+            assert_eq!(
+                v.instruct.outcome.as_ref().map(|o| o.kind),
+                Some(Kind::Said),
+                "{how:?}: {:?}",
+                v.instruct.outcome
+            );
+            let before = v.instruct.outcome.clone();
+            lose(&mut v, how, &other);
+            v.tick(&egui::Context::default());
+            settle_frames(&mut v);
+            let o = v.instruct.outcome.clone().expect("an outcome");
+            assert_ne!(
+                o.kind,
+                Kind::Failed,
+                "{how:?}: a reply that came in is a failure now: {}",
+                o.status
+            );
+            assert_eq!(Some(o), before, "{how:?}: the reply stays as it was");
+        }
+    }
+
+    #[test]
+    fn an_applied_outcome_of_an_answered_question_stays_when_the_project_is_lost() {
+        for how in Lose::ALL {
+            let (mut v, other) = two_projects();
+            answered_after_a_failed_run(&mut v);
+            reply(&mut v, &answer(&latched()));
+            land(&mut v);
+            assert_eq!(
+                v.instruct.outcome.as_ref().map(|o| o.kind),
+                Some(Kind::Applied),
+                "{how:?}"
+            );
+            let before = v.instruct.outcome.clone();
+            lose(&mut v, how, &other);
+            v.tick(&egui::Context::default());
+            settle_frames(&mut v);
+            let o = v.instruct.outcome.clone().expect("an outcome");
+            assert_ne!(
+                o.kind,
+                Kind::Failed,
+                "{how:?}: a change that was written is a failure now: {}",
+                o.status
+            );
+            assert_eq!(Some(o), before, "{how:?}: the outcome stays as it was");
+        }
+    }
+
+    // ---- opening another project by hand ends the question and says so,
+    // whatever the status held before ----
+
+    fn opened_by_hand_the_question_ends_and_says_so(v: &mut PlaygroundView, what: &str) {
+        v.open_project("other");
+        v.tick(&egui::Context::default());
+        settle_frames(v);
+        assert_eq!(v.card, None, "{what}: the question went");
+        let said = says(v);
+        assert!(
+            said.contains("question"),
+            "{what}: the page says the question was closed: {said:?}"
+        );
+        let agent = v.link.sent.len();
+        click(v, 0);
+        assert_eq!(v.link.sent.len(), agent, "{what}: a click sent something");
+    }
+
+    #[test]
+    fn opening_another_project_by_hand_closes_the_question_and_says_so() {
+        // After a failed run.
+        let (mut v, _) = two_projects();
+        send(&mut v, INSTRUCTION);
+        side_reply(&mut v, QUESTION);
+        run_unreachable(&mut v);
+        settle_frames(&mut v);
+        assert!(open_question(&v));
+        opened_by_hand_the_question_ends_and_says_so(&mut v, "failed run");
+        // After a Stop.
+        let (mut v, _) = two_projects();
+        send(&mut v, INSTRUCTION);
+        side_reply(&mut v, QUESTION);
+        v.stop_answer();
+        settle_frames(&mut v);
+        assert!(open_question(&v));
+        opened_by_hand_the_question_ends_and_says_so(&mut v, "stopped run");
+    }
+
+    #[test]
+    fn a_status_that_only_mentions_a_project_does_not_hide_why_the_question_closed() {
+        // The run under way, ended by the open project changing: the
+        // status that says so also says "project".
+        let (mut v, _) = two_projects();
+        send(&mut v, INSTRUCTION);
+        side_reply(&mut v, QUESTION);
+        let _rest = begin_draft(&mut v, &answer(&latched()));
+        opened_by_hand_the_question_ends_and_says_so(&mut v, "run under way");
+        // A failure whose reason says "project".
+        let (mut v, _) = two_projects();
+        send(&mut v, INSTRUCTION);
+        side_reply(&mut v, QUESTION);
+        let (seq, _) = v.link.sent.last().cloned().unwrap();
+        v.link.inbox.push(Incoming::Unreachable {
+            seq,
+            why: "the project server is offline".into(),
+        });
+        v.tick(&egui::Context::default());
+        settle_frames(&mut v);
+        assert!(open_question(&v), "{:?}", v.card);
+        assert!(says(&v).contains("project"), "precondition: {}", says(&v));
+        opened_by_hand_the_question_ends_and_says_so(&mut v, "failure that says project");
+        // A reply in words that says "project".
+        let (mut v, _) = two_projects();
+        send(&mut v, INSTRUCTION);
+        side_reply(&mut v, QUESTION);
+        reply(
+            &mut v,
+            "Which output of the project is the lamp, Q1 or Q2? Tell me and I will write it.",
+        );
+        settle_frames(&mut v);
+        assert!(open_question(&v), "{:?}", v.card);
+        assert!(says(&v).contains("project"), "precondition: {}", says(&v));
+        opened_by_hand_the_question_ends_and_says_so(&mut v, "reply that says project");
+    }
 }

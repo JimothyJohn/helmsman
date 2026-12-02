@@ -202,9 +202,18 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   another field or menu at the start of the frame (also one in another
   pane or opened later in the frame), not in the first half second after
   the question shows (a click answers at any time), and not for a key
-  that has been down since before the question or since the window
-  regained the focus (the first Enter key-down after a regain never
-  answers, however late it comes; once it is seen up the next press does). An answer picked while the Agent was writing, when
+  that has been down since before the question (a held or auto-repeating
+  Enter never answers, however long, also across a change of focus; the
+  next press after it is released does). A fresh press after the window
+  regained the focus, or the focus moved between the canvas and a text
+  field, answers the first time, when no Enter key-down was seen in the
+  0.25 s before it and no release was seen since (a release that is seen
+  ends the earlier press at once, so Enter, Enter, Enter answers each
+  time once the card is armed). A new program named after a question is written and
+  reported applied, never failed; opening another project by hand closes
+  the question and the page says so, whatever the status held before; and
+  a reply or a change that came in is not turned into a failure when the
+  project is lost afterwards. An answer picked while the Agent was writing, when
   the run then ends with no change (a reply in words, a refusal, a failed
   relay), reopens the question and sends nothing by itself.
   A question belongs to the project it was asked in, at the generation
