@@ -1793,6 +1793,12 @@ fn a_snap_in_the_io_grid_with_a_long_name_settles_in_one_space_and_leaves_the_di
             "from {took}: the grid snap ran to {settled} of a possible {max}: the diagram has {} pt",
             h.app.chrome.diagram.width()
         );
+        // A tile's cut name asks for no room: the grid needs about what the
+        // list rows around it need, not the name's full length (538 pt).
+        assert!(
+            settled < 400.0,
+            "from {took}: the grid snap ran to {settled} for a tile's cut name"
+        );
         assert!(
             h.app.chrome.diagram.width() >= 300.0,
             "from {took}: the grid snap leaves the diagram {} pt",
