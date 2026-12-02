@@ -1897,31 +1897,56 @@ fn chain(n: usize, calls: bool) -> String {
     b
 }
 
-/// The best of three lowerings (with their layout) of an ELSIF chain.
-fn lowering_time(n: usize, calls: bool) -> Duration {
-    let src = format!("{DECLS}\n{}", prog(VARS, &chain(n, calls)));
-    let p = helmsman_iec::compile(&src, common::SIZES).unwrap();
-    let map = p.trace_map();
-    (0..3)
-        .map(|_| {
-            let t0 = std::time::Instant::now();
-            let m = helmsman_diagram::lower(&src, &map).unwrap();
-            let took = t0.elapsed();
-            drop(m);
-            took
-        })
-        .min()
-        .unwrap()
+/// The best times of lowering (with layout) two ELSIF chains of `a` and `b`
+/// arms with a call in every condition, sampled alternately until the
+/// slower chain's best time is within `limit` times the faster one's, or
+/// after `rounds` samples of each. The best of many samples is the cost of
+/// the work itself: load on the machine only adds to a sample, so more
+/// samples can only bring the two bests nearer their true ratio. Work that
+/// is not linear never gets within the limit, however many are taken.
+fn lowering_times(a: usize, b: usize, limit: u32, rounds: usize) -> (Duration, Duration) {
+    let prepare = |n: usize| {
+        let src = format!("{DECLS}\n{}", prog(VARS, &chain(n, true)));
+        let map = helmsman_iec::compile(&src, common::SIZES).unwrap().trace_map();
+        (src, map)
+    };
+    let (sa, ma) = prepare(a);
+    let (sb, mb) = prepare(b);
+    let once = |src: &str, map: &_| {
+        let t0 = std::time::Instant::now();
+        let m = helmsman_diagram::lower(src, map).unwrap();
+        let took = t0.elapsed();
+        drop(m);
+        took
+    };
+    let (mut best_a, mut best_b) = (Duration::MAX, Duration::MAX);
+    for _ in 0..rounds {
+        best_a = best_a.min(once(&sa, &ma));
+        best_b = best_b.min(once(&sb, &mb));
+        if best_b <= best_a * limit {
+            break;
+        }
+    }
+    (best_a, best_b)
 }
 
 #[test]
-fn a_call_in_every_arm_of_a_long_elsif_chain_costs_no_more_than_three_times_the_plain_chain() {
-    // Measured against the same chain without the calls in the same test,
-    // best of three each. Today the cost grows with the square of the arms.
-    let plain = lowering_time(200, false);
-    let with_calls = lowering_time(200, true);
+fn a_call_in_every_arm_of_an_elsif_chain_costs_work_that_grows_with_the_arms() {
+    // The cost of lowering and laying out a chain with a
+    // split(.., lo => x, hi => z) call in every condition must grow about
+    // linearly with the number of arms. The fault was a quadratic cost:
+    // doubling 200 arms to 400 took over 20 times as long. Doubling the
+    // work takes 2 to 3.5 times as long when it is linear; the limit is 6.
+    // (Not a wall-clock limit and not a ratio to the call-free chain: a
+    // call and its two writes per arm are many more blocks, so that ratio
+    // sits near 3 with nothing wrong.)
+    let (n, doubled) = lowering_times(150, 300, 6, 40);
+    println!(
+        "150 arms {n:?}, 300 arms {doubled:?}, ratio {:.2}",
+        doubled.as_secs_f64() / n.as_secs_f64()
+    );
     assert!(
-        with_calls <= plain * 3,
-        "200 arms with split(.., lo => x, hi => z) in every condition: {with_calls:?}, plain chain {plain:?}"
+        doubled <= n * 6,
+        "300 arms took {doubled:?} and 150 arms {n:?}: more than 6 times as long for twice the arms"
     );
 }
