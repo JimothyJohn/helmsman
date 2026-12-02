@@ -1,0 +1,762 @@
+//! Enter takes the first answer (Nick, 2026-12-01): "the top option should
+//! be the most obvious, and recommended choice that they can just hit
+//! enter ... after they hit enter to send the agent a message and it
+//! responds they can hit enter to answer the top choice and make there an
+//! Enter symbol on the top option so they know they can just hit enter to
+//! rush through the options".
+//!
+//! The simulation's question card only: a box page has no question card.
+//! Driven through the page with key events as a person meets it, the
+//! Agent's and the small model's answers scripted.
+
+use eframe::egui::{self, Event, Key, Modifiers, Rect, Shape, Vec2};
+
+use super::{App, Harness};
+use crate::ask::{Card, MAX_ANSWER, MAX_QUESTION, Question, State};
+use crate::claude::{Free, Incoming, Takes};
+use crate::instruct_tests::{mine, stream};
+use crate::playground_view::PlaygroundView;
+
+const INSTRUCTION: &str = "Keep the lamp on once start was pressed.";
+const QUESTION: &str = "Q: After a power loss, does the lamp come back on by itself?\nA: Stays off until start is pressed\nA: Comes back on by itself";
+const FIRST: &str = "Stays off until start is pressed";
+
+/// The page on project `mine`, a free chat serving `ask`, the Agent tab at
+/// the right pane's default width.
+fn page() -> Harness {
+    let mut v = mine();
+    v.chat.receive(Incoming::Proxy(false));
+    v.chat.set_free_base("https://relay.example");
+    v.chat.receive(Incoming::Takes(Takes {
+        thinking_off: true,
+        agents: ["ask", "check", "edits"].map(String::from).to_vec(),
+    }));
+    v.chat.receive(Incoming::Free(Free::Open));
+    let mut app = App::sim();
+    app.sim = Some(v);
+    let mut h = Harness::new(app);
+    h.app.chrome.dock(crate::editor::Pane::Claude, true);
+    if !h.has("agent instruction") {
+        h.press("tab claude");
+    }
+    h.wait(0.3);
+    h
+}
+
+fn sim(h: &mut Harness) -> &mut PlaygroundView {
+    h.app.sim.as_mut().expect("the simulation")
+}
+
+fn enter(pressed: bool, repeat: bool, modifiers: Modifiers) -> Event {
+    Event::Key {
+        key: Key::Enter,
+        physical_key: None,
+        pressed,
+        repeat,
+        modifiers,
+    }
+}
+
+/// One new press of Enter and its release, in two frames.
+fn tap(h: &mut Harness) {
+    h.frame(vec![enter(true, false, Modifiers::NONE)]);
+    h.frame(vec![enter(false, false, Modifiers::NONE)]);
+    h.wait(0.1);
+}
+
+/// The instruction typed and sent with Enter, the key still down (no
+/// release yet): what the engineer's finger is doing when the question
+/// arrives.
+fn send_with_enter_held(h: &mut Harness) {
+    sim(h).instruct.draft = INSTRUCTION.into();
+    h.frame(vec![]);
+    let field = h.rect("agent instruction");
+    h.click(field.center());
+    h.frame(vec![enter(true, false, Modifiers::NONE)]);
+    assert_eq!(sim(h).link.sent.len(), 1, "{:?}", sim(h).instruct.outcome);
+}
+
+/// The small model answers its request in flight with `text`; the key
+/// events of the frame are `events`.
+fn question_arrives(h: &mut Harness, text: &str, events: Vec<Event>) {
+    let (seq, _) = sim(h).side.sent.last().cloned().expect("a question request");
+    let v = sim(h);
+    v.side.inbox.push(Incoming::Chunk {
+        seq,
+        text: stream(text),
+    });
+    v.side.inbox.push(Incoming::End { seq });
+    h.frame(events);
+}
+
+fn card(h: &mut Harness) -> Card {
+    sim(h).card.clone().expect("a card")
+}
+
+fn open(h: &mut Harness) -> bool {
+    sim(h)
+        .card
+        .as_ref()
+        .is_some_and(|c| c.state == State::Open && c.picked.is_none() && c.shown().is_some())
+}
+
+/// What the first answer's resend said, once it went.
+fn last_request(h: &mut Harness) -> String {
+    sim(h).link.sent.last().expect("a request").1.body.clone()
+}
+
+/// A question is under way and open, the Enter that sent the instruction
+/// released: the state in which an Enter can answer.
+fn open_card() -> Harness {
+    let mut h = page();
+    send_with_enter_held(&mut h);
+    h.frame(vec![enter(false, false, Modifiers::NONE)]);
+    h.wait(0.1);
+    question_arrives(&mut h, QUESTION, vec![]);
+    h.wait(0.2);
+    assert!(open(&mut h));
+    h
+}
+
+/// The run failed (the Agent cannot be reached) and the question is still
+/// open: the state after the card's bug of 2026-12-01.
+fn failed_with_open_card() -> Harness {
+    let mut h = open_card();
+    let (seq, _) = sim(&mut h).link.sent.last().cloned().unwrap();
+    sim(&mut h).link.inbox.push(Incoming::Unreachable {
+        seq,
+        why: "offline".into(),
+    });
+    h.wait(0.5);
+    assert!(!sim(&mut h).instruct.busy());
+    h
+}
+
+// ---- Enter answers ----
+
+#[test]
+fn enter_after_the_one_that_sent_the_instruction_picks_the_first_answer() {
+    let mut h = open_card();
+    let before = sim(&mut h).link.sent.len();
+    tap(&mut h);
+    let c = card(&mut h);
+    assert_eq!(c.picked, Some(0), "the first answer: {c:?}");
+    assert_eq!(
+        sim(&mut h).link.sent.len(),
+        before + 1,
+        "sent again with the answer"
+    );
+    let said = last_request(&mut h);
+    assert!(
+        said.contains(&format!("the engineer answered: \\\"{FIRST}\\\"")),
+        "{said}"
+    );
+    // Once answered, Enter answers nothing more.
+    tap(&mut h);
+    tap(&mut h);
+    assert_eq!(sim(&mut h).link.sent.len(), before + 1);
+    assert_eq!(card(&mut h).picked, Some(0));
+}
+
+#[test]
+fn the_enter_that_sent_the_instruction_never_answers_the_question_that_comes_after_it() {
+    // The key is still down when the question arrives, and it repeats.
+    let mut h = page();
+    send_with_enter_held(&mut h);
+    h.frame(vec![enter(true, true, Modifiers::NONE)]);
+    question_arrives(&mut h, QUESTION, vec![enter(true, true, Modifiers::NONE)]);
+    for _ in 0..3 {
+        h.frame(vec![enter(true, true, Modifiers::NONE)]);
+    }
+    assert!(open(&mut h), "a held key is not an answer: {:?}", card(&mut h));
+    assert_eq!(sim(&mut h).link.sent.len(), 1);
+    // Released in the very frame the question lands: still not an answer.
+    h.frame(vec![enter(false, false, Modifiers::NONE)]);
+    h.wait(0.3);
+    assert!(open(&mut h), "{:?}", card(&mut h));
+    assert_eq!(sim(&mut h).link.sent.len(), 1);
+    // A new press is.
+    tap(&mut h);
+    assert_eq!(card(&mut h).picked, Some(0));
+    assert_eq!(sim(&mut h).link.sent.len(), 2);
+
+    // The question arrives in the frame the key is released in.
+    let mut h = page();
+    send_with_enter_held(&mut h);
+    question_arrives(&mut h, QUESTION, vec![enter(false, false, Modifiers::NONE)]);
+    h.wait(0.3);
+    assert!(open(&mut h), "{:?}", card(&mut h));
+    assert_eq!(sim(&mut h).link.sent.len(), 1);
+}
+
+#[test]
+fn a_key_that_repeats_is_not_an_answer() {
+    // Repeat events alone, with no new press among them (the browser
+    // gives a key that was down when the window took the focus back).
+    let mut h = open_card();
+    for _ in 0..5 {
+        h.frame(vec![enter(true, true, Modifiers::NONE)]);
+    }
+    h.frame(vec![enter(false, false, Modifiers::NONE)]);
+    h.wait(0.2);
+    assert!(open(&mut h), "{:?}", card(&mut h));
+    assert_eq!(sim(&mut h).link.sent.len(), 1);
+}
+
+#[test]
+fn a_key_pressed_before_the_question_came_and_held_while_it_does_is_not_an_answer() {
+    let mut h = page();
+    send_with_enter_held(&mut h);
+    h.frame(vec![enter(false, false, Modifiers::NONE)]);
+    h.wait(0.1);
+    // Down again, still the question's wait; it arrives with the key down.
+    h.frame(vec![enter(true, false, Modifiers::NONE)]);
+    question_arrives(&mut h, QUESTION, vec![enter(true, true, Modifiers::NONE)]);
+    for _ in 0..5 {
+        h.frame(vec![enter(true, true, Modifiers::NONE)]);
+    }
+    assert!(open(&mut h), "held down through the question: {:?}", card(&mut h));
+    h.frame(vec![enter(false, false, Modifiers::NONE)]);
+    h.wait(0.2);
+    assert!(open(&mut h), "{:?}", card(&mut h));
+    assert_eq!(sim(&mut h).link.sent.len(), 1);
+    tap(&mut h);
+    assert_eq!(
+        card(&mut h).picked,
+        Some(0),
+        "a new press after the release answers"
+    );
+}
+
+#[test]
+fn enter_with_a_modifier_is_not_an_answer() {
+    for (name, mods) in [
+        ("Shift", Modifiers::SHIFT),
+        ("Ctrl", Modifiers::CTRL),
+        ("Alt", Modifiers::ALT),
+        ("Command", Modifiers::COMMAND),
+        ("Ctrl+Shift", Modifiers::CTRL | Modifiers::SHIFT),
+    ] {
+        let mut h = open_card();
+        h.frame(vec![enter(true, false, mods)]);
+        h.frame(vec![enter(false, false, mods)]);
+        h.wait(0.2);
+        assert!(open(&mut h), "{name}+Enter answered: {:?}", card(&mut h));
+        assert_eq!(sim(&mut h).link.sent.len(), 1, "{name}");
+    }
+}
+
+#[test]
+fn enter_in_a_field_with_text_sends_the_text_and_does_not_answer() {
+    // The safer of the two: the engineer who typed something means to send
+    // it, and an answer taken instead would throw their text away.
+    let mut h = failed_with_open_card();
+    assert!(
+        open(&mut h),
+        "the question is still there: {:?}",
+        sim(&mut h).card
+    );
+    sim(&mut h).instruct.draft = "Make the lamp blink.".into();
+    h.frame(vec![]);
+    let field = h.rect("agent instruction");
+    h.click(field.center());
+    let before = sim(&mut h).link.sent.len();
+    tap(&mut h);
+    assert_eq!(sim(&mut h).link.sent.len(), before + 1, "the typed text was sent");
+    let said = last_request(&mut h);
+    assert!(said.contains("Make the lamp blink."), "{said}");
+    assert!(
+        !said.contains("the engineer answered"),
+        "no answer rode along with it: {said}"
+    );
+    assert_eq!(
+        sim(&mut h).card.as_ref().and_then(|c| c.picked),
+        None,
+        "no answer was taken"
+    );
+}
+
+#[test]
+fn enter_in_the_empty_field_after_a_failed_run_answers_with_the_first_answer() {
+    let mut h = failed_with_open_card();
+    let before = sim(&mut h).link.sent.len();
+    tap(&mut h);
+    assert_eq!(card(&mut h).picked, Some(0));
+    assert_eq!(
+        sim(&mut h).link.sent.len(),
+        before + 1,
+        "the instruction goes again"
+    );
+    let said = last_request(&mut h);
+    assert!(said.contains(INSTRUCTION), "{said}");
+    assert!(said.contains(FIRST), "{said}");
+    assert!(sim(&mut h).instruct.busy());
+}
+
+#[test]
+fn enter_does_not_answer_while_another_field_or_a_menu_has_the_keyboard() {
+    // The versions' search box.
+    let mut h = open_card();
+    h.press("agent versions");
+    h.wait(0.2);
+    let find = h.rect("agent versions find");
+    h.click(find.center());
+    tap(&mut h);
+    assert!(
+        open(&mut h),
+        "Enter in the search box answered: {:?}",
+        card(&mut h)
+    );
+    assert_eq!(sim(&mut h).link.sent.len(), 1);
+
+    // The menu.
+    let mut h = open_card();
+    h.press("bar menu");
+    h.wait(0.2);
+    assert!(h.has("bar file") || h.has("bar view"), "the menu is open");
+    tap(&mut h);
+    assert!(
+        open(&mut h),
+        "Enter in the open menu answered: {:?}",
+        card(&mut h)
+    );
+    assert_eq!(sim(&mut h).link.sent.len(), 1);
+
+    // The code editor, where Enter is a new line.
+    let mut h = open_card();
+    h.app.chrome.dock(crate::editor::Pane::Code, false);
+    h.app.chrome.show(crate::editor::Pane::Code);
+    h.wait(0.3);
+    assert!(h.has("agent card"), "the card is beside the editor");
+    let before = sim(&mut h).proj.files["main.st"].clone();
+    let id = h.editor_id();
+    h.ctx.memory_mut(|m| m.request_focus(id));
+    h.frame(vec![]);
+    tap(&mut h);
+    assert!(open(&mut h), "Enter in the editor answered: {:?}", card(&mut h));
+    assert_eq!(sim(&mut h).link.sent.len(), 1);
+    assert_ne!(
+        sim(&mut h).proj.files["main.st"],
+        before,
+        "the editor had the keyboard: Enter was a new line there"
+    );
+}
+
+// ---- the symbol ----
+
+fn texts(h: &Harness) -> Vec<String> {
+    fn walk(s: &Shape, out: &mut Vec<String>) {
+        match s {
+            Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+            Shape::Text(t) => out.push(t.galley.job.text.clone()),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    for c in &h.shapes {
+        walk(&c.shape, &mut out);
+    }
+    out
+}
+
+/// What drawing `key`'s tooltip adds to the page: the texts of the frame
+/// with the pointer resting on it, less those it had without.
+fn tip_of(h: &mut Harness, key: &str) -> Vec<String> {
+    h.frame(vec![Event::PointerMoved(egui::pos2(2.0, 2.0))]);
+    h.wait(0.5);
+    let mut before = texts(h);
+    h.frame(vec![Event::PointerMoved(h.rect(key).center())]);
+    h.wait(1.5);
+    let mut tip = Vec::new();
+    for t in texts(h) {
+        if let Some(i) = before.iter().position(|b| *b == t) {
+            before.remove(i);
+        } else {
+            tip.push(t);
+        }
+    }
+    tip
+}
+
+/// Ink drawn inside `r`: shapes other than the button's own ground.
+fn ink_in(h: &Harness, r: Rect) -> usize {
+    fn walk(s: &Shape, r: Rect, n: &mut usize) {
+        match s {
+            Shape::Vec(v) => v.iter().for_each(|s| walk(s, r, n)),
+            Shape::LineSegment { points, .. } if r.contains(points[0]) && r.contains(points[1]) => *n += 1,
+            Shape::Path(p) if p.points.first().is_some_and(|q| r.contains(*q)) => *n += 1,
+            Shape::Text(t) if r.contains(t.pos) => *n += 1,
+            Shape::Mesh(m) if m.vertices.first().is_some_and(|v| r.contains(v.pos)) => *n += 1,
+            _ => {}
+        }
+    }
+    let mut n = 0;
+    for c in &h.shapes {
+        walk(&c.shape, r, &mut n);
+    }
+    n
+}
+
+#[test]
+fn only_the_first_answer_wears_the_enter_symbol_and_its_tip_says_enter_picks_it() {
+    let mut h = open_card();
+    assert!(h.has("agent answer 0") && h.has("agent answer 1"));
+    // The symbol: one, inside the first answer's button, with ink in it.
+    let sym = h
+        .app
+        .chrome
+        .hits
+        .iter()
+        .filter(|(k, _)| k == "agent answer enter")
+        .count();
+    assert_eq!(sym, 1, "one Enter symbol on the card: {:?}", h.app.chrome.hits);
+    let (first, second) = (h.rect("agent answer 0"), h.rect("agent answer 1"));
+    let s = h.rect("agent answer enter");
+    assert!(
+        first.contains_rect(s),
+        "the symbol {s:?} is on the first answer {first:?}"
+    );
+    assert!(
+        s.width() >= 8.0 && s.height() >= 8.0,
+        "a symbol the eye can find: {s:?}"
+    );
+    assert!(ink_in(&h, s) > 0, "something is drawn where the symbol is: {s:?}");
+    assert!(!second.intersects(s));
+    // Tooltips: the first says Enter picks it, the others never mention it.
+    let tip = tip_of(&mut h, "agent answer 0").join(" | ");
+    assert!(tip.contains("Enter"), "the first answer's tip: {tip}");
+    let tip = tip_of(&mut h, "agent answer 1").join(" | ");
+    assert!(!tip.contains("Enter"), "the second answer's tip: {tip}");
+    // The symbol's own hover says the same.
+    let tip = tip_of(&mut h, "agent answer enter").join(" | ");
+    assert!(tip.contains("Enter"), "the symbol's tip: {tip}");
+}
+
+#[test]
+fn three_answers_have_one_symbol_and_an_answered_or_unasked_card_has_none() {
+    let mut h = page();
+    // While it is asked, nothing is shown.
+    sim(&mut h).instruct.draft = INSTRUCTION.into();
+    h.frame(vec![]);
+    h.click(h.rect("agent instruction").center());
+    tap(&mut h);
+    assert!(!h.has("agent answer enter"), "no question yet");
+    question_arrives(&mut h, "Q: What then?\nA: One\nA: Two\nA: Three", vec![]);
+    h.wait(0.2);
+    assert!(h.has("agent answer 2"));
+    let n = h
+        .app
+        .chrome
+        .hits
+        .iter()
+        .filter(|(k, _)| k == "agent answer enter")
+        .count();
+    assert_eq!(n, 1);
+    // Picked with the mouse: the buttons and the symbol are gone.
+    h.press("agent answer 1");
+    h.wait(0.3);
+    assert_eq!(card(&mut h).picked, Some(1));
+    assert!(!h.has("agent answer enter") && !h.has("agent answer 0"));
+}
+
+/// The card's rects hold inside the page and the panel.
+fn fits(h: &Harness, what: &str, panel_width: f32, base: &[(f32, String)]) {
+    let c = h.rect("agent card");
+    assert!(
+        c.width() <= panel_width,
+        "{what}: the card is {} pt wide",
+        c.width()
+    );
+    assert!(
+        c.right() <= h.size.x + 0.5 && c.left() >= -0.5,
+        "{what}: {c:?} off the page"
+    );
+    for k in [
+        "agent question",
+        "agent answer 0",
+        "agent answer 1",
+        "agent answer 2",
+        "agent answer enter",
+    ] {
+        if h.has(k) {
+            let r = h.rect(k);
+            assert!(
+                r.left() >= c.left() - 0.5 && r.right() <= c.right() + 0.5,
+                "{what}: {k} {r:?} is inside the card {c:?}"
+            );
+        }
+    }
+    // Small text the page had before the card was there is not the card's.
+    let extra: Vec<_> = h.small_text().into_iter().filter(|t| !base.contains(t)).collect();
+    assert!(extra.is_empty(), "{what}: the card draws small text {extra:?}");
+}
+
+#[test]
+fn the_card_with_the_symbol_fits_the_panel_at_its_default_width_with_the_longest_answers() {
+    let long = |n: usize| {
+        "does the motor stay off "
+            .repeat(n)
+            .chars()
+            .take(n)
+            .collect::<String>()
+    };
+    let mut h = page();
+    let right = h.rect("right");
+    sim(&mut h).instruct.draft = INSTRUCTION.into();
+    h.frame(vec![]);
+    h.click(h.rect("agent instruction").center());
+    tap(&mut h);
+    let base = h.small_text();
+    sim(&mut h).card = Some(Card {
+        question: Some(Question {
+            text: long(MAX_QUESTION),
+            // One answer with no space in it cannot wrap at a word; the
+            // first one is the one with the symbol.
+            answers: vec!["W".repeat(MAX_ANSWER), long(MAX_ANSWER), "Short".into()],
+        }),
+        picked: None,
+        state: State::Open,
+    });
+    h.wait(0.4);
+    assert!(h.has("agent answer enter"));
+    fits(&h, "unbroken first answer", 236.0, &base);
+    let grew = right.left() - h.rect("right").left();
+    assert!((0.0..=8.0).contains(&grew), "the right panel grew {grew} pt");
+    // The first answer is the long one that wraps; the symbol stays on it.
+    sim(&mut h).card = Some(Card {
+        question: Some(Question {
+            text: long(MAX_QUESTION),
+            answers: vec![long(MAX_ANSWER), "W".repeat(MAX_ANSWER), "Short".into()],
+        }),
+        picked: None,
+        state: State::Open,
+    });
+    h.wait(0.4);
+    fits(&h, "wrapping first answer", 236.0, &base);
+    let grew = right.left() - h.rect("right").left();
+    assert!((0.0..=8.0).contains(&grew), "the right panel grew {grew} pt");
+    // A short first answer.
+    sim(&mut h).card = Some(Card {
+        question: Some(Question {
+            text: "Does it restart?".into(),
+            answers: vec!["Yes".into(), "No".into()],
+        }),
+        picked: None,
+        state: State::Open,
+    });
+    h.wait(0.4);
+    fits(&h, "short answers", 236.0, &base);
+    let (first, s) = (h.rect("agent answer 0"), h.rect("agent answer enter"));
+    assert!(first.contains_rect(s));
+}
+
+#[test]
+fn the_card_with_the_symbol_fits_a_phones_width() {
+    for width in [390.0, 360.0, 320.0] {
+        let mut h = page();
+        // On a phone the right pane is squeezed to a sliver (the field
+        // itself is off the page there, with or without a card): the
+        // Agent is read in the left pane, which has the room.
+        h.app.chrome.dock(crate::editor::Pane::Claude, false);
+        h.size = Vec2::new(width, 780.0);
+        h.wait(0.4);
+        if !h.has("agent instruction") {
+            h.press("tab claude");
+            h.wait(0.3);
+        }
+        assert!(
+            h.has("agent instruction"),
+            "{width}: the Agent tab is on the phone"
+        );
+        sim(&mut h).instruct.draft = INSTRUCTION.into();
+        h.frame(vec![]);
+        h.click(h.rect("agent instruction").center());
+        tap(&mut h);
+        let base = h.small_text();
+        sim(&mut h).card = Some(Card {
+            question: Some(Question {
+                text: "does the motor stay off "
+                    .repeat(8)
+                    .chars()
+                    .take(MAX_QUESTION)
+                    .collect(),
+                answers: vec![
+                    "W".repeat(MAX_ANSWER),
+                    "does the motor stay off "
+                        .repeat(4)
+                        .chars()
+                        .take(MAX_ANSWER)
+                        .collect(),
+                ],
+            }),
+            picked: None,
+            state: State::Open,
+        });
+        h.wait(0.4);
+        assert!(h.has("agent card"), "{width}: the card is on the phone");
+        assert!(
+            h.has("agent answer enter"),
+            "{width}: the Enter symbol is on the first answer"
+        );
+        fits(&h, &format!("{width} pt"), width, &base);
+    }
+}
+
+// ---- the recalled instruction (rule A) ----
+
+/// Clicks on the page where nothing takes the keyboard.
+fn click_away(h: &mut Harness) {
+    h.click(egui::pos2(700.0, 600.0));
+    h.wait(0.1);
+    assert!(
+        h.ctx.memory(egui::Memory::focused).is_none(),
+        "nothing has the keyboard"
+    );
+}
+
+fn focus_field(h: &mut Harness) {
+    let field = h.rect("agent instruction");
+    h.click(field.center());
+    h.wait(0.1);
+}
+
+#[test]
+fn after_a_failed_run_enter_answers_while_the_field_holds_only_the_recalled_instruction() {
+    for focused in [true, false] {
+        let mut h = failed_with_open_card();
+        assert_eq!(
+            sim(&mut h).instruct.draft,
+            INSTRUCTION,
+            "the failed instruction is back in the field"
+        );
+        if focused {
+            focus_field(&mut h);
+        } else {
+            click_away(&mut h);
+        }
+        let before = sim(&mut h).link.sent.len();
+        tap(&mut h);
+        let what = if focused { "focused" } else { "unfocused" };
+        assert_eq!(card(&mut h).picked, Some(0), "{what}: {:?}", card(&mut h));
+        assert_eq!(sim(&mut h).link.sent.len(), before + 1, "{what}: sent again once");
+        let said = last_request(&mut h);
+        assert!(said.contains(FIRST), "{what}: {said}");
+        assert_eq!(
+            sim(&mut h).instruct.draft,
+            "",
+            "{what}: the instruction is sent, so it is not in the field as a second copy"
+        );
+    }
+}
+
+#[test]
+fn after_a_failed_run_enter_sends_what_the_engineer_edited_or_typed_and_replaces_the_question() {
+    for text in [
+        format!("{INSTRUCTION} And blink it."),
+        "Make the lamp blink.".to_string(),
+        INSTRUCTION.to_lowercase(),
+    ] {
+        let mut h = failed_with_open_card();
+        sim(&mut h).instruct.draft.clone_from(&text);
+        h.frame(vec![]);
+        focus_field(&mut h);
+        let before = sim(&mut h).link.sent.len();
+        tap(&mut h);
+        assert_eq!(
+            sim(&mut h).link.sent.len(),
+            before + 1,
+            "{text}: the text was sent"
+        );
+        let said = last_request(&mut h);
+        assert!(said.contains(text.trim_end_matches('.')), "{text}: {said}");
+        assert!(!said.contains("the engineer answered"), "{text}: {said}");
+        let c = card(&mut h);
+        assert_eq!(c.picked, None, "{text}: no answer taken");
+        assert_eq!(
+            c.shown(),
+            None,
+            "{text}: the old question is gone, the new one's is asked"
+        );
+        assert!(sim(&mut h).instruct.busy());
+    }
+}
+
+#[test]
+fn enter_with_the_keyboard_nowhere_and_text_in_the_field_answers_nothing() {
+    // Safer: text in the field means the engineer is composing a new
+    // instruction, and an answer sent would be a surprise.
+    let mut h = failed_with_open_card();
+    sim(&mut h).instruct.draft = "Make the lamp blink.".into();
+    h.frame(vec![]);
+    click_away(&mut h);
+    let before = sim(&mut h).link.sent.len();
+    tap(&mut h);
+    assert_eq!(card(&mut h).picked, None);
+    assert_eq!(sim(&mut h).link.sent.len(), before);
+    assert_eq!(
+        sim(&mut h).instruct.draft,
+        "Make the lamp blink.",
+        "the text is kept"
+    );
+}
+
+// ---- the note under a question whose run has ended ----
+
+/// The Agent answers its request in flight with a change that passes: it
+/// is held for Apply.
+fn change_arrives(h: &mut Harness) {
+    use crate::instruct_tests::{latches, reply};
+    let latched = crate::verify_tests::LAMP.replace("lamp := start;", "lamp := start OR lamp;");
+    let text = format!("Why: the lamp latches.\n\n```st\n{latched}```\n\n{}", latches());
+    reply(sim(h), &text);
+    h.wait(0.3);
+}
+
+#[test]
+fn the_note_shows_only_once_the_run_has_ended_and_fits_the_panel_at_its_default_width() {
+    let mut h = open_card();
+    let right = h.rect("right");
+    assert!(!h.has("agent card note"), "the run is under way: no note");
+    let base = h.small_text();
+
+    // Failed.
+    let (seq, _) = sim(&mut h).link.sent.last().cloned().unwrap();
+    sim(&mut h).link.inbox.push(Incoming::Unreachable {
+        seq,
+        why: "offline".into(),
+    });
+    h.wait(0.5);
+    assert!(h.has("agent card note"), "the run ended: the note says so");
+    assert!(h.drew("You can still answer"));
+    assert!(h.drew("The change was not made"));
+    let (card_r, note) = (h.rect("agent card"), h.rect("agent card note"));
+    assert!(card_r.contains_rect(note), "{note:?} in {card_r:?}");
+    assert!(card_r.width() <= 236.0, "{card_r:?}");
+    assert!(card_r.bottom() <= super::TALL_H);
+    let grew = right.left() - h.rect("right").left();
+    assert!((0.0..=8.0).contains(&grew), "the right panel grew {grew} pt");
+    let extra: Vec<_> = h.small_text().into_iter().filter(|t| !base.contains(t)).collect();
+    assert!(extra.is_empty(), "{extra:?}");
+
+    // Answered: sent again, the run is under way, no note.
+    tap(&mut h);
+    assert_eq!(card(&mut h).picked, Some(0));
+    h.wait(0.3);
+    assert!(!h.has("agent card note"), "answered and running: no note");
+
+    // A change held.
+    let mut h = open_card();
+    change_arrives(&mut h);
+    assert!(
+        sim(&mut h).instruct.pending.is_some(),
+        "{:?}",
+        sim(&mut h).instruct.outcome
+    );
+    assert!(open(&mut h), "{:?}", sim(&mut h).card);
+    assert!(h.has("agent card note"));
+    assert!(h.drew("held change"), "the note says the held change stays");
+    let (card_r, note) = (h.rect("agent card"), h.rect("agent card note"));
+    assert!(card_r.contains_rect(note) && card_r.width() <= 236.0);
+    let grew = right.left() - h.rect("right").left();
+    assert!((0.0..=8.0).contains(&grew), "the right panel grew {grew} pt");
+}

@@ -41,6 +41,34 @@ fn a_question_is_its_last_q_line_and_the_answers_after_it() {
 }
 
 #[test]
+fn the_answers_keep_the_order_the_model_listed_them_in_so_the_first_is_the_one_enter_takes() {
+    // Enter takes the first answer (Nick, 2026-12-01); the relay's `ask`
+    // profile puts the most common practice first, and the page keeps
+    // what it was told in the order it came.
+    for answers in [
+        ["Stays stopped", "Starts again by itself", "Asks first"],
+        ["Asks first", "Starts again by itself", "Stays stopped"],
+    ] {
+        let text = format!(
+            "Q: After a power loss, does it start?\nA: {}\nA: {}\nA: {}",
+            answers[0], answers[1], answers[2]
+        );
+        let q = parse(&text).unwrap();
+        assert_eq!(q.answers, answers);
+        let mut card = Card::default();
+        card.asked(&text);
+        assert!(card.pick(0, false));
+        assert_eq!(
+            card.answered().map(|(q, k)| q.answers[k].as_str()),
+            Some(answers[0])
+        );
+    }
+    // A repeat of the first answer under another case is dropped from
+    // the card, never moved above it.
+    assert_eq!(parse("Q: Does it start?\nA: Yes\nA: yes"), None);
+}
+
+#[test]
 fn no_question_is_the_usual_answer_and_anything_malformed_is_none() {
     for none in [
         "NONE",
@@ -573,7 +601,7 @@ mod page {
     }
 
     #[test]
-    fn stop_drops_the_question_and_writes_nothing() {
+    fn stop_writes_nothing_and_keeps_a_question_that_was_shown() {
         let mut v = free(&["ask", "check", "edits"]);
         send(&mut v, INSTRUCTION);
         side_reply(&mut v, QUESTION);
@@ -582,12 +610,123 @@ mod page {
         finish(&mut v, rest);
         assert_eq!(v.card.as_ref().unwrap().state, State::Checking);
         v.stop_answer();
-        assert_eq!(v.card, None);
+        settle_frames(&mut v);
+        let card = v.card.clone().expect("the question that was shown stays");
+        assert!(card.shown().is_some(), "{card:?}");
+        assert!(
+            !matches!(card.state, State::Waiting | State::Checking),
+            "nothing is waiting to compare: {card:?}"
+        );
         assert_eq!(v.proj.files["main.st"], LAMP);
         // A verdict that still arrives changes nothing.
         side_reply(&mut v, "AGREES");
         assert_eq!(v.proj.files["main.st"], LAMP);
+        assert!(v.instruct.pending.is_none());
         assert_eq!(v.instruct.outcome.as_ref().unwrap().kind, Kind::Failed);
+    }
+
+    #[test]
+    fn stop_before_the_question_arrives_lets_it_arrive_and_be_shown() {
+        let mut v = free(&["ask", "check", "edits"]);
+        send(&mut v, INSTRUCTION);
+        v.stop_answer();
+        assert!(!v.instruct.busy());
+        assert!(v.card.as_ref().is_some_and(|c| c.state == State::Asking));
+        side_reply(&mut v, QUESTION);
+        settle_frames(&mut v);
+        assert!(open_question(&v), "{:?}", v.card);
+        let before = v.link.sent.len();
+        click(&mut v, 0);
+        resent_with_first_answer(&v, before);
+    }
+
+    /// The Agent is done and green before anyone answers: the change is
+    /// held for Apply, the question open beside it.
+    fn held_with_open_question() -> PlaygroundView {
+        let mut v = free(&["ask", "check", "edits"]);
+        send(&mut v, INSTRUCTION);
+        side_reply(&mut v, QUESTION);
+        reply(&mut v, &answer(&latched()));
+        assert!(v.instruct.pending.is_some(), "{:?}", v.instruct.outcome);
+        settle_frames(&mut v);
+        assert!(open_question(&v), "{:?}", v.card);
+        v
+    }
+
+    #[test]
+    fn apply_or_discard_of_a_held_change_ends_a_question_nobody_answered() {
+        for apply_it in [true, false] {
+            let what = if apply_it { "Apply" } else { "Discard" };
+            let mut v = held_with_open_question();
+            crate::instruct_tests::press_on_page(
+                &mut v,
+                if apply_it { "agent apply" } else { "agent discard" },
+            );
+            assert!(v.instruct.pending.is_none(), "{what}");
+            settle_frames(&mut v);
+            assert_eq!(v.card, None, "{what}: the engineer went on without answering");
+            assert_eq!(
+                v.proj.files["main.st"],
+                if apply_it { latched() } else { LAMP.to_string() },
+                "{what}"
+            );
+            // Nothing is left to click.
+            let (agent, side_n) = (v.link.sent.len(), v.side.sent.len());
+            click(&mut v, 0);
+            click(&mut v, 1);
+            assert_eq!(v.link.sent.len(), agent, "{what}: a click sent something");
+            assert_eq!(v.side.sent.len(), side_n, "{what}: a click asked something");
+            assert!(!v.instruct.busy(), "{what}");
+        }
+    }
+
+    #[test]
+    fn a_resend_that_cannot_start_leaves_the_question_open_and_says_why() {
+        let mut v = free(&["ask", "check", "edits"]);
+        send(&mut v, INSTRUCTION);
+        side_reply(&mut v, QUESTION);
+        run_unreachable(&mut v);
+        settle_frames(&mut v);
+        assert!(open_question(&v));
+        // The relay closes meanwhile: nothing can be sent.
+        v.chat.receive(Incoming::Free(Free::Closed { reopens: false }));
+        let before = v.link.sent.len();
+        click(&mut v, 0);
+        settle_frames(&mut v);
+        assert_eq!(v.link.sent.len(), before, "nothing went out");
+        assert!(!v.instruct.busy());
+        assert!(open_question(&v), "still answerable: {:?}", v.card);
+        let o = v.instruct.outcome.as_ref().expect("it says why");
+        assert_eq!(o.kind, Kind::Failed);
+        assert_ne!(o.status.trim(), "");
+        // The way back: the answer goes out.
+        v.chat.receive(Incoming::Free(Free::Open));
+        click(&mut v, 0);
+        resent_with_first_answer(&v, before);
+    }
+
+    #[test]
+    fn what_was_collected_for_the_next_instruction_survives_the_resend() {
+        use crate::chat_about::{Chip, Kind as ChipKind};
+        let mut v = free(&["ask", "check", "edits"]);
+        send(&mut v, INSTRUCTION);
+        side_reply(&mut v, QUESTION);
+        run_unreachable(&mut v);
+        settle_frames(&mut v);
+        let chip = Chip {
+            name: "lamp".into(),
+            kind: ChipKind::Output,
+            file: "main.st".into(),
+            line: 1,
+            text: "lamp := start;".into(),
+            driven_by: Vec::new(),
+            drives: Vec::new(),
+        };
+        v.instruct.chips.push(chip.clone());
+        let before = v.link.sent.len();
+        click(&mut v, 0);
+        resent_with_first_answer(&v, before);
+        assert_eq!(v.instruct.chips, vec![chip], "kept for the next instruction");
     }
 
     #[test]
@@ -604,5 +743,340 @@ mod page {
         click(&mut v, 1);
         assert_eq!(v.card.as_ref().unwrap().picked, Some(0));
         assert_eq!(v.link.sent.len(), 2, "sent again once");
+    }
+    // ---- a question stays answerable (Nick, 2026-12-01) ----
+    //
+    // "The user should always have the opportunity to answer a mandatory
+    // question": one that has been shown stays on screen, open, until the
+    // engineer picks an answer, types a new instruction or switches
+    // project, whatever the Agent's run does meanwhile.
+
+    const FIRST: &str = "Stays off until start is pressed";
+
+    /// The Agent's request in flight cannot be reached.
+    fn run_unreachable(v: &mut PlaygroundView) {
+        let (seq, _) = v.link.sent.last().cloned().expect("a request");
+        v.link.inbox.push(Incoming::Unreachable {
+            seq,
+            why: "offline".into(),
+        });
+        v.tick(&egui::Context::default());
+    }
+
+    /// The Agent's request in flight is refused with `status`.
+    fn run_refused(v: &mut PlaygroundView, status: u16) {
+        let (seq, _) = v.link.sent.last().cloned().expect("a request");
+        v.link.inbox.push(Incoming::Status {
+            seq,
+            status,
+            body: "{\"error\":\"overloaded\"}".into(),
+        });
+        v.tick(&egui::Context::default());
+    }
+
+    /// Ticks a few more frames: what the page tidies away goes in them.
+    fn settle_frames(v: &mut PlaygroundView) {
+        for k in 0..4 {
+            tick_at(v, 20.0 + f64::from(k));
+        }
+    }
+
+    /// The question on show and not answered.
+    fn open_question(v: &PlaygroundView) -> bool {
+        v.card
+            .as_ref()
+            .is_some_and(|c| c.state == State::Open && c.picked.is_none() && c.shown().is_some())
+    }
+
+    /// The instruction went out again with the first answer in it.
+    fn resent_with_first_answer(v: &PlaygroundView, requests_before: usize) {
+        assert_eq!(
+            v.link.sent.len(),
+            requests_before + 1,
+            "one more request to the Agent: {:?}",
+            v.instruct.outcome
+        );
+        let body: serde_json::Value = serde_json::from_str(&v.link.sent.last().unwrap().1.body).unwrap();
+        let msgs = body["messages"].as_array().unwrap();
+        let said = msgs.last().unwrap()["content"].as_str().unwrap();
+        assert!(said.contains(INSTRUCTION), "{said}");
+        assert!(
+            said.contains(&format!("the engineer answered: \"{FIRST}\"")),
+            "{said}"
+        );
+        assert!(v.instruct.busy(), "{:?}", v.instruct.outcome);
+        assert_ne!(
+            v.instruct.outcome.as_ref().map(|o| o.kind),
+            Some(Kind::Failed),
+            "the failure is not left on the page beside a run that is going again"
+        );
+        assert_eq!(v.card.as_ref().unwrap().picked, Some(0));
+        assert_eq!(v.card.as_ref().unwrap().state, State::Sent);
+    }
+
+    #[test]
+    fn a_run_that_cannot_reach_the_agent_leaves_the_question_to_answer() {
+        let mut v = free(&["ask", "check", "edits"]);
+        send(&mut v, INSTRUCTION);
+        side_reply(&mut v, QUESTION);
+        assert!(open_question(&v));
+        run_unreachable(&mut v);
+        assert_eq!(v.instruct.outcome.as_ref().unwrap().kind, Kind::Failed);
+        settle_frames(&mut v);
+        assert!(open_question(&v), "{:?}", v.card);
+        // Picking an answer sends the instruction again with it.
+        let before = v.link.sent.len();
+        click(&mut v, 0);
+        resent_with_first_answer(&v, before);
+        // And the answer is used: the change it makes is held, and the
+        // page keeps what was asked.
+        reply(&mut v, &answer(&latched()));
+        land(&mut v);
+        assert_eq!(v.proj.files["main.st"], latched());
+        let page = v.proj.revisions().last().unwrap().page.clone().unwrap();
+        assert!(page.contains("Asked: After a power loss"), "{page}");
+        assert!(page.contains(&format!("Answered: {FIRST}")), "{page}");
+    }
+
+    #[test]
+    fn a_run_the_relay_refuses_leaves_the_question_to_answer() {
+        for status in [500, 429, 401] {
+            let mut v = free(&["ask", "check", "edits"]);
+            send(&mut v, INSTRUCTION);
+            side_reply(&mut v, QUESTION);
+            run_refused(&mut v, status);
+            assert_eq!(
+                v.instruct.outcome.as_ref().unwrap().kind,
+                Kind::Failed,
+                "{status}"
+            );
+            settle_frames(&mut v);
+            assert!(open_question(&v), "{status}: {:?}", v.card);
+            let before = v.link.sent.len();
+            click(&mut v, 0);
+            resent_with_first_answer(&v, before);
+        }
+    }
+
+    #[test]
+    fn a_run_whose_retries_are_used_up_leaves_the_question_to_answer() {
+        let mut v = free(&["ask", "check", "edits"]);
+        send(&mut v, INSTRUCTION);
+        side_reply(&mut v, QUESTION);
+        // Every try breaks the compile, until the Agent is given up on.
+        let broken = answer("PROGRAM lamp\nlamp := ;\nEND_PROGRAM\n");
+        let mut guard = 0;
+        while v.instruct.busy() {
+            reply(&mut v, &broken);
+            guard += 1;
+            assert!(guard < 8, "it must end");
+        }
+        assert_eq!(v.instruct.outcome.as_ref().unwrap().kind, Kind::Refused);
+        assert_eq!(v.proj.files["main.st"], LAMP);
+        settle_frames(&mut v);
+        assert!(open_question(&v), "{:?}", v.card);
+        let before = v.link.sent.len();
+        click(&mut v, 0);
+        resent_with_first_answer(&v, before);
+    }
+
+    #[test]
+    fn a_question_that_arrives_after_the_run_has_ended_is_shown_and_answerable() {
+        let mut v = free(&["ask", "check", "edits"]);
+        send(&mut v, INSTRUCTION);
+        run_unreachable(&mut v);
+        assert_eq!(v.instruct.outcome.as_ref().unwrap().kind, Kind::Failed);
+        // The small model is slower than the failure.
+        side_reply(&mut v, QUESTION);
+        settle_frames(&mut v);
+        assert!(open_question(&v), "{:?}", v.card);
+        let before = v.link.sent.len();
+        click(&mut v, 0);
+        resent_with_first_answer(&v, before);
+    }
+
+    #[test]
+    fn stop_leaves_a_question_that_was_shown_to_answer() {
+        let mut v = free(&["ask", "check", "edits"]);
+        send(&mut v, INSTRUCTION);
+        side_reply(&mut v, QUESTION);
+        let _rest = begin_draft(&mut v, &answer(&latched()));
+        v.stop_answer();
+        assert!(!v.instruct.busy());
+        assert_eq!(v.instruct.outcome.as_ref().unwrap().kind, Kind::Failed);
+        assert_eq!(v.proj.files["main.st"], LAMP, "Stop writes nothing");
+        settle_frames(&mut v);
+        assert!(open_question(&v), "{:?}", v.card);
+        let before = v.link.sent.len();
+        click(&mut v, 0);
+        resent_with_first_answer(&v, before);
+        // What still arrives for the stopped request changes nothing.
+        let (old, _) = v.link.sent[0].clone();
+        v.link.inbox.push(Incoming::Chunk {
+            seq: old,
+            text: stream(&answer(&latched())),
+        });
+        v.link.inbox.push(Incoming::End { seq: old });
+        v.tick(&egui::Context::default());
+        assert!(v.instruct.busy());
+        assert_eq!(v.proj.files["main.st"], LAMP);
+    }
+
+    #[test]
+    fn a_question_shown_before_the_run_failed_is_not_used_by_a_stale_stop() {
+        // Stop pressed twice, or after the failure: the question stays.
+        let mut v = free(&["ask", "check", "edits"]);
+        send(&mut v, INSTRUCTION);
+        side_reply(&mut v, QUESTION);
+        run_unreachable(&mut v);
+        v.stop_answer();
+        v.stop_answer();
+        settle_frames(&mut v);
+        assert!(open_question(&v), "{:?}", v.card);
+    }
+
+    #[test]
+    fn a_question_stays_answerable_beside_a_change_that_is_held() {
+        let mut v = free(&["ask", "check", "edits"]);
+        send(&mut v, INSTRUCTION);
+        side_reply(&mut v, QUESTION);
+        // The Agent is done and green before anyone answers: the change is
+        // held for Apply.
+        reply(&mut v, &answer(&latched()));
+        assert!(v.instruct.pending.is_some(), "{:?}", v.instruct.outcome);
+        assert_eq!(v.proj.files["main.st"], LAMP);
+        settle_frames(&mut v);
+        assert!(
+            open_question(&v),
+            "the question is still there with the change held: {:?}",
+            v.card
+        );
+        // The answer is not lost: it goes to the Agent with the instruction
+        // again, or to the `check` agent with the held change.
+        let (agent, side_n) = (v.link.sent.len(), v.side.sent.len());
+        click(&mut v, 1);
+        let to_agent = v.link.sent.len() == agent + 1
+            && v.link
+                .sent
+                .last()
+                .unwrap()
+                .1
+                .body
+                .contains("Comes back on by itself");
+        let to_check = v.side.sent.len() == side_n + 1
+            && side(&v)["agent"] == "check"
+            && side(&v)["messages"][0]["content"]
+                .as_str()
+                .unwrap()
+                .contains("<answer>\nComes back on by itself\n</answer>");
+        assert!(
+            to_agent || to_check,
+            "the answer went nowhere: agent {} -> {}, side {side_n} -> {}, card {:?}",
+            agent,
+            v.link.sent.len(),
+            v.side.sent.len(),
+            v.card
+        );
+        assert_eq!(v.card.as_ref().unwrap().picked, Some(1));
+        // Nothing is written behind the engineer's back.
+        assert_eq!(v.proj.files["main.st"], LAMP);
+    }
+
+    #[test]
+    fn an_answer_picked_while_a_retry_runs_is_not_left_waiting_for_a_change_that_never_comes() {
+        let mut v = free(&["ask", "check", "edits"]);
+        send(&mut v, INSTRUCTION);
+        side_reply(&mut v, QUESTION);
+        // The first try is red: a retry is under way, which cannot be sent
+        // again with the answer.
+        reply(&mut v, &answer("PROGRAM lamp\nlamp := ;\nEND_PROGRAM\n"));
+        assert!(v.instruct.busy());
+        click(&mut v, 0);
+        // The retries run out.
+        let broken = answer("PROGRAM lamp\nlamp := ;\nEND_PROGRAM\n");
+        let mut guard = 0;
+        while v.instruct.busy() {
+            reply(&mut v, &broken);
+            guard += 1;
+            assert!(guard < 8, "it must end");
+        }
+        settle_frames(&mut v);
+        let card = v.card.clone().expect("the card stays: the answer was never used");
+        assert!(
+            !matches!(card.state, State::Waiting | State::Checking),
+            "the card says the answer is checked when the change is ready, and no change is coming: {card:?}"
+        );
+    }
+
+    #[test]
+    fn a_new_instruction_ends_the_old_question_in_plain_sight() {
+        let mut v = free(&["ask", "check", "edits"]);
+        send(&mut v, INSTRUCTION);
+        side_reply(&mut v, QUESTION);
+        run_unreachable(&mut v);
+        assert!(open_question(&v), "{:?}", v.card);
+        // The engineer types another instruction: that is their own act.
+        send(&mut v, "Make the lamp blink.");
+        let card = v.card.clone().expect("a card for the new instruction");
+        assert_eq!(card.state, State::Asking, "a new card, nothing shown yet");
+        assert_eq!(card.shown(), None, "the old question is gone");
+        // A late reply to the OLD question request does not come back.
+        assert_eq!(v.side.sent.len(), 2);
+        // The new question, when it comes, is the new one's.
+        side_reply(&mut v, "Q: How fast?\nA: Once a second\nA: Twice a second");
+        assert_eq!(v.card.as_ref().unwrap().shown().unwrap().text, "How fast?");
+        // Clicking it answers the new instruction, not the old one.
+        let before = v.link.sent.len();
+        click(&mut v, 0);
+        assert_eq!(v.link.sent.len(), before + 1);
+        let said = v.link.sent.last().unwrap().1.body.clone();
+        assert!(said.contains("Make the lamp blink."), "{said}");
+        assert!(!said.contains(INSTRUCTION), "{said}");
+    }
+
+    #[test]
+    fn a_project_switch_while_the_run_is_under_way_ends_it_and_the_question_and_says_why() {
+        // While the run is under way: the run ends, says why, the card goes.
+        let mut v = free(&["ask", "check", "edits"]);
+        send(&mut v, INSTRUCTION);
+        side_reply(&mut v, QUESTION);
+        v.proj.create("other", None);
+        v.open_project("other");
+        v.tick(&egui::Context::default());
+        settle_frames(&mut v);
+        assert!(!v.instruct.busy());
+        let o = v.instruct.outcome.as_ref().unwrap();
+        assert_eq!(o.kind, Kind::Failed);
+        assert!(o.status.contains("project changed"), "says why: {}", o.status);
+        assert_eq!(
+            v.card, None,
+            "the question belongs to the project it was asked in"
+        );
+        let before = v.link.sent.len();
+        click(&mut v, 0);
+        assert_eq!(v.link.sent.len(), before, "no click sends anything");
+    }
+
+    #[test]
+    fn a_question_left_open_by_a_failed_run_is_not_carried_into_another_project() {
+        let mut v = free(&["ask", "check", "edits"]);
+        send(&mut v, INSTRUCTION);
+        side_reply(&mut v, QUESTION);
+        run_unreachable(&mut v);
+        settle_frames(&mut v);
+        assert!(open_question(&v), "{:?}", v.card);
+        v.proj.create("other", None);
+        v.open_project("other");
+        v.tick(&egui::Context::default());
+        settle_frames(&mut v);
+        let before = v.link.sent.len();
+        click(&mut v, 0);
+        assert_eq!(
+            v.link.sent.len(),
+            before,
+            "an answer to the first project's question is never sent into the second"
+        );
+        assert_eq!(v.proj.open, "other");
+        assert_eq!(v.card, None);
     }
 }

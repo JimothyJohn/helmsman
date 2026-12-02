@@ -105,6 +105,32 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   (`changes warning`), inside the banner. The simulation or the box runs
   the current program the whole time. Tests: `ui_tests::show_changes`,
   `box_projects_tests::on_a_box_the_banner_shows_the_warning_beside_its_apply`.
+- **The Agent's question stays answerable, and Enter takes the first
+  answer** (Nick, 2026-12-01). In the simulation, a small model may ask
+  one question with two or three answers while the Agent works (card
+  `agent card`: `agent question`, `agent answer 0`, `agent answer 1`,
+  `agent answer 2`; a box page has no such card). A question that has
+  been shown stays, open, until the engineer picks an answer, sends a new
+  instruction, opens another project, or Applies or Discards the held
+  change without answering, whatever the run does meanwhile:
+  it fails, is refused or used up its retries, is stopped, finishes with a
+  change held, or the question arrives after it ended. Picking an answer
+  after the run ended sends the instruction again with the answer in it,
+  and no failure is left on the page beside a run that is going again. A
+  note under the open question (`agent card note`) says so once the run
+  has ended. After a failed run the instruction is back in the field: Enter
+  answers while the field is empty or holds just that instruction, and
+  sends the text once it is edited or replaced.
+  The first answer is the one Enter takes, and wears an Enter symbol
+  (`agent answer enter`) whose tooltip says so; the others have none. An
+  Enter takes it when it is a new press (not a held or repeating key,
+  and never the press that sent the instruction), with no modifier, the
+  instruction field empty and no other field, menu or dialog holding the
+  keyboard. With text in the field Enter sends the text as it always did
+  and answers nothing. The card and its symbol stay inside the panel at
+  its default width, with answers of 80 characters, and at a phone's
+  width. Tests: `ask_tests::page::*` (the run's ends, Stop, a held
+  change, a new instruction, a project switch) and `ui_tests::ask_enter`.
 - **What changes on the machine.** On a box, the Code header's deploy
   arrow, File › Deploy, a file's right-click Deploy and Ctrl/⌘ Shift Enter
   open the sheet (`deploy sheet`) and deploy nothing. It shows each file's
