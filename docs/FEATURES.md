@@ -336,6 +336,33 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   and its questions. Space still asks first ("Stop the machine?"); its
   answer does what it asked, whatever the list says by then. Tests:
   `stop_press_tests` (P2).
+- **Space asks, and a key answers only a question that was seen.** On a
+  page watching a box or a Skipper, signed in as whoever has Run/Stop,
+  Space on its release asks "Stop the machine?" (running) or "Start the
+  machine?" (stopped) and names the programs. Only a plain Space asks: one
+  pressed and let go with no modifier held at either, and no drag between
+  (Space with a drag pans); nothing is left over from an earlier Space for
+  a later release. Enter or Space answers the question only once it has
+  been on screen for half a second and that key has been let go since it
+  appeared. A key pressed sooner, a key held from before it (its repeats,
+  and its first press after the window loses and regains focus), and two
+  taps a slow page takes in one frame, or in the frame before the question
+  was on screen, do nothing: the question stays and nothing is sent. After
+  that, one new press sends one Stop, or one Run. Enter or Space with a
+  modifier held (Ctrl, Alt, Shift or Command) answers nothing; the plain
+  key after it does. Moving the keyboard focus onto the question's Stop
+  or Start button with Tab changes none of this, and Enter or Space on its
+  Cancel never sends. A page left alone with the question up (no input)
+  takes the first press after the half second, also one that comes just
+  after it; two taps that a slow page takes in one frame are still not an
+  answer. Its buttons (Stop or Start, and Cancel) answer at once by click;
+  Esc and a click outside cancel at once and send nothing. The question
+  says that a key answers it once it has been up half a second. The
+  page's own Stop control is never held up by it. In the simulation Space
+  runs or stops at once with no question, and in a text field Space types
+  a space. Tests:
+  `stop_press_tests::space_confirm_tests` (Q1 to Q8),
+  `box_projects_tests::space_on_a_box_*`, `ui_tests::hotkeys`.
 - **A Stop press never becomes a Run.** After one, `run` shows Stop and
   is Stop, and Space asks about Stop, until the Stop has settled (a reply
   whose own state is stopped, or a read newer than the press) and two
@@ -411,3 +438,27 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   goes when a deploy succeeds or another project opens. Describe's
   refusals offer the same button (`agent refused help`). Nothing opens by
   itself. Tests: `box_projects_tests::skipper_running_tests`.
+- **A file Helmsman does not use stays in the project, shown and
+  shut.** A box project can hold a file Helmsman has no use for
+  (`pump-curves.json`, `main.st.bak`, `README.md`, a newer release's
+  file). Files tab, the project open: each such file is listed under the
+  project as its own row (`file NAME`) in the muted colour, and its
+  tooltip says in plain words that Helmsman does not use it, that it
+  stays with the project and is never built or run, that it cannot be
+  opened or edited here, and that a right-click deletes it. A click or a
+  double click opens nothing. A right-click offers a menu with one entry,
+  Delete (`menu delete`), which asks as deleting any file does and on Yes
+  removes that file from the box and the list, nothing else; the Delete
+  key after a click on it deletes nothing. Deleting the file on screen
+  shows `main.st` next (else another program, else a file that is not
+  kept, else none), never a kept file, and typing afterwards changes no
+  kept file. A draft an earlier page left for a kept file is not brought
+  back: no edit is pending on it, and Save and Deploy go through. The
+  programs beside it list, open, save and deploy as usual, and the kept
+  files stay on the box unchanged. A project holding only kept files
+  opens none of them. The Files pane keeps its default width with them
+  listed and with a kept row's tooltip or menu up. The playground's Files
+  tab lists an uploaded project's kept files the same way, and deleting
+  the file on screen there never shows one. Tests: `box_projects_tests`
+  (`kept`, `deleting_the_shown_file`), `ui_tests::files_tab`
+  (`playground`).

@@ -211,6 +211,15 @@ fn from_console_at(e: &moxa::Error, at: &str) -> Failure {
                 "The device's console at {at} did not answer: {e}. Nothing was changed on the device. Check the address and that the device is on."
             );
         }
+        moxa::Error::Protocol(_)
+        | moxa::Error::TooLarge
+        | moxa::Error::Redirect(_)
+        | moxa::Error::Status(_)
+        | moxa::Error::Page(_) => {
+            f.why = format!(
+                "Something answered at {at}, but not as the device's console: {e}. Nothing was changed on the device. Check that the device is the one answering at that address and port, and not another device or service."
+            );
+        }
         _ => {}
     }
     f
@@ -995,7 +1004,7 @@ pub(super) fn config_view(ctx: &Ctx, device: &str) -> Result<ConfigView, Failure
         ..
     } = st.open(ctx, device)?;
     let c = &mut console;
-    let export = c.export().map_err(|e| from_console(&e))?;
+    let export = c.export().map_err(|e| from_console_at(&e, &used))?;
     let (snapshot, drift) = match saved(ctx, device) {
         Some((file, text)) => {
             let info = SnapshotInfo {
