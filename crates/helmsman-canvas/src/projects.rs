@@ -236,7 +236,7 @@ pub struct Listing<'a> {
 }
 
 /// Why a kept file is greyed.
-pub const KEPT_TIP: &str = "Not used by this release: kept with the project, never built or run. It cannot be opened or edited here.";
+pub const KEPT_TIP: &str = "Helmsman does not use this file. It stays with the project and is never built or run. It cannot be opened or edited here; right-click to delete it.";
 
 /// Which name the sidebar's text field is for.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -612,6 +612,22 @@ impl FilesUi {
                 if r.clicked() {
                     self.picked = Some(Picked::Gone);
                 }
+                // Its menu removes it and does nothing else: there is
+                // nothing here to open, copy or rename.
+                let tip = if is_example {
+                    "A built-in example stays as it is: copy the project first."
+                } else {
+                    l.write
+                        .as_ref()
+                        .err()
+                        .map_or("Deletes the file, asked first.", String::as_str)
+                };
+                r.context_menu(|ui| {
+                    if menu_item(ui, chrome, "menu delete", "Delete…", can_write, tip) {
+                        self.naming = None;
+                        self.confirm = Some(Act::DeleteFile(f.clone()));
+                    }
+                });
                 continue;
             }
             let here = l.current == Some(f.as_str());

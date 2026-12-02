@@ -637,6 +637,17 @@ pub(crate) fn diags_of(j: &Json) -> Vec<Diag> {
 }
 
 /// Whether `file` ends in `.ext`, in any case.
+/// The file to show when none is chosen: main.st, else the first program
+/// file, else the first file that is not a kept one (those stay shut).
+fn first_shown<'a>(names: impl Iterator<Item = &'a String> + Clone) -> Option<String> {
+    names
+        .clone()
+        .find(|f| *f == "main.st")
+        .or_else(|| names.clone().find(|f| has_ext(f, "st")))
+        .or_else(|| names.clone().find(|f| !helmsman_project::kept_name(f)))
+        .cloned()
+}
+
 fn has_ext(file: &str, ext: &str) -> bool {
     std::path::Path::new(file)
         .extension()
@@ -2511,14 +2522,7 @@ impl BoxProjects {
                     .as_ref()
                     .is_none_or(|c| !o.bufs.contains_key(c) || helmsman_project::kept_name(c))
                 {
-                    // main.st, else the first program file, else the first file.
-                    o.current = o
-                        .bufs
-                        .keys()
-                        .find(|f| *f == "main.st")
-                        .or_else(|| o.bufs.keys().find(|f| has_ext(f, "st")))
-                        .or_else(|| o.bufs.keys().find(|f| !helmsman_project::kept_name(f)))
-                        .cloned();
+                    o.current = first_shown(o.bufs.keys());
                 }
                 self.queue.extend(reads);
                 self.run_tests();
@@ -2546,11 +2550,14 @@ impl BoxProjects {
                     return;
                 }
                 let text = j["text"].as_str().unwrap_or_default().to_string();
+                // A kept file is never edited here, so an edit a desk holds
+                // for one is dropped, not brought back.
                 let draft = self
                     .restore
                     .drafts
                     .get_mut(&project)
-                    .and_then(|m| m.remove(&file));
+                    .and_then(|m| m.remove(&file))
+                    .filter(|_| !helmsman_project::kept_name(&file));
                 self.restore.drafts.retain(|_, m| !m.is_empty());
                 let b = o.bufs.entry(file.clone()).or_default();
                 b.text.clone_from(&text);
@@ -2797,7 +2804,7 @@ impl BoxProjects {
                     if let Some(o) = self.open.as_mut().filter(|o| o.name == project) {
                         o.bufs.remove(&file);
                         if o.current.as_deref() == Some(file.as_str()) {
-                            o.current = o.bufs.keys().next().cloned();
+                            o.current = first_shown(o.bufs.keys());
                         }
                     }
                 } else if let Some(to) = moved_to {
