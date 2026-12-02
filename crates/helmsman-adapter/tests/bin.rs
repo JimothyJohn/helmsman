@@ -6,7 +6,7 @@ use std::net::{Ipv4Addr, SocketAddrV4, UdpSocket};
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
-use helmsman_proto::scanner::{IoConfig, IoConnection};
+use helmsman_proto::scanner::{Input, IoConfig, IoConnection};
 use helmsman_proto::session::Session;
 
 struct Running(Child);
@@ -44,6 +44,23 @@ fn spawn_with(peer_io_port: u16, extra: &[&str]) -> (Running, SocketAddrV4, Sock
     (Running(child), addrs[0], addrs[1])
 }
 
+/// Waits for `expected` to arrive as input. A wait that runs out fails the
+/// test saying it timed out, what each side did and the last input seen,
+/// so the failure shows which side went quiet.
+fn wait_for_echo(conn: &IoConnection, expected: &[u8], timeout: Duration) -> Input {
+    match conn.wait_for_input_eq(expected, timeout) {
+        Some(i) if i.data == expected => i,
+        _ => panic!(
+            "timed out after {timeout:?}: the input {expected:?} never arrived. \
+             Packets sent {}, received {}, ignored {}; last input seen {:?}",
+            conn.packets_sent(),
+            conn.packets_received(),
+            conn.packets_ignored(),
+            conn.latest_input().map(|i| i.data),
+        ),
+    }
+}
+
 #[test]
 fn output_comes_back_as_input() {
     let scanner_sock = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
@@ -54,11 +71,39 @@ fn output_comes_back_as_input() {
 
     let pattern: Vec<u8> = (1..=32).collect();
     conn.set_output(&pattern).unwrap();
-    let got = conn
-        .wait_for_input_eq(&pattern, Duration::from_secs(3))
-        .expect("output never came back as input");
+    let got = wait_for_echo(&conn, &pattern, Duration::from_secs(3));
     assert_eq!(got.data, pattern);
     assert_eq!(conn.packets_ignored(), 0);
+    conn.close(&mut s).unwrap();
+    s.close();
+}
+
+/// A wait for data that never comes must say so. The adapter echoes the
+/// output it was given (all zeros here, nothing was ever set), so the
+/// pattern cannot arrive; a wait that times out may not hand back the
+/// zeros it did see as if they were an answer (CI once failed
+/// `output_comes_back_as_input` with 32 zeros after a 3 s wait).
+#[test]
+fn a_wait_for_input_that_never_matches_does_not_return_other_input() {
+    let scanner_sock = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let (_bin, encap, io) = spawn(scanner_sock.local_addr().unwrap().port());
+    let mut s = Session::connect(encap, Duration::from_secs(2)).unwrap();
+    let cfg = IoConfig::exclusive_owner(151, 150, 100, 32, 32, Duration::from_millis(10));
+    let conn = IoConnection::open(&mut s, &scanner_sock, io, cfg).unwrap();
+
+    // The adapter is up and echoing: zeros do arrive.
+    let first = conn
+        .wait_for_input(Duration::from_secs(2))
+        .expect("no echo at all");
+    assert_eq!(first.data, vec![0u8; 32]);
+
+    let pattern: Vec<u8> = (1..=32).collect();
+    let got = conn.wait_for_input_eq(&pattern, Duration::from_millis(300));
+    assert!(
+        got.as_ref().is_none_or(|i| i.data == pattern),
+        "timed out waiting for the pattern but was handed other input: {:?}",
+        got.map(|i| i.data)
+    );
     conn.close(&mut s).unwrap();
     s.close();
 }
