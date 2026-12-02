@@ -138,6 +138,17 @@ impl Link {
     }
 }
 
+/// The instruction a question card belongs to, kept when its run is gone.
+#[derive(Clone, Debug)]
+struct CardRun {
+    instruction: String,
+    project: String,
+    scope: crate::scope::Scope,
+    /// The project's generation when the instruction was sent
+    /// ([`crate::instruct::Gens`]).
+    era: u64,
+}
+
 pub struct PlaygroundView {
     pub session: Session,
     /// The Messages tab's log.
@@ -233,6 +244,9 @@ pub struct PlaygroundView {
     /// The question that goes with the instruction under way or just
     /// done.
     pub card: Option<crate::ask::Card>,
+    /// What the card's instruction was, kept after its run is gone so an
+    /// answer can send it again (Nick, 2026-12-01).
+    card_run: Option<CardRun>,
     /// The I/O tab's field for a start state in words, and its own way to
     /// the relay (`crate::start_state`): it never shares the question
     /// card's link, so neither drops the other's answer.
@@ -369,6 +383,7 @@ impl PlaygroundView {
             side: Link::default(),
             side_answer: crate::claude::Side::default(),
             card: None,
+            card_run: None,
             start: crate::start_state::Card::default(),
             start_link: Link::default(),
             start_answer: crate::claude::Side::default(),
@@ -660,6 +675,11 @@ impl PlaygroundView {
                 if let Some(a) = &apply {
                     self.instruct.answer_applied(a, None);
                     self.log_outcome();
+                    // The program the question was asked about is written
+                    // and open: the question has nothing left to ask.
+                    if a.scope == crate::scope::Scope::NewProject {
+                        self.drop_question();
+                    }
                 }
                 let size = if dropped > 0 {
                     format!(" {dropped} oldest iteration(s) dropped: the project was past its size.")
@@ -1077,6 +1097,12 @@ impl PlaygroundView {
             self.session.src.as_str()
         };
         let message = crate::ask::message(&run.instruction, program);
+        self.card_run = Some(CardRun {
+            instruction: run.instruction.clone(),
+            project: run.project.clone(),
+            scope: run.scope.clone(),
+            era: self.instruct.run_era,
+        });
         self.side_send(crate::ask::AGENT, &message, ctx);
         self.card = Some(crate::ask::Card::default());
     }
@@ -1101,8 +1127,92 @@ impl PlaygroundView {
         self.side_answer.stop();
         self.side.abort();
         self.card = None;
+        self.card_run = None;
         self.held = None;
         self.fallback = None;
+    }
+
+    /// The instruction was stopped: what waited on its change is let go,
+    /// and an answer already picked is the engineer's to give again. The
+    /// question stays.
+    fn release_question(&mut self) {
+        self.held = None;
+        self.fallback = None;
+        if self
+            .card
+            .as_ref()
+            .is_some_and(|c| matches!(c.state, crate::ask::State::Checking | crate::ask::State::Amending))
+        {
+            self.side_answer.stop();
+            self.side.abort();
+        }
+        self.reopen_question();
+    }
+
+    /// Apply or Discard of a held change: a question nobody answered goes
+    /// with it, the engineer chose to go on without answering.
+    fn close_unanswered(&mut self) {
+        if self.card.as_ref().is_some_and(|c| c.picked.is_none()) {
+            self.drop_question();
+        }
+    }
+
+    /// An answer that went nowhere is not one: the card asks again.
+    fn reopen_question(&mut self) {
+        use crate::ask::State;
+        if let Some(card) = &mut self.card
+            && matches!(
+                card.state,
+                State::Sent | State::Waiting | State::Checking | State::Amending
+            )
+        {
+            card.picked = None;
+            card.state = State::Open;
+        }
+    }
+
+    /// The instruction of the card sent again with the answer picked,
+    /// as a new run, when none is under way. Says whether it went.
+    fn resend_with_answer(&mut self, ctx: &egui::Context) -> bool {
+        let Some(of) = self.card_run.clone() else {
+            return false;
+        };
+        if self.instruct.busy()
+            || of.project != self.proj.open
+            || self.stale(&of.project, of.era).is_some()
+            || self.instruct.gone().is_some()
+        {
+            return false;
+        }
+        let Some((q, k)) = self.card.as_ref().and_then(|c| c.question.clone().zip(c.picked)) else {
+            return false;
+        };
+        let text = crate::ask::with_answer(&of.instruction, &q, k);
+        let file = crate::instruct::target(&of.scope);
+        let log = self.proj.log();
+        let earlier = crate::instruct::history(log.iter().map(String::as_str), &file);
+        let (diags, devices, settings) = self.agent_env();
+        self.instruct.edits = self.chat.serves(crate::instruct::AGENT);
+        let env = crate::instruct::Env {
+            project: &self.proj.open,
+            scope: of.scope.clone(),
+            files: &self.proj.files,
+            source: &self.session.src,
+            diagnostics: &diags,
+            devices: &devices,
+            settings,
+        };
+        let Ok(ask) = self.instruct.restart(&env, &earlier, &of.instruction, &text) else {
+            return false;
+        };
+        if let Some(card) = &mut self.card {
+            card.state = crate::ask::State::Sent;
+        }
+        self.chat.stop();
+        self.link.abort();
+        self.asked_at = ctx.input(|i| i.time);
+        self.send_ask(&ask, ctx);
+        true
     }
 
     /// The instruction's environment for the run under way, as
@@ -1136,8 +1246,27 @@ impl PlaygroundView {
                 .answer
                 .as_ref()
                 .is_none_or(|a| !a.running() || !a.text.trim().is_empty());
+        let over = !self.instruct.busy();
+        if over
+            && self
+                .card_run
+                .as_ref()
+                .is_none_or(|r| r.project != self.proj.open || self.stale(&r.project, r.era).is_some())
+        {
+            // Another project's question, or one whose project was
+            // replaced, renamed or deleted: nothing goes out.
+            return;
+        }
         let Some(card) = &mut self.card else { return };
-        if !card.pick(k, drafted) {
+        if !card.pick(k, drafted && !over) {
+            return;
+        }
+        if over {
+            // The run ended (failed, stopped, refused, or its change is
+            // held): the instruction goes out again with the answer.
+            if !self.resend_with_answer(ctx) {
+                self.reopen_question();
+            }
             return;
         }
         let Some((q, k)) = card.question.clone().zip(card.picked) else {
@@ -1259,10 +1388,34 @@ impl PlaygroundView {
         if self.proj.gens.alive(name, era) {
             return None;
         }
+        let what = self.proj.gens.what(name);
+        if self.proj.gens.renamed_to(name).is_none() && self.card.is_some() {
+            return Some(format!("the question was closed because {what}"));
+        }
         Some(format!(
-            "{} before the answer came, so the answer is not used",
-            self.proj.gens.what(name)
+            "{what} before the answer came, so the answer is not used"
         ))
+    }
+
+    /// The open project's question follows it to its new name when this
+    /// page renamed it: the question and its answer are still for it.
+    /// Whether it did.
+    fn follow_rename(&mut self) -> bool {
+        let Some(r) = self.card_run.as_ref() else {
+            return false;
+        };
+        if self.proj.gens.alive(&r.project, r.era) {
+            return false;
+        }
+        let Some(to) = self.proj.gens.renamed_to(&r.project) else {
+            return false;
+        };
+        let era = self.proj.gens.now(&to);
+        if let Some(r) = &mut self.card_run {
+            r.project = to;
+            r.era = era;
+        }
+        true
     }
 
     /// Ends the instruction under way, with whatever waits on it, when its
@@ -1284,6 +1437,9 @@ impl PlaygroundView {
             });
         let Some(why) = dead else { return false };
         self.stop_answer_with(&why);
+        if !self.follow_rename() {
+            self.drop_question();
+        }
         self.log_outcome();
         true
     }
@@ -1295,6 +1451,7 @@ impl PlaygroundView {
             return false;
         };
         self.stop_answer_with(&why);
+        self.drop_question();
         self.log_outcome();
         true
     }
@@ -1366,6 +1523,7 @@ impl PlaygroundView {
                     Ok(apply) => {
                         self.shown_change = None;
                         self.write(apply, era);
+                        self.close_unanswered();
                     }
                     Err(_) => self.log_outcome(),
                 }
@@ -1373,6 +1531,7 @@ impl PlaygroundView {
             A::DiscardChange => {
                 self.instruct.discard();
                 self.shown_change = None;
+                self.close_unanswered();
             }
             _ => {}
         }
@@ -1442,9 +1601,11 @@ impl PlaygroundView {
         } else if let Some(text) = done
             && let Some(card) = &mut self.card
         {
-            match text {
-                Ok(text) => card.asked(&text),
-                Err(_) => self.card = None,
+            if let Ok(text) = text {
+                card.asked(&text);
+            } else {
+                self.card = None;
+                self.card_run = None;
             }
         }
         self.tidy_question();
@@ -1768,16 +1929,101 @@ impl PlaygroundView {
         }
     }
 
-    /// A card with nothing on it, and one nobody answered once its
-    /// instruction is over, go.
+    /// The question was dropped for `because`: the outcome says so, on a
+    /// line of its own after what it already says, once. A run under way
+    /// ends with it. A change written stays as it is.
+    fn say_question_closed(&mut self, busy: bool, because: &str) {
+        let sentence = format!("The question was closed because {because}.");
+        if busy {
+            self.stop_answer_with(&format!("the question was closed because {because}"));
+        } else if let Some(o) = &mut self.instruct.outcome {
+            if o.status
+                .to_lowercase()
+                .contains(&sentence.to_lowercase()[..sentence.len() - 1])
+            {
+                return;
+            }
+            o.status = format!("{}\n{sentence}", o.status);
+        } else {
+            // Nothing was attempted and nothing broke: a note, not a failure.
+            self.instruct.outcome = Some(crate::instruct::Outcome::new(
+                crate::instruct::Kind::Said,
+                sentence,
+            ));
+        }
+        self.log_outcome();
+    }
+
+    /// A card with nothing on it, and one of another project than the one
+    /// open, go. A question stays until it is answered, replaced by a new
+    /// instruction's or left with its project (Nick, 2026-12-01); an
+    /// answer that no change can come for (the run is over without one)
+    /// is given again, or asked for again.
     fn tidy_question(&mut self) {
-        let unanswered = self.card.as_ref().is_some_and(|c| c.picked.is_none());
+        use crate::ask::State;
+        self.follow_rename();
         let no_question = self
             .card
             .as_ref()
-            .is_some_and(|c| c.state != crate::ask::State::Asking && c.shown().is_none());
-        if no_question || (unanswered && !self.instruct.busy()) {
+            .is_some_and(|c| c.state != State::Asking && c.shown().is_none());
+        let elsewhere = self
+            .card_run
+            .as_ref()
+            .is_some_and(|r| r.project != self.proj.open);
+        let lost = self
+            .card_run
+            .as_ref()
+            .filter(|r| !self.proj.gens.alive(&r.project, r.era))
+            .map(|r| self.proj.gens.what(&r.project));
+        if let Some(what) = lost {
+            // Its project was replaced or deleted: the question is for a
+            // project that is no longer there.
+            let busy = self.instruct.busy();
+            let sent = self.card.as_ref().is_some_and(|c| c.picked.is_some());
             self.drop_question();
+            if !busy && self.instruct.outcome.is_none() && !sent {
+                let why = format!(
+                    "the question was closed because {what}. Nothing was sent and nothing was changed"
+                );
+                self.instruct.failed(&why);
+                self.log_outcome();
+            } else {
+                self.say_question_closed(busy, &what);
+            }
+            return;
+        }
+        if no_question || elsewhere {
+            let busy = self.instruct.busy();
+            self.drop_question();
+            if elsewhere {
+                self.say_question_closed(busy, "another project was opened");
+            }
+            return;
+        }
+        if self.instruct.busy() {
+            return;
+        }
+        // The run is over: an answer no change will be compared with, or
+        // sent with, does not stay picked. Nothing is sent by itself; the
+        // reply or the failure stays in the tab, and one more click or
+        // Enter sends the instruction with the answer.
+        let failed = self.instruct.outcome.as_ref().is_some_and(|o| {
+            matches!(
+                o.kind,
+                crate::instruct::Kind::Failed | crate::instruct::Kind::Refused
+            )
+        });
+        match self.card.as_ref().map(|c| c.state.clone()) {
+            Some(State::Waiting | State::Checking | State::Amending) => self.reopen_question(),
+            Some(State::Sent) if failed => self.reopen_question(),
+            // It went with the instruction, which has ended by itself (a
+            // reply in words, a change held or written).
+            Some(State::Sent) => {
+                if let Some(card) = &mut self.card {
+                    card.state = State::Over;
+                }
+            }
+            _ => {}
         }
     }
 
@@ -2141,11 +2387,19 @@ impl PlaygroundView {
 
     /// [`Self::stop_answer`], saying `why` in the instruction's outcome.
     fn stop_answer_with(&mut self, why: &str) {
-        self.drop_question();
+        self.release_question();
         self.chat.stop();
         self.link.abort();
         if self.instruct.busy() {
             self.instruct.failed(why);
+            // Why the question closed stands on a line of its own.
+            if let Some(o) = &mut self.instruct.outcome {
+                const MARK: &str = ": the question was closed because";
+                if let Some(i) = o.status.find(MARK) {
+                    let rest = o.status[i + MARK.len()..].to_string();
+                    o.status = format!("{}.\nThe question was closed because{rest}", &o.status[..i]);
+                }
+            }
         }
     }
 
@@ -2445,7 +2699,12 @@ impl PlaygroundView {
             .as_ref()
             .is_some_and(|r| r.project != self.proj.open);
         if moved {
-            self.stop_answer_with("the open project changed before the answer came");
+            let why = if self.card.is_some() {
+                "the question was closed because another project was opened"
+            } else {
+                "the open project changed before the answer came"
+            };
+            self.stop_answer_with(why);
             self.log_outcome();
         }
     }
@@ -4748,6 +5007,7 @@ impl PlaygroundView {
                 room_below: Some(0.0),
                 progress: self.progress(ctx.input(|i| i.time)),
                 card: self.card.clone(),
+                menu_open: self.dmenu.is_open() || self.sim_popup.is_some(),
                 big: self
                     .big
                     .as_ref()

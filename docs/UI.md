@@ -383,7 +383,28 @@ The canvas must feel alive and professionally built. The theme basics stay
   been and took no click, and he could not find where to type). A click on
   the answer area puts the keyboard in the box. A question is a card in
   the accent colour between the buttons and the answer area, never a row
-  inside the answer. No example prompts in the empty tab (he found them
+  inside the answer. A question that has arrived stays until the engineer
+  answers it, sends a new instruction (its card replaces this one) or opens
+  another project (Nick, 2026-12-01: "the user should always have the
+  opportunity to answer a mandatory question"). Stop, a failed run, a
+  refusal or a held change do not remove it, and one that arrives after the
+  run has ended is shown. While the instruction is not under way the card
+  says the question can still be answered; the answer then sends the
+  instruction again with it, as a new run (a change held for Apply stays
+  held until the new one takes its place; Apply or Discard of that change
+  closes a question nobody answered). The first answer is the one to
+  take: it wears the Enter symbol, and a new press of Enter (no modifier,
+  not a repeat, the key up before it; a key that was already down is not) picks it while
+  the box is empty or holds only the instruction put back after a failed
+  run, untouched. Who had the keyboard when the frame began decides (another
+  field's Enter is its own; no menu open), the key must have been seen up
+  since the window gained focus and since the question opened, and Enter
+  does nothing at all for 0.5 s after the question shows. The press that
+  sent the instruction never answers a question that comes after it; with
+  text in the box Enter sends the text. A question whose instruction ended
+  with a reply or a failure is not answered by itself: a reply in words or
+  a failure leaves it open, and one more click or Enter sends the
+  instruction with the answer. No example prompts in the empty tab (he found them
   confusing). The output can be selected. The arrows restore the prompt and the output of the step
   shown and log nothing; the clock beside them turns the answer area into
   the searchable list of versions. No "Stop and reset" checkbox: a

@@ -8179,6 +8179,7 @@ mod devconf {
     }
 }
 
+mod ask_enter;
 mod assign;
 mod box_trend;
 mod chat_about;

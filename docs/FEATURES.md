@@ -206,6 +206,71 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   (`on_a_box_a_reconnect_*`, `on_a_box_a_request_that_never_*`); the
   reconnect is simulated by failing and opening the values stream, not a
   real dropped connection.
+- **The Agent's question stays answerable, and Enter takes the first
+  answer** (Nick, 2026-12-01). In the simulation, a small model may ask
+  one question with two or three answers while the Agent works (card
+  `agent card`: `agent question`, `agent answer 0`, `agent answer 1`,
+  `agent answer 2`; a box page has no such card). A question that has
+  been shown stays, open, until the engineer picks an answer, sends a new
+  instruction, opens another project, or Applies or Discards the held
+  change without answering, whatever the run does meanwhile:
+  it fails, is refused or used up its retries, is stopped, finishes with a
+  change held, or the question arrives after it ended. Picking an answer
+  after the run ended sends the instruction again with the answer in it,
+  and no failure is left on the page beside a run that is going again. A
+  note under the open question (`agent card note`) says so once the run
+  has ended. After a failed run the instruction is back in the field: Enter
+  answers while the field is empty or holds just that instruction, and
+  sends the text once it is edited or replaced.
+  The first answer is the one Enter takes, and wears an Enter symbol
+  (`agent answer enter`) whose tooltip says so; the others have none. An
+  Enter takes it when it is a new press (not a held or repeating key,
+  and never the press that sent the instruction), with no modifier, the
+  instruction field empty and no other field, menu or dialog holding the
+  keyboard. With text in the field Enter sends the text as it always did
+  and answers nothing. Enter answers only when the keyboard was not in
+  another field or menu at the start of the frame (also one in another
+  pane or opened later in the frame), not in the first half second after
+  the question shows (a click answers at any time), and not for a key
+  that has been down since before the question (a held or auto-repeating
+  Enter never answers, however long and with however long an initial
+  delay before the first repeat, also across a change of focus; the
+  next press after it is released does). A second key-down with no
+  release seen since the first is a held key and answers nothing, at any
+  gap; if a release was truly never delivered and the focus never
+  changed, the next press may be ignored and the one after it answers. A
+  fresh press after the window regained the focus, or the focus moved
+  between the canvas and a text field, answers the first time, when no
+  Enter key-down was seen in the 0.25 s before it (a release that is
+  seen ends the earlier press at once, so Enter, Enter, Enter answers
+  each time once the card is armed). An answer button the keyboard is on
+  (Shift+Tab onto it) obeys the same rule for Enter and Space: nothing in
+  the first half second, never on a repeat or a held key, once for a
+  fresh press after; a pointer click on it answers at once. A new program
+  named after a question is written and reported applied, never failed;
+  renaming the open project keeps its question, which stays answerable
+  and whose answer goes to the renamed project; opening another project
+  by hand, or deleting or replacing the open one, closes the question and
+  the page says why in plain words on a line of its own, whatever the
+  outcome on screen before (the Agent's own words, applied, undone or
+  failed): "The question was closed because mine was deleted." (or "was
+  replaced", or "because another project was opened"), said once when the
+  outcome already says the open project changed; a question closed by the
+  engineer's own switch with no outcome yet is not shown as a failure; and
+  a reply or a change that came in is not turned into a failure when the
+  project is lost afterwards. An answer picked while the Agent was writing, when
+  the run then ends with no change (a reply in words, a refusal, a failed
+  relay), reopens the question and sends nothing by itself.
+  A question belongs to the project it was asked in, at the generation
+  of that name: once the page replaces or deletes that project
+  (also when another project takes its name), the question goes, the page
+  says why, and no click or Enter sends anything into whatever has the
+  name now, whether its text is the same or not. A resend
+  carries the first request's chips, and chips collected since wait for
+  the next instruction. The card and its symbol stay inside the panel at
+  its default width, with answers of 80 characters, and at a phone's
+  width. Tests: `ask_tests::page::*` (the run's ends, Stop, a held
+  change, a new instruction, a project switch) and `ui_tests::ask_enter`.
 - **What changes on the machine.** On a box, the Code header's deploy
   arrow, File › Deploy, a file's right-click Deploy and Ctrl/⌘ Shift Enter
   open the sheet (`deploy sheet`) and deploy nothing. It shows each file's
