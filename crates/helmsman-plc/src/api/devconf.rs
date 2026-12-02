@@ -24,6 +24,11 @@
 //! device's link is listed lost with the reason "restarting for its
 //! configuration" (`Devices::hold`).
 //!
+//! **The console's port** is 80. The box's `--devconf-console-port` moves it
+//! for a console on this machine only (every address of the host loopback,
+//! both the map's and the link's), so a simulator can stand in for a unit;
+//! no map, request or deploy can change it ([`Setup::loopback`]).
+//!
 //! **Passwords.** A device's console password is kept in
 //! `<state-dir>/devconf/ID.password` (directory 0700, file 0600, written
 //! atomically), held in memory only as [`crate::sink::Secret`] (whose
@@ -72,7 +77,8 @@ pub const RESTARTING: &str = "restarting for its configuration";
 pub struct Setup {
     /// Where the kept passwords live (`<state-dir>/devconf`).
     pub dir: PathBuf,
-    /// The console's TCP port (80).
+    /// The TCP port of a console on this machine (loopback), 80 unless
+    /// the box was started with `--devconf-console-port`.
     pub http_port: u16,
     /// Timings and the port that says the unit is back
     /// ([`moxa::Config::modbus_port`]); its `password` is ignored (the
@@ -90,6 +96,54 @@ impl Setup {
             console: moxa::Config::default(),
         }
     }
+
+    /// Whether `--devconf-console-port` moved the port. Without it the box
+    /// resolves nothing and connects as it always did.
+    fn moved(&self) -> bool {
+        self.http_port != 80
+    }
+
+    /// The loopback addresses a console is reached at, when `t` is on this
+    /// machine: the host the map names and the host the link found must
+    /// each be an address, or a host name every address of which is
+    /// loopback. An identity endpoint (`mac=...`, `cip=...`) is no host
+    /// and is never looked up. The connection then goes to the addresses
+    /// found here, tried in order, so a second lookup cannot answer
+    /// differently. `None` is any other console, on port 80.
+    fn loopback(t: &Target) -> Option<Vec<std::net::IpAddr>> {
+        use std::net::{IpAddr, ToSocketAddrs as _};
+        let all_loopback = |host: &str| -> Option<Vec<IpAddr>> {
+            let bare = host
+                .strip_prefix('[')
+                .and_then(|h| h.strip_suffix(']'))
+                .unwrap_or(host);
+            let addrs: Vec<IpAddr> = match bare.parse::<IpAddr>() {
+                Ok(ip) => vec![ip],
+                Err(_) if is_host_name(bare) => (bare, 0)
+                    .to_socket_addrs()
+                    .map(|a| a.map(|a| a.ip()).collect())
+                    .unwrap_or_default(),
+                Err(_) => return None,
+            };
+            (!addrs.is_empty() && addrs.iter().all(IpAddr::is_loopback)).then_some(addrs)
+        };
+        all_loopback(host_of(&t.endpoint))?;
+        all_loopback(&t.host)
+    }
+}
+
+/// A host name by the map's own syntax: letters, digits, dots and hyphens.
+fn is_host_name(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 253
+        && !s.starts_with(['-', '.'])
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+}
+
+/// `host:port` as an engineer reads it: an IPv6 address in brackets.
+fn show_addr(ip: std::net::IpAddr, port: u16) -> String {
+    std::net::SocketAddr::new(ip, port).to_string()
 }
 
 /// What the routes keep: the setup and which devices are busy.
@@ -133,6 +187,33 @@ impl Failure {
         }
         j
     }
+}
+
+/// [`from_console`], and a failure to reach the console says where it
+/// tried (the box's own words, never a password).
+fn from_console_at(e: &moxa::Error, at: &str) -> Failure {
+    let mut f = from_console(e);
+    match e {
+        // The console is read and logged into, never written to, while it
+        // is opened: nothing on the device changed whichever request failed.
+        moxa::Error::Unreachable(why) => {
+            f.why = format!(
+                "Cannot reach the device's console at {at}: {why}. Nothing was changed on the device. Check the address and that the device is on."
+            );
+        }
+        moxa::Error::Refused(why) => {
+            f.why = format!(
+                "The device's console at {at} was not opened: {why}. Nothing was sent to the device. Check the device's address in the map."
+            );
+        }
+        e if e.is_transport() => {
+            f.why = format!(
+                "The device's console at {at} did not answer: {e}. Nothing was changed on the device. Check the address and that the device is on."
+            );
+        }
+        _ => {}
+    }
+    f
 }
 
 fn from_console(e: &moxa::Error) -> Failure {
@@ -184,6 +265,8 @@ struct Session {
     console: moxa::Console,
     /// The kept password the session logged in with, if there is one.
     password: Option<Secret>,
+    /// The host and port the console was really reached at.
+    used: String,
 }
 
 /// A device id the password store can use as a file name.
@@ -196,6 +279,11 @@ fn id_ok(id: &str) -> bool {
 
 /// `host` of an address that may carry a `:port`.
 fn host_of(addr: &str) -> &str {
+    if let Some((h, p)) = addr.rsplit_once("]:")
+        && p.bytes().all(|b| b.is_ascii_digit())
+    {
+        return h.strip_prefix('[').unwrap_or(h);
+    }
     match addr.rsplit_once(':') {
         Some((h, p)) if !h.contains(':') && p.bytes().all(|b| b.is_ascii_digit()) => h,
         _ => addr,
@@ -456,13 +544,73 @@ impl State {
         let (target, password) = self.check(ctx, id)?;
         let mut cfg = self.setup.console.clone();
         cfg.password = password.as_ref().map(|s| moxa::Secret::new(s.expose()));
-        let console = moxa::Console::connect(&format!("{}:{}", target.host, self.setup.http_port), cfg)
-            .map_err(|e| from_console(&e))?;
+        if let Some(p) = &password
+            && let Err(e) = moxa::check_login_password(p.expose())
+        {
+            return Err(Failure::new(
+                422,
+                "refused",
+                format!(
+                    "The password saved for {id} cannot be used to log in to a console: {}. Nothing was sent to the device. Enter the password again.",
+                    match e {
+                        moxa::Error::Refused(why) => why,
+                        _ => "it is not accepted".to_string(),
+                    }
+                ),
+            ));
+        }
+        // Only after the check: nothing is sent before it passes.
+        let ips = if self.setup.moved() {
+            Setup::loopback(&target)
+        } else {
+            None
+        };
+        let (console, used) = if let Some(ips) = ips {
+            self.connect_loopback(ips, &cfg)?
+        } else {
+            // Any other console: port 80, whatever the option says.
+            let shown = if target.host.contains(':') {
+                format!("[{}]:80", target.host)
+            } else {
+                format!("{}:80", target.host)
+            };
+            let c = moxa::Console::connect(&format!("{}:80", target.host), cfg)
+                .map_err(|e| from_console_at(&e, &shown))?;
+            (c, shown)
+        };
         Ok(Session {
             target,
             console,
             password,
+            used,
         })
+    }
+
+    /// The console at the first of `ips` that takes a connection, and where
+    /// it is. The next address is tried only when no connection was made
+    /// to this one, so no request, a login included, reached the unit
+    /// before; any other failure is returned as it is.
+    fn connect_loopback(
+        &self,
+        ips: Vec<std::net::IpAddr>,
+        cfg: &moxa::Config,
+    ) -> Result<(moxa::Console, String), Failure> {
+        let mut last = None;
+        for ip in ips {
+            let at = show_addr(ip, self.setup.http_port);
+            match moxa::Console::connect_ip_noting(ip, self.setup.http_port, cfg.clone()) {
+                Ok(c) => return Ok((c, at)),
+                Err((e @ moxa::Error::Unreachable(_), false)) => last = Some(from_console_at(&e, &at)),
+                Err((e, _)) => return Err(from_console_at(&e, &at)),
+            }
+        }
+        Err(last.unwrap_or_else(|| {
+            Failure::new(
+                502,
+                "unreachable",
+                "The device's console name gave no address, so nothing was sent. Check the device's address in the map.",
+            )
+        }))
     }
 
     /// Ties each password saved before passwords were tied to a console to
@@ -843,6 +991,7 @@ pub(super) fn config_view(ctx: &Ctx, device: &str) -> Result<ConfigView, Failure
     let Session {
         target: t,
         mut console,
+        used,
         ..
     } = st.open(ctx, device)?;
     let c = &mut console;
@@ -861,10 +1010,11 @@ pub(super) fn config_view(ctx: &Ctx, device: &str) -> Result<ConfigView, Failure
         }
         None => (None, None),
     };
+    let endpoint = used;
     Ok(ConfigView {
         device: device.to_string(),
         configurator: t.configurator,
-        endpoint: format!("{}:{}", t.host, st.setup.http_port),
+        endpoint,
         password_stored: st.kept(device).is_some(),
         facts: Facts::of(&export),
         export: export.to_text(),
@@ -1152,6 +1302,7 @@ fn change_password(
         target: t,
         mut console,
         password: old,
+        ..
     } = st.open(ctx, id)?;
     console
         .change_password(old.as_ref().map_or("", Secret::expose), new)

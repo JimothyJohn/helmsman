@@ -35,7 +35,8 @@ compat:  ## The release train: helmsman, agent-relay, helmsman-devices and helms
 	./scripts/compat.sh $(ARGS)
 
 parity:  ## Every feature in docs/FEATURES.md walked on this checkout's box (docs/PARITY.md; ARGS=--relay-bin BIN for the agent journeys).
-	cargo build -q --locked -p helmsman-plc -p helmsman-compat
+	cargo build -q --locked -p helmsman-plc
+	cargo build -q --locked -p helmsman-compat
 	./target/debug/helmsman-compat parity --box target/debug/helmsman-plc --helmsman . --work target/parity $(ARGS)
 
 staging:  ## dev to staging: check the four dev tips (contracts, CI, every feature) and promote them to each repository's staging branch; nothing deploys (docs/PARITY.md; ARGS=--dry-run).

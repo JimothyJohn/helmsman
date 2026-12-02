@@ -128,6 +128,10 @@ name = "devconf"
 required-features = ["box"]
 
 [[test]]
+name = "devconf_console_port"
+required-features = ["box"]
+
+[[test]]
 name = "devconf_agent"
 required-features = ["box"]
 
