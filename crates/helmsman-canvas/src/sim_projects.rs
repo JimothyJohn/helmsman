@@ -293,6 +293,9 @@ pub struct SimProjects {
     /// Each project's revisions, oldest first (the newest
     /// [`MAX_SIM_REVISIONS`]).
     pub history: BTreeMap<String, Vec<SimRevision>>,
+    /// What was done to each project name here, which what is made for a
+    /// project is checked against ([`crate::instruct::Gens`]).
+    pub gens: crate::instruct::Gens,
 }
 
 impl std::fmt::Debug for SimProjects {
@@ -326,6 +329,7 @@ impl SimProjects {
             pending_file: None,
             held: false,
             history: BTreeMap::new(),
+            gens: crate::instruct::Gens::default(),
         };
         let mut open = None;
         match s.store.load() {
@@ -852,6 +856,7 @@ impl SimProjects {
             return;
         };
         self.saved.insert(to.to_string(), files);
+        self.gens.done(&[from, to], &format!("rename {from} to {to}"));
         if let Some(revisions) = self.history.remove(from) {
             self.history.insert(to.to_string(), revisions);
         }
@@ -871,6 +876,7 @@ impl SimProjects {
             return;
         }
         self.history.remove(name);
+        self.gens.done(&[name], &format!("delete {name}"));
         self.held = false;
         if self.running.as_deref() == Some(name) {
             self.running = None;
@@ -986,6 +992,9 @@ impl SimProjects {
     }
 
     fn install(&mut self, name: &str, files: Files) {
+        if self.saved.contains_key(name) {
+            self.gens.done(&[name], &format!("replace {name}"));
+        }
         self.saved.insert(name.to_string(), files);
         self.held = false;
         self.open_project(name);

@@ -128,7 +128,8 @@ The canvas must feel alive and professionally built. The theme basics stay
 
 ## Editor (desktop and tablet; a phone opens the Monitor)
 
-- **One header row (48 pt):** on the left the brand wordmark (the
+- **One header row (48 pt, in a card with 8 pt above and below it, so
+  the row's middle is the card's middle):** on the left the brand wordmark (the
   stencil encoder mark and "Helmsman", a link to the site; the name is in
   the canvas's own text face until the brand's face is bundled) and one
   menu, a three-line glyph (Nick, 2026-11-23): File (New project, Copy
@@ -637,6 +638,25 @@ staged and slowly implemented specs.
   pending change and a new one would replace it unseen; Discard still
   discards it and leaves the open project's box as it is (Nick's review,
   2026-11-29).
+- **A change can become discard-only.** A change is made for a project by
+  its name, and a name can be taken by another project. When this page asks
+  to rename, delete or replace a project (a Replace of an upload, or a
+  rename to or from its name), or a plain upload takes its name while the page still listed it, a change
+  held for that name can never be shown or applied again, even if the
+  request is refused, never answered, or the name is given back. Show
+  Changes and Apply go off, the change stays held, and Discard still works;
+  the tip on both says what happened and what to do: "This change is for
+  MOTOR. This page asked to rename MOTOR to OLD after it was made: it can
+  only be discarded. Discard it and describe the change again." (an
+  upload says "A project named MOTOR was uploaded after it was made"). An
+  instruction under way in that project ends the same way, with the same
+  reason in its outcome, and nothing of it is held or written. A rename the
+  page can see will fail (to the project's own name, or to a name the list
+  shows as taken) is refused before anything is sent, with a note. While
+  the box has not answered a rename, delete or Replace of the open
+  project, Send and a kept design's Build are off and say to try again when
+  it has answered. A new project of the same name afterwards works as any
+  other.
 - **Build waits for a pending change.** With a change pending, Build on a
   kept design is off on both pages, and its tip says to apply or discard
   the pending change first, so a build never drops it; with nothing

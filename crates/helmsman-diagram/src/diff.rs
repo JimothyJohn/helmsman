@@ -372,31 +372,68 @@ struct Pairing {
 /// the rest by equal `mid` (same identity and text: only the wiring
 /// moved), then by equal `key`, the same way; what is left is removed or
 /// added.
-fn pair<K: Ord, M: Ord, F: Ord>(old: &[(K, M, F)], new: &[(K, M, F)]) -> Pairing {
+///
+/// Among items of one value, an item of an anchored statement (see
+/// [`anchors`]) takes the old item of the statement it was aligned with
+/// before any takes another; the rest pair in order. So the pairing in
+/// each pass has the same size as without anchors, only which of the
+/// equal items pair differs.
+fn pair<K: Ord, M: Ord, F: Ord>(
+    old: &[(K, M, F)],
+    new: &[(K, M, F)],
+    old_anchor: &[Option<usize>],
+    new_anchor: &[Option<usize>],
+) -> Pairing {
     let mut p = Pairing::default();
     let mut old_left = vec![true; old.len()];
     let mut new_left: Vec<usize> = (0..new.len()).collect();
     for pass in 0u8..3 {
         let mut by: BTreeMap<Probe<'_, K, M, F>, VecDeque<usize>> = BTreeMap::new();
+        let mut by_anchor: BTreeMap<Anchored<'_, K, M, F>, VecDeque<usize>> = BTreeMap::new();
         for (i, item) in old.iter().enumerate() {
             if old_left[i] {
                 by.entry(Probe::of(pass, item)).or_default().push_back(i);
+                if let Some(a) = old_anchor[i] {
+                    by_anchor
+                        .entry((Probe::of(pass, item), a))
+                        .or_default()
+                        .push_back(i);
+                }
+            }
+        }
+        let record = |p: &mut Pairing, old_left: &mut [bool], i: usize, j: usize| {
+            old_left[i] = false;
+            if pass == 0 {
+                p.same.push((i, j));
+            } else {
+                p.changed.push((i, j));
+            }
+        };
+        let mut rest = Vec::new();
+        for j in new_left {
+            let i = new_anchor[j].and_then(|a| {
+                by_anchor
+                    .get_mut(&(Probe::of(pass, &new[j]), a))
+                    .and_then(VecDeque::pop_front)
+            });
+            match i {
+                Some(i) => record(&mut p, &mut old_left, i, j),
+                None => rest.push(j),
             }
         }
         let mut still = Vec::new();
-        for j in new_left {
-            match by
-                .get_mut(&Probe::of(pass, &new[j]))
-                .and_then(VecDeque::pop_front)
-            {
-                Some(i) => {
-                    old_left[i] = false;
-                    if pass == 0 {
-                        p.same.push((i, j));
-                    } else {
-                        p.changed.push((i, j));
+        for j in rest {
+            let q = by.get_mut(&Probe::of(pass, &new[j]));
+            let i = q.and_then(|q| {
+                while let Some(i) = q.pop_front() {
+                    if old_left[i] {
+                        return Some(i);
                     }
                 }
+                None
+            });
+            match i {
+                Some(i) => record(&mut p, &mut old_left, i, j),
                 None => still.push(j),
             }
         }
@@ -406,6 +443,129 @@ fn pair<K: Ord, M: Ord, F: Ord>(old: &[(K, M, F)], new: &[(K, M, F)]) -> Pairing
     p.removed = (0..old.len()).filter(|&i| old_left[i]).collect();
     p
 }
+
+/// Most cells (old statements times new) of the statement alignment's
+/// table; a larger middle is paired by position only.
+const MAX_ALIGN_CELLS: usize = 1_000_000;
+
+/// Which statement of the old version each statement of the new one is, by
+/// content: equal statements in a longest common subsequence (the first
+/// of equal choices, so the answer is fixed), then, between two aligned
+/// ones, the rest by position. Pairs of (old, new) indices.
+fn align<T: Eq>(a: &[T], b: &[T]) -> Vec<(usize, usize)> {
+    let head = a.iter().zip(b).take_while(|(x, y)| x == y).count();
+    let tail = a[head..]
+        .iter()
+        .rev()
+        .zip(b[head..].iter().rev())
+        .take_while(|(x, y)| x == y)
+        .count();
+    let (n, m) = (a.len() - head - tail, b.len() - head - tail);
+    let mut out: Vec<(usize, usize)> = (0..head).map(|k| (k, k)).collect();
+    let (am, bm) = (&a[head..head + n], &b[head..head + m]);
+    // Pairs in the middle by LCS, as (i, j) relative to the middle.
+    let mut core: Vec<(usize, usize)> = Vec::new();
+    if n.saturating_mul(m) <= MAX_ALIGN_CELLS {
+        let w = m + 1;
+        let mut lcs = vec![0u32; (n + 1) * w];
+        for i in (0..n).rev() {
+            for j in (0..m).rev() {
+                lcs[i * w + j] = if am[i] == bm[j] {
+                    lcs[(i + 1) * w + j + 1] + 1
+                } else {
+                    lcs[(i + 1) * w + j].max(lcs[i * w + j + 1])
+                };
+            }
+        }
+        let (mut i, mut j) = (0, 0);
+        while i < n && j < m {
+            if am[i] == bm[j] {
+                core.push((i, j));
+                i += 1;
+                j += 1;
+            } else if lcs[(i + 1) * w + j] >= lcs[i * w + j + 1] {
+                i += 1;
+            } else {
+                j += 1;
+            }
+        }
+    }
+    // The gaps between matches pair by position.
+    let (mut pi, mut pj) = (0, 0);
+    core.push((n, m));
+    for (i, j) in core {
+        let k = (i - pi).min(j - pj);
+        if i < n {
+            out.extend((0..k).map(|d| (head + pi + d, head + pj + d)));
+            out.push((head + i, head + j));
+        } else {
+            out.extend((0..k).map(|d| (head + pi + d, head + pj + d)));
+        }
+        (pi, pj) = (i + 1, j + 1);
+    }
+    out.extend((0..tail).map(|k| (a.len() - tail + k, b.len() - tail + k)));
+    out
+}
+
+/// For each block of `old` and of `new` (as (POU, index, signature)), the
+/// statement it came from, as a number shared by the old and new
+/// statements that [`align`] says are the same one. Statement ids are not
+/// stable across edits and lines move, so a statement is known by the
+/// blocks it holds and by where it falls among the statements around it.
+fn anchors(
+    old: &[((String, usize), Sig)],
+    new: &[((String, usize), Sig)],
+    stmt_of: &StmtOf,
+) -> (Vec<Option<usize>>, Vec<Option<usize>>) {
+    // (POU, statement) -> block indices, then the statements of a POU in order.
+    fn group<'a>(
+        v: &'a [((String, usize), Sig)],
+        stmt: &[u32],
+    ) -> BTreeMap<&'a str, BTreeMap<u32, Vec<usize>>> {
+        let mut g: BTreeMap<&str, BTreeMap<u32, Vec<usize>>> = BTreeMap::new();
+        for (k, ((pou, _), _)) in v.iter().enumerate() {
+            g.entry(pou).or_default().entry(stmt[k]).or_default().push(k);
+        }
+        g
+    }
+    let (go, gn) = (group(old, &stmt_of.old), group(new, &stmt_of.new));
+    let mut ao = vec![None; old.len()];
+    let mut an = vec![None; new.len()];
+    let mut next = 0usize;
+    for (pou, so) in &go {
+        let Some(sn) = gn.get(pou) else { continue };
+        let so: Vec<&Vec<usize>> = so.values().collect();
+        let sn: Vec<&Vec<usize>> = sn.values().collect();
+        let co: Vec<_> = so.iter().map(|s| content(old, s)).collect();
+        let cn: Vec<_> = sn.iter().map(|s| content(new, s)).collect();
+        for (i, j) in align(&co, &cn) {
+            for &k in so[i] {
+                ao[k] = Some(next);
+            }
+            for &k in sn[j] {
+                an[k] = Some(next);
+            }
+            next += 1;
+        }
+    }
+    (ao, an)
+}
+
+/// The signatures of the blocks `ids` of `v`, sorted.
+fn content<'a>(v: &'a [((String, usize), Sig)], ids: &[usize]) -> Vec<&'a Sig> {
+    let mut c: Vec<&Sig> = ids.iter().map(|&k| &v[k].1).collect();
+    c.sort();
+    c
+}
+
+/// The statement of each block, in the order of the block lists.
+struct StmtOf {
+    old: Vec<u32>,
+    new: Vec<u32>,
+}
+
+/// What one pass of [`pair`] compares, and the statement it came from.
+type Anchored<'a, K, M, F> = (Probe<'a, K, M, F>, usize);
 
 /// What one pass of [`pair`] compares.
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
@@ -437,7 +597,12 @@ pub fn modules(old: &Module, new: &Module) -> ModuleDiff {
     let mut new_nodes = Vec::new();
     let mut old_regions = Vec::new();
     let mut new_regions = Vec::new();
+    let mut stmt_of = StmtOf {
+        old: Vec::new(),
+        new: Vec::new(),
+    };
     for p in &old.pous {
+        stmt_of.old.extend(p.diagram.nodes.iter().map(|n| n.stmt.0));
         for (k, s) in signatures(&p.name, &p.diagram).into_iter().enumerate() {
             old_nodes.push(((p.name.clone(), k), s));
         }
@@ -449,6 +614,7 @@ pub fn modules(old: &Module, new: &Module) -> ModuleDiff {
         }
     }
     for p in &new.pous {
+        stmt_of.new.extend(p.diagram.nodes.iter().map(|n| n.stmt.0));
         for (k, s) in signatures(&p.name, &p.diagram).into_iter().enumerate() {
             new_nodes.push(((p.name.clone(), k), s));
         }
@@ -467,7 +633,8 @@ pub fn modules(old: &Module, new: &Module) -> ModuleDiff {
             .map(|(_, s)| (s.key.clone(), s.text.clone(), s.clone()))
             .collect()
     };
-    let p = pair(&keyed(&old_nodes), &keyed(&new_nodes));
+    let (ao, an) = anchors(&old_nodes, &new_nodes, &stmt_of);
+    let p = pair(&keyed(&old_nodes), &keyed(&new_nodes), &ao, &an);
     let mut nodes: Vec<(usize, NodeChange)> = Vec::new();
     for &(i, j) in &p.changed {
         let ((_, a), sa) = &old_nodes[i];
@@ -511,7 +678,12 @@ pub fn modules(old: &Module, new: &Module) -> ModuleDiff {
             .map(|(_, (k, l))| (k.clone(), l.clone(), (k.clone(), l.clone())))
             .collect::<Vec<_>>()
     };
-    let p = pair(&rk(&old_regions), &rk(&new_regions));
+    let p = pair(
+        &rk(&old_regions),
+        &rk(&new_regions),
+        &vec![None; old_regions.len()],
+        &vec![None; new_regions.len()],
+    );
     let mut regions: Vec<(usize, RegionChange)> = Vec::new();
     for &(i, j) in &p.changed {
         let ((_, a), (_, la)) = &old_regions[i];
