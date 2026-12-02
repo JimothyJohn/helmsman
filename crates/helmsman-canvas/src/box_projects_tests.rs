@@ -596,6 +596,10 @@ struct Harness {
     app: App,
     time: f64,
     shapes: Vec<egui::epaint::ClippedShape>,
+    /// How soon the last frame asked to be drawn again, unasked
+    /// (`Duration::MAX`): a real page draws nothing more until then, or
+    /// until an event comes.
+    repaint: Duration,
 }
 
 impl Harness {
@@ -613,6 +617,7 @@ impl Harness {
             app,
             time: 0.0,
             shapes: Vec::new(),
+            repaint: Duration::MAX,
         };
         h.frame(vec![]);
         h.frame(vec![]);
@@ -630,6 +635,10 @@ impl Harness {
         let Self { ctx, app, .. } = self;
         let mut out = ctx.run_ui(input, |ui| app.show(ui));
         out.textures_delta.clear();
+        self.repaint = out
+            .viewport_output
+            .get(&egui::ViewportId::ROOT)
+            .map_or(Duration::MAX, |v| v.repaint_delay);
         self.shapes = out.shapes;
     }
 

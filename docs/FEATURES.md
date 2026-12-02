@@ -318,9 +318,15 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   and its first press after the window loses and regains focus), and two
   taps a slow page takes in one frame, or in the frame before the question
   was on screen, do nothing: the question stays and nothing is sent. After
-  that, one new press sends one Stop, or one Run. Its buttons (Stop or
-  Start, and Cancel) answer at once by click; Esc and a click outside
-  cancel at once and send nothing. The question says that a key answers
+  that, one new press sends one Stop, or one Run. Enter or Space with a
+  modifier held (Ctrl, Alt, Shift or Command) answers nothing; the plain
+  key after it does. Moving the keyboard focus onto the question's Stop
+  or Start button with Tab changes none of this, and Enter or Space on its
+  Cancel never sends. A page left alone with the question up (no input,
+  so it draws nothing) takes the first press after the half second; two
+  taps that a slow page takes in one frame are still not an answer. Its
+  buttons (Stop or Start, and Cancel) answer at once by click; Esc and a
+  click outside cancel at once and send nothing. The question says that a key answers
   it once it has been up a moment. The page's own Stop control is never
   held up by it. In the simulation Space runs or stops at once with no
   question, and in a text field Space types a space. Tests:

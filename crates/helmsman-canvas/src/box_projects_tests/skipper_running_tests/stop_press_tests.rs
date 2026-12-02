@@ -1206,29 +1206,34 @@ fn the_stop_question_only_ever_stops() {
     }
 }
 
+/// Space tapped 8 times at a steady pace on a running machine (a tap is
+/// three frames: down, up, one more; then `gap` empty frames). Each Space
+/// asks on its release, a key answers a question that has been on screen
+/// half a second (FEATURES.md, "Space asks, and a key answers only a
+/// question that was seen"), and an answer is a Stop. So the count of
+/// Stops is the rule's, exactly: none at a tap every 3 frames (all 8 in
+/// 0.35 s), one every 9 (the 5th tap, 35 frames after the question; the
+/// next question has 17 frames), two every 21 (taps 3 and 6), four every
+/// 39 (each second tap).
 #[test]
 fn space_again_and_again_after_a_stop_never_starts_the_machine() {
     for monitor in [false, true] {
-        for gap in [0.0, 0.1, 0.3, 0.6] {
-            let case = format!("{}: every {gap} s", place(monitor));
+        for (gap, stops) in [(0, 0), (6, 1), (18, 2), (36, 4)] {
+            let case = format!("{}: a tap every {} frames", place(monitor), 3 + gap);
             let mut r = Rig::new(State::Running).on(monitor);
             for _ in 0..8 {
                 r.key(egui::Key::Space);
                 assert!(!r.h.drew("Start the machine?"), "{case}");
-                r.go(gap);
+                for _ in 0..gap {
+                    r.tick(vec![]);
+                }
             }
-            // A key answers only a question up for half a second (card
-            // `space-confirm-seen`): at a quicker pace fewer are answered.
-            if gap > 0.5 {
-                assert_eq!(r.ops(0), ["stop"; 4], "{case}: each answer is a Stop");
-            } else {
-                assert!(r.ops(0).len() <= 4, "{case}: {:?}", r.sent);
-                assert!(
-                    r.ops(0).iter().all(|o| *o == "stop"),
-                    "{case}: each answer is a Stop: {:?}",
-                    r.sent
-                );
-            }
+            assert_eq!(
+                r.ops(0),
+                vec!["stop"; stops],
+                "{case}: the Stops the half second allows, each a Stop: {:?}",
+                r.sent
+            );
         }
     }
 }

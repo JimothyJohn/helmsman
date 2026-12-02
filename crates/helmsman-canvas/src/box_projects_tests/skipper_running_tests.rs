@@ -636,6 +636,7 @@ fn skipper_page_as(
             app,
             time: 0.0,
             shapes: Vec::new(),
+            repaint: Duration::MAX,
         };
         h.frame(vec![]);
         h.frame(vec![]);

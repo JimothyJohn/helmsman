@@ -12,7 +12,19 @@
 //!   was drawn (the release that opened it) is up when it is drawn, and
 //!   the wait is what holds a double tap; a focus loss clears the page's
 //!   record of held keys but is no release. Each question waits afresh:
-//!   one asked again after a Cancel, or one the machine changed under.
+//!   one asked again after a Cancel or after a key answered the last.
+//!   One the machine turns under keeps its words, and its answer does
+//!   what it asked (docs/FEATURES.md, the Stop row: "its answer does what
+//!   it asked, whatever the list says by then").
+//! - Q1b. No way round Q1: the keyboard focus moved onto the question's
+//!   own Stop or Start button with Tab changes none of it, and Enter or
+//!   Space on its Cancel never sends. A key with a modifier held (Ctrl,
+//!   Alt, Shift, Command) answers nothing; the plain key after it does.
+//! - Q1c. A page left alone with the question up (no event, so no frame
+//!   unless it asked for one) still takes the first press after the wait
+//!   as an answer. The harness cannot tell an idle page from a slow one by
+//!   the frames alone, so it draws frames as a browser would: only when an
+//!   event comes or the page asked to be drawn again ([`idle`]).
 //! - Q2. The question's buttons answer at once, by click. Esc and a click
 //!   outside cancel at once, and Cancel sends nothing.
 //! - Q3. Both ways, Start at least as hard as Stop.
@@ -114,6 +126,9 @@ trait Page {
     /// The machine starts (`running`) or stops by itself, not from this
     /// page; the page hears of it as it would.
     fn turn(&mut self, running: bool);
+    /// The machine is now `running` (or stopped) after this page's own
+    /// control; the page hears of it and its two seconds pass.
+    fn settle(&mut self, running: bool);
 }
 
 impl Page for Rig {
@@ -142,6 +157,11 @@ impl Page for Rig {
 
     fn turn(&mut self, running: bool) {
         self.set("main", if running { State::Running } else { State::Stopped });
+    }
+
+    fn settle(&mut self, running: bool) {
+        self.set("main", if running { State::Running } else { State::Stopped });
+        self.go(2.5);
     }
 }
 
@@ -206,6 +226,22 @@ impl Page for OnBox {
             values(&self.b, self.h.bv(), now);
             self.h.bv().state.modules[0].state == state
         });
+    }
+
+    fn settle(&mut self, running: bool) {
+        let state = if running { "running" } else { "stopped" };
+        wait("the box turned", || {
+            self.b.json("/api/modules/conveyor")["status"]["state"] == state
+        });
+        wait("the page sees it", || {
+            let now = self.h.time;
+            values(&self.b, self.h.bv(), now);
+            self.h.bv().state.modules[0].state == state
+        });
+        go(self, 2.5);
+        let now = self.h.time;
+        values(&self.b, self.h.bv(), now);
+        frames(self, 2);
     }
 }
 
@@ -315,6 +351,53 @@ fn late(p: &mut dyn Page, secs: f64) {
 fn tap(p: &mut dyn Page, k: egui::Key) {
     p.frame(vec![key(k, true)]);
     p.frame(vec![key(k, false)]);
+}
+
+/// Nothing happens for `secs` after the last frame: a browser draws a
+/// frame only when an event comes or the page asked to be drawn again,
+/// so frames come only as the page asks. The next frame is `secs` after
+/// the last. How many it drew meanwhile.
+fn idle(p: &mut dyn Page, secs: f64) -> usize {
+    let last = p.h().time - FRAME;
+    let end = last + secs;
+    let mut drawn = 0;
+    loop {
+        let last = p.h().time - FRAME;
+        let asked = p.h().repaint.as_secs_f64().max(FRAME);
+        if last + asked >= end {
+            break;
+        }
+        p.h_mut().time = last + asked;
+        p.frame(vec![]);
+        drawn += 1;
+    }
+    p.h_mut().time = end;
+    drawn
+}
+
+/// The widget the keyboard focus is on, where it was drawn.
+fn focus_rect(h: &Harness) -> Option<Rect> {
+    let id = h.ctx.memory(egui::Memory::focused)?;
+    h.ctx.read_response(id).map(|r| r.rect)
+}
+
+/// Tab, one press a frame, until the keyboard focus is on the question's
+/// `word` button.
+#[track_caller]
+fn tab_to(p: &mut dyn Page, dir: Dir, word: &str, case: &str) {
+    for _ in 0..30 {
+        let at = in_question(p.h(), dir.question(), word)
+            .unwrap_or_else(|| panic!("{case}: setup: no {word:?}; on screen {:?}", on_screen(p)))
+            .center();
+        if focus_rect(p.h()).is_some_and(|r| r.contains(at)) {
+            return;
+        }
+        p.frame(vec![key(egui::Key::Tab, true), key(egui::Key::Tab, false)]);
+    }
+    panic!(
+        "{case}: setup: 30 Tabs never put the focus on {word:?}; it is on {:?}",
+        focus_rect(p.h())
+    );
 }
 
 fn click_at(p: &mut dyn Page, at: Pos2) {
@@ -542,6 +625,282 @@ fn after_half_a_second_and_a_release_one_press_answers_once() {
     });
 }
 
+// ---- Q1b: no way round it ----
+
+/// The question opened, Tab puts the keyboard focus on its Stop or Start
+/// button at once; then Enter or Space. A key there answers under the
+/// same conditions as without the Tab: pressed at once it does nothing,
+/// held from before (its repeats) it does nothing, and after the wait and
+/// a release one press answers once. A click on the button still answers
+/// at once.
+#[test]
+fn tab_onto_the_questions_button_is_no_way_round_the_wait() {
+    each(|on, dir, case| {
+        let want = |p: &dyn Page| [format!("POST /api/modules/{}/{}", p.program(), dir.verb())];
+        for k in [SPACE, ENTER] {
+            let case1 = format!("{case}, Tab onto {}, then {k:?} at once", dir.button());
+            let mut p = open(on, dir);
+            tap(p.as_mut(), SPACE);
+            p.frame(vec![]);
+            let asked = p.h().time;
+            tab_to(p.as_mut(), dir, dir.button(), &case1);
+            assert!(
+                p.h().time - asked < 0.3,
+                "{case1}: setup: the Tabs took {:.2} s",
+                p.h().time - asked
+            );
+            p.frame(vec![key(k, true)]);
+            p.frame(vec![key(k, false)]);
+            still_asking(p.as_mut(), dir, &case1);
+            one_answer(p.as_mut(), dir, k, &case1);
+
+            let case2 = format!("{case}, {k:?} held, Tab onto {}, its repeats", dir.button());
+            let mut p = open(on, dir);
+            if k == ENTER {
+                p.frame(vec![key(ENTER, true)]);
+                tap(p.as_mut(), SPACE);
+            } else {
+                tap(p.as_mut(), SPACE);
+                p.frame(vec![key(SPACE, true)]);
+            }
+            p.frame(vec![]);
+            tab_to(p.as_mut(), dir, dir.button(), &case2);
+            let end = p.h().time + 1.0;
+            while p.h().time < end {
+                p.frame(vec![press_key(k, true, true)]);
+            }
+            still_asking(p.as_mut(), dir, &case2);
+            p.frame(vec![key(k, false)]);
+            still_asking(p.as_mut(), dir, &format!("{case2}, let go"));
+            one_answer(p.as_mut(), dir, k, &case2);
+        }
+        let case3 = format!("{case}, Tab onto {}, then a click on it at once", dir.button());
+        let mut p = open(on, dir);
+        tap(p.as_mut(), SPACE);
+        p.frame(vec![]);
+        tab_to(p.as_mut(), dir, dir.button(), &case3);
+        let at = in_question(p.h(), dir.question(), dir.button())
+            .expect("setup: the button")
+            .center();
+        click_at(p.as_mut(), at);
+        frames(p.as_mut(), 3);
+        assert_eq!(p.out(), want(p.as_ref()), "{case3}: answered at once (Q2)");
+        go(p.as_mut(), 0.5);
+        assert_eq!(p.out(), want(p.as_ref()), "{case3}: once");
+    });
+}
+
+/// Tab puts the focus on the question's Cancel; Enter or Space there, at
+/// once or after the wait, never sends the Stop or the Run.
+#[test]
+fn a_key_on_the_questions_cancel_never_sends() {
+    each(|on, dir, case| {
+        for k in [SPACE, ENTER] {
+            for wait in [0.0, PAST_S] {
+                let case = format!("{case}, Tab onto Cancel, {k:?} after {wait} s");
+                let mut p = open(on, dir);
+                tap(p.as_mut(), SPACE);
+                p.frame(vec![]);
+                tab_to(p.as_mut(), dir, "Cancel", &case);
+                go(p.as_mut(), wait);
+                p.frame(vec![key(k, true)]);
+                p.frame(vec![key(k, false)]);
+                go(p.as_mut(), 1.0);
+                assert_eq!(p.out(), Vec::<String>::new(), "{case}: sent");
+            }
+        }
+    });
+}
+
+/// The question up past the wait, every key up. Enter or Space with Ctrl,
+/// Alt, Shift or Command held answers nothing; the plain key after it
+/// answers once.
+#[test]
+fn a_key_with_a_modifier_answers_nothing() {
+    let command = Modifiers {
+        mac_cmd: true,
+        command: true,
+        ..Modifiers::NONE
+    };
+    let held = [
+        ("Ctrl", Modifiers::CTRL),
+        ("Alt", Modifiers::ALT),
+        ("Shift", Modifiers::SHIFT),
+        ("Command", command),
+    ];
+    each(|on, dir, case| {
+        for k in [SPACE, ENTER] {
+            for (name, m) in held {
+                let case = format!("{case}, {name}+{k:?}");
+                let mut p = open(on, dir);
+                tap(p.as_mut(), SPACE);
+                go(p.as_mut(), PAST_S);
+                assert!(p.h().drew(dir.question()), "{case}: setup: asking");
+                p.frame(vec![mods(m)]);
+                p.frame(vec![chord(k, true, m)]);
+                p.frame(vec![chord(k, false, m)]);
+                p.frame(vec![mods(Modifiers::NONE)]);
+                frames(p.as_mut(), 3);
+                assert_eq!(
+                    p.out(),
+                    Vec::<String>::new(),
+                    "{case}: a key with {name} held answered {:?}",
+                    dir.question()
+                );
+                assert!(
+                    p.h().drew(dir.question()),
+                    "{case}: {:?} went away without an answer",
+                    dir.question()
+                );
+                one_answer(p.as_mut(), dir, k, &case);
+            }
+        }
+    });
+}
+
+// ---- Q1c: a page left alone ----
+
+/// Space asks; the page draws a frame, then nothing happens for 3 s (no
+/// event comes, and frames only as the page asks for them, [`idle`]); then
+/// one Enter or Space, down and up. The question was up 3 s with every key
+/// up: that one press answers, once. (Two taps that reach a slow page in
+/// one frame still answer nothing: `a_slow_frame_never_turns_two_taps_into_an_answer`.)
+#[test]
+fn a_page_left_alone_with_the_question_up_takes_the_first_press_after() {
+    each(|on, dir, case| {
+        for k in [SPACE, ENTER] {
+            let case = format!("{case}, 3 s alone, then {k:?}");
+            let mut p = open(on, dir);
+            tap(p.as_mut(), SPACE);
+            p.frame(vec![]);
+            assert!(p.h().drew(dir.question()), "{case}: setup: asking");
+            let asked_in = p.h().repaint;
+            let drawn = idle(p.as_mut(), 3.0);
+            p.frame(vec![key(k, true)]);
+            p.frame(vec![key(k, false)]);
+            frames(p.as_mut(), 4);
+            let want = [format!("POST /api/modules/{}/{}", p.program(), dir.verb())];
+            assert_eq!(
+                p.out(),
+                want,
+                "{case}: the question was up 3 s; one {k:?} answers it (Q1c). Meanwhile the page drew {drawn} frames; after the question it asked to be drawn again in {asked_in:?}"
+            );
+            go(p.as_mut(), 0.5);
+            assert_eq!(p.out(), want, "{case}: once");
+            assert!(!p.h().drew(dir.question()), "{case}: answered");
+        }
+    });
+}
+
+/// Space asks; frames come only as the page asks for them ([`idle`]);
+/// `gap` s after the question a second press of Enter or Space. Under
+/// half a second it answers nothing, however many frames the page drew
+/// meanwhile, and the question stays.
+#[test]
+fn a_page_left_alone_still_takes_no_quick_second_press() {
+    each(|on, dir, case| {
+        for k in [SPACE, ENTER] {
+            for gap in [0.1, 0.3, 0.4] {
+                let case = format!("{case}, alone {gap} s, then {k:?}");
+                let mut p = open(on, dir);
+                tap(p.as_mut(), SPACE);
+                p.frame(vec![]);
+                assert!(p.h().drew(dir.question()), "{case}: setup: asking");
+                let drawn = idle(p.as_mut(), gap);
+                p.frame(vec![key(k, true)]);
+                p.frame(vec![key(k, false)]);
+                still_asking(p.as_mut(), dir, &format!("{case} ({drawn} frames drawn)"));
+                one_answer(p.as_mut(), dir, k, &case);
+            }
+        }
+    });
+}
+
+/// The focus on the question's Stop or Start button. A key pressed there
+/// too soon and held past the half second, with its repeats, answers
+/// nothing; let go, one press answers once. And with the focus there from
+/// the start, one press after the wait answers once, never twice.
+#[test]
+fn a_key_on_the_questions_button_answers_once_and_only_when_fresh() {
+    each(|on, dir, case| {
+        let want = |p: &dyn Page| [format!("POST /api/modules/{}/{}", p.program(), dir.verb())];
+        for k in [SPACE, ENTER] {
+            let held = format!(
+                "{case}, Tab onto {}, {k:?} down at once and held 1.5 s",
+                dir.button()
+            );
+            let mut p = open(on, dir);
+            tap(p.as_mut(), SPACE);
+            p.frame(vec![]);
+            tab_to(p.as_mut(), dir, dir.button(), &held);
+            p.frame(vec![key(k, true)]);
+            let end = p.h().time + 1.5;
+            while p.h().time < end {
+                p.frame(vec![press_key(k, true, true)]);
+            }
+            still_asking(p.as_mut(), dir, &held);
+            p.frame(vec![key(k, false)]);
+            still_asking(p.as_mut(), dir, &format!("{held}, let go"));
+            one_answer(p.as_mut(), dir, k, &held);
+
+            let late = format!("{case}, Tab onto {}, {k:?} after {PAST_S} s", dir.button());
+            let mut p = open(on, dir);
+            tap(p.as_mut(), SPACE);
+            p.frame(vec![]);
+            tab_to(p.as_mut(), dir, dir.button(), &late);
+            go(p.as_mut(), PAST_S);
+            assert_eq!(p.out(), Vec::<String>::new(), "{late}: setup: nothing yet");
+            tap(p.as_mut(), k);
+            frames(p.as_mut(), 4);
+            assert_eq!(p.out(), want(p.as_ref()), "{late}: one press answers");
+            go(p.as_mut(), 1.0);
+            assert_eq!(p.out(), want(p.as_ref()), "{late}: once, never twice");
+            assert!(!p.h().drew(dir.question()), "{late}: answered");
+        }
+    });
+}
+
+/// The question just up (under half a second). A click on its Stop or
+/// Start button whose release comes in the frame Enter or Space goes down
+/// answers by the pointer, at once and once; with the focus on the button
+/// or not.
+#[test]
+fn a_click_on_the_questions_button_answers_with_a_key_in_its_frame() {
+    each(|on, dir, case| {
+        let want = |p: &dyn Page| [format!("POST /api/modules/{}/{}", p.program(), dir.verb())];
+        for k in [SPACE, ENTER] {
+            for focused in [false, true] {
+                let case = format!(
+                    "{case}, {k:?} down as the click on {} lets go{}",
+                    dir.button(),
+                    if focused { ", the focus on it" } else { "" }
+                );
+                let mut p = open(on, dir);
+                tap(p.as_mut(), SPACE);
+                p.frame(vec![]);
+                if focused {
+                    tab_to(p.as_mut(), dir, dir.button(), &case);
+                }
+                let at = in_question(p.h(), dir.question(), dir.button())
+                    .expect("setup: the button")
+                    .center();
+                p.frame(vec![Event::PointerMoved(at)]);
+                p.frame(vec![button(at, true)]);
+                p.frame(vec![button(at, false), key(k, true)]);
+                p.frame(vec![key(k, false)]);
+                frames(p.as_mut(), 2);
+                assert_eq!(
+                    p.out(),
+                    want(p.as_ref()),
+                    "{case}: the click answers at once (Q2)"
+                );
+                go(p.as_mut(), 1.0);
+                assert_eq!(p.out(), want(p.as_ref()), "{case}: once");
+            }
+        }
+    });
+}
+
 // ---- Q2: its buttons, Esc and a click outside, at once ----
 
 #[test]
@@ -637,90 +996,89 @@ fn a_question_asked_again_after_a_cancel_waits_afresh() {
     });
 }
 
-/// The same after a key answered it: up a second, Space answers, then
-/// Space asks again (the same question, or the other one once the page
-/// has heard the machine change) and a second key 2 frames later answers
-/// nothing.
+/// The same after a key answered it: up a second, Space answers, the
+/// machine does it and the page hears so (and the two seconds after a
+/// Stop pass, docs/FEATURES.md "A Stop press never becomes a Run"). Space
+/// then asks the other question, and a second key 2 frames later answers
+/// nothing; once that one has been up the wait, one key answers it.
 #[test]
 fn a_question_asked_again_after_a_key_answered_it_waits_afresh() {
     each(|on, dir, case| {
         for k in [SPACE, ENTER] {
             let case = format!("{case}, answered, then Space and {k:?}");
             let mut p = open(on, dir);
-            let want = [format!("POST /api/modules/{}/{}", p.program(), dir.verb())];
+            let first = format!("POST /api/modules/{}/{}", p.program(), dir.verb());
             tap(p.as_mut(), SPACE);
             go(p.as_mut(), 1.0);
             tap(p.as_mut(), SPACE);
             frames(p.as_mut(), 4);
-            assert_eq!(p.out(), want, "{case}: setup: answered");
+            assert_eq!(p.out(), std::slice::from_ref(&first), "{case}: setup: answered");
+            p.settle(dir == Dir::Start);
+            assert!(!p.h().drew(dir.question()), "{case}: setup: no question");
+            let other = dir.other();
             tap(p.as_mut(), SPACE);
             frames(p.as_mut(), 2);
-            // Stop or Start, as far as the page has heard: either may be
-            // asked, and neither may be answered yet.
             assert!(
-                p.h().drew(STOP_Q) || p.h().drew(START_Q),
-                "{case}: setup: Space asks again; on screen {:?}",
+                p.h().drew(other.question()),
+                "{case}: the machine did it and the page heard so; Space asks {:?}; on screen {:?}",
+                other.question(),
                 on_screen(p.as_ref())
             );
             tap(p.as_mut(), k);
             frames(p.as_mut(), 4);
             assert_eq!(
                 p.out(),
-                want,
-                "{case}: the second key answered the question asked again before it was seen (Q1)"
+                std::slice::from_ref(&first),
+                "{case}: the second key answered {:?} before it was seen (Q1)",
+                other.question()
+            );
+            assert!(p.h().drew(other.question()), "{case}: still asking");
+            go(p.as_mut(), PAST_S);
+            tap(p.as_mut(), k);
+            frames(p.as_mut(), 4);
+            let second = format!("POST /api/modules/{}/{}", p.program(), other.verb());
+            assert_eq!(
+                p.out(),
+                [first.clone(), second],
+                "{case}: then one {k:?} answers {:?}, once",
+                other.question()
             );
         }
     });
 }
 
 /// The question has been up a second when the machine turns by itself
-/// (a script, a fault, the program's end), so "Stop the machine?" may now
-/// be about a stopped one. Space keeps tapping, every 3 frames. Whatever
-/// the page shows, the other verb goes out only for its own question
-/// once that has been on screen [`SEEN_S`] (each time it is asked anew):
-/// no key starts a machine under a Stop question seen, or stops one under
-/// a Start question seen. (Today the open question keeps its words, and
-/// a key answers it as asked; this holds the page to it if that changes.)
+/// (a script, a fault, the program's end) and the page hears of it. The
+/// question keeps its words and one key answers it as asked: "its answer
+/// does what it asked, whatever the list says by then" (docs/FEATURES.md,
+/// the Stop row), so a Stop question sends a Stop to a stopped machine and
+/// never a Run, and a Start question never a Stop. Once.
 #[test]
-fn a_question_the_machine_turns_under_is_seen_afresh() {
+fn a_question_the_machine_turns_under_does_what_it_asked() {
     each(|on, dir, case| {
         let mut p = open(on, dir);
         tap(p.as_mut(), SPACE);
         go(p.as_mut(), 1.0);
         assert!(p.h().drew(dir.question()), "{case}: setup: asking");
         p.turn(dir == Dir::Start);
-        let other = dir.other();
-        let wrong = format!("POST /api/modules/{}/{}", p.program(), other.verb());
-        // When the other question was last put up, having been away.
-        let mut asked: Option<f64> = None;
-        let mut up = false;
-        let end = p.h().time + 2.0;
-        let mut n = 0usize;
-        while p.h().time < end {
-            let before = p.out().len();
-            p.frame(match n % 3 {
-                0 => vec![key(SPACE, true)],
-                1 => vec![key(SPACE, false)],
-                _ => vec![],
-            });
-            n += 1;
-            let now = p.h().time;
-            let drawn = p.h().drew(other.question());
-            if drawn && !up {
-                asked = Some(now);
-            }
-            up = drawn;
-            if p.out()[before..].contains(&wrong) {
-                let seen = asked.map(|t| now - t);
-                assert!(
-                    seen.is_some_and(|s| s >= SEEN_S - FRAME),
-                    "{case}: the machine turned under {:?}; Space sent {wrong:?} with {:?} up for {seen:?} s (Q1); sent {:?}",
-                    dir.question(),
-                    other.question(),
-                    p.out()
-                );
-            }
-        }
+        frames(p.as_mut(), 2);
+        assert!(
+            p.h().drew(dir.question()),
+            "{case}: the machine turned under {:?}; the question changed or went; on screen {:?}",
+            dir.question(),
+            on_screen(p.as_ref())
+        );
+        tap(p.as_mut(), SPACE);
+        frames(p.as_mut(), 4);
+        let want = [format!("POST /api/modules/{}/{}", p.program(), dir.verb())];
+        assert_eq!(
+            p.out(),
+            want,
+            "{case}: one Space answers {:?} as asked",
+            dir.question()
+        );
+        go(p.as_mut(), 1.0);
+        assert_eq!(p.out(), want, "{case}: once");
     });
 }
 
