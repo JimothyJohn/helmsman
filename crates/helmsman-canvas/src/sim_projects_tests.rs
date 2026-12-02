@@ -1591,14 +1591,23 @@ impl OnABox {
     }
 
     /// Makes a project of `src` and the map the page writes for it on the
-    /// box, deploys it from the page, and waits for its module to scan.
-    /// What the engineer sees, if it does not run.
+    /// box, deploys it from the page, and waits until the module of this
+    /// deploy is seen scanning. What the engineer sees, if it does not run.
+    ///
+    /// Several sources on one box share a program name, a swap keeps the
+    /// module's scan count (observed 2026-12-02), and the box's view lags
+    /// a deploy by a tick, so "a module of that name running with scans"
+    /// could be the previous project. The module must carry this deploy's
+    /// snapshot (the one the page's answer names, or failing that one not
+    /// running before it) and its scan count must move while it does.
     fn runs(&mut self, src: &str) -> Result<(), String> {
         use crate::box_projects::Deploy;
         use crate::box_projects_tests::{make, settle};
         self.made += 1;
         let name = format!("run-{}", self.made);
         let map = crate::sim_projects::example_io_map(src);
+        let module = program_name(src);
+        let before: Vec<String> = self.modules(&module).into_iter().map(|(o, _)| o).collect();
         let p = &mut self.v.projects;
         make(
             &self.b,
@@ -1609,36 +1618,64 @@ impl OnABox {
         );
         p.deploy();
         settle(&self.b, &self.jar, p);
-        if !matches!(p.deploy, Deploy::Done(_)) {
+        let Deploy::Done(said) = &p.deploy else {
             return Err(format!(
                 "the box did not run it: {:?} {:?}\n{src}\n{map}",
                 p.deploy, p.diags
             ));
-        }
-        let module = program_name(src);
+        };
+        let said = said.clone();
+        let snapshot = said
+            .split("snapshot ")
+            .nth(1)
+            .map(|s| s.chars().take_while(char::is_ascii_hexdigit).collect::<String>())
+            .filter(|s| !s.is_empty());
+        let ours = |origin: &str| match &snapshot {
+            Some(id) => origin
+                .strip_prefix("snapshot ")
+                .is_some_and(|o| o.starts_with(id.as_str())),
+            None => !before.iter().any(|b| b == origin),
+        };
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        let mut first: Option<u64> = None;
         loop {
-            let scanning = self.b.events("/api/events", 1).iter().any(|(_, data)| {
-                let j: serde_json::Value = serde_json::from_str(data).unwrap_or_default();
-                j["modules"].as_array().is_some_and(|m| {
-                    m.iter().any(|m| {
-                        m["name"]
-                            .as_str()
-                            .is_some_and(|n| n.eq_ignore_ascii_case(&module))
-                            && m["status"]["state"] == "running"
-                            && m["stats"]["scans"].as_u64().unwrap_or(0) > 0
-                    })
-                })
-            });
-            if scanning {
-                return Ok(());
+            for (origin, scans) in self.modules(&module) {
+                if !ours(&origin) {
+                    continue;
+                }
+                match first {
+                    Some(f) if scans > f => return Ok(()),
+                    None => first = Some(scans),
+                    _ => {}
+                }
             }
             if std::time::Instant::now() > deadline {
                 return Err(format!(
-                    "timed out: deployed, but module {module} never scanned\n{src}\n{map}"
+                    "timed out: deployed ({said}), but module {module} of this deploy was not \
+                     seen scanning (first scan count seen: {first:?})\n{src}\n{map}"
                 ));
             }
         }
+    }
+
+    /// The running modules named `module` on the box now: each one's
+    /// origin and scan count.
+    fn modules(&self, module: &str) -> Vec<(String, u64)> {
+        let mut out = Vec::new();
+        for (_, data) in self.b.events("/api/events", 1) {
+            let j: serde_json::Value = serde_json::from_str(&data).unwrap_or_default();
+            for m in j["modules"].as_array().into_iter().flatten() {
+                if m["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(module))
+                    && m["status"]["state"] == "running"
+                {
+                    out.push((
+                        m["origin"].as_str().unwrap_or_default().to_string(),
+                        m["stats"]["scans"].as_u64().unwrap_or(0),
+                    ));
+                }
+            }
+        }
+        out
     }
 }
 
