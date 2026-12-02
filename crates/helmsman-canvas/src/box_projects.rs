@@ -639,11 +639,12 @@ pub(crate) fn diags_of(j: &Json) -> Vec<Diag> {
 /// The file to show when none is chosen: main.st, else the first program
 /// file, else the first file that is not a kept one (those stay shut).
 fn first_shown<'a>(names: impl Iterator<Item = &'a String> + Clone) -> Option<String> {
-    names
-        .clone()
-        .find(|f| *f == "main.st")
-        .or_else(|| names.clone().find(|f| has_ext(f, "st")))
-        .or_else(|| names.clone().find(|f| !helmsman_project::kept_name(f)))
+    let main = names.clone().find(|f| *f == "main.st");
+    let program = || names.clone().find(|f| has_ext(f, "st"));
+    let found = main.or_else(program);
+    let mut rest = names;
+    found
+        .or_else(|| rest.find(|f| !helmsman_project::kept_name(f)))
         .cloned()
 }
 
