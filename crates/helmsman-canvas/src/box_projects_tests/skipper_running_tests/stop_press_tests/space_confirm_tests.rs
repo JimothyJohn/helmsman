@@ -901,6 +901,58 @@ fn a_click_on_the_questions_button_answers_with_a_key_in_its_frame() {
     });
 }
 
+/// Space asks, at page times that make awkward floats. The page is left
+/// alone and drawn only when it asks to be ([`idle`]), up to the first
+/// frame at or past the half second (or none, if it asks for none within
+/// a second); a fresh Enter or Space comes 1 ms after that. The question
+/// has been up half a second: the press answers, once.
+#[test]
+fn a_press_just_after_the_half_second_answers() {
+    each(|on, dir, case| {
+        for k in [SPACE, ENTER] {
+            for start in [0.0, 0.123_456_7, 1.0 / 3.0, 7.77] {
+                let case = format!("{case}, {k:?}, asked at +{start} s");
+                let mut p = open(on, dir);
+                if start > 0.0 {
+                    late(p.as_mut(), start);
+                }
+                tap(p.as_mut(), SPACE);
+                p.frame(vec![]);
+                assert!(p.h().drew(dir.question()), "{case}: setup: asking");
+                // The first frame it was drawn in.
+                let shown = p.h().time - FRAME;
+                let mut wakes = Vec::new();
+                let press = loop {
+                    let last = p.h().time - FRAME;
+                    if last - shown >= SEEN_S - 1e-9 && !wakes.is_empty() {
+                        break last + 0.001;
+                    }
+                    let next = last + p.h().repaint.as_secs_f64().max(FRAME);
+                    if next > shown + 1.0 {
+                        break shown + SEEN_S + 0.001;
+                    }
+                    p.h_mut().time = next;
+                    p.frame(vec![]);
+                    wakes.push(next - shown);
+                };
+                p.h_mut().time = press;
+                p.frame(vec![key(k, true)]);
+                p.frame(vec![key(k, false)]);
+                frames(p.as_mut(), 4);
+                let want = [format!("POST /api/modules/{}/{}", p.program(), dir.verb())];
+                assert_eq!(
+                    p.out(),
+                    want,
+                    "{case}: {k:?} {:.4} s after the question was drawn answers it; the page was drawn at {wakes:.4?} s after it",
+                    press - shown
+                );
+                go(p.as_mut(), 0.5);
+                assert_eq!(p.out(), want, "{case}: once");
+            }
+        }
+    });
+}
+
 // ---- Q2: its buttons, Esc and a click outside, at once ----
 
 #[test]
@@ -1486,7 +1538,7 @@ fn flat(t: &str) -> String {
 }
 
 #[test]
-fn the_question_says_a_key_answers_only_once_it_has_been_up_a_moment() {
+fn the_question_says_a_key_answers_only_once_it_has_been_up_half_a_second() {
     for on in [On::Skipper(false), On::Skipper(true)] {
         for dir in DIRS {
             let case = format!("{on:?}, {dir:?}");
@@ -1516,12 +1568,8 @@ fn the_question_says_a_key_answers_only_once_it_has_been_up_a_moment() {
             );
             for s in &sentences {
                 assert!(
-                    [
-                        "moment", "second", "after", "once", "wait", "until", "half", "0.5"
-                    ]
-                    .iter()
-                    .any(|w| s.contains(w)),
-                    "{case}: says what a key does with no word of the wait: {s:?}"
+                    ["half a second", "0.5 s"].iter().any(|w| s.contains(w)),
+                    "{case}: says what a key does without the half second (FEATURES.md: \"once it has been up half a second\"): {s:?}"
                 );
                 for never in ["at once", "immediately", "right away", "does it now"] {
                     assert!(!s.contains(never), "{case}: {never:?} in {s:?}");
