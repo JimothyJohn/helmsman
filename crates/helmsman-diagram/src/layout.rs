@@ -141,7 +141,12 @@ pub fn layout_with(d: &mut Diagram, body: &dyn Fn(&Node) -> Body) {
         let (w, h) = size(n, body(n));
         n.rect = Rect { x: 0.0, y: 0.0, w, h };
     }
+    let mut srcs = vec![Vec::new(); d.nodes.len()];
+    for w in &d.wires {
+        srcs[w.to.0 as usize].push(w.from);
+    }
     let mut l = Layout {
+        srcs,
         d,
         placed: HashSet::new(),
         order: Vec::new(),
@@ -224,6 +229,9 @@ fn bounds(rects: impl Iterator<Item = Rect>) -> Option<(f32, f32, f32, f32)> {
 }
 
 struct Layout<'a> {
+    /// Per node, the nodes its inputs come from (built once: a diagram's
+    /// wires are not searched for each block).
+    srcs: Vec<Vec<NodeId>>,
     d: &'a mut Diagram,
     placed: HashSet<NodeId>,
     /// Nodes in the order placed, so a statement can be moved as a whole.
@@ -290,7 +298,7 @@ impl Layout<'_> {
                     let cone = self.cone(n, st.id, st.region);
                     let (mine, other): (Vec<NodeId>, Vec<NodeId>) = loose
                         .iter()
-                        .partition(|&&w| self.d.inputs(w).any(|i| cone.contains(&i.from)));
+                        .partition(|&&w| self.srcs[w.0 as usize].iter().any(|i| cone.contains(i)));
                     loose = other;
                     let mut roots = vec![n];
                     roots.extend(mine);
@@ -350,10 +358,10 @@ impl Layout<'_> {
             if !seen.insert(m) {
                 continue;
             }
-            for w in self.d.inputs(m) {
-                let src = self.d.node(w.from);
+            for &from in &self.srcs[m.0 as usize] {
+                let src = self.d.node(from);
                 if src.stmt == stmt && src.region == region {
-                    stack.push(w.from);
+                    stack.push(from);
                 }
             }
         }
