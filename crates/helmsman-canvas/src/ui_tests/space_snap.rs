@@ -1748,3 +1748,154 @@ fn show_hotkeys_gives_the_right_pane_toggle_its_own_key_and_space_its_own_chip()
         }
     }
 }
+
+// ---- review round 2: grid view, two panes, pointer slack ----------------
+
+/// Left I/O tab in grid view with a long-named input and a short one.
+fn grid_io() -> Harness {
+    let mut h = page(Pane::Io, false);
+    h.app.chrome.io_grid = true;
+    let src = format!("PROGRAM wide\nVAR_INPUT\n  {LONG_NAME} : BOOL;\n  b : BOOL;\nEND_VAR\nEND_PROGRAM\n");
+    h.app.sim.as_mut().unwrap().load(&src, "test");
+    h.wait(0.6);
+    h
+}
+
+/// Round 2 A. In grid view a wider pane adds columns; a Space from 300 or
+/// from 500 used to run 300 -> 661 -> 1043 -> 1360, a frame at a time.
+#[test]
+fn a_snap_in_the_io_grid_with_a_long_name_settles_in_one_space_and_leaves_the_diagram_room() {
+    for start in [300.0, 500.0] {
+        let mut h = grid_io();
+        let took = resize(&mut h, false, start);
+        snap(&mut h, false);
+        let settled = width(&h, false);
+        let max = h.size.x - DIAGRAM_MIN;
+        assert!(
+            settled < max - 300.0,
+            "from {took}: the grid snap ran to {settled} of a possible {max}: the diagram has {} pt",
+            h.app.chrome.diagram.width()
+        );
+        assert!(
+            h.app.chrome.diagram.width() >= 300.0,
+            "from {took}: the grid snap leaves the diagram {} pt",
+            h.app.chrome.diagram.width()
+        );
+        // The same width on every frame after: it has settled.
+        for i in 0..30 {
+            h.wait(0.1);
+            assert!(
+                (width(&h, false) - settled).abs() <= 1.5,
+                "from {took}: frame {i} after the snap moved the pane {settled} -> {}",
+                width(&h, false)
+            );
+        }
+        // A snap from the settled width does not grow it.
+        resize(&mut h, false, settled);
+        snap(&mut h, false);
+        let again = width(&h, false);
+        assert!(
+            again <= settled + 2.0,
+            "from {took}: a second snap from {settled} grew the pane to {again}"
+        );
+        for i in 0..30 {
+            h.wait(0.1);
+            assert!(
+                (width(&h, false) - again).abs() <= 1.5,
+                "from {took}: after the second snap, frame {i}: {again} -> {}",
+                width(&h, false)
+            );
+        }
+    }
+}
+
+/// The long-named device in `Devices` and a long-named file in `Files`.
+fn two_panes(devices_right: bool, devices_at: f32, files_at: f32) -> Harness {
+    let mut h = page(Pane::Devices, devices_right);
+    {
+        let sim = h.app.sim.as_mut().unwrap();
+        sim.proj.create("wide", None);
+        sim.proj.add_file(
+            "io.map",
+            format!("device {LONG_NAME} modbus-tcp 10.0.0.5:502 unit=1\nin a bool {LONG_NAME} di:0\n"),
+        );
+        sim.proj
+            .files
+            .insert(format!("{MID}.st"), "PROGRAM x\nEND_PROGRAM\n".into());
+        sim.proj.save();
+    }
+    h.wait(0.4);
+    h.app.chrome.dock(Pane::Files, !devices_right);
+    h.app.chrome.show(Pane::Files);
+    h.wait(0.4);
+    resize(&mut h, devices_right, devices_at);
+    resize(&mut h, !devices_right, files_at);
+    h
+}
+
+/// Round 2 B. One pane's snap counts that pane's rows only: a device name
+/// cut in the other pane made the right pane snap to 1160 (259 otherwise).
+#[test]
+fn a_snap_counts_its_own_panes_rows_whatever_the_other_pane_holds() {
+    // Files on the right, Devices on the left; then the other way round.
+    for files_right in [true, false] {
+        let mut snapped = Vec::new();
+        for devices_at in [200.0, 700.0] {
+            let mut h = two_panes(!files_right, devices_at, 300.0);
+            snap(&mut h, files_right);
+            snapped.push((devices_at, width(&h, files_right)));
+            diagram_ok(&mut h, "two panes");
+        }
+        assert!(
+            (snapped[0].1 - snapped[1].1).abs() <= 2.0,
+            "files_right={files_right}: the Files pane snaps to {} with the Devices pane at {}, to {} at {}",
+            snapped[0].1,
+            snapped[0].0,
+            snapped[1].1,
+            snapped[1].0
+        );
+    }
+}
+
+/// Round 2 C. A trackpad's jitter is not a move: 3 pt still puts back, 10 pt
+/// hands Space to the diagram. (The slack is 4 pt.)
+#[test]
+fn a_pointer_nudge_of_three_points_after_a_narrowing_snap_still_puts_back_ten_does_not() {
+    for right in [false, true] {
+        for (nudge, puts_back) in [(3.0_f32, true), (10.0, false)] {
+            let mut h = tiny_io(right);
+            let before = resize(&mut h, right, 600.0);
+            let at = near_the_edge(&h, right);
+            hover(&mut h, at);
+            let on = running(&h);
+            tap(&mut h);
+            let snapped = width(&h, right);
+            assert!(snapped < 540.0, "setup: right={right}: snapped to {snapped}");
+            hover(&mut h, at + Vec2::new(if right { -nudge } else { nudge }, 0.0));
+            tap(&mut h);
+            if puts_back {
+                assert_eq!(
+                    running(&h),
+                    on,
+                    "right={right}: a {nudge} pt nudge, then Space, ran or stopped the program"
+                );
+                assert!(
+                    (width(&h, right) - before).abs() <= 1.5,
+                    "right={right}: a {nudge} pt nudge, then Space, should put back {before}, got {} (snapped {snapped})",
+                    width(&h, right)
+                );
+            } else {
+                assert_eq!(
+                    running(&h),
+                    !on,
+                    "right={right}: a {nudge} pt nudge, then Space over the diagram, did not run or stop"
+                );
+                assert!(
+                    (width(&h, right) - snapped).abs() <= 1.5,
+                    "right={right}: a {nudge} pt nudge, then Space, moved the pane {snapped} -> {}",
+                    width(&h, right)
+                );
+            }
+        }
+    }
+}
