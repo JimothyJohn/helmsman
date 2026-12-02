@@ -1128,6 +1128,30 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   by: claude-session
   audit: 2026-11-25 low-hanging, next wave: cherry-pick f858272c from origin/wip/recovered-devconf-canvas-20261114 onto dev, resolve device_config.rs, land it or delete the branch.
 
+- [ ] **A deploy refused for an unbound output says "Input"** — Why it matters: deploying a program whose OUTPUT port has no signal on the box is refused with "Input o has no signal on this box …". The engineer goes looking for an input that is not there. Seen while testing the starter io.map on 2026-12-02. Name the port by its real direction, and say what to check (the io.map row, or the signal's name on the box).
+  result: the refusal names the output as an output and says what to check
+  est: 1h
+  difficulty: low
+  id: deploy-refusal-names-direction
+  asked: 2026-12-02
+  by: claude-session (board run)
+
+- [ ] **A box cannot run a program with a TIME port or a ULINT or LWORD output** — Why it matters: found on 2026-12-02 while testing that the starter io.map reaches a running program. Such a program builds and then cannot be started on a box. Either carry these types across the port boundary or refuse at build with a message that says which port and why (the errors rule of 2026-12-01).
+  result: the program runs, or the build says which port cannot be carried
+  est: 4h
+  difficulty: med
+  id: box-port-types-time-64bit
+  asked: 2026-12-02
+  by: claude-session (board run)
+
+- [ ] **A held Enter can answer the Start/Stop question after a Control or Command tap, in a browser** — Why it matters: the question ignores a key held from before it appeared, but the browser build reports every held key as released when Control or Command comes up, so the held key's next key-down reads as a fresh press. A scripted browser run on 2026-12-02 sent a stop this way (Enter held, question up 1.2 s, Control tapped, more Enter key-downs). Not checked on a real keyboard, where a second key normally ends the first key's repeat. Needs the page to tell a repeat from a press itself (the browser's own repeat flag is dropped before the page's key hook sees it).
+  result: a key held since before the question never answers it, whatever else is tapped
+  est: 3h
+  difficulty: med
+  id: confirm-held-key-after-modifier
+  asked: 2026-12-02
+  by: claude-session (board run)
+
 - [ ] **The browser smoke run shows a found device the library does not know** — Why it matters: the Devices tab's row for such a device, with its "Build from vendor file…" button, the notes beside it and the Add it offers after a profile is saved (#452, 2026-11-15), has only ever been drawn by the headless UI tests, which check geometry and text and not what a browser shows. `scripts/canvas-smoke.py` never scans a device the library lacks, so no screenshot holds that row. Give the box page's smoke run (`make canvas-smoke BOX=1`) a found device with no library profile (a scripted scan answer or a loopback device the smoke box can find, never a bench device), and take a screenshot of the row, of the note after a file is picked, and of the row once a profile is saved.
   result: the vendor-file path is looked at in a real browser on every smoke run, at the panel's default width
   est: 3h
