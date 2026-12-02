@@ -133,7 +133,7 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   reply. A request the page can refuse for itself is refused before it
   asks, on a box too: a rename to the name the project already has (the
   dialog starts with it, so Enter sends it) or to a name the page already
-  knows is taken, and says why. It changes nothing: the held change keeps working and a
+  knows is taken, or to a name the box cannot accept (not 1 to 48 of a-z 0-9 _ -, so a space, a capital, a leading dash, a dot or an empty name), and says why. It changes nothing: the held change keeps working and a
   running instruction keeps running. A refusal by the box itself, which the
   page could not know in advance, still makes the change discard-only, and
   so does a plain upload that finds the name free on the box though the page
@@ -142,7 +142,8 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   changes nothing: the held change still works. Acts on another project, a
   file imported into the open one and going back in History leave a held
   change alone. A name stays blocked until the request ends or the page is
-  reloaded; the page sets no time limit.
+  reloaded (a held change is lost with the reload, and the waiting text says
+  so); the page sets no time limit.
   An answer that arrives after a Replace, or a delete and an upload, of the
   project it was asked in is not held: that run ends (card
   `held-summary-wrong-project`, real when a different project ends up with
@@ -156,8 +157,10 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   followed by a delete or a Replace that the box carries out in the other
   order (the page refuses a rename while a save is on its way, not those
   two); a late history summary written into the project that took the name
-  (simulation); and an old rename offer, which acts on whichever project is
-  open.
+  (simulation); an old rename offer, which acts on whichever project is
+  open; an old "Offer: instead", which can go to whichever project is open;
+  and an Apply whose main file save the box refuses while its test file is
+  still saved, into the other project, with the page saying "Applied".
   Tests:
   `ui_tests::show_changes`, `ui_tests::held_change`, `ask_tests::page`,
   `box_projects_tests::on_a_box_the_banner_shows_the_warning_beside_its_apply`,

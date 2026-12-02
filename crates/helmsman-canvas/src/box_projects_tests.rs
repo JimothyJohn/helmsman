@@ -8015,6 +8015,69 @@ fn on_a_box_a_rename_the_page_can_refuse_asks_nothing_and_changes_nothing() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+/// A rename to a name the box cannot accept (not a project name: spaces,
+/// a leading dash, too long, empty) is refused by the page before anything
+/// is asked, with a note saying why: no rename goes out, the held change
+/// still applies, and an instruction running keeps running and its answer is
+/// held. Today the box answers 400 and the change becomes discard-only.
+#[test]
+fn on_a_box_a_rename_to_a_name_the_box_cannot_accept_asks_nothing_and_changes_nothing() {
+    use crate::instruct_tests::{LAMP, st};
+    let inverted = LAMP.replace("lamp := start;", "lamp := NOT start;");
+    let long = "a".repeat(60);
+    let mut wrong = Vec::new();
+    for to in ["bad name!", "-dash", long.as_str(), "", "UPPER", "dot.name"] {
+        assert!(
+            !helmsman_project::project_name(to),
+            "setup: {to:?} is not a project name"
+        );
+        let (b, jar) = (Bench::new(), Jar::default());
+        let mut h = box_held_named(&b, &jar, LOSING);
+        h.app.chrome.show_code();
+        h.wait(0.3);
+        h.bv().projects.rename(LOSING, to);
+        let asked = carry_out(&b, &jar, &mut h);
+        if asked.iter().any(|(c, _)| format!("{c:?}").starts_with("Rename")) {
+            wrong.push(format!("{to:?}: a rename went to the box"));
+        }
+        give(&mut h, asked);
+        settle_box(&b, &jar, &mut h);
+        if h.bv().projects.notice.as_ref().is_none_or(|n| n.0.is_empty()) {
+            wrong.push(format!("{to:?}: the page says nothing about why"));
+        }
+        h.press("agent apply");
+        settle_box(&b, &jar, &mut h);
+        if on_box(&b, LOSING, "main.st") != inverted {
+            wrong.push(format!("{to:?}: the held change does not apply afterwards"));
+        }
+        let (b, jar) = (Bench::new(), Jar::default());
+        let mut h = box_running(&b, &jar);
+        h.bv().projects.rename(LOSING, to);
+        let asked = carry_out(&b, &jar, &mut h);
+        if asked.iter().any(|(c, _)| format!("{c:?}").starts_with("Rename")) {
+            wrong.push(format!("{to:?}, running: a rename went to the box"));
+        }
+        give(&mut h, asked);
+        settle_box(&b, &jar, &mut h);
+        if !h.bv().instruct.busy() {
+            wrong.push(format!("{to:?}: the running instruction ended"));
+        }
+        for _ in 0..3 {
+            let n = h.bv().chat_sent.len();
+            box_answer(&mut h, &st(&inverted));
+            settle_box(&b, &jar, &mut h);
+            h.wait(0.2);
+            if !h.bv().instruct.busy() || h.bv().chat_sent.len() == n {
+                break;
+            }
+        }
+        if h.bv().instruct.pending.is_none() {
+            wrong.push(format!("{to:?}: the answer was not held"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// While a rename, a delete or a Replace of a project's name has no reply,
 /// Send is off for that project with a reason the engineer can read, and no
 /// request goes to the Agent. Once the reply is in, Send works again.
