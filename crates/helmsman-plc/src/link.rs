@@ -97,6 +97,9 @@ pub struct LinkReport {
     /// Where the driver found the device, when it knows
     /// (`helmsman_io::Driver::address`).
     pub address: Option<String>,
+    /// The device line this link was built for ([`line`]); `None` for the
+    /// box's own channels.
+    pub line: Option<String>,
     /// The protocol a device by its profile is reached over, once one has
     /// worked (`helmsman_io::Driver::transport`).
     pub transport: Option<String>,
@@ -105,6 +108,13 @@ pub struct LinkReport {
     pub measured: Option<Duration>,
     /// The poll period the link runs at.
     pub poll: Duration,
+}
+
+/// What a device's address was learned for: its driver and its endpoint as
+/// the map writes them. An address found for another line is not used.
+#[must_use]
+pub fn line(d: &Device) -> String {
+    format!("{}\n{}", d.driver, d.endpoint)
 }
 
 /// The link name of the box's own channels.
@@ -137,6 +147,7 @@ pub struct Link {
     /// and its inputs' own.
     pub poll: Duration,
     driver: Box<dyn Driver + Send>,
+    line: Option<String>,
     inputs: Vec<In>,
     outputs: Vec<Out>,
     up: bool,
@@ -196,6 +207,7 @@ impl Link {
             name: self.name.clone(),
             error,
             address: self.driver.address(),
+            line: self.line.clone(),
             transport: self.driver.transport(),
             health: self.health(),
             measured: self.measured(),
@@ -428,10 +440,12 @@ fn build(
     map: &IoMap,
     sigs: Vec<Polled>,
 ) -> Link {
+    let stamp = map.devices.iter().find(|d| d.id == name).map(line);
     let mut link = Link {
         name,
         poll,
         driver,
+        line: stamp,
         inputs: Vec::new(),
         outputs: Vec::new(),
         up: false,

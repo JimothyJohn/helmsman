@@ -404,6 +404,10 @@ struct Ctx {
     /// The WASM drivers the running map was loaded with; replaced by a
     /// reload.
     running_drivers: Mutex<crate::drivers::Drivers>,
+    /// Held for writing while a deploy replaces the running map, its
+    /// drivers and the running project, and for reading by whatever must
+    /// see them as one (device settings, [`devconf`]).
+    view: RwLock<()>,
     /// Pinned signals' history ([`trend`]).
     trends: Mutex<trend::Trends>,
     /// Each person's desk ([`desk`]).
@@ -503,6 +507,14 @@ impl Ctx {
             .running_drivers
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = drivers;
+    }
+
+    /// Passwords saved before they were tied to a console are tied to the
+    /// one the running map names now ([`devconf::State::bind_saved`]).
+    fn bind_saved_passwords(&self) {
+        if let Some(st) = &self.devconf {
+            st.bind_saved(self);
+        }
     }
 
     /// A reload started and ended device links: the device list follows.
@@ -731,6 +743,7 @@ impl Api {
             stops: Mutex::new(control::Stops::new()),
             driver_dir,
             running_drivers: Mutex::new(running_drivers),
+            view: RwLock::new(()),
             trends: Mutex::new(trend_pins.map_or_else(trend::Trends::default, trend::Trends::in_file)),
             desks: Mutex::new(desks.map_or_else(desk::Desks::default, desk::Desks::in_dir)),
             pane_layouts: Mutex::new(
@@ -740,6 +753,7 @@ impl Api {
             devconf: devconf.map(devconf::State::new),
             dhcp,
         });
+        ctx.bind_saved_passwords();
         let watcher = ctx.chat.as_ref().map(|c| c.watch(Arc::clone(&stop)));
         let thread = thread::Builder::new()
             .name("api".into())
