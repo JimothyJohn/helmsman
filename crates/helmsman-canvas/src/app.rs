@@ -14,6 +14,10 @@ use crate::hotkeys::{self, Action};
 use crate::monitor::{Monitor, NARROW, Transport, Wish};
 use crate::playground_view::PlaygroundView;
 use crate::projects::Workspace;
+
+/// How far the pointer may drift after a snap and still count as where it
+/// was, so the next Space puts the pane back, pt.
+const SNAP_PUT_BACK_SLACK: f32 = 4.0;
 use crate::review_view::ReviewView;
 use crate::st_view::TAP;
 use crate::st_view::brand::{BLACK, GRAPHITE, YELLOW};
@@ -1044,7 +1048,8 @@ impl App {
                             // Not moved since a snap: the Space that puts back.
                             self.snap_from
                                 .filter(|&(side, q)| {
-                                    q == p && self.chrome.snapped[usize::from(side)].is_some()
+                                    q.distance(p) <= SNAP_PUT_BACK_SLACK
+                                        && self.chrome.snapped[usize::from(side)].is_some()
                                 })
                                 .map(|(side, _)| side)
                         }

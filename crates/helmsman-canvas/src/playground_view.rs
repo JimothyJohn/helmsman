@@ -6251,8 +6251,9 @@ fn input_ui(ui: &mut egui::Ui, p: &Point, place: &str, tile: bool) -> (Option<Va
 /// card's glyphs overlay its end: a snap leaves room for the whole name
 /// clear of them.
 fn wants_clear_of_glyphs(ui: &egui::Ui, label: &str, room: f32) {
-    let room = crate::io_cards::clear_of_strip(ui, room);
-    crate::editor::snap_wants(ui, RichText::new(label).size(crate::theme::BODY), room);
+    if let Some(room) = crate::io_cards::clear_of_strip(ui, room) {
+        crate::editor::snap_wants(ui, RichText::new(label).size(crate::theme::BODY), room);
+    }
 }
 
 /// A row's name, where a right-click lands, `w` wide and cut to it: its

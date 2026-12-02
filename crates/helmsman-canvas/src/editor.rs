@@ -320,6 +320,8 @@ pub struct Chrome {
     pub(crate) snap_pass: u8,
     snap_more: bool,
     snap_side: bool,
+    /// The last pass's pane body width, want and whether it was dropped.
+    snap_want: Option<(f32, f32, bool)>,
     /// Each side's last snap: the tab, the width before and the width it
     /// snapped to. A Space over the pane while it is still at that width
     /// on that tab puts the earlier width back.
@@ -342,6 +344,7 @@ impl Default for Chrome {
             snap_pass: 0,
             snap_more: false,
             snap_side: false,
+            snap_want: None,
             snapped: [None; 2],
             pane: Pane::Claude,
             side: Pane::Claude,
@@ -1285,16 +1288,19 @@ fn side_pane(
                 let asked = chrome.snap_ask == Some(right);
                 let from = asked.then(|| paint_len(ui));
                 let (avail, left_x) = (ui.available_width(), ui.cursor().left());
+                // Each pane counts only the rows it draws.
+                ui.data_mut(|d| d.remove::<(u64, f32)>(wants_id()));
                 pane_body(ui, on, body, chrome);
                 if let Some(from) = from {
                     // The tabs at their smallest are the least it keeps.
                     let tabs_w = (24.0 + gap_x) * n + gap_x;
                     // A name cut short by what its row keeps to its right
                     // asked for the room it lacked ([`snap_wants`]).
-                    let wants = ui.data(|d| d.get_temp::<(u64, f32)>(wants_id()));
-                    let floor = wants
+                    let wants = ui
+                        .data(|d| d.get_temp::<(u64, f32)>(wants_id()))
                         .filter(|&(pass, _)| pass == ui.ctx().cumulative_pass_nr())
-                        .map_or(0.0, |(_, over)| avail + over);
+                        .map(|(_, over)| over);
+                    let floor = settled_want(chrome, avail, wants).map_or(0.0, |over| avail + over);
                     measured = Some(Measured {
                         text: natural_right(ui, from, left_x, avail).max(floor),
                         avail,
@@ -1409,19 +1415,18 @@ fn wants_id() -> egui::Id {
 /// room it really gets is known there (a cut text's shown width is not it);
 /// kept for this pass only, and only for a row in view.
 pub(crate) fn snap_wants(ui: &egui::Ui, text: egui::RichText, room: f32) {
-    let row = Rect::from_min_size(ui.cursor().min, Vec2::new(1.0, 1.0));
+    let galley = egui::WidgetText::from(text).into_galley(
+        ui,
+        Some(egui::TextWrapMode::Extend),
+        f32::INFINITY,
+        egui::TextStyle::Body,
+    );
+    // Any part of the row in view counts, a half scrolled out one too.
+    let row = Rect::from_min_size(ui.cursor().min, Vec2::new(1.0, galley.rect.height().max(1.0)));
     if !ui.is_rect_visible(row) {
         return;
     }
-    let natural = egui::WidgetText::from(text)
-        .into_galley(
-            ui,
-            Some(egui::TextWrapMode::Extend),
-            f32::INFINITY,
-            egui::TextStyle::Body,
-        )
-        .rect
-        .width();
+    let natural = galley.rect.width();
     // Short of the room it is negative, and the sum still holds: the width
     // the name and what the row keeps need, whatever width the pane has.
     let over = natural - room;
@@ -1431,6 +1436,27 @@ pub(crate) fn snap_wants(ui: &egui::Ui, text: egui::RichText, room: f32) {
         d.insert_temp(wants_id(), (pass, seen.map_or(over, |(_, o)| o.max(over))));
     });
 }
+
+/// A want a wider pane did not shrink cannot be met by width (a grid adds
+/// columns, a row keeps what it keeps): counted once, then dropped for the
+/// rest of the snap rather than added again each pass.
+fn settled_want(chrome: &mut Chrome, avail: f32, over: Option<f32>) -> Option<f32> {
+    let Some(over) = over else {
+        chrome.snap_want = None;
+        return None;
+    };
+    let dropped = match chrome.snap_want {
+        _ if chrome.snap_pass == 0 => false,
+        Some((_, _, true)) => true,
+        Some((a, o, false)) => avail > a + 1.0 && over > o - WANT_SHRINK,
+        None => false,
+    };
+    chrome.snap_want = Some((avail, over, dropped));
+    (!dropped).then_some(over)
+}
+
+/// How much of the width a pane gained a want must lose to count as met, pt.
+const WANT_SHRINK: f32 = 1.0;
 
 /// The text a pane's body drew since shape `from`, as each row of it
 /// would run on one line: the widest such row, counted from `left`, the
