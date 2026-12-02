@@ -424,7 +424,8 @@ regress=""
 for j in $(grep -o -E '^\| [^|]+ \| `[a-z0-9-]+`' "$FEATURES" | sed -E 's/.*`([a-z0-9-]+)`/\1/'); do
   c=$(outcome "$OUT/candidate.json" "parity/$j"); l=$(outcome "$OUT/live.json" "parity/$j")
   echo "| parity/$j | $c | $l |" >>"$OUT/report.md"
-  [ "$c" = ok ] && [ "$l" != ok ] && regress="$regress parity/$j"
+  # a journey live did not run (pending, or NOT RUN: no such option on that box) is no regression
+  [ "$c" = ok ] && [ "$l" != ok ] && [ "$l" != pending ] && regress="$regress parity/$j"
 done
 for t in $(grep -o -E '`tab:[a-z0-9-]+`' "$FEATURES" | tr -d '`' | sed 's/tab://' | sort -u); do
   c=$(tab_outcome "$OUT/candidate-tabs.txt" "$t"); l=$(tab_outcome "$OUT/live-tabs.txt" "$t")

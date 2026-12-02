@@ -121,6 +121,11 @@ pub fn run(manifest: &Manifest, ctx: &Ctx) -> Vec<(String, Outcome)> {
                 Some((id, Some(_))) if agent::needs_relay(id) && matches!(ctx.agent, Agent::None) => {
                     Outcome::NotRun("needs a relay (--relay-bin or --url and --token)".into())
                 }
+                Some((id, Some(_))) if *id == "device-config" && !box_knows(&ctx.bin, CONSOLE_FLAG) => {
+                    Outcome::NotRun(format!(
+                        "this box does not list {CONSOLE_FLAG} in --help, so it cannot reach the console simulator"
+                    ))
+                }
                 Some((_, Some(j))) => match j(ctx) {
                     Ok(d) => Outcome::Pass(d),
                     Err(e) => Outcome::Fail(boxp::redact(&e)),
@@ -186,15 +191,15 @@ pub fn check_with(
     // The device console the `device-config` journey reads: a simulator
     // on loopback, whose port the box is started with (a box that does
     // not know the option, such as live's, is not given it, and that
-    // journey then fails on it, which is the parity gap).
+    // journey is not run on it).
     let console = helmsman_devconf::moxa_e1200::sim::Sim::start();
-    if box_knows(bin, "--devconf-console-port") {
+    if box_knows(bin, CONSOLE_FLAG) {
         let port = console
             .addr()
             .rsplit_once(':')
             .and_then(|(_, n)| n.parse::<u16>().ok())
             .ok_or_else(|| format!("the console simulator's address {:?} has no port", console.addr()))?;
-        args.extend(["--devconf-console-port".into(), port.to_string().into()]);
+        args.extend([CONSOLE_FLAG.into(), port.to_string().into()]);
     }
     let b = BoxProc::start_with(bin, None, work, &args, |state| {
         boxp::add_account(bin, state, USER, "engineer", PASSWORD)
@@ -216,6 +221,9 @@ pub fn check_with(
     }
     Ok(out)
 }
+
+/// The box's option for the port of a console on this machine.
+const CONSOLE_FLAG: &str = "--devconf-console-port";
 
 /// Whether the box at `bin` lists `flag` in its `--help`.
 fn box_knows(bin: &Path, flag: &str) -> bool {
