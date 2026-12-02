@@ -260,6 +260,9 @@ pub struct App {
     /// Whether Run/Stop showed Stop when Space went down: the question it
     /// asks is the one asked then, however long the key is held.
     space_stops: bool,
+    /// The side pane (`true`: right) the pointer was over when Space was
+    /// pressed: its release snaps that pane's width and does not run.
+    space_over: Option<bool>,
     /// A press went down on the box's Run while it showed Run: its click
     /// is a Run, and only if it still shows Run then.
     run_armed: bool,
@@ -378,6 +381,7 @@ impl App {
             confirm: None,
             run_ask: None,
             space_stops: false,
+            space_over: None,
             run_armed: false,
             shown_stop: true,
             tour: None,
@@ -880,6 +884,7 @@ impl App {
             || self.screen == Screen::Proposals
         {
             self.space = None;
+            self.space_over = None;
             return;
         }
         let (pressed, released, down) = ctx.input(|i| {
@@ -893,6 +898,20 @@ impl App {
         });
         if pressed {
             self.space = Some(false);
+            let at = ctx.input(|i| i.pointer.hover_pos());
+            self.space_over = at.and_then(|p| {
+                if self.screen != Screen::Editor {
+                    return None;
+                }
+                let [l, r] = self.chrome.panes;
+                if l.is_some_and(|l| l.contains(p)) {
+                    Some(false)
+                } else if r.is_some_and(|r| r.contains(p)) {
+                    Some(true)
+                } else {
+                    None
+                }
+            });
             let now = ctx.input(|i| i.time);
             self.space_stops = self.shown_stop
                 || self.boxv.as_ref().is_some_and(|b| {
@@ -904,6 +923,12 @@ impl App {
             *panned = true;
         }
         if released && self.space.take() == Some(false) {
+            // Over a side pane Space sets its width, and runs nothing.
+            if let Some(right) = self.space_over.take() {
+                self.chrome.snap_ask = Some(right);
+                ctx.request_repaint();
+                return;
+            }
             match self.source {
                 Source::Sim => self.act(Action::RunStop, ctx),
                 Source::Box => {

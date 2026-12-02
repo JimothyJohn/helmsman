@@ -414,12 +414,18 @@ pub fn badges(ctx: &egui::Context) -> Vec<(Action, String, Rect)> {
 /// one that gains a shortcut shows it with no new code. Painted over, on
 /// an opaque chip, and no widget: nothing moves and no click is eaten.
 pub fn badge(ui: &egui::Ui, rect: Rect, action: Option<Action>) {
-    let ctx = ui.ctx();
     let Some(action) = action else { return };
+    badge_text(ui, rect, action, &crate::hotkeys::short(ui.ctx(), action));
+}
+
+/// [`badge`] with the text given: for a key the table has more than one
+/// meaning for (Space over a side pane sets its width).
+pub fn badge_text(ui: &egui::Ui, rect: Rect, action: Action, text: &str) {
+    let ctx = ui.ctx();
     if !ctx.data(|d| d.get_temp::<bool>(flag())).unwrap_or(false) {
         return;
     }
-    let text = crate::hotkeys::short(ctx, action);
+    let text = text.to_string();
     if text.is_empty() {
         return;
     }

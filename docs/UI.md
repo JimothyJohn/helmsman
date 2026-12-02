@@ -811,6 +811,21 @@ Each menu item prints its key. Reserved, not built (TODO card
   nothing. The Editor's glyph strip carries the same Stop or Run and
   Restart for what the Monitor's act on. Space asks first on a box
   (Nick, 2026-11-26); no other key does it.
+- **Space over a side pane (Nick, 2026-12-01).** "Spacebar to snap the
+  active pane to match the max width of the item inside the container."
+  With the pointer over an open left or right pane, a Space (pressed and
+  released with no modifier, no drag and no field holding the keyboard)
+  sets that pane's width to its shown tab's widest row on one line,
+  plus the pane's padding, never under 120 pt and never past the page
+  less 40 pt (less the other pane too, so the diagram keeps 40 pt). It
+  neither runs nor stops. A second Space while the pane still has that
+  width, on that tab, puts back the width it had; a drag of the edge or
+  another tab makes the next Space snap again. The width is saved like a
+  dragged one. Elsewhere Space runs or stops as before. The row's width
+  is read from the text the tab drew that frame, laid out again with no
+  width to wrap or cut at (`editor::natural_right`), so it does not
+  follow the width the pane has. With Show hotkeys on, an open pane wears
+  a Space badge.
 - **Stop (card `stop-press-page`, 2026-11-30).** Beside Run/Stop, on both
   screens, is a control that is always Stop and never moves: what the
   page knows of a machine can be old, and a person at the machine can

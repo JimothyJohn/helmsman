@@ -602,9 +602,10 @@ pub fn markdown() -> String {
         let _ = writeln!(out, "| {keys} | {d} | {codesys} |");
     }
     out.push_str(
-        "| Space | Run or stop the program. On a machine it asks first (\"Stop the machine?\"; \
-         Enter or Space confirms, Esc cancels). Space held while you drag pans the diagram and \
-         does not run or stop | |\n",
+        "| Space | With the pointer over a side pane: sets the pane's width to fit its widest row, and \
+         a second Space puts the width back. Anywhere else: run or stop the program. On a machine \
+         it asks first (\"Stop the machine?\"; Enter or Space confirms, Esc cancels). Space held \
+         while you drag pans the diagram and does not run or stop | |\n",
     );
     out.push_str("| Alt ↑ | Up one level in the diagram | |\n");
     out.push_str(
