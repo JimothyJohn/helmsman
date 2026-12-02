@@ -1843,18 +1843,17 @@ fn a_question_closed_by_the_engineers_own_switch_with_no_outcome_is_not_shown_as
 /// (a plain reply).
 fn the_run_ends(h: &mut Harness, how: &str) {
     let (seq, _) = sim(h).link.sent.last().cloned().expect("the run's request");
-    match how {
-        "fail" => sim(h).link.inbox.push(Incoming::Unreachable {
+    if how == "fail" {
+        sim(h).link.inbox.push(Incoming::Unreachable {
             seq,
             why: "could not reach the API".into(),
-        }),
-        _ => {
-            sim(h).link.inbox.push(Incoming::Chunk {
-                seq,
-                text: stream("Nothing needs changing in this program."),
-            });
-            sim(h).link.inbox.push(Incoming::End { seq });
-        }
+        });
+    } else {
+        sim(h).link.inbox.push(Incoming::Chunk {
+            seq,
+            text: stream("Nothing needs changing in this program."),
+        });
+        sim(h).link.inbox.push(Incoming::End { seq });
     }
     h.frame(vec![]);
     h.wait(0.2);
