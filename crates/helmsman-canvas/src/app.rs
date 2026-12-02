@@ -326,7 +326,7 @@ impl ConfirmKeys {
                 self.since = now;
             }
         }
-        let ready = self.frames > Self::SHOWN && last - self.since >= Self::WAIT;
+        let ready = self.frames > Self::SHOWN && Self::waited(last - self.since);
         let mut yes = false;
         for e in events {
             match e {
@@ -355,10 +355,18 @@ impl ConfirmKeys {
         if self.frames < Self::SHOWN {
             return Some(0.0);
         }
-        // The same subtraction `answer` judges by, so the two cannot
-        // disagree at the threshold.
+        // The same test `answer` judges by, so the two cannot disagree at
+        // the threshold.
         let up = now - self.since;
-        (up < Self::WAIT).then_some(Self::WAIT - up)
+        (!Self::waited(up)).then_some(Self::WAIT - up)
+    }
+
+    /// Whether a question up for `up` seconds has waited long enough. A
+    /// frame drawn at the wake time can land a rounding error short of
+    /// it, and the next key would then wait for a frame nobody asked for:
+    /// a millisecond of slack takes that frame as the one that was meant.
+    fn waited(up: f64) -> bool {
+        up >= Self::WAIT - 1e-3
     }
 }
 
