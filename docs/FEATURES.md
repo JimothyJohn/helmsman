@@ -47,6 +47,36 @@ writes it (query included); `tab:KEY`, the key the tab saves in a layout;
 | Site view | `site` | `GET /api/site` |
 | Agent tools for your own client | `mcp` | `POST /mcp` |
 
+## A start option of the box
+
+No route or tab of its own: it is read by the Device settings row above and
+walked by its journey (`device-config`). Tests: helmsman-plc
+`tests/devconf_console_port.rs`.
+
+- **A console on this machine, on another port (for test runs).**
+  `helmsman-plc --devconf-console-port PORT` (1 to 65535) names the port of
+  a device's web console. It is for test runs with a console on this same
+  machine, such as the console simulator the parity run starts on a port the
+  OS gave, and is not for a unit on a network. It applies only when both
+  the host in the map's endpoint and the address the link found are
+  loopback (127.0.0.0/8, `::1`, or a name whose every address is
+  loopback). For any other host the box uses port 80, whatever the option
+  says, and without the option it uses port 80 for every host. A value that
+  is not a port (0, 65536, a negative number, text, nothing at all) and the
+  option given twice stop the box at start, with a message that names the
+  option and says a port is 1 to 65535. A console that cannot be reached is
+  reported with the address and port the box tried. No request, I/O map,
+  project or deploy can change the port: there is no `console=` key in
+  io.map, and a request that carries a port or a host is refused or
+  ignored, never obeyed. A restart or an import through the option is not
+  supported: the box then waits for the unit on its Modbus port, not on the
+  console's. The journey starts the simulator before the box and starts the
+  box with the option, only when the box's `--help` lists it; on a box that
+  does not (an older one), the journey is reported as not run. It deploys a
+  device whose map names no default protocol port (not 502 or 44818), reads
+  the unit's settings, sets a harmless one (`MOD_LOC`), takes a snapshot
+  and reads again with no drift. It fails when any step is skipped.
+
 ## On the page alone
 
 What follows is page state with no route, tab or profile of its own, so
@@ -103,8 +133,79 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   apply`, `changes discard`), and beside the banner's Apply the same
   warning as the tab's for an output the instruction does not name
   (`changes warning`), inside the banner. The simulation or the box runs
-  the current program the whole time. Tests: `ui_tests::show_changes`,
-  `box_projects_tests::on_a_box_the_banner_shows_the_warning_beside_its_apply`.
+  the current program the whole time. The diagram outlines as new, and
+  draws as gone, only the blocks of the lines the change touches: a
+  block of an unchanged line that reads the same variable is not marked.
+  With another project open than the one the change is held for (a
+  project is told by its name, and on a box no project open counts as
+  another), Show Changes does not draw it as that project's file or
+  diagram: its control is off, with a tip naming the project to open,
+  inside the panel's default width, and a click does nothing; Apply is off
+  the same way and writes nothing, by click or by key; Discard drops the
+  change and writes nothing. Back in its own project it is held as it was,
+  with the same size and cap, and works again. A change held for a project
+  that was renamed or deleted is for a name nobody has open and is off the
+  same way. A project is known by its name, which another project can
+  take (renamed to it, uploaded under it, made after a delete). The page
+  counts, for each name, the times it asked the box to rename (both names),
+  delete or replace (a Replace upload) the project, and the replies to
+  those, whatever their status. A change made for an older count, or while
+  such a request has no reply yet, is off for good: it is not drawn, not
+  applied, not written, not sent along with an instruction, and it can only
+  be discarded. The tip says what the page asked for, not that it happened.
+  An instruction running for that name ends at its answer or at the
+  request's reply, whichever comes first, with nothing held or written, its
+  retries, question card, check and fallback included; one sent while such a
+  request waits ends the same way. Once the reply is in and the new project
+  is open, a new instruction in it works as usual. While such a request has
+  no reply, Send and Build are off for that project, with a reason the
+  engineer can read, and nothing goes to the Agent; they come back with the
+  reply. A request the page can refuse for itself is refused before it
+  asks, on a box too: a rename to the name the project already has (the
+  dialog starts with it, so Enter sends it) or to a name the page already
+  knows is taken, or to a name the box cannot accept (not 1 to 48 of a-z 0-9 _ -, so a space, a capital, a leading dash, a dot or an empty name), and says why. It changes nothing: the held change keeps working and a
+  running instruction keeps running. A refusal by the box itself, which the
+  page could not know in advance, still makes the change discard-only, and
+  so does a plain upload that finds the name free on the box though the page
+  listed it (the tip then says a project with that name was uploaded, not that a
+  request was asked). A plain zip upload that gets a 409 because the name exists
+  changes nothing: the held change still works. Acts on another project, a
+  file imported into the open one and going back in History leave a held
+  change alone. A name stays blocked until the request ends or the page is
+  reloaded (a held change is lost with the reload, and the waiting text says
+  so); the page sets no time limit.
+  An answer that arrives after a Replace, or a delete and an upload, of the
+  project it was asked in is not held: that run ends (card
+  `held-summary-wrong-project`, real when a different project ends up with
+  the same name).
+  Not shown to be safe, known gaps for the card `project-ids` (no test
+  covers them): a lost reply to a request the box carried out (the page
+  reads nothing again, so a new instruction is built from the old project's
+  files); a new program whose remembered name another project took
+  (simulation); a name taken again by an upload, a copy or a new project
+  (only a plain upload that finds the name still listed raises it); an Apply
+  followed by a delete or a Replace that the box carries out in the other
+  order (the page refuses a rename while a save is on its way, not those
+  two); a late history summary written into the project that took the name
+  (simulation); an old rename offer, which acts on whichever project is
+  open; an old "Offer: instead", which can go to whichever project is open;
+  and an Apply whose main file save the box refuses while its test file is
+  still saved, into the other project, with the page saying "Applied".
+  Tests:
+  `ui_tests::show_changes`, `ui_tests::held_change`, `ask_tests::page`,
+  `box_projects_tests::on_a_box_the_banner_shows_the_warning_beside_its_apply`,
+  `box_projects_tests::on_a_box_a_*`,
+  `box_projects_tests::on_a_box_an_*`,
+  `box_projects_tests::on_a_box_show_changes_is_off_*`,
+  `box_projects_tests::on_a_box_with_no_project_open_*`,
+  `box_projects_tests::on_a_box_replace_*`,
+  `box_projects_tests::on_a_box_after_discard_*`,
+  `box_projects_tests::on_a_box_acts_*`, `box_design_tests::on_a_box_build_is_off_*`.
+  A reconnect while a request waits
+  and a request that never gets a reply are each covered by one box test
+  (`on_a_box_a_reconnect_*`, `on_a_box_a_request_that_never_*`); the
+  reconnect is simulated by failing and opening the values stream, not a
+  real dropped connection.
 - **What changes on the machine.** On a box, the Code header's deploy
   arrow, File › Deploy, a file's right-click Deploy and Ctrl/⌘ Shift Enter
   open the sheet (`deploy sheet`) and deploy nothing. It shows each file's
@@ -235,6 +336,33 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   and its questions. Space still asks first ("Stop the machine?"); its
   answer does what it asked, whatever the list says by then. Tests:
   `stop_press_tests` (P2).
+- **Space asks, and a key answers only a question that was seen.** On a
+  page watching a box or a Skipper, signed in as whoever has Run/Stop,
+  Space on its release asks "Stop the machine?" (running) or "Start the
+  machine?" (stopped) and names the programs. Only a plain Space asks: one
+  pressed and let go with no modifier held at either, and no drag between
+  (Space with a drag pans); nothing is left over from an earlier Space for
+  a later release. Enter or Space answers the question only once it has
+  been on screen for half a second and that key has been let go since it
+  appeared. A key pressed sooner, a key held from before it (its repeats,
+  and its first press after the window loses and regains focus), and two
+  taps a slow page takes in one frame, or in the frame before the question
+  was on screen, do nothing: the question stays and nothing is sent. After
+  that, one new press sends one Stop, or one Run. Enter or Space with a
+  modifier held (Ctrl, Alt, Shift or Command) answers nothing; the plain
+  key after it does. Moving the keyboard focus onto the question's Stop
+  or Start button with Tab changes none of this, and Enter or Space on its
+  Cancel never sends. A page left alone with the question up (no input)
+  takes the first press after the half second, also one that comes just
+  after it; two taps that a slow page takes in one frame are still not an
+  answer. Its buttons (Stop or Start, and Cancel) answer at once by click;
+  Esc and a click outside cancel at once and send nothing. The question
+  says that a key answers it once it has been up half a second. The
+  page's own Stop control is never held up by it. In the simulation Space
+  runs or stops at once with no question, and in a text field Space types
+  a space. Tests:
+  `stop_press_tests::space_confirm_tests` (Q1 to Q8),
+  `box_projects_tests::space_on_a_box_*`, `ui_tests::hotkeys`.
 - **A Stop press never becomes a Run.** After one, `run` shows Stop and
   is Stop, and Space asks about Stop, until the Stop has settled (a reply
   whose own state is stopped, or a read newer than the press) and two
@@ -329,3 +457,27 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   that row either on one line or wrapped, depending on how wide the pane
   was. Tests:
   `ui_tests::space_snap`, `box_projects_tests::space_snap_tests`.
+- **A file Helmsman does not use stays in the project, shown and
+  shut.** A box project can hold a file Helmsman has no use for
+  (`pump-curves.json`, `main.st.bak`, `README.md`, a newer release's
+  file). Files tab, the project open: each such file is listed under the
+  project as its own row (`file NAME`) in the muted colour, and its
+  tooltip says in plain words that Helmsman does not use it, that it
+  stays with the project and is never built or run, that it cannot be
+  opened or edited here, and that a right-click deletes it. A click or a
+  double click opens nothing. A right-click offers a menu with one entry,
+  Delete (`menu delete`), which asks as deleting any file does and on Yes
+  removes that file from the box and the list, nothing else; the Delete
+  key after a click on it deletes nothing. Deleting the file on screen
+  shows `main.st` next (else another program, else a file that is not
+  kept, else none), never a kept file, and typing afterwards changes no
+  kept file. A draft an earlier page left for a kept file is not brought
+  back: no edit is pending on it, and Save and Deploy go through. The
+  programs beside it list, open, save and deploy as usual, and the kept
+  files stay on the box unchanged. A project holding only kept files
+  opens none of them. The Files pane keeps its default width with them
+  listed and with a kept row's tooltip or menu up. The playground's Files
+  tab lists an uploaded project's kept files the same way, and deleting
+  the file on screen there never shows one. Tests: `box_projects_tests`
+  (`kept`, `deleting_the_shown_file`), `ui_tests::files_tab`
+  (`playground`).

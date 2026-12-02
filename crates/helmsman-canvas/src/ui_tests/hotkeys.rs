@@ -717,6 +717,46 @@ fn space_runs_and_stops_the_simulation_when_it_is_let_go() {
     assert!(!running(&h), "one stop for one press, however long held");
 }
 
+/// One tap, one run or stop, also when a slow frame brings several: the
+/// taps in a frame are taken in the order they came, so an even number
+/// leaves the simulation as it was and an odd number turns it. A release
+/// and a new press in one frame are a tap and the start of the next, not
+/// a tap the other way round.
+#[test]
+fn every_tap_in_one_frame_runs_or_stops_the_simulation_once() {
+    let mut h = Harness::code();
+    h.wait(0.3);
+    assert!(running(&h), "the page opens running");
+    let taps = |n: usize| -> Vec<Event> { (0..n).flat_map(|_| [space(true), space(false)]).collect() };
+    let mut want = true;
+    for n in [1usize, 2, 3, 4, 1] {
+        h.frame(taps(n));
+        h.wait(0.1);
+        want ^= n % 2 == 1;
+        assert_eq!(running(&h), want, "{n} taps in one frame: running {want}");
+        assert!(
+            !h.drew("Stop the machine?") && !h.drew("Start the machine?"),
+            "the simulation does not ask"
+        );
+    }
+    // Held: its release and the next press in one frame, then that one's
+    // release: two taps.
+    let was = running(&h);
+    h.frame(vec![space(true)]);
+    h.frame(vec![space(false), space(true)]);
+    h.wait(0.1);
+    assert_eq!(running(&h), !was, "up, down: the first tap turned it");
+    h.frame(vec![space(false)]);
+    h.wait(0.1);
+    assert_eq!(running(&h), was, "up: the second tap turned it back");
+    // Down then up in one frame with Space already held is the held key's
+    // repeat and its release: one tap.
+    h.frame(vec![space(true)]);
+    h.frame(vec![space(true), space(false)]);
+    h.wait(0.1);
+    assert_eq!(running(&h), !was, "a held Space and its release: one tap");
+}
+
 #[test]
 fn space_held_through_a_drag_pans_the_diagram_and_neither_runs_nor_stops() {
     let mut h = Harness::code();
