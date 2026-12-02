@@ -4,12 +4,14 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
 
 ## Open questions for Nick
 
-- [ ] **Add a "no video in git" line to the global CLAUDE.md?** — You said 2026-11-26 "I don't want to commit videos of any kind anywhere, they'll be stored on a file server somewhere". Today that rule lives only in Claude's memory and storyboard's CLAUDE.md (generated media), so a session in another repo can miss it. Proposed line under Code and tests: "Media (video especially) never goes in git; it lives on the file server, ~/Movies/<project> until that exists." Related: helmsman render.sh depends on untracked assets (assets/product/plug.mp4, assets/bench/tune.wav, assets/app/*.mp4) whose sources are only in .claude/handoff.md; say if you want them listed in marketing/helmsman-benefits/README.md too.
+- [x] **Add a "no video in git" line to the global CLAUDE.md?** — You said 2026-11-26 "I don't want to commit videos of any kind anywhere, they'll be stored on a file server somewhere". Today that rule lives only in Claude's memory and storyboard's CLAUDE.md (generated media), so a session in another repo can miss it. Proposed line under Code and tests: "Media (video especially) never goes in git; it lives on the file server, ~/Movies/<project> until that exists." Related: helmsman render.sh depends on untracked assets (assets/product/plug.mp4, assets/bench/tune.wav, assets/app/*.mp4) whose sources are only in .claude/handoff.md; say if you want them listed in marketing/helmsman-benefits/README.md too.
   options: add the line | memory is enough | add it and list the assets
   result: the rule holds in every repo and session
   id: global-no-video-line
   asked: 2026-11-26
   by: claude-session
+  answer: memory is enough
+  answered: 2026-12-01
 
 - [x] **Local user settings and sign-in: read the proposal and answer its four questions** — docs/decisions/local-user-settings.md. Short version: a box already has local accounts, sessions and a per-person store on the device, so no new sign-in is needed; what is missing is preferences kept on the device (they are per browser today), one Settings window, and a way to make the first account without a shell. The four questions: a setup code or an open first-run page for the first account; whether signed-out screens may change settings; a longer session for an operator's floor screen; settings first and accounts in the UI second, or together.
   result: the settings card can be written and sized
@@ -236,19 +238,21 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   answered: 2026-11-25
   decided: 2026-11-25 Nick: the account
 
-- [ ] **Skipper pass lines: how far from the baseline may a rung drift before `make node-bench-check` fails?** — The capacity run (PERFORMANCE.md, "The suite that holds the baseline") holds each rung to the numbers measured on 2026-11-28 plus a margin. Proposed and built: scan mean within 25 %; late scans, loops over 20 scans and the worst loop within twice the baseline, because two runs of one rung differed by half; no loop lost on a device that is up. Tighter lines catch smaller regressions and fail on a noisy run; round targets (say "worst loop 250 ms at 16 devices") would fail today.
+- [x] **Skipper pass lines: how far from the baseline may a rung drift before `make node-bench-check` fails?** — The capacity run (PERFORMANCE.md, "The suite that holds the baseline") holds each rung to the numbers measured on 2026-11-28 plus a margin. Proposed and built: scan mean within 25 %; late scans, loops over 20 scans and the worst loop within twice the baseline, because two runs of one rung differed by half; no loop lost on a device that is up. Tighter lines catch smaller regressions and fail on a noisy run; round targets (say "worst loop 250 ms at 16 devices") would fail today.
   options: baseline with these margins | tighter (10 % and 1.5 times, three runs to set them) | round targets, failing until the fixes land
   result: the lines in scripts/node-capacity-baseline.json are yours
   id: node-pass-lines
   asked: 2026-11-29
   by: strategist node-capacity
+  answer: baseline with these margins
+  answered: 2026-12-01
 - [ ] **Power the IMPACT67 and jumper port 0 pin 4 to port 1 pin 4, for the one loop measured through terminals** — The capacity run could not include the Murrelektronik 55089: it sent nothing in a 25 s capture on 2026-11-29 00:26 CT (no DHCP request, no answer to ListIdentity), so it is unpowered or unlinked. Every loop measured so far is network-level; the terminal loopback is the definition you asked for and needs an M12 jumper.
   needs: your hands: the block powered and linked, the jumper fitted, then say so in a session
   result: a `murr` rung in the ladder and its row in PERFORMANCE.md (`REAL=mdrive,e1213,murr MURR=<address> MURR_JUMPER=1 make node-bench`)
   id: node-bench-murr-loopback
   asked: 2026-11-29
   by: strategist node-capacity
-- [ ] **Should a design build step that only adds a new file skip Show Changes' size cap?** — Since #670 (2026-11-27) a described change is held and can't be applied above 8 blocks or 30 lines; that cap applies to the steps of "Design a machine…" too ("Build steps 1 to 6 of 19"). A step that adds a whole new module (say a 12-block conveyor) is then refused outright, so the design flow can only build in pieces of 8 blocks. Exempting it would still hold the step, show it (code and diagram, marked) and need Apply; a step that edits logic already there stays capped.
+- [x] **Should a design build step that only adds a new file skip Show Changes' size cap?** — Since #670 (2026-11-27) a described change is held and can't be applied above 8 blocks or 30 lines; that cap applies to the steps of "Design a machine…" too ("Build steps 1 to 6 of 19"). A step that adds a whole new module (say a 12-block conveyor) is then refused outright, so the design flow can only build in pieces of 8 blocks. Exempting it would still hold the step, show it (code and diagram, marked) and need Apply; a step that edits logic already there stays capped.
   options: exempt a new-file step (recommended) — designs build as written; every step is still held and shown | keep the cap — the designer plans steps of 8 blocks or fewer; bigger modules need several steps | raise the cap for design steps only — say a number
   recommend: exempt a new-file step — a new file changes nothing already running until it is wired in, and it is still seen and applied by hand
   stakes: low
@@ -256,6 +260,8 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   id: show-changes-design-cap
   asked: 2026-11-27
   by: session e16d1c3b
+  answer: exempt a new-file step
+  answered: 2026-12-01
 
 - [x] **What must the replay before a Skipper deploy prove?** — Your rule (2026-11-24) is that a replay runs before every deploy to a Skipper. Review of #684 found that it often proves nothing, on dev today as well. The replay feeds the program from the box's own recording, and inputs wired to the Skipper are usually not in it. A program that reads one of those is held for the whole replay: none of its logic runs, and the replay still passes. In a direct run of the replay code, a program that divides by zero on its first scan passed this way; with that input simulated it faulted at once. A replay that does fault also passes, and the deploy sheet never says a program did not run. Simulated inputs sit at 0 or FALSE, so even then the replay shows that the program runs and does not fault, not that it does the right thing.
   options: run it on stand-ins (recommended) — inputs with no recording are simulated at 0 or FALSE, so the program runs. A fault blocks the deploy, and the sheet lists the inputs that had no recording. A program that faults only while its inputs are still 0 is blocked too | say so and allow it — the program is still held, the sheet says it was not exercised, and you decide each time | refuse a held program — nothing goes to a Skipper that was not really replayed, which today stops most Skipper deploys
@@ -327,7 +333,7 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   by: session 538cea33
   decided: 2026-11-30 Nick, in chat (taken as recommended): one step, and a new list comes back stopped
 
-- [ ] **Four changes have sat staged since 2026-11-25: may a session finish them?** — Workers wrote them, could not commit, and the session then asked for your yes before committing for them. Each is staged in its own worktree and was made from dev as it was on 2026-11-25: (1) a starter io.map a box can load (fix and 5 tests); (2) a project with kept files in the canvas, and the box's start line (2 tests); (3) warnings on a box in the two answers that leave them out (no tests yet); (4) the browser smoke run shows a device the library does not know. None has been through the full gate.
+- [x] **Four changes have sat staged since 2026-11-25: may a session finish them?** — Workers wrote them, could not commit, and the session then asked for your yes before committing for them. Each is staged in its own worktree and was made from dev as it was on 2026-11-25: (1) a starter io.map a box can load (fix and 5 tests); (2) a project with kept files in the canvas, and the box's start line (2 tests); (3) warnings on a box in the two answers that leave them out (no tests yet); (4) the browser smoke run shows a device the library does not know. None has been through the full gate.
   options: finish them (recommended) — each is brought up to dev, reviewed, tested where it has no tests, and opened as a draft PR | drop them — the worktrees are removed and the four cards go back to ready | leave them — the cards stay blocked
   recommend: finish them — the code is written, and every week makes it harder to bring up to dev
   stakes: low
@@ -335,8 +341,9 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   id: staged-changes-1125
   asked: 2026-12-01
   by: session 18df2551
+  decided: 2026-12-01 Nick: finish them
 
-- [ ] **May the Skipper map window save an I/O list with no replay?** — You turned off deploying a program straight to a Skipper with no replay (2026-11-30). Edit > Edit map... > Download in the Skipper map window is the same kind of gap and that decision did not cover it: it saves a list to the Skipper with no replay, also on the bench page, and the Skipper restarts. Today the stored program then starts on the new list. Once the stop fix is in, the Skipper comes back stopped, but Run would still run the old program on a list it was not replayed with.
+- [x] **May the Skipper map window save an I/O list with no replay?** — You turned off deploying a program straight to a Skipper with no replay (2026-11-30). Edit > Edit map... > Download in the Skipper map window is the same kind of gap and that decision did not cover it: it saves a list to the Skipper with no replay, also on the bench page, and the Skipper restarts. Today the stored program then starts on the new list. Once the stop fix is in, the Skipper comes back stopped, but Run would still run the old program on a list it was not replayed with.
   options: keep it, with a question first (recommended) — it says nothing was replayed and that the Skipper restarts. It is released only together with the stop fix, so the Skipper comes back stopped | turn it off when a program is stored — the window can only set up an empty Skipper, and any other list change is a project deploy | keep it as it is
   recommend: keep it, with a question first — setting up a new Skipper and recovering one both need it, and after the stop fix nothing starts until someone presses Run
   stakes: high
@@ -344,6 +351,47 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   id: map-window-no-replay
   asked: 2026-12-01
   by: session 18df2551
+  decided: 2026-12-01 Nick: keep it, with a question first, released only with the stop fix
+
+- [x] **When `wait_for_input_eq` times out, should it return nothing?** — This EtherNet/IP scanner function in helmsman-proto waits for a device's input data to match what the caller expects. If it times out, it returns the last input it saw, which did not match. Its doc comment says so, but a caller that checks only whether it got something takes a timeout for success. That is how an adapter test came to compare zeros, and at least one other test (crates/helmsman-plc/tests/bin.rs, `shipped_echo_program_echoes`) appears to pass on a timeout (from the tester's reading, not shown). In this repo only tests call it, and agent-relay, helmsman-devices and skipper do not use it. It is a public function, so the change is yours. It does not fix the CI flake: why the echo came late is still unknown.
+  options: return nothing on a timeout (recommended) — getting an input back always means it matched, and code that wants the last input for a message calls `latest_input()`. Code outside these repos that relied on the old behaviour would have to change | keep it — each caller must compare the data itself. The two staged tests are dropped, and the other test that checks only for something gets its own data check | add a second function that returns only a match — nothing existing changes, but the misleading one stays
+  recommend: return nothing on a timeout — a timeout can no longer be read as a match, and no non-test code in the four repos calls it
+  stakes: low
+  result: what the wait returns on a timeout; the two staged tests are kept or dropped
+  id: wait-returns-match
+  asked: 2026-12-01
+  by: session 18df2551
+  decided: 2026-12-01 Nick: return nothing on a timeout, and make what happened apparent (a failure says it timed out, with the packets sent, received and ignored)
+
+- [x] **How should the parity run reach the simulated device console?** — The parity run needs the box to open a device's settings page on the simulator's port, not port 80. The card's design put `console=PORT` on the device line in io.map. It was built, and the review found that too much hangs on it. It stops I/O from deploying on the devices it is for, and a bad value that loads today would stop a box from starting. It also lets any deploy move where the box opens a console, which needs rules the box does not have yet. The parity run needs none of that.
+  options: a start option on the box (recommended) — whoever starts the box gives the port, and it is used only for a console on this same machine, so no map, request or deploy can change it. `console=` is dropped, and real devices stay on port 80 | finish `console=` — every review finding is fixed first, with your answers on upgrades and on old saved settings. It is days of work, and units behind a port forward also need the restart check fixed | leave the journey pending — device settings stay out of the parity run
+  recommend: a start option on the box — it covers what the parity run needs, and no real device's console can move
+  stakes: high
+  result: the parity run checks device settings, or the card is dropped. The paused branch is rebuilt or closed
+  id: parity-console-route
+  asked: 2026-12-01
+  by: session 18df2551
+  decided: 2026-12-01 Nick: a start option on the box, for a console on loopback only; console= is dropped
+
+- [x] **How much should the diagram say after a call changes a variable?** — A function block can change a variable passed to it as VAR_IN_OUT, and the diagram does not show that. The card asks for the write to be shown. The version built also drew the call as the source of later reads of that variable. Two coder rounds could not make that safe. Its review found wrong sources in loops and after conditions, and an edit from `f[0]` to `f[1]` that shows 0 changed blocks and no changed outputs.
+  options: show the write and stop there (recommended) — the call has an output that feeds a write of the variable. Reads after it, and reads in loops or conditions it can reach, are plain reads that name exactly what they read. The diagram says less, and code without in-outs keeps its current sources | keep the call as the source — all 10 findings are fixed and checked against real runs. It shows more, takes days, and the same kinds of fault could come back | drop it — the diagram keeps showing an in-out only as an input
+  recommend: show the write and stop there — it is what the card asks for, and the diagram does not guess where a value came from
+  stakes: low
+  result: the in-out branch is cut down, finished or closed
+  id: diagram-in-out-scope
+  asked: 2026-12-01
+  by: session 18df2551
+  decided: 2026-12-01 Nick: show the write and stop there
+
+- [x] **Land the held-change fixes now, and fix project names properly after that?** — A change made for one project can be applied to another that takes its name. The branch fix/held-change-project stops the usual cases, such as a rename, a delete and upload, or Replace, and also fixes the wrong rows in Show Changes. Its review found six more ways for work to land in the wrong project. None comes from the branch: the same code is in dev (read, not run there). The reviewer says dev is better off with the branch even if none of the six is fixed. They share one cause: a project is known only by its name. Some can't be fully closed on the page, for example when the box does a Replace after the page was told it failed.
+  options: land it first (recommended) — only what the branch makes worse is fixed (a same-name or refused rename that costs you the held change, a paid request whose answer can't be used, and a tooltip that can give the wrong reason), and its docs list the known gaps. Then it goes through the same reviewer, the browser check and the full gate. After that, each project gets an id that the box checks on every write, starting with a design for you | fix all six on this branch first — more rounds of checks on names. It lands later, and a box that acts late can still write to the wrong project | go straight to project ids — the branch waits, and dev keeps the usual cases until the ids are done
+  recommend: land it first — it closes the usual cases now, and the ids deal with the cause instead of one path at a time
+  stakes: high
+  result: the branch lands or waits, and whether project-ids starts with a design
+  id: project-identity
+  asked: 2026-12-01
+  by: session 18df2551
+  decided: 2026-12-01 Nick: land the branch first, then project ids, designed first
 
 ## Needs your hands
 
@@ -603,7 +651,7 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   id: starter-io-map-loads
   asked: 2026-11-16
   by: claude-session
-  status: blocked
+  status: doing
   audit: 2026-11-25 low-hanging, in progress: worker on fix/starter-io-map-loads.
   depends: staged-changes-1125
 
@@ -615,6 +663,9 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   id: adapter-echo-flake
   asked: 2026-11-24
   by: claude-session
+  depends: wait-returns-match
+  notes: 2026-12-01 half the cause is known. `wait_for_input_eq` (crates/helmsman-proto/src/scanner.rs) returns the last input it saw when it times out, as its doc comment says, so the test was handed zeros. The 3.06 s run fits its 3 s timeout. NOT known: why the echo did not arrive within 3 s on that runner. Changing what the wait returns does not fix that: the test would fail at its `.expect` instead. Next: have the test's failure print the packets sent, received and ignored, so the next CI failure shows which side went quiet. Two tests of the wait alone, which fail every time today, are staged on fix/adapter-echo-flake (worktree adapter-echo), not committed.
+  status: doing
 
 - [x] **helmsman-dhcp: a client moves off its running lease (found by its own property test)** — Why it matters: the DHCP server's promise is that an address handed out in an ACK stays that client's while the lease runs; a block that is moved to another address mid-lease drops its fieldbus connection. On 2026-11-15 `cargo test --workspace` failed once in `crates/helmsman-dhcp/tests/hostile.rs`, `no_request_sequence_breaks_the_invariants`: "00-07-46-00-00-03 moved off its running lease", left 192.168.3.102, right 192.168.3.101. It is rare (the next three runs of that test passed), so CI can fail on it at random on any PR. To reproduce every time, add this line to `crates/helmsman-dhcp/tests/hostile.proptest-regressions`: `cc 32024c1c7cf224596c6941b14f9b5192e7b4dba694ca7a7b2831f9d34cc24c4b`. The shrunk case begins with a DHCPREQUEST from that client with ciaddr 192.168.3.100 and ends with its DHCPDISCOVER. Not fixed here: it was found while gating an unrelated change (the Devices tab's wired line), the crate is another task's, and the seed was left out of that branch so dev stays green until the fix lands with it, regression first.
   needs: nothing
@@ -883,7 +934,7 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   id: warnings-box-gaps
   asked: 2026-11-10
   by: claude-session
-  status: blocked
+  status: doing
   audit: 2026-11-25 low-hanging, in progress: worker on feat/warnings-box-gaps does (2), (3) and the pinning test. (1), a check on a typing pause, stays open.
   depends: staged-changes-1125
 
@@ -894,7 +945,7 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   id: kept-files-in-canvas
   asked: 2026-11-10
   by: claude-session
-  status: blocked
+  status: doing
   audit: 2026-11-25 low-hanging, in progress: worker on feat/kept-files-in-canvas (listed, greyed, with the reason; start line reworded).
   depends: staged-changes-1125
 
@@ -1086,7 +1137,7 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   id: smoke-unknown-device
   asked: 2026-11-15
   by: claude-session (board run)
-  status: blocked
+  status: doing
   audit: 2026-11-25 low-hanging, in progress: worker on test/smoke-unknown-device.
   depends: staged-changes-1125
 
@@ -1110,13 +1161,15 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
 
 - [ ] **Let a box reach a device console on another port, so device settings can be checked on a simulator** — the parity run's `device-config` journey is pending because the box reaches a unit's web console on port 80 only (`api::devconf::Setup::in_state_dir` hardcodes `http_port: 80`), and the console simulator (`helmsman-devconf` `sim`) cannot bind 80 unprivileged. Shape: the io.map device line takes an optional `console=PORT` (default 80) that `Setup` reads, which is also true of a unit behind a NAT or a port forward. Then crates/helmsman-compat/src/parity/devices.rs starts the sim and turns `device-config` on (read, set a harmless setting, snapshot).
   result: device settings is walked end to end on every ship, on the simulator
-  depends: parity-ship
+  depends: parity-ship, parity-console-route
   est: 3h
-  difficulty: low
+  difficulty: high
   id: parity-device-config
   asked: 2026-11-20
   by: claude-session 44a269b3
   audit: 2026-11-25 low-hanging, next wave: an optional console=PORT on the device line (api/devconf.rs hardcodes 80), then enable the device-config journey in parity/devices.rs against the devconf simulator.
+  notes: 2026-12-01 built as `console=PORT` on feat/devconf-console-port (local, not pushed). The review stopped it: it keeps a profile device's I/O from deploying, a bad value that loads today stops the box from starting, and the restart check always uses port 502, so the port-forward case does not work. It also needs decisions about the box's device settings that are bigger than this card. Paused for the question.
+  status: doing
 
 - [ ] **SATURDAY NIGHT 2026-11-28, Fable overnight on the Studio with the bench: how big a machine can one Skipper run (plan in PERFORMANCE.md)** — A local session, not a cloud run, because it measures on the Skipper. Nick starts it around 21:00 CT (a reminder fires then): in tmux, `cd ~/github/helmsman && claude --model claude-fable-5-2`, then the start line at the top of PERFORMANCE.md. It follows PERFORMANCE.md "Brief for the Saturday run" and opens a DRAFT PR `docs: Skipper capacity plan (strategist)` into dev by Sunday morning. Why it matters: Nick asked (2026-11-26) whether one Skipper could run 16 servo axes, 32 sensors and 25 valves, and where the realistic ceiling is. Today it cannot: the map caps (16 devices, 96 points, 128 bytes of numbers a direction, 4 KiB of map text) and the 8 KiB program slot refuse that machine before RAM or scan time matter, and the slot already refuses the 431-line cell that ran on the P4. PERFORMANCE.md holds the problem statement for a strategist to read cold: the limits with their file and line, the target machine against them, what was measured on the board, the guarantees a solution must keep, the levers known so far, and what nobody has measured. One session's reading is in it, marked as such, to be argued with.
   needs: Nick starts the session Saturday night with the Skipper on USB and the bench free; then his review of its draft PR
@@ -1232,6 +1285,7 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   asked: 2026-11-29
   by: session 538cea33
   status: blocked
+  notes: 2026-12-01 Nick: saving a list from the Skipper map window keeps working, but asks first (it says nothing was replayed and the Skipper restarts), and ships only with this fix, so the Skipper comes back stopped.
 
 - [ ] **Approve a described change part by part** — Nick's recording, 2026-11-29: Describe should "just go for it" and break the change into lines "where they can be approved bit by bit". Today Apply takes the whole file or nothing; `edits::Edit` is already a list of separate edits that is merged before the change is held (instruct.rs `hold`). The unit (a line, a statement, a block), what happens when one part needs another, and where the size cap goes are design choices: start with a short interview.
   needs: an interview with Nick
@@ -1250,6 +1304,9 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   id: show-changes-wrong-rows
   asked: 2026-11-29
   by: session 538cea33
+  depends: project-identity
+  notes: 2026-12-01 both parts are fixed on fix/held-change-project (local, not pushed), and the review found nothing Important in the row marks. The branch waits for project-identity.
+  status: doing
 
 - [ ] **An answer that arrives after a project switch is measured against the wrong file** — Found by reading #681 (older than it, easier to reach since), not reproduced: the held change's size, cap and warning are worked out from the files of the project open when the answer arrives (box_view.rs `agent_hold`, the playground's `write_answered`), not the one it was asked in. Nothing wrong is written; the numbers, or a refusal, can be wrong.
   result: the summary is made from the change's own project, or made again when that project is opened
@@ -1258,6 +1315,27 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   id: held-summary-wrong-project
   asked: 2026-11-29
   by: session 538cea33
+  depends: project-identity
+  notes: 2026-12-01 REAL: when the project is replaced while a run is under way, the name stays the same and the answer was held for the new project. Fixed for that case on fix/held-change-project (local, not pushed). The other ways are in the card project-ids. The branch waits for project-identity.
+  status: doing
+
+- [ ] **A project is known only by its name: give each one an id that every write checks** — Review of fix/held-change-project, 2026-12-01. When a project is renamed, deleted or replaced, work made for it can land in the project that has its name next. A save checks only that its file's text hasn't changed, so two projects with the same file look the same. Run by the reviewer: a lost reply to a Replace, then a new instruction built from the old files; a remembered new-program name that now belongs to another project (simulation); a name taken again after a lost delete reply; Apply, then Replace, done by the box in the other order; a late history summary (simulation); and an old rename offer (simulation). The code for all six is in dev too (read, not run there). Findings and probes: worktree held-change, scratch/review. The per-name count on that branch covers the usual cases. It can't cover a box that acts after the page gave up waiting. Design it first: the id stays the same through a rename, and a new or replaced project never reuses one. Runs, held changes, offers, summaries and saves carry it, and the box refuses a write whose id doesn't match. Old pages, saved projects, zips and the box's other clients must keep working. Include the guards that need no id: nothing is sent from old files after an uncertain reply, test files are saved only after the main file, and delete and Replace wait for saves.
+  needs: Nick's answer to project-identity, then his OK on the design (it changes the box API and saved projects)
+  result: nothing made for one project can be shown, held, applied or saved in another, in any order of replies and requests. Shown on both pages, with every sequence from the review as a test
+  depends: project-identity
+  difficulty: high
+  id: project-ids
+  asked: 2026-12-01
+  by: session 18df2551
+
+- [ ] **A design build step that only adds a new file skips Show Changes' size cap** — Nick, 2026-12-01 (`show-changes-design-cap`): "exempt a new-file step". The cap is 8 blocks or 30 lines (crates/helmsman-canvas/src/change.rs `MAX_BLOCKS`, `MAX_LINES`). Only a step of "Design a machine…" that adds a whole new file is exempt. It is still held and shown, in code and diagram, and still needs Apply. A step that changes any existing file, even beside a new one, stays capped, and so does a described change outside a design. The cap is not the only check: the others (such as changing only outputs the instruction names) still apply.
+  result: a 12-block new module in a design build is held, shown and applied in one step, and everything else is capped as before
+  depends: show-changes-wrong-rows, held-summary-wrong-project
+  est: 3h
+  difficulty: med
+  id: design-new-file-cap
+  asked: 2026-12-01
+  by: session 18df2551
 
 - [ ] **Small things seen in the browser on 2026-11-29** — (1) On a Skipper's page the breadcrumb says "This box › main" over the Skipper's program. (2) "Details in the Log" shows under a stopped Describe turn with nothing in the Log. (3) "Lost the box: reconnecting." came back every 20 to 70 s in the headless run: find out whether it is the headless machine or the page before changing anything.
   result: (1) and (2) read true; (3) has a cause, or a note that it is the test machine
@@ -1653,11 +1731,14 @@ The investigation's "Suggested order" as Nick agreed it (`st-plan-order`), with 
 - [ ] **The diagram draws a VAR_IN_OUT argument as a read** — found while building `st-var-in-out` (#446, 2026-11-15): a function block can write through its in-out argument, but helmsman-diagram's lowering draws that argument as an input wire only, so the write the block makes is missing from the picture. Draw the in-out as both ways, and extend the generators in crates/helmsman-diagram/tests/props.rs to call blocks with in-outs and functions with outputs.
   result: a block that takes a buffer by reference shows that it changes it
   est: 1d
-  difficulty: med
+  difficulty: high
   id: diagram-in-out
   asked: 2026-11-15
   by: claude-session (board run)
   audit: 2026-11-25 plan, about a day: 1) lower an in-out argument as a read-and-write edge (helmsman-diagram lower.rs, the node model); 2) layout and drawing for both directions; 3) props.rs generators for FB calls with in-outs and functions with outputs.
+  depends: diagram-in-out-scope
+  notes: 2026-12-01 built on feat/diagram-in-out (local, not pushed) and stopped by its review after two coder rounds, with 10 Important findings. That version also drew the call as the source of later reads, which the card does not ask for. Several of the worst faults come from that, such as a logic change that counts as 0 blocks. Whatever is decided, these still need fixing: the block type of aliased and member instances, a computed index worked out twice, live values of a block input that is read back (a new fault, also without in-outs), and explanations that name a value that does not exist. The layout overlap for calls in conditions, selectors and loop bounds also needs a whole fix or its own card. Findings and example programs: worktree diagram-in-out, scratch/review.
+  status: doing
 
 - [ ] **A relay profile that knows VAR_IN_OUT, function outputs and VAR_GLOBAL** — the box and the playground accept them (#446 and this card's PR, 2026-11-15) but the served agent profiles still tell the model they are refused. A new profile id in ../agent-relay must say: VAR_IN_OUT on a FUNCTION_BLOCK only, given by name at every call, a plain variable, element or member of exactly the same type, never a located variable, a PROGRAM input, an expression or a constant, never the same variable twice in one call; VAR_OUTPUT on a FUNCTION, every one bound with `=>` at every call (a call that leaves one out is refused, as ruSTy does: Nick, 2026-11-15); VAR_GLOBAL blocks stand before the first POU (or in a CONFIGURATION and its one RESOURCE), every POU of the module reads and writes a global by name, VAR_EXTERNAL may name one with exactly its type and no initial value (VAR_EXTERNAL CONSTANT for a CONSTANT global, or to read only). Refused: a local with a global's name, a global passed as a VAR_IN_OUT, VAR_GLOBAL inside a POU, VAR_ACCESS and VAR_CONFIG (a CONFIGURATION's TASK lines and program instances are read past with a warning); a global is never a port and no other module sees it. A served profile never changes, so this is a new id and the box's and the playground's default moves to it.
   needs: a session in ../agent-relay for the profile, then your deploy
