@@ -1324,6 +1324,9 @@ fn side_pane(
             Some(t)
         };
         if let Some(t) = toggle {
+            if right {
+                crate::glyphs::badge(ui, t.rect, Some(crate::hotkeys::Action::Panel));
+            }
             hits.push((if right { "right" } else { "left" }.to_string(), t.rect));
             t.clicked() || hide
         } else {
@@ -1408,6 +1411,8 @@ fn natural_right(ui: &egui::Ui, from: usize, left: f32, avail: f32) -> f32 {
     }
     /// What a control adds around its text, and the gap before one.
     const AIR: f32 = 16.0;
+    /// The body's width for prose, with its air: a comfortable line.
+    const READING: f32 = 480.0;
     let mut found = Vec::new();
     ui.ctx().graphics(|g| {
         if let Some(l) = g.get(ui.layer_id()) {
@@ -1421,10 +1426,23 @@ fn natural_right(ui: &egui::Ui, from: usize, left: f32, avail: f32) -> f32 {
     let mut items: Vec<(f32, f32, f32, f32, bool, bool)> = Vec::new();
     for (pos, galley) in found {
         let mut job = (*galley.job).clone();
+        // Prose (words that wrap to the body) reads at a line's width, not
+        // at the length of its longest paragraph; one long name has no
+        // words to break at, and code is not prose: both keep their length.
+        let prose = job.wrap.max_width.is_finite()
+            && job.wrap.max_rows == usize::MAX
+            && job.text.trim().contains(' ')
+            && job
+                .sections
+                .iter()
+                .all(|s| s.format.font_id.family != egui::FontFamily::Monospace);
         job.wrap.max_width = f32::INFINITY;
         job.wrap.max_rows = usize::MAX;
         job.wrap.break_anywhere = false;
-        let w = ui.fonts_mut(|f| f.layout_job(job)).rect.width();
+        let mut w = ui.fonts_mut(|f| f.layout_job(job)).rect.width();
+        if prose {
+            w = w.min(READING - SNAP_AIR);
+        }
         if w > 0.0 {
             let aligned = galley.job.halign == egui::Align::Min;
             items.push((
@@ -1808,7 +1826,7 @@ pub fn show(ui: &mut egui::Ui, chrome: &mut Chrome, body: &mut dyn Body) {
     // With Show hotkeys on, each open pane wears the key that sets its width.
     for pane in chrome.panes.into_iter().flatten() {
         let at = Rect::from_center_size(pane.center(), Vec2::new(pane.width(), 0.0));
-        crate::glyphs::badge_text(ui, at, crate::hotkeys::Action::Panel, "Space");
+        crate::glyphs::badge_text(ui, at, crate::hotkeys::Action::SnapPane, "Space");
     }
     chrome.hits.extend(hits);
     dock_drop(ui, chrome, left.as_ref(), right.as_ref());

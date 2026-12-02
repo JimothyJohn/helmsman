@@ -263,6 +263,10 @@ pub struct App {
     /// The side pane (`true`: right) the pointer was over when Space was
     /// pressed: its release snaps that pane's width and does not run.
     space_over: Option<bool>,
+    /// Where the pointer was when Space last snapped a pane (`true`: the
+    /// right one): while it has not moved, a Space puts that pane back even
+    /// when the snap left the pointer over the diagram.
+    snap_from: Option<(bool, egui::Pos2)>,
     /// A press went down on the box's Run while it showed Run: its click
     /// is a Run, and only if it still shows Run then.
     run_armed: bool,
@@ -478,6 +482,7 @@ impl App {
             run_ask: None,
             space_stops: false,
             space_over: None,
+            snap_from: None,
             run_armed: false,
             shown_stop: true,
             tour: None,
@@ -1023,13 +1028,25 @@ impl App {
                         if self.screen != Screen::Editor {
                             return None;
                         }
+                        // A window lying over the pane has the pointer.
+                        if ctx.layer_id_at(p).is_some_and(|l| {
+                            l.order != egui::Order::Background
+                                && ctx.memory(|m| m.area_rect(l.id)).is_some_and(|r| r.contains(p))
+                        }) {
+                            return None;
+                        }
                         let [l, r] = self.chrome.panes;
                         if l.is_some_and(|l| l.contains(p)) {
                             Some(false)
                         } else if r.is_some_and(|r| r.contains(p)) {
                             Some(true)
                         } else {
-                            None
+                            // Not moved since a snap: the Space that puts back.
+                            self.snap_from
+                                .filter(|&(side, q)| {
+                                    q == p && self.chrome.snapped[usize::from(side)].is_some()
+                                })
+                                .map(|(side, _)| side)
                         }
                     });
                     self.space_stops = self.shown_stop
@@ -1045,6 +1062,11 @@ impl App {
                     }
                     // Over a side pane Space sets its width, and runs nothing.
                     if let Some(right) = over {
+                        // A Space let go on another screen resizes nothing.
+                        if self.screen != Screen::Editor {
+                            continue;
+                        }
+                        self.snap_from = ctx.input(|i| i.pointer.hover_pos()).map(|p| (right, p));
                         self.chrome.snap_ask = Some(right);
                         self.chrome.snap_pass = 0;
                         ctx.request_repaint();
@@ -1405,6 +1427,8 @@ impl App {
             Action::Panel => self.chrome.right = !self.chrome.right,
             Action::DockRight => self.chrome.send_right(),
             Action::Trend => self.chrome.toggle_trend(),
+            // Space has its own handler ([`Self::space_key`]).
+            Action::SnapPane => {}
             Action::Describe
             | Action::HelpTab
             | Action::Io
