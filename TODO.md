@@ -1160,13 +1160,22 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   asked: 2026-12-02
   by: claude-session (board run)
 
-- [ ] **The adapter's cyclic-data test failed once on the macOS runner** — Why it matters: `class1_both_directions_then_timeout` failed on PR #707's macOS job on 2026-12-02 ("assembly 150 never got the scanner's output"), on a change that touches only the canvas. The macOS job is not a required check, so the PR could merge red. Third failure of this family; the two before were a stalled runner outliving an 80 ms connection watchdog. With the tester for a root cause.
+- [ ] **Keyboard focus cannot be seen on the page, apart from the highlighted answer** — Why it matters: the browser run of the question card on 2026-12-02 showed that Tab moves focus through the Describe panel with nothing drawn on the focused control, and the number of Tab presses to reach an answer changed by one between two runs of the same page. An engineer who works from the keyboard cannot tell which button Space or Enter will press.
+  result: the focused control is drawn as focused on every panel, and the Tab order of the Describe panel is the same on every load, held by a test
+  est: 3h
+  difficulty: med
+  id: ask-focus-visible
+  asked: 2026-12-02
+  by: claude-session (board run)
+
+- [x] **The adapter's cyclic-data test failed once on the macOS runner** — Why it matters: `class1_both_directions_then_timeout` failed on PR #707's macOS job on 2026-12-02 ("assembly 150 never got the scanner's output"), on a change that touches only the canvas. The macOS job is not a required check, so the PR could merge red. Third failure of this family; the two before were a stalled runner outliving an 80 ms connection watchdog. With the tester for a root cause.
   result: the test survives a stalled runner and still pins the timeout, or the cause is named
   est: 2h
   difficulty: med
   id: adapter-e2e-class1-flake
   asked: 2026-12-02
   by: claude-session (board run)
+  notes: #710 (merged to dev 2026-12-02): cause named, an 80 ms watchdog outlived by a starved sender thread. The data test now runs on a 5 s watchdog and a second test keeps the 80 ms timeout
 
 - [ ] **The Windows job fails on a different test file each run** — Why it matters: `box (windows-latest)` is not a required check, and it has been red on dev and on PRs with tests the change never touched: `devconf_console_port.rs` three tests on 2026-11-30 and 2026-12-01 ("the console answered 404" where the address tried should be named), and four of eight in `dhcp.rs` on PR #708 on 2026-12-02 (no answer from the box's server). A job that is usually red tells nobody anything, and a real Windows break would hide in it. With the tester: find out whether these are the runner (ports 80 and 67 in use or refused there) or the box on Windows.
   result: the Windows job is green on dev three runs in a row, or each failing test names a cause and is fixed or documented as not run on Windows
