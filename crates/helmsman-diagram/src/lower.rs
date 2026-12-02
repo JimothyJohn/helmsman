@@ -10,6 +10,20 @@
 //! arm, gated by its condition (or the selector); a loop becomes one region
 //! gated by its head or condition.
 //!
+//! ## A `VAR_IN_OUT` is written back
+//!
+//! A function block can write through a `VAR_IN_OUT` argument, so the call
+//! keeps the input wire from the variable and also gets an output port named
+//! after the parameter, with one wire into a [`NodeKind::Write`] of exactly
+//! the caller's variable, in the call's own statement and region (the way
+//! `Q => x` is drawn). What the call wrote is not followed: after it, a read
+//! of that variable or any part of it (element, member, bit, computed index)
+//! is a plain read of its own path, and nothing written before the call is
+//! kept as its source. That holds wherever the write can reach: after an IF,
+//! CASE or loop that held the call, and in every round of a loop, so a
+//! loop whose body holds the call makes the variable unknown for the whole
+//! loop (its condition and the reads before the call included).
+//!
 //! ## NOT is a bubble
 //!
 //! A boolean `NOT` is not a block: it is the FBD negation bubble, a
@@ -243,6 +257,8 @@ fn lower_by(src: &str, ids_of: impl Fn(&str) -> HashMap<(u32, u32), StmtId>) -> 
             env: HashMap::new(),
             written: Vec::new(),
             reads: HashMap::new(),
+            extra: Vec::new(),
+            last_idx: None,
         };
         l.d.top = l.block(&p.body)?;
         let mut d = l.d;
@@ -297,6 +313,9 @@ enum Src {
     Val(NodeId, usize),
     /// A function block instance called: its outputs are ports of this node.
     Fb(NodeId),
+    /// Changed by a call through a `VAR_IN_OUT`: read as itself, never from
+    /// the instance port or the write it sits under.
+    Plain,
 }
 
 type Port = (NodeId, usize);
@@ -322,6 +341,10 @@ impl From<Port> for Feed {
 #[derive(Default)]
 struct Types {
     vars: HashMap<String, HashMap<String, TypeRef>>,
+    /// Per POU, the names it declares `VAR_IN_OUT`.
+    in_outs: HashMap<String, HashSet<String>>,
+    /// The function blocks, library and user.
+    fbs: HashSet<String>,
     funcs: HashMap<String, TypeRef>,
     defs: HashMap<String, TypeDef>,
 }
@@ -341,6 +364,17 @@ impl Types {
                         .map(|v| (v.name.clone(), v.ty.clone()))
                         .collect(),
                 );
+                t.in_outs.insert(
+                    p.name.clone(),
+                    p.vars
+                        .iter()
+                        .filter(|v| v.section == Section::InOut)
+                        .map(|v| v.name.clone())
+                        .collect(),
+                );
+                if p.kind == PouKind::FunctionBlock {
+                    t.fbs.insert(p.name.clone());
+                }
                 if let PouKind::Function(r) = &p.kind {
                     t.funcs.insert(p.name.clone(), r.clone());
                 }
@@ -379,6 +413,21 @@ impl Types {
             Some(TypeDef::Struct(fs)) => fs.iter().find(|f| f.name == m).map(|f| f.ty.clone()),
             _ => None,
         }
+    }
+
+    /// The function block type of the instance `e` names (an element of an
+    /// array of blocks, a block held in another's variable, an alias),
+    /// upper-cased.
+    fn block_of(&self, pou: &str, e: &Expr) -> Option<String> {
+        let mut t = self.type_of(pou, e)?;
+        for _ in 0..16 {
+            match self.resolve(&t).clone() {
+                TypeRef::Array { elem, .. } => t = *elem,
+                TypeRef::Named(n, _) => return self.fbs.contains(&n).then_some(n),
+                TypeRef::Str(..) => return None,
+            }
+        }
+        None
     }
 
     fn is_bool(&self, t: &TypeRef) -> bool {
@@ -429,9 +478,15 @@ struct Lower<'a> {
     env: HashMap<String, Src>,
     /// Every path written, in order, so a compound statement can forget
     /// what its arms wrote.
-    written: Vec<String>,
+    written: Vec<(String, bool)>,
     /// This statement's reads, so a variable read twice is one node.
     reads: HashMap<String, NodeId>,
+    /// Writes a call inside an expression made with `=>`: roots of the
+    /// statement that holds it, which nothing else reaches.
+    extra: Vec<NodeId>,
+    /// The index sources of the last computed-index read lowered, so the
+    /// write of the same element reuses them instead of lowering them again.
+    last_idx: Option<Vec<Feed>>,
 }
 
 /// Whether a run of `op` is one block with an input per operand: the
@@ -572,6 +627,7 @@ impl Lower<'_> {
             pos,
             region: self.region,
             rect: Rect::default(),
+            in_out: Vec::new(),
         });
         id
     }
@@ -600,11 +656,97 @@ impl Lower<'_> {
     /// Forgets what was written since `mark` (an arm or loop body ran or
     /// not, the diagram cannot say which).
     fn forget_since(&mut self, mark: usize, saved: &HashMap<String, Src>) {
-        let written: Vec<String> = self.written[mark..].to_vec();
+        let written: Vec<(String, bool)> = self.written[mark..].to_vec();
         self.env.clone_from(saved);
-        for w in &written {
+        for (w, unknown) in &written {
             self.env.retain(|k, _| !within(k, w));
+            if *unknown {
+                self.unknown_above(w);
+                self.env.insert(w.clone(), Src::Plain);
+            }
         }
+    }
+
+    /// Forgets what any variable that contains `key` was last written with:
+    /// a part of it changed in a way the diagram does not follow.
+    fn unknown_above(&mut self, key: &str) {
+        self.env
+            .retain(|k, v| k == key || matches!(v, Src::Fb(_) | Src::Plain) || !within(key, k));
+    }
+
+    /// A call changed `key` (and so every part of it) through a
+    /// `VAR_IN_OUT`: it is read as itself from here on.
+    fn unknown(&mut self, key: &str) {
+        self.env.retain(|k, _| !within(k, key));
+        self.unknown_above(key);
+        self.env.insert(key.to_string(), Src::Plain);
+        self.written.push((key.to_string(), true));
+    }
+
+    /// The paths a block call in `b` (and in what is inside it) passes
+    /// `VAR_IN_OUT`, as the keys `assigned` uses.
+    fn in_out_keys(&self, b: &[ast::Stmt], out: &mut Vec<String>) {
+        for s in b {
+            match &s.kind {
+                StmtKind::Call(e) => {
+                    for a in self.in_out_args(e) {
+                        if let Some(p) = place(&a.value) {
+                            out.push(if p.dynamic.is_empty() {
+                                p.path
+                            } else {
+                                root_of(&p.path).to_string()
+                            });
+                        }
+                    }
+                }
+                StmtKind::If(conds, other) => {
+                    for (_, body) in conds {
+                        self.in_out_keys(body, out);
+                    }
+                    self.in_out_keys(other, out);
+                }
+                StmtKind::Case(_, cases, other) => {
+                    for (_, body) in cases {
+                        self.in_out_keys(body, out);
+                    }
+                    self.in_out_keys(other, out);
+                }
+                StmtKind::For { body, .. } | StmtKind::While(_, body) | StmtKind::Repeat(body, _) => {
+                    self.in_out_keys(body, out);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Before a loop: what its body passes `VAR_IN_OUT` is unknown for all of
+    /// it, since a later round reads what an earlier one changed.
+    fn unknown_in_loop(&mut self, body: &[ast::Stmt]) {
+        let mut keys = Vec::new();
+        self.in_out_keys(body, &mut keys);
+        for k in keys {
+            self.unknown(&k);
+        }
+    }
+
+    /// The arguments of the call `e` that are `VAR_IN_OUT` of its block.
+    fn in_out_args<'e>(&self, e: &'e Expr) -> Vec<&'e ast::Arg> {
+        let ExprKind::Call(f, args) = &e.kind else {
+            return Vec::new();
+        };
+        if !place(f).is_some_and(|p| self.vars.contains_key(root_of(&p.path))) {
+            return Vec::new();
+        }
+        let Some(set) = self
+            .types
+            .block_of(self.pou, f)
+            .and_then(|fb| self.types.in_outs.get(&fb))
+        else {
+            return Vec::new();
+        };
+        args.iter()
+            .filter(|a| !a.output && a.name.as_ref().is_some_and(|n| set.contains(n)))
+            .collect()
     }
 
     fn region(
@@ -653,6 +795,7 @@ impl Lower<'_> {
         let id = self.id_of(s.pos)?;
         self.stmt = id;
         self.reads.clear();
+        let outer_extra = std::mem::take(&mut self.extra);
         let ix = self.d.stmts.len();
         self.d.stmts.push(Stmt {
             id,
@@ -763,6 +906,7 @@ impl Lower<'_> {
                     self.wire(src, head, k);
                 }
                 roots.push(head);
+                self.unknown_in_loop(body);
                 let saved = self.env.clone();
                 let mark = self.written.len();
                 let r = self.region(RegionKind::For, id, 0, label, Some((head, 0).into()), s.pos);
@@ -770,11 +914,12 @@ impl Lower<'_> {
                 let mut inner = saved.clone();
                 inner.retain(|k, _| !within(k, var));
                 inner.insert(var.clone(), Src::Val(head, 0));
-                self.written.push(var.clone());
+                self.written.push((var.clone(), false));
                 self.inside(r, body, &inner)?;
                 self.forget_since(mark, &saved);
             }
             StmtKind::While(c, body) => {
+                self.unknown_in_loop(body);
                 let g = self.expr(c)?;
                 roots.push(g.port.0);
                 let saved = self.env.clone();
@@ -792,6 +937,7 @@ impl Lower<'_> {
                 self.forget_since(mark, &saved);
             }
             StmtKind::Repeat(body, c) => {
+                self.unknown_in_loop(body);
                 let g = self.expr(c)?;
                 roots.push(g.port.0);
                 let saved = self.env.clone();
@@ -824,6 +970,8 @@ impl Lower<'_> {
                 ));
             }
         }
+        roots.append(&mut self.extra);
+        self.extra = outer_extra;
         let st = &mut self.d.stmts[ix];
         st.roots = roots;
         st.arms = arms;
@@ -831,6 +979,19 @@ impl Lower<'_> {
     }
 
     fn write(&mut self, target: &Expr, v: Feed, label: String, pos: Pos) -> R<NodeId> {
+        self.write_idx(target, v, label, pos, None)
+    }
+
+    /// [`Self::write`], with the sources of a computed index already
+    /// lowered (the call that read the same element passes them).
+    fn write_idx(
+        &mut self,
+        target: &Expr,
+        v: Feed,
+        label: String,
+        pos: Pos,
+        idx: Option<Vec<Feed>>,
+    ) -> R<NodeId> {
         let Some(p) = place(target) else {
             // The checker only accepts places; keep going with the text.
             let n = self.node(
@@ -848,10 +1009,16 @@ impl Lower<'_> {
         };
         let mut ins = vec![String::new()];
         ins.extend(p.dynamic.iter().map(|e| text::expr(e)));
-        let mut srcs = Vec::new();
-        for e in &p.dynamic {
-            srcs.push(self.expr(e)?);
-        }
+        let srcs = match idx {
+            Some(f) => f,
+            None => {
+                let mut srcs = Vec::new();
+                for e in &p.dynamic {
+                    srcs.push(self.expr(e)?);
+                }
+                srcs
+            }
+        };
         let n = self.node(
             NodeKind::Write { path: p.path.clone() },
             format!("{} :=", p.path),
@@ -880,7 +1047,7 @@ impl Lower<'_> {
         if p.dynamic.is_empty() {
             self.env.insert(key.clone(), src);
         }
-        self.written.push(key);
+        self.written.push((key, false));
     }
 
     fn konst(&mut self, e: &Expr, value: Option<Value>) -> Feed {
@@ -962,9 +1129,10 @@ impl Lower<'_> {
                             vec![String::new()],
                             e.pos,
                         );
-                        for (k, s) in srcs.into_iter().enumerate() {
-                            self.wire(s, n, k);
+                        for (k, s) in srcs.iter().enumerate() {
+                            self.wire(*s, n, k);
                         }
+                        self.last_idx = Some(srcs);
                         (n, 0).into()
                     }
                     None => {
@@ -1028,7 +1196,8 @@ impl Lower<'_> {
                 (n, 0).into()
             }
             ExprKind::Call(..) => {
-                let (n, _) = self.call(e)?;
+                let (n, writes) = self.call(e)?;
+                self.extra.extend(writes);
                 (n, 0).into()
             }
         })
@@ -1042,7 +1211,13 @@ impl Lower<'_> {
         }
         // `T.Q`, `M.INNER.Q`: the longest prefix that is a called instance.
         let mut cut = path.len();
+        if matches!(self.env.get(path), Some(Src::Plain)) {
+            cut = 0;
+        }
         while let Some(i) = path[..cut].rfind('.') {
+            if matches!(self.env.get(&path[..i]), Some(Src::Plain)) {
+                break;
+            }
             if let Some(Src::Fb(n)) = self.env.get(&path[..i]) {
                 let port = &path[i + 1..];
                 let node = &mut self.d.nodes[n.0 as usize];
@@ -1079,20 +1254,22 @@ impl Lower<'_> {
         };
         let callee = text::expr(f);
         let instance = place(f).filter(|p| self.vars.contains_key(root_of(&p.path)));
+        let in_outs = self.in_out_args(e);
+        let mut idx: Vec<Option<Vec<Feed>>> = Vec::new();
         let mut ins = Vec::new();
         let mut srcs = Vec::new();
         for (k, a) in args.iter().filter(|a| !a.output).enumerate() {
+            self.last_idx = None;
             srcs.push(self.expr(&a.value)?);
+            if in_outs.iter().any(|x| std::ptr::eq(*x, a)) {
+                idx.push(self.last_idx.take());
+            }
             ins.push(a.name.clone().unwrap_or_else(|| format!("IN{}", k + 1)));
         }
         let outputs: Vec<&ast::Arg> = args.iter().filter(|a| a.output).collect();
         let n = match &instance {
             Some(p) => {
-                let fb = self
-                    .vars
-                    .get(root_of(&p.path))
-                    .and_then(|v| v.fb.clone())
-                    .unwrap_or_default();
+                let fb = self.types.block_of(self.pou, f).unwrap_or_default();
                 let label = if fb.is_empty() {
                     p.path.clone()
                 } else {
@@ -1126,6 +1303,25 @@ impl Lower<'_> {
             self.assigned(p, Src::Fb(n));
         }
         let mut writes = Vec::new();
+        // A VAR_IN_OUT is read (the input wire above) and written back: an
+        // output port of the same name feeds a write of the caller's variable.
+        for (a, idx) in in_outs.into_iter().zip(idx) {
+            let port = a.name.clone().unwrap_or_default();
+            let node = &mut self.d.nodes[n.0 as usize];
+            node.outs.push(port.clone());
+            let k = node.outs.len() - 1;
+            node.in_out.push(k);
+            let label = format!("{port} := {}", text::expr(&a.value));
+            writes.push(self.write_idx(&a.value, (n, k).into(), label, a.pos, idx)?);
+            if let Some(p) = place(&a.value) {
+                let key = if p.dynamic.is_empty() {
+                    p.path
+                } else {
+                    root_of(&p.path).to_string()
+                };
+                self.unknown(&key);
+            }
+        }
         for a in outputs {
             let port = a.name.clone().unwrap_or_default();
             let node = &mut self.d.nodes[n.0 as usize];

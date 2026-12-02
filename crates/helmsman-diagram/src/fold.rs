@@ -495,10 +495,12 @@ impl View {
 fn source_name(n: &Node, out: usize) -> String {
     match &n.kind {
         NodeKind::Read { path } | NodeKind::Write { path } | NodeKind::Access { path } => path.clone(),
-        NodeKind::Fb { instance, .. } => n
-            .outs
-            .get(out)
-            .map_or_else(|| instance.clone(), |o| format!("{instance}.{o}")),
+        NodeKind::Fb { instance, .. } => match n.outs.get(out) {
+            // A VAR_IN_OUT is no value of the block: the pin's name.
+            Some(o) if n.in_out.contains(&out) => o.clone(),
+            Some(o) => format!("{instance}.{o}"),
+            None => instance.clone(),
+        },
         NodeKind::For { var } => var.clone(),
         _ => n.text.clone(),
     }
@@ -857,6 +859,7 @@ pub fn view(d: &Diagram, folds: &[Fold]) -> View {
             pos,
             region: region_to(region),
             rect: Rect::default(),
+            in_out: Vec::new(),
         });
     }
 

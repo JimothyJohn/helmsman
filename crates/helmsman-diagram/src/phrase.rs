@@ -449,7 +449,12 @@ impl Phraser<'_> {
     ) {
         let mut s = Say::default();
         self.is(&mut s, &b.path, b.value);
-        let _ = write!(s.text, " because line {line} set it: `{text}`");
+        if let Some(to) = text.strip_prefix(crate::explain::PASSED) {
+            // A block call, in words: not source text.
+            let _ = write!(s.text, " because line {line} passed it to {to}");
+        } else {
+            let _ = write!(s.text, " because line {line} set it: `{text}`");
+        }
         self.emit(s, depth, Some(line));
         if !inputs.is_empty() {
             let mut s = Say::default();
@@ -559,7 +564,11 @@ impl Phraser<'_> {
         let mut need_paths = Vec::new();
         for x in blocked.iter().take(MAX_BLOCKED) {
             let mut s = Say::default();
-            let _ = write!(s.text, "line {} (`{}`) ", x.line, x.text);
+            if x.text.starts_with(crate::explain::PASSED) {
+                let _ = write!(s.text, "line {} ({}) ", x.line, x.text);
+            } else {
+                let _ = write!(s.text, "line {} (`{}`) ", x.line, x.text);
+            }
             match &x.gate {
                 None => {
                     s.push("was not reached: an EXIT, RETURN or fault ended the scan first");
