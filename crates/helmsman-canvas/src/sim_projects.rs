@@ -183,7 +183,8 @@ pub fn example_project(src: &str) -> (String, String) {
 /// binds every program port to a signal, and an example comes with none.
 /// BOOL inputs on the box's own `di` channels and BOOL outputs on its `do`
 /// channels, in order, as the old starters had them, so it runs with
-/// nothing wired; a number output on the screen.
+/// nothing wired; a number output on the screen. A number input gets a
+/// comment line, not a binding: a box refuses a screen tile on an input.
 #[must_use]
 pub fn example_io_map(src: &str) -> String {
     use crate::playground::Dir;
@@ -197,6 +198,7 @@ pub fn example_io_map(src: &str) -> String {
          # Add I/O on it and give each point to its variable.\n",
     );
     let (mut di, mut dq) = (0, 0);
+    let mut tiles = std::collections::BTreeSet::new();
     for p in s.inputs().chain(s.outputs()) {
         let name = p.name.to_ascii_lowercase();
         let line = match (p.dir, p.ty) {
@@ -208,13 +210,35 @@ pub fn example_io_map(src: &str) -> String {
                 dq += 1;
                 format!("out {name} bool box do:{} safe=false", dq - 1)
             }
-            (Dir::Out, _) => format!("out {name} int screen {name} safe=0"),
-            (Dir::In, _) => format!("in  {name} int screen {name}"),
+            (Dir::Out, _) => {
+                let tile = tile_id(&name, &mut tiles);
+                format!("out {name} int screen {tile} safe=0")
+            }
+            // A screen tile is something a box shows, so a box refuses it
+            // on an input: say it is open instead of writing a bad line.
+            (Dir::In, _) => format!("# {name}: a number input, wire it to a device"),
         };
         out.push_str(&line);
         out.push('\n');
     }
     out
+}
+
+/// The screen tile for a number output: its name, cut to the 32
+/// characters a box takes for a tile id, with a number at the end when
+/// two long names would otherwise share one.
+fn tile_id(name: &str, taken: &mut std::collections::BTreeSet<String>) -> String {
+    const MAX: usize = 32;
+    let cut: String = name.chars().take(MAX).collect();
+    let mut id = cut.clone();
+    let mut n = 1_usize;
+    while !taken.insert(id.clone()) {
+        n += 1;
+        let tail = format!("_{n}");
+        let keep = MAX.saturating_sub(tail.len());
+        id = cut.chars().take(keep).chain(tail.chars()).collect();
+    }
+    id
 }
 
 fn examples() -> BTreeMap<String, Files> {
