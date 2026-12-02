@@ -636,7 +636,6 @@ pub(crate) fn diags_of(j: &Json) -> Vec<Diag> {
     all
 }
 
-/// Whether `file` ends in `.ext`, in any case.
 /// The file to show when none is chosen: main.st, else the first program
 /// file, else the first file that is not a kept one (those stay shut).
 fn first_shown<'a>(names: impl Iterator<Item = &'a String> + Clone) -> Option<String> {
@@ -648,6 +647,7 @@ fn first_shown<'a>(names: impl Iterator<Item = &'a String> + Clone) -> Option<St
         .cloned()
 }
 
+/// Whether `file` ends in `.ext`, in any case.
 fn has_ext(file: &str, ext: &str) -> bool {
     std::path::Path::new(file)
         .extension()
