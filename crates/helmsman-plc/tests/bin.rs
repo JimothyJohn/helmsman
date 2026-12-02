@@ -641,6 +641,23 @@ fn the_box_says_which_zone_its_wall_clock_reads() {
     );
 }
 
+/// Waits for `expected` to arrive as input. A wait that runs out fails the
+/// test saying it timed out, what each side did and the last input seen,
+/// so the failure shows which side went quiet.
+fn wait_for_echo(conn: &IoConnection, expected: &[u8], timeout: Duration) -> Input {
+    match conn.wait_for_input_eq(expected, timeout) {
+        Some(i) if i.data == expected => i,
+        _ => panic!(
+            "timed out after {timeout:?}: the input {expected:?} never arrived. \
+             Packets sent {}, received {}, ignored {}; last input seen {:?}",
+            conn.packets_sent(),
+            conn.packets_received(),
+            conn.packets_ignored(),
+            conn.latest_input().map(|i| i.data),
+        ),
+    }
+}
+
 #[test]
 fn shipped_echo_program_echoes() {
     let prog = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("programs/echo.st");
@@ -651,8 +668,7 @@ fn shipped_echo_program_echoes() {
     let conn = IoConnection::open(&mut s, &scanner_sock, io, cfg).unwrap();
     let pattern: Vec<u8> = (1..=32).collect();
     conn.set_output(&pattern).unwrap();
-    conn.wait_for_input_eq(&pattern, Duration::from_secs(3))
-        .expect("echo.st did not echo all 32 bytes");
+    wait_for_echo(&conn, &pattern, Duration::from_secs(3));
     conn.close(&mut s).unwrap();
     s.close();
 }
