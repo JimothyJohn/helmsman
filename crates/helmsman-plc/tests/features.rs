@@ -219,20 +219,47 @@ fn the_device_config_journey_names_no_default_protocol_port() {
     }
     assert!(!lines.is_empty(), "the journey deployed a device line: {maps:?}");
     for l in &lines {
-        for tok in l.split_whitespace().skip(3) {
-            let port = tok.rsplit([':', '=']).next().unwrap_or_default();
-            let names_port = tok.contains(':') || tok.to_ascii_lowercase().contains("port=");
+        let words: Vec<&str> = l.split_whitespace().collect();
+        // `device ID DRIVER ENDPOINT ...`: the endpoint carries a port.
+        let endpoint = words.get(3).copied().unwrap_or_default();
+        let endpoint_port = endpoint.rsplit_once(':').map(|(_, p)| p);
+        assert!(
+            endpoint_port.is_some_and(|p| p.parse::<u16>().is_ok()),
+            "the device line must name an explicit port in its endpoint ({endpoint}): {l}"
+        );
+        // Every transport of the profile has an explicit port key.
+        let profile = std::fs::read_to_string(root().join("docs/devices/moxa-iologik-e1213.device")).unwrap();
+        let transports: Vec<&str> = profile
+            .lines()
+            .filter_map(|t| t.strip_prefix("transport "))
+            .filter_map(|t| t.split_whitespace().next())
+            .collect();
+        assert!(!transports.is_empty(), "the profile names transports");
+        for t in transports {
+            // A transport the line does not mention uses its default port.
+            let key = format!("{t}.port=");
+            let given = words.iter().find_map(|w| w.strip_prefix(key.as_str()));
             assert!(
-                !(names_port && (port == "502" || port == "44818")),
-                "the journey's device line names a default protocol port ({tok}): {l}"
+                given.is_some_and(|p| p.parse::<u16>().is_ok()),
+                "the device line must give an explicit `{key}N` for the profile's transport {t}: {l}"
             );
         }
-        // The endpoint (third word) too, with or without a port.
-        let endpoint = l.split_whitespace().nth(3).unwrap_or_default();
-        assert!(
-            !endpoint.ends_with(":502") && !endpoint.ends_with(":44818"),
-            "endpoint {endpoint}: {l}"
-        );
+        // And none of the explicit ports is a default.
+        for w in &words {
+            let port = if let Some((_, p)) = w.split_once("port=") {
+                Some(p)
+            } else if *w == endpoint {
+                endpoint_port
+            } else {
+                None
+            };
+            if let Some(p) = port {
+                assert!(
+                    p != "502" && p != "44818",
+                    "the journey's device line names a default protocol port ({w}): {l}"
+                );
+            }
+        }
     }
 }
 

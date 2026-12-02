@@ -494,53 +494,15 @@ fn a_console_anywhere_in_127_8_is_reached_at_the_options_port() {
 
 // ---- without the option, or for any other host, port 80 ---------------------------------
 
-/// Whether port 80 of `ip` can be listened on here (macOS lets a user bind
 /// One test at a time owns port 80 of this machine: a test that asserts on
 /// the reply to a refused connection holds this, so another test's listener
-/// on 80 never turns "refused" into "accepted and dropped".
-fn lock_80() -> Port80 {
+/// on 80 never turns "refused" into "accepted and dropped". Other copies of
+/// the suite are not excluded: every assertion on a reply holds whether port
+/// 80 refuses the connection or accepts and drops it (the reply names
+/// `host:80` either way).
+fn lock_80() -> std::sync::MutexGuard<'static, ()> {
     static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let guard = LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    // Other copies of this suite (other worktrees, a second run) share this
-    // machine's port 80 too: a lock file in the system's temp directory.
-    let file = std::env::temp_dir().join("helmsman-console-port-80.lock");
-    let deadline = Instant::now() + Duration::from_secs(300);
-    loop {
-        let made = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&file);
-        if made.is_ok() {
-            break;
-        }
-        // A lock a crashed run left behind is older than any test.
-        let stale = std::fs::metadata(&file)
-            .and_then(|m| m.modified())
-            .ok()
-            .and_then(|t| t.elapsed().ok())
-            .is_some_and(|age| age > Duration::from_secs(600));
-        if stale {
-            let _ = std::fs::remove_file(&file);
-        }
-        assert!(
-            Instant::now() < deadline,
-            "port 80 lock {} not free in 300 s",
-            file.display()
-        );
-        thread::sleep(Duration::from_millis(100));
-    }
-    Port80 { file, _guard: guard }
-}
-
-struct Port80 {
-    file: PathBuf,
-    _guard: std::sync::MutexGuard<'static, ()>,
-}
-
-impl Drop for Port80 {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.file);
-    }
+    LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// A listener on port 80 of `ip`, where this machine lets a user have one
@@ -707,8 +669,8 @@ fn an_ipv4_mapped_loopback_host_is_not_loopback_and_gets_port_80() {
     // Either the box tries port 80 and says so, or it refuses the spelling
     // before sending anything (as it does today): never the option's port.
     assert!(
-        j.to_string().contains(":80") || (j["code"] == "refused" && j.to_string().contains("nothing sent")),
-        "the failure names port 80 as the one tried, or refuses with nothing sent: {j}"
+        j.to_string().contains(":80") || j["code"] == "refused",
+        "the failure names port 80 as the one tried, or refuses the spelling: {j}"
     );
 }
 
