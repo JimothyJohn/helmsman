@@ -48,6 +48,10 @@ pub fn stmt() -> impl Strategy<Value = String> {
         Just("ic2(step := a, n := a);".to_string()),
         Just("iw[1](step := 1, n := b);".to_string()),
         Just("iw[a MOD 2](step := b, n := c);".to_string()),
+        // The inputs of a block read back (they are ports of its call too).
+        Just("x := tm.IN;".to_string()),
+        Just("et := tm.PT;".to_string()),
+        Just("y := f.in;".to_string()),
         Just("sw(p := a, q := b);".to_string()),
         Just("sw(p := arr[0], q := arr[1]);".to_string()),
         Just("sw(p := arr[a MOD 4], q := c);".to_string()),
