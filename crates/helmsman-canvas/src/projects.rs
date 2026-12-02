@@ -235,6 +235,9 @@ pub struct Listing<'a> {
     pub deploy: Result<(), String>,
 }
 
+/// Why a kept file is greyed.
+pub const KEPT_TIP: &str = "Not used by this release: kept with the project, never built or run. It cannot be opened or edited here.";
+
 /// Which name the sidebar's text field is for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Naming {
@@ -591,6 +594,26 @@ impl FilesUi {
             }
         }
         for (f, dirty) in rows {
+            // A file this release has no use for (a newer release's) is
+            // listed, greyed and shut: it is kept with the project, not
+            // opened or edited.
+            if helmsman_project::kept_name(f) {
+                let r = ui
+                    .add(
+                        egui::Label::new(RichText::new(f).color(t.muted))
+                            .truncate()
+                            .sense(egui::Sense::click()),
+                    )
+                    .tip(KEPT_TIP);
+                chrome.hit(format!("file {f}"), r.rect);
+                // The row last clicked is this one, which nothing
+                // deletes: the Delete key must not fall back on the row
+                // clicked before it.
+                if r.clicked() {
+                    self.picked = Some(Picked::Gone);
+                }
+                continue;
+            }
             let here = l.current == Some(f.as_str());
             let runs = l.running && f == helmsman_project::MAIN && !l.files.is_empty();
             let text = format!(

@@ -1476,6 +1476,7 @@ impl BoxProjects {
     pub fn open_file(&mut self, file: &str) {
         if let Some(o) = &mut self.open
             && o.bufs.contains_key(file)
+            && !helmsman_project::kept_name(file)
         {
             o.current = Some(file.into());
         }
@@ -2502,17 +2503,21 @@ impl BoxProjects {
                 // The file shown before a reload, once its project opens.
                 if let Some((_, f)) = self.restore.file.take_if(|(p, _)| *p == name)
                     && o.bufs.contains_key(&f)
+                    && !helmsman_project::kept_name(&f)
                 {
                     o.current = Some(f);
                 }
-                if o.current.as_ref().is_none_or(|c| !o.bufs.contains_key(c)) {
+                if o.current
+                    .as_ref()
+                    .is_none_or(|c| !o.bufs.contains_key(c) || helmsman_project::kept_name(c))
+                {
                     // main.st, else the first program file, else the first file.
                     o.current = o
                         .bufs
                         .keys()
                         .find(|f| *f == "main.st")
                         .or_else(|| o.bufs.keys().find(|f| has_ext(f, "st")))
-                        .or_else(|| o.bufs.keys().next())
+                        .or_else(|| o.bufs.keys().find(|f| !helmsman_project::kept_name(f)))
                         .cloned();
                 }
                 self.queue.extend(reads);
