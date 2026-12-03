@@ -14,6 +14,16 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
+# The help pages, as CI's gate checks them: #688 passed here and failed
+# there on stale docs/help/*.html (2026-12-01). CI pins pandoc
+# (PANDOC_VERSION in ci.yml); another version may write other HTML, so say
+# which one this is before a difference is read as a stale page.
+want="$(sed -n "s/^ *PANDOC_VERSION: '\(.*\)'$/\1/p" .github/workflows/ci.yml | head -n 1)"
+have="$(pandoc --version 2>/dev/null | sed -n '1s/^pandoc //p' || true)"
+if [ -n "$have" ] && [ "$have" != "$want" ]; then
+  echo "lint: pandoc $have here, $want in CI; the help pages may differ for that alone" >&2
+fi
+./scripts/build-help.sh --check
 cargo clippy -q -p helmsman-plc --no-default-features --features box,https --all-targets -- -D warnings
 cargo check -q -p helmsman-plc --no-default-features --all-targets
 # The canvas for the browser: clippy, not check, so a warning that only
