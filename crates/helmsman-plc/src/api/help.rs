@@ -1320,7 +1320,9 @@ mod tests {
             suspected_files: vec!["crates/helmsman-plc/src/api/login.rs".into()],
         };
         let context = json!({
-            "build": build(),
+            // Fixed: the real build line carries the checkout's commit hash,
+            // which can contain any digits the assertions below look for.
+            "build": { "version": "0.0.0", "stamp": "fixed", "os": "test", "arch": "test" },
             "running": { "project": null, "runs": null },
             "devices": [],
             "messages": format!("cookie helmsman_session={BOX}; next"),
