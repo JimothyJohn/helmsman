@@ -1194,8 +1194,8 @@ impl BoxView {
             .and_then(|o| o.bufs.get(&file));
         let Some(buf) = buf else {
             self.next_after_save = None;
-            self.instruct.ahead = None;
-            return;
+            self.instruct.step_dropped();
+            return self.log_agent();
         };
         if buf.saving.is_some() {
             return;
