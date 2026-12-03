@@ -1348,15 +1348,15 @@ impl PlaygroundView {
                 if let Some(card) = &mut self.card {
                     card.state = State::Unchecked;
                 }
-                self.write_answered(apply);
+                self.write_answered(apply, ctx);
             }
-            None => self.write_answered(apply),
+            None => self.write_answered(apply, ctx),
         }
     }
 
     /// Writes `apply`, with the question and the answer it was made or
     /// compared with on its History page.
-    fn write_answered(&mut self, mut apply: crate::instruct::Apply) {
+    fn write_answered(&mut self, mut apply: crate::instruct::Apply, ctx: &egui::Context) {
         if self.end_stale_apply(&apply) {
             return;
         }
@@ -1377,8 +1377,43 @@ impl PlaygroundView {
         }
         let focus = self.instruct.named_text();
         let summary = crate::change::of_apply(&self.proj.files, &apply, &focus, crate::playground::SIZES);
+        // More than one step may change: it is asked for again in steps,
+        // each held alone, and nothing is refused.
+        if summary.over_cap() && summary.unknown.is_none() {
+            let size = summary.size_line();
+            match self.with_env(|i, env| i.oversize(&size, env)) {
+                Some(crate::instruct::Over::Ask(ask)) => {
+                    self.asked_at = ctx.input(|i| i.time);
+                    return self.send_ask(&ask, ctx);
+                }
+                Some(crate::instruct::Over::Paused) => return,
+                Some(crate::instruct::Over::Hold) | None => {}
+            }
+        }
         self.instruct.hold(apply, summary);
         self.shown_change = None;
+    }
+
+    /// The held step of a plan was just written: its next step is asked
+    /// for, with nothing typed.
+    fn next_step(&mut self, file: &str, ctx: &egui::Context) {
+        if self.instruct.ahead.is_none() {
+            return;
+        }
+        let (diags, devices, settings) = self.agent_env();
+        let env = crate::instruct::Env {
+            project: &self.proj.open,
+            scope: crate::scope::Scope::File(file.to_string()),
+            files: &self.proj.files,
+            source: &self.session.src,
+            diagnostics: &diags,
+            devices: &devices,
+            settings,
+        };
+        if let Some(ask) = self.instruct.advance(&env) {
+            self.asked_at = ctx.input(|i| i.time);
+            self.send_ask(&ask, ctx);
+        }
     }
 
     /// Why what was made for `name` at generation `era` is no longer for
@@ -1498,7 +1533,7 @@ impl PlaygroundView {
     }
 
     /// A click on one of the pending change's buttons.
-    fn change_act(&mut self, act: crate::instruct::Act) {
+    fn change_act(&mut self, act: crate::instruct::Act, ctx: &egui::Context) {
         use crate::instruct::Act as A;
         // What the page says is open, not what the Agent tab last drew.
         self.instruct.here = Some(self.proj.open.clone());
@@ -1522,8 +1557,10 @@ impl PlaygroundView {
                 match self.instruct.take_pending(&now) {
                     Ok(apply) => {
                         self.shown_change = None;
+                        let file = apply.file.clone();
                         self.write(apply, era);
                         self.close_unanswered();
+                        self.next_step(&file, ctx);
                     }
                     Err(_) => self.log_outcome(),
                 }
@@ -1575,7 +1612,7 @@ impl PlaygroundView {
                 None => State::Unchecked,
             };
         }
-        self.write_answered(apply);
+        self.write_answered(apply, ctx);
     }
 
     /// The question card's requests, each frame: the question when it
@@ -2820,7 +2857,7 @@ impl PlaygroundView {
                     if let Some(card) = &mut self.card {
                         card.state = crate::ask::State::Kept;
                     }
-                    self.write_answered(apply);
+                    self.write_answered(apply, ctx);
                 } else {
                     self.log_outcome();
                 }
@@ -4406,7 +4443,7 @@ impl Body for PlaygroundView {
                 sh.viewer.canvas(ui, None);
             }
             if let Some(a) = act {
-                self.change_act(a);
+                self.change_act(a, &ui.ctx().clone());
             }
             return;
         }
@@ -5035,7 +5072,7 @@ impl PlaygroundView {
                     a @ (crate::instruct::Act::ShowChanges
                     | crate::instruct::Act::ApplyChange
                     | crate::instruct::Act::DiscardChange),
-                ) => self.change_act(a),
+                ) => self.change_act(a, &ctx),
                 Some(crate::instruct::Act::Review(_)) | None => {}
             }
         });

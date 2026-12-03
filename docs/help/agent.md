@@ -20,12 +20,16 @@ fails, leaves it as it was.
 A change too big for one answer goes in steps. A long instruction, one
 in several parts or one on a long file is planned first, and so is any
 change whose answer ran out of room. The tab lists the steps in plain
-words and starts on the first at once; Stop drops them and leaves the
-file as it was. Each step is checked like any answer, on a copy, and
-builds on the steps before it. The file changes once, when every step
-has passed, as one version in History. A step that fails its checks
-pauses the plan with what went wrong: Try this step again, or Stop to
-leave the file as it was.
+words and starts on the first at once. Each step is checked like any
+answer and then waits for you: the tab shows which step it is and what
+comes next. Apply writes the step as a version in History and the next
+step starts by itself. Discard drops that step and the ones after it and
+keeps the steps you applied. An answer that changes more than one step
+may (8 blocks or 30 lines) is planned the same way, with nothing to type
+again. A step that fails its checks pauses the plan with what went
+wrong: Try this step again, or Stop to keep what is applied so far. A
+new project is built in steps on a copy and written once, when every
+step has passed.
 
 An instruction can be a new behaviour ("the lamp latches until stop is
 pressed"), a change ("add a two-second delay before the belt starts") or

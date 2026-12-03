@@ -73,6 +73,9 @@ pub struct BoxView {
     /// The change held in the Agent tab, drawn while Show Changes is on
     /// ([`crate::change_ui`]); the box keeps running the program it runs.
     shown_change: Option<crate::change_ui::Shown>,
+    /// The file an applied step of a plan is being saved to: the next
+    /// step is asked for once the box has it ([`Self::step_after_save`]).
+    next_after_save: Option<String>,
     /// The Deploy sheet's diagram: the source it draws and its viewer.
     sheet_diagram: Option<(String, crate::st_view::Viewer)>,
     /// The Trend tab: pinned signals from the box's history.
@@ -415,6 +418,7 @@ impl BoxView {
             view: None,
             agent_change: None,
             shown_change: None,
+            next_after_save: None,
             sheet_diagram: None,
             layers: Layers::load(tweaks),
             generation: 0,
@@ -746,6 +750,7 @@ impl BoxView {
         self.agent_at = now;
         self.sync_open();
         self.settle_agent(ctx);
+        self.step_after_save(ctx);
         self.design_settle(ctx);
         self.watch(now);
     }
@@ -1089,8 +1094,7 @@ impl BoxView {
         let step = self.with_env(scope, |i, env| i.answered(&turn.text, env));
         match step {
             Some(Step::Ask(ask)) => self.agent_send(&ask.text, false, ctx),
-            Some(Step::Apply(apply)) => self.agent_hold(apply),
-            // A box never asks for a plan (`steps` is the page's).
+            Some(Step::Apply(apply)) => self.agent_hold(apply, ctx),
             Some(Step::Done | Step::Wait) => {
                 self.instruct.proposed(&proposals);
                 self.log_agent();
@@ -1141,7 +1145,7 @@ impl BoxView {
     /// A checked answer is held, not saved: the Agent tab shows its size
     /// and the outputs it moves, and the engineer applies it
     /// (Nick, 2026-11-27, Show Changes).
-    fn agent_hold(&mut self, apply: crate::instruct::Apply) {
+    fn agent_hold(&mut self, apply: crate::instruct::Apply, ctx: &egui::Context) {
         if self.stale(&apply.project, self.instruct.run_era).is_some() {
             self.end_stale_run(true);
             return;
@@ -1159,9 +1163,52 @@ impl BoxView {
             self.agent_sizes(),
             self.projects.node_map.as_deref(),
         );
+        // More than one step may change: it is asked for again in steps,
+        // each held alone, and nothing is refused.
+        if summary.over_cap() && summary.unknown.is_none() {
+            let size = summary.size_line();
+            let scope = self.instruct.run.as_ref().map(|r| r.scope.clone());
+            match self.with_env(scope, |i, env| i.oversize(&size, env)) {
+                Some(crate::instruct::Over::Ask(ask)) => return self.agent_send(&ask.text, false, ctx),
+                Some(crate::instruct::Over::Paused) => return self.log_agent(),
+                Some(crate::instruct::Over::Hold) | None => {}
+            }
+        }
         self.instruct.hold(apply, summary);
         self.shown_change = None;
         self.log_agent();
+    }
+
+    /// The applied step of a plan is on the box: its next step is asked
+    /// for, with nothing typed. A step the box did not save ends the plan.
+    fn step_after_save(&mut self, ctx: &egui::Context) {
+        let Some(file) = self.next_after_save.clone() else {
+            return;
+        };
+        let project = self.instruct.ahead.as_ref().map(|r| r.project.clone());
+        let buf = self
+            .projects
+            .open
+            .as_ref()
+            .filter(|o| Some(&o.name) == project.as_ref())
+            .and_then(|o| o.bufs.get(&file));
+        let Some(buf) = buf else {
+            self.next_after_save = None;
+            self.instruct.step_dropped();
+            return self.log_agent();
+        };
+        if buf.saving.is_some() {
+            return;
+        }
+        self.next_after_save = None;
+        if buf.dirty() {
+            self.instruct.step_not_saved(&file);
+            return self.log_agent();
+        }
+        let scope = Some(crate::scope::Scope::File(file));
+        if let Some(ask) = self.with_env(scope, crate::instruct::Instruct::advance).flatten() {
+            self.agent_send(&ask.text, false, ctx);
+        }
     }
 
     /// Notes which project the page has open for the held change's
@@ -1369,6 +1416,9 @@ impl BoxView {
             text: apply.text.clone(),
         });
         self.instruct.applied(apply, undo);
+        if self.instruct.ahead.is_some() {
+            self.next_after_save = Some(apply.file.clone());
+        }
         self.log_agent();
     }
 
@@ -2023,12 +2073,18 @@ impl BoxView {
             Some(Act::Undo) => self.undo_change(),
             Some(Act::Review(id)) => self.wants_review = Some(id),
             // A box's change goes through a deploy: no arrows here.
-            // A box never plans in steps (`steps` is the page's).
             Some(Act::Offer(k)) => self.take_offer(k, &ctx),
             Some(Act::Revision(n)) => self.step_to(n),
             Some(Act::Details(n)) => self.show_revision(n),
             Some(a @ (Act::ShowChanges | Act::ApplyChange | Act::DiscardChange)) => self.change_act(a),
-            Some(Act::RunSteps | Act::Answer(_) | Act::Split | Act::OneGo) | None => {}
+            // A paused step of a plan is tried again.
+            Some(Act::RunSteps) => {
+                let scope = self.instruct.run.as_ref().map(|r| r.scope.clone());
+                if let Some(ask) = self.with_env(scope, crate::instruct::Instruct::approve).flatten() {
+                    self.agent_send(&ask.text, false, &ctx);
+                }
+            }
+            Some(Act::Answer(_) | Act::Split | Act::OneGo) | None => {}
         }
     }
 
