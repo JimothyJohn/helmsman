@@ -473,51 +473,11 @@ fn send_with_a_change_held_replaces_it_and_the_request_carries_it() {
     }
 }
 
-/// A held change Apply is off for (past the cap) goes with the next
-/// instruction too, and the request carries why it could not be applied
-/// in the tab's own words, with its instruction; it stays held until a
-/// new change takes its place.
-#[test]
-fn a_held_change_past_the_cap_goes_with_the_next_instruction_with_its_refusal() {
-    let (mut h, _) = page_with(LAMP);
-    ask(&mut h, "add the notes", &grown("", "", 31), &follows());
-    assert!(
-        h.has("agent pending refusal"),
-        "past the cap: {:?}",
-        sim(&mut h).instruct.outcome
-    );
-    let refusal = words_in(&h, "agent pending refusal");
-    assert!(
-        refusal.iter().any(|l| l.contains("Too big for one step")),
-        "{refusal:?}"
-    );
-    let n = sim(&mut h).link.sent.len();
-    sim(&mut h).instruct.draft = "add only ten notes".into();
-    h.frame(vec![]);
-    h.press("agent send");
-    h.frame(vec![]);
-    assert_eq!(
-        sim(&mut h).link.sent.len(),
-        n + 1,
-        "sent with a refused change held: {:?}",
-        sim(&mut h).instruct.outcome
-    );
-    assert_eq!(
-        held_instruction(&mut h).as_deref(),
-        Some("add the notes"),
-        "still held while the answer comes"
-    );
-    let full = asked_last(&mut h);
-    assert_held_entry(&full, "add the notes", "past the cap");
-    let asked = squash(&full);
-    for line in &refusal {
-        assert!(
-            asked.contains(line.as_str()),
-            "the refusal {line:?} goes with it: {asked}"
-        );
-    }
-    assert_eq!(main_st(&h), LAMP);
-}
+// Dropped 2026-12-02 (too-big-advance): "a held change past the cap goes
+// with the next instruction with its refusal". A change over the cap is no
+// longer held refused: it goes on in steps with nothing typed (docs/UI.md
+// "One step is small", Nick 2026-12-02), so no page path holds a refusal
+// to carry. The warning half is pinned by the test below.
 
 /// A held change with an output the instruction does not name: the next
 /// instruction carries the warning the tab showed for it.
@@ -802,14 +762,85 @@ fn grown(decl: &str, body: &str, notes: usize) -> String {
         .replace("END_PROGRAM\n", &format!("{notes}END_PROGRAM\n"))
 }
 
-/// One step is at most 8 blocks or 30 lines (docs/UI.md "Show Changes"):
-/// exactly 8 blocks and exactly 30 lines apply; 9 blocks or 31 lines do
-/// not, and the tab says why in the spec's words.
+/// Types `instruction`, presses Send, and the Agent answers once with
+/// `answer`. How many requests the page sent after that answer, with
+/// nothing more typed.
+fn ask_once(h: &mut Harness, instruction: &str, answer: &str) -> usize {
+    sim(h).instruct.draft = instruction.into();
+    h.press("agent send");
+    h.frame(vec![]);
+    let n = sim(h).link.sent.len();
+    reply(sim(h), answer);
+    h.wait(0.2);
+    sim(h).link.sent.len() - n
+}
+
+/// An answer that passes its checks with `code` (the whole file) and
+/// `scenario`; `unchanged` says the lamp does as before, for a change of
+/// flags and notes the scenario cannot tell from the old file.
+fn green(code: &str, scenario: &str, unchanged: bool) -> String {
+    let keep = if unchanged {
+        "\nUnchanged behaviour: only flags and notes are added, the lamp does as before."
+    } else {
+        ""
+    };
+    format!("Why: as asked.{keep}\n\n```st\n{code}```\n\n{scenario}")
+}
+
+/// After an answer over the cap (`more` requests followed it): it goes on
+/// in steps (docs/UI.md "One step is small", Nick 2026-12-02). Nothing is
+/// held, refused or written, nobody is told to ask for a part, and the
+/// page asked for a plan by itself; answered with a plan of two, it asks
+/// for step 1 of 2 with no click.
+fn assert_goes_in_steps(
+    h: &mut Harness,
+    more: usize,
+    before: &str,
+    store: &Store,
+    saved: Option<&str>,
+    case: &str,
+) {
+    assert_eq!(
+        more,
+        1,
+        "{case}: one request by itself after the answer: {:?}",
+        sim(h).instruct.outcome
+    );
+    assert!(
+        sim(h).instruct.pending.is_none(),
+        "{case}: nothing held in one go"
+    );
+    assert!(!h.has("agent pending refusal"), "{case}: no refusal");
+    assert!(
+        !h.drew("Too big for one step") && !h.drew("Ask for part of it"),
+        "{case}: nobody is told to ask for a part"
+    );
+    assert_eq!(main_st(h), before, "{case}: nothing written");
+    assert_eq!(store.0.borrow().as_deref(), saved, "{case}: nothing saved");
+    let n = sim(h).link.sent.len();
+    reply(sim(h), "1. Add the first half.\n2. Add the second half.\n");
+    h.wait(0.2);
+    assert_eq!(
+        sim(h).link.sent.len(),
+        n + 1,
+        "{case}: the first request was for a plan, and step 1 follows it: {:?}",
+        sim(h).instruct.outcome
+    );
+    let asked = asked_last(h);
+    assert!(asked.contains("Step 1 of 2"), "{case}: {asked}");
+    assert_eq!(main_st(h), before, "{case}: still nothing written");
+}
+
+/// One step is at most 8 blocks or 30 lines (docs/UI.md "Show Changes",
+/// "One step is small"): exactly 8 blocks and exactly 30 lines are held,
+/// show their size and apply; 9 blocks or 31 lines go on in steps with
+/// nothing typed (Nick, 2026-12-02), where they used to be held with
+/// Apply off and "Too big for one step ... Ask for part of it."
 #[test]
-fn exactly_eight_blocks_and_thirty_lines_apply_nine_or_thirty_one_do_not() {
+fn exactly_eight_blocks_and_thirty_lines_apply_nine_or_thirty_one_go_in_steps() {
     let (decl4, body4) = flags(4);
     let nine = (format!("{decl4}  y : BOOL;\n"), format!("{body4}y := x0;\n"));
-    // (instruction text, file, blocks, lines, may it apply)
+    // (file, blocks, lines, within one step)
     let cases: Vec<(String, usize, usize, bool)> = vec![
         // 4 flags: 8 blocks, 10 lines; 20 notes more: 30 lines.
         (grown(&decl4, &body4, 20), 8, 30, true),
@@ -820,55 +851,32 @@ fn exactly_eight_blocks_and_thirty_lines_apply_nine_or_thirty_one_do_not() {
         (grown(&decl4, &body4, 21), 8, 31, false),
     ];
     for (code, blocks, lines, ok) in cases {
+        let case = format!("{blocks} blocks, {lines} lines");
         let (mut h, store) = page_with(LAMP);
         let saved = store.0.borrow().clone();
-        ask(&mut h, "add the flags and notes", &code, &follows());
+        let more = ask_once(&mut h, "add the flags and notes", &green(&code, &follows(), true));
+        if !ok {
+            assert_goes_in_steps(&mut h, more, LAMP, &store, saved.as_deref(), &case);
+            continue;
+        }
+        assert_eq!(more, 0, "{case}: nothing more asked");
         assert!(
             sim(&mut h).instruct.pending.is_some(),
-            "{blocks} blocks, {lines} lines: held {:?}",
+            "{case}: held {:?}",
             sim(&mut h).instruct.outcome
         );
+        assert!(!h.has("agent pending refusal"), "{case}: not refused");
         let size = text_of(&h, "agent pending size");
         assert!(
             size.contains(&format!("{blocks} blocks"))
                 || (blocks == 0 && !size.contains("block"))
                 || size.contains(&format!("{blocks} block,")),
-            "{blocks} blocks, {lines} lines: {size}"
+            "{case}: {size}"
         );
-        assert!(
-            size.contains(&format!("{lines} lines")),
-            "{blocks} blocks, {lines} lines: {size}"
-        );
+        assert!(size.contains(&format!("{lines} lines")), "{case}: {size}");
         h.press("agent apply");
         h.wait(0.2);
-        if ok {
-            assert_eq!(main_st(&h), code, "{blocks} blocks, {lines} lines: applied");
-        } else {
-            let refusal = format!(
-                "Too big for one step: {blocks} blocks, {lines} lines (one step is at most 8 blocks or 30 lines). Ask for part of it."
-            );
-            assert!(
-                h.has("agent pending refusal"),
-                "{blocks} blocks, {lines} lines: refused"
-            );
-            let said = text_of(&h, "agent pending refusal").replace('\n', " ");
-            assert!(
-                said.contains("Too big for one step")
-                    && said.contains(&format!(
-                        "{lines} lines (one step is at most 8 blocks or 30 lines). Ask for part of it."
-                    )),
-                "{blocks} blocks, {lines} lines: {said:?}, want {refusal:?}"
-            );
-            if blocks > 0 {
-                assert!(said.contains(&refusal), "{said:?}, want {refusal:?}");
-            }
-            assert_eq!(
-                main_st(&h),
-                LAMP,
-                "{blocks} blocks, {lines} lines: nothing written"
-            );
-            assert_eq!(*store.0.borrow(), saved);
-        }
+        assert_eq!(main_st(&h), code, "{case}: applied");
     }
 }
 
@@ -1447,41 +1455,13 @@ fn a_held_change_stays_when_the_next_instruction_holds_no_change() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
-/// A held change that showed both a refusal (past the cap) and a warning
-/// (an output the instruction does not name): the next request carries
-/// every line of both.
-#[test]
-fn a_held_change_with_a_refusal_and_a_warning_goes_with_both() {
-    let (mut h, _) = page_with(LAMP);
-    let code = grown("", "", 31).replace("lamp := start;", "lamp := NOT start;");
-    ask(&mut h, "add the notes", &code, &lamp_inverted());
-    assert!(
-        h.has("agent pending refusal") && h.has("agent pending warning"),
-        "past the cap and LAMP unnamed: refusal {} warning {}: {:?}",
-        h.has("agent pending refusal"),
-        h.has("agent pending warning"),
-        sim(&mut h).instruct.outcome
-    );
-    let refusal = words_in(&h, "agent pending refusal");
-    let warning = words_in(&h, "agent pending warning");
-    let n = sim(&mut h).link.sent.len();
-    sim(&mut h).instruct.draft = "add only ten notes".into();
-    h.frame(vec![]);
-    h.press("agent send");
-    h.frame(vec![]);
-    assert_eq!(
-        sim(&mut h).link.sent.len(),
-        n + 1,
-        "{:?}",
-        sim(&mut h).instruct.outcome
-    );
-    let full = asked_last(&mut h);
-    assert_held_entry(&full, "add the notes", "refusal and warning");
-    let asked = squash(&full);
-    for line in refusal.iter().chain(&warning) {
-        assert!(asked.contains(line.as_str()), "{line:?} goes with it: {asked}");
-    }
-}
+// Dropped 2026-12-02 (too-big-advance): "a held change with a refusal and
+// a warning goes with both". Past the cap nothing is held refused any more
+// (docs/UI.md "One step is small", Nick 2026-12-02); the warning alone
+// going with the next instruction is
+// `a_held_change_with_a_warning_goes_with_the_next_instruction_with_it`,
+// and the cap with a warning is
+// `past_the_cap_goes_in_steps_whatever_the_instruction_names`.
 
 /// The warning is where Apply is (Nick, 2026-11-29): with Show Changes
 /// open, the banner over the canvas, whose Apply is on, says the warning
@@ -1762,31 +1742,29 @@ fn the_warning_stays_inside_the_panels_default_width() {
     assert_eq!(main_st(&h), raised, "Apply is on");
 }
 
-/// Past the cap Apply stays off whether or not the instruction names what
-/// it changes, and writes nothing: the warning never stands in for the cap.
+/// Past the cap the change goes on in steps whether or not the instruction
+/// names what it changes, and nothing is written: the warning never stands
+/// in for the cap (docs/UI.md "One step is small", Nick 2026-12-02; it
+/// used to be held with Apply off).
 #[test]
-fn past_the_cap_apply_stays_off_whatever_the_instruction_names() {
+fn past_the_cap_goes_in_steps_whatever_the_instruction_names() {
     let code = grown("", "", 31).replace("lamp := start;", "lamp := NOT start;");
+    // The lamp's requirement test is replaced, so the answer is green.
+    let scenario = lamp_inverted().replacen("```st scenario", "```st scenario replaces test_lamp", 1);
     for instruction in ["add the notes", "invert the lamp and add the notes"] {
         let (mut h, store) = page_with(LAMP);
         let saved = store.0.borrow().clone();
-        ask(&mut h, instruction, &code, &lamp_inverted());
-        assert!(
-            sim(&mut h).instruct.pending.is_some(),
-            "{instruction:?}: held {:?}",
-            sim(&mut h).instruct.outcome
-        );
-        let said = text_of(&h, "agent pending refusal").replace('\n', " ");
-        assert!(said.contains("Too big for one step"), "{instruction:?}: {said:?}");
-        h.press("agent apply");
-        h.wait(0.2);
-        assert_eq!(main_st(&h), LAMP, "{instruction:?}: nothing written");
-        assert_eq!(*store.0.borrow(), saved, "{instruction:?}: nothing saved");
+        let more = ask_once(&mut h, instruction, &green(&code, &scenario, false));
+        assert_goes_in_steps(&mut h, more, LAMP, &store, saved.as_deref(), instruction);
     }
 }
 
 /// A current file that does not compile has no diagram to count blocks
 /// on: the change is held to the line cap alone, and the tab says so.
+/// Within 30 lines it is held and applies; past it, its size is still
+/// known in lines, so it goes on in steps as any change over the cap
+/// does (docs/UI.md "One step is small", Nick 2026-12-02), where it used
+/// to be held refused.
 #[test]
 fn a_broken_current_file_is_held_to_the_line_cap_with_a_note() {
     let broken = LAMP.replace("lamp := start;", "lamp := ;");
@@ -1797,7 +1775,19 @@ fn a_broken_current_file_is_held_to_the_line_cap_with_a_note() {
         let broken = main_st(&h);
         assert!(broken.contains("lamp :="), "{broken}");
         let fixed = grown("", "", notes);
-        ask(&mut h, "fix the lamp", &fixed, &follows());
+        let more = ask_once(&mut h, "fix the lamp", &green(&fixed, &follows(), false));
+        if !ok {
+            assert_goes_in_steps(
+                &mut h,
+                more,
+                &broken,
+                &store,
+                saved.as_deref(),
+                "40 lines on a broken file",
+            );
+            continue;
+        }
+        assert_eq!(more, 0, "nothing more asked");
         assert!(
             sim(&mut h).instruct.pending.is_some(),
             "held even when the file was broken: {:?}",
@@ -1807,13 +1797,7 @@ fn a_broken_current_file_is_held_to_the_line_cap_with_a_note() {
         assert_eq!(main_st(&h), broken, "nothing written");
         h.press("agent apply");
         h.wait(0.2);
-        if ok {
-            assert_eq!(main_st(&h), fixed, "within the line cap: applied");
-        } else {
-            assert_eq!(main_st(&h), broken, "past the line cap: refused");
-            assert_eq!(*store.0.borrow(), saved);
-            assert!(h.has("agent pending refusal"));
-        }
+        assert_eq!(main_st(&h), fixed, "within the line cap: applied");
     }
 }
 
