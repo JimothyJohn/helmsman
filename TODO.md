@@ -1160,6 +1160,14 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   asked: 2026-12-02
   by: claude-session (board run)
 
+- [ ] **A question card is lost when the model writes a sentence after its answers** — Why it matters: on an instruction that leaves a lot open ("Add a second conveyor that feeds this one."), the model behind the question card added a line of second thoughts after its answers in 2 of 16 runs with the profile served today and 3 of 16 with `ask-v2`, and the page then shows no card (`ask::parse` ends the card at any line that is not an answer). Nothing wrong is shown, but one question in six on the instructions that most need one never reaches the engineer. Measured 2026-12-02 through a local relay; two prompt wordings that told the model to decide before writing made it no better. Options: the relay stops the answer at the first line after the answers that is not one (a stop rule or a token cap in the profile), or the page keeps the card and drops the trailing text.
+      needs: agent-relay, a new profile id or a relay change, and Nick's deploy
+      result: an answer with trailing text still shows its card, counted over 16 runs of the same instruction before and after
+      est: 3h
+      difficulty: med
+      id: ask-trailing-text
+      asked: 2026-12-02
+      by: session ask-v2
 - [ ] **Keyboard focus cannot be seen on the page, apart from the highlighted answer** — Why it matters: the browser run of the question card on 2026-12-02 showed that Tab moves focus through the Describe panel with nothing drawn on the focused control, and the number of Tab presses to reach an answer changed by one between two runs of the same page. An engineer who works from the keyboard cannot tell which button Space or Enter will press.
   result: the focused control is drawn as focused on every panel, and the Tab order of the Describe panel is the same on every load, held by a test
   est: 3h
