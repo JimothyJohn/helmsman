@@ -270,27 +270,31 @@ impl Bench {
             if let Some(got) = self.try_events(path, n, deadline) {
                 return got;
             }
-            // Refused for the stream limit: the slots of streams this
-            // client just dropped are freed on the box's next writes to
-            // them. Ask again until the box has caught up.
+            // Refused at a limit: the slots of streams this client just
+            // dropped are freed on the box's next writes to them. Ask
+            // again until the box has caught up.
             assert!(
                 Instant::now() < deadline,
-                "{path} refused for 10 s: too many event streams"
+                "{path} refused for 10 s (503 or a reset): the box's limits"
             );
             std::thread::yield_now();
         }
     }
 
-    /// One try of [`Self::events`]: `None` when the box answered 503
-    /// "too many event streams".
+    /// One try of [`Self::events`]: `None` when the box refused it at a
+    /// limit (503 "too many event streams" or "busy", whose body a reset
+    /// may cut off, or the connection reset before any reply).
     fn try_events(&self, path: &str, n: usize, deadline: Instant) -> Option<Vec<(String, String)>> {
         let mut s = TcpStream::connect(self.addr).unwrap();
         s.set_read_timeout(Some(Duration::from_millis(200))).unwrap();
-        write!(
+        if write!(
             s,
             "GET {path} HTTP/1.1\r\nHost: box\r\nAuthorization: Bearer {TOKEN}\r\n\r\n"
         )
-        .unwrap();
+        .is_err()
+        {
+            return None;
+        }
         let mut buf = String::new();
         let mut chunk = [0u8; 8192];
         loop {
@@ -299,15 +303,25 @@ impl Bench {
                 return Some(events.into_iter().take(n).collect());
             }
             assert!(Instant::now() < deadline, "{n} events from {path}: {buf:.300}");
-            if let Ok(k) = s.read(&mut chunk) {
-                if k == 0 && buf.starts_with("HTTP/1.1 503") && buf.contains("too many event streams") {
+            match s.read(&mut chunk) {
+                Ok(0) if buf.starts_with("HTTP/1.1 503") => return None,
+                Ok(0) => panic!("{path} closed: {buf:.300}"),
+                Ok(k) => buf.push_str(&String::from_utf8_lossy(&chunk[..k])),
+                // A refusal can reach the client as a reset.
+                Err(e) if !is_timeout(&e) && (buf.is_empty() || buf.starts_with("HTTP/1.1 503")) => {
                     return None;
                 }
-                assert!(k > 0, "{path} closed: {buf:.300}");
-                buf.push_str(&String::from_utf8_lossy(&chunk[..k]));
+                Err(_) => {}
             }
         }
     }
+}
+
+fn is_timeout(e: &std::io::Error) -> bool {
+    matches!(
+        e.kind(),
+        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+    )
 }
 
 /// Complete events in an event-stream body (after its HTTP head): blocks
@@ -601,12 +615,15 @@ fn the_box_tree_nests_the_programs_instances_and_a_refetch_keeps_the_arrangement
 /// client fails, a tick or two after the client left. A reader that opens
 /// streams one after another (the page does it on every reconnect, the
 /// `watch` loop on every round) can therefore be refused for a moment
-/// while the ones it dropped are still counted; `events` waits for the
-/// slot instead of reading the refusal as a closed stream.
+/// while the ones it dropped are still counted (or the box is at its
+/// connection limit); `events` waits for room instead of reading the
+/// refusal as a closed stream.
 #[test]
 fn events_waits_for_the_slots_of_streams_just_dropped() {
     let b = Bench::new();
     let limit = helmsman_plc::api::Limits::default().streams;
+    // A burst far past the limit, each client gone as soon as it asked:
+    // the box refuses the surplus and still counts the rest for a moment.
     for _ in 0..limit * 4 {
         let mut s = TcpStream::connect(b.addr).unwrap();
         write!(
