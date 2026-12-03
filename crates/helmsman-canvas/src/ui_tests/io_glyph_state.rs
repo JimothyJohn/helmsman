@@ -14,9 +14,9 @@ use crate::editor::Pane;
 /// BOOL in the lamp's own follow, a plain BOOL output, a number out.
 const PLANT: &str = "\
 PROGRAM p
-VAR_INPUT run : BOOL; mode_sel : BOOL; jog_button : BOOL; level : INT; END_VAR
-VAR_OUTPUT run_lamp : BOOL; sel_lamp : BOOL; always_lamp : BOOL; speed : INT; END_VAR
-run_lamp := run;
+VAR_INPUT feed_sw : BOOL; mode_sel : BOOL; jog_button : BOOL; level : INT; END_VAR
+VAR_OUTPUT feed_lamp : BOOL; sel_lamp : BOOL; always_lamp : BOOL; speed : INT; END_VAR
+feed_lamp := feed_sw;
 sel_lamp := mode_sel;
 always_lamp := TRUE;
 speed := level + 1;
@@ -121,10 +121,16 @@ fn switches_and_lamps(grid: bool) {
     let plain = look(&h, "jog_button");
     let number = look(&h, "level");
     let lamp_on_art = look(&h, "always_lamp");
-    assert!(is_on(&h, "always_lamp") && !is_on(&h, "run"));
+    let s = &h.app.sim.as_ref().unwrap().session;
+    assert!(
+        is_on(&h, "always_lamp") && !is_on(&h, "feed_sw"),
+        "{:?} {:?}",
+        s.value("always_lamp"),
+        s.value("feed_sw")
+    );
 
     // Off: both inputs mirrored; the lamps that follow them are bare.
-    let (sw_off, sel_off, lamp_off) = (look(&h, "run"), look(&h, "mode_sel"), look(&h, "run_lamp"));
+    let (sw_off, sel_off, lamp_off) = (look(&h, "feed_sw"), look(&h, "mode_sel"), look(&h, "feed_lamp"));
     assert!(
         sw_off.mirrored,
         "{view}: a switch that is off is thrown to the other side"
@@ -141,10 +147,10 @@ fn switches_and_lamps(grid: bool) {
     assert!(!lamp_off.mirrored);
 
     // On: the art as drawn.
-    flip(&mut h, "run");
+    flip(&mut h, "feed_sw");
     flip(&mut h, "mode_sel");
-    assert!(is_on(&h, "run") && is_on(&h, "mode_sel") && is_on(&h, "run_lamp"));
-    let (sw_on, sel_on, lamp_now) = (look(&h, "run"), look(&h, "mode_sel"), look(&h, "run_lamp"));
+    assert!(is_on(&h, "feed_sw") && is_on(&h, "mode_sel") && is_on(&h, "feed_lamp"));
+    let (sw_on, sel_on, lamp_now) = (look(&h, "feed_sw"), look(&h, "mode_sel"), look(&h, "feed_lamp"));
     assert!(!sw_on.mirrored, "{view}: a switch that is on is thrown as drawn");
     assert!(
         !sel_on.mirrored,
@@ -160,11 +166,11 @@ fn switches_and_lamps(grid: bool) {
     );
 
     // And back off.
-    flip(&mut h, "run");
-    assert!(!is_on(&h, "run"));
-    assert_eq!(look(&h, "run"), sw_off, "{view}: off again, mirrored again");
+    flip(&mut h, "feed_sw");
+    assert!(!is_on(&h, "feed_sw"));
+    assert_eq!(look(&h, "feed_sw"), sw_off, "{view}: off again, mirrored again");
     assert_eq!(
-        look(&h, "run_lamp"),
+        look(&h, "feed_lamp"),
         lamp_off,
         "{view}: the lamp loses its rays again"
     );
@@ -192,14 +198,14 @@ fn in_the_grid_a_switch_and_a_selector_throw_sides_and_a_lamp_loses_its_rays_whe
 fn the_state_colours_and_the_disc_stay_with_the_new_shapes() {
     let mut h = tab(false);
     park(&mut h);
-    let (r, c) = point_glyph(&h, "run");
+    let (r, c) = point_glyph(&h, "feed_sw");
     assert!(!disc_under(&h, r), "off: no disc");
     assert!(c.a() < 255, "off: dimmed, alpha {}", c.a());
-    flip(&mut h, "run");
-    let (r, c) = point_glyph(&h, "run");
+    flip(&mut h, "feed_sw");
+    let (r, c) = point_glyph(&h, "feed_sw");
     assert!(disc_under(&h, r), "on: on a soft disc");
     assert_eq!(c.a(), 255, "on: full colour");
-    let (r, c) = point_glyph(&h, "run_lamp");
+    let (r, c) = point_glyph(&h, "feed_lamp");
     assert!(
         disc_under(&h, r) && c.a() == 255,
         "the lamp that follows is lit too"
