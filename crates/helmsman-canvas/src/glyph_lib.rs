@@ -166,7 +166,7 @@ pub fn paint_state(
     let lit = on == Some(true);
     match name {
         "switch" | "selector" => paint_uv(painter, rect, name, color, !lit),
-        "pilot-lamp" if !lit => paint_uv(painter, rect, "pilot-lamp-off", color, false),
+        "pilot-lamp" if !lit => paint_uv(painter, rect, "unlit-lamp", color, false),
         _ => paint_uv(painter, rect, name, color, false),
     }
 }
@@ -188,7 +188,7 @@ pub fn tip(name: &str) -> &'static str {
         "push-button" => "Push button",
         "e-stop" => "Emergency stop",
         "selector" => "Selector switch",
-        "pilot-lamp" | "pilot-lamp-off" => "Pilot lamp",
+        "pilot-lamp" | "unlit-lamp" => "Pilot lamp",
         "hmi" => "Screen",
         "switch" => "Switch",
         "number" => "A value",
@@ -256,7 +256,7 @@ mod tests {
     #[test]
     fn a_lamp_off_has_no_rays_and_a_switch_throws_to_the_other_side() {
         let on = mask("pilot-lamp").unwrap();
-        let off = mask("pilot-lamp-off").unwrap();
+        let off = mask("unlit-lamp").unwrap();
         let ink = |m: &[u8]| m.iter().filter(|&&a| a > 128).count();
         assert!(ink(off) > 0 && ink(off) < ink(on), "rays only when on");
         // The switch's knob sits right of centre as drawn (on).
