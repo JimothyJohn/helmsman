@@ -134,16 +134,41 @@ fn texture(ctx: &egui::Context, name: &str) -> Option<TextureHandle> {
 /// Paints glyph `name` filling `rect` in `color`; false (and nothing
 /// painted) for a name the library lacks.
 pub fn paint(painter: &egui::Painter, rect: Rect, name: &str, color: Color32) -> bool {
+    paint_uv(painter, rect, name, color, false)
+}
+
+fn paint_uv(painter: &egui::Painter, rect: Rect, name: &str, color: Color32, mirrored: bool) -> bool {
     let Some(t) = texture(painter.ctx(), name) else {
         return false;
     };
+    let (u0, u1) = if mirrored { (1.0, 0.0) } else { (0.0, 1.0) };
     painter.image(
         t.id(),
         rect,
-        Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+        Rect::from_min_max(egui::pos2(u0, 0.0), egui::pos2(u1, 1.0)),
         color,
     );
     true
+}
+
+/// A glyph that shows a BOOL's state in its shape and not only its ink
+/// (Nick, 2026-12-02): a switch or selector throws to the other side
+/// when off (the art is drawn thrown on), and a pilot lamp loses its
+/// rays when off. A state that is not known, or no BOOL, looks off.
+/// Every other glyph is drawn as it is. Returns false for an unknown name.
+pub fn paint_state(
+    painter: &egui::Painter,
+    rect: Rect,
+    name: &str,
+    color: Color32,
+    on: Option<bool>,
+) -> bool {
+    let lit = on == Some(true);
+    match name {
+        "switch" | "selector" => paint_uv(painter, rect, name, color, !lit),
+        "pilot-lamp" if !lit => paint_uv(painter, rect, "unlit-lamp", color, false),
+        _ => paint_uv(painter, rect, name, color, false),
+    }
 }
 
 /// Glyph `name` as a `size`-point square in a row, in `color`, with
@@ -163,7 +188,7 @@ pub fn tip(name: &str) -> &'static str {
         "push-button" => "Push button",
         "e-stop" => "Emergency stop",
         "selector" => "Selector switch",
-        "pilot-lamp" => "Pilot lamp",
+        "pilot-lamp" | "unlit-lamp" => "Pilot lamp",
         "hmi" => "Screen",
         "switch" => "Switch",
         "number" => "A value",
@@ -226,6 +251,23 @@ mod tests {
         for n in ["START_PB", "E_STOP", "x", "ALARM_1", "count_total", "edge_in"] {
             assert!(mask(for_point(n, true, true)).is_some(), "{n}");
         }
+    }
+
+    #[test]
+    fn a_lamp_off_has_no_rays_and_a_switch_throws_to_the_other_side() {
+        let on = mask("pilot-lamp").unwrap();
+        let off = mask("unlit-lamp").unwrap();
+        let ink = |m: &[u8]| m.iter().filter(|&&a| a > 128).count();
+        assert!(ink(off) > 0 && ink(off) < ink(on), "rays only when on");
+        // The switch's knob sits right of centre as drawn (on).
+        let sw = mask("switch").unwrap();
+        let side = |right: bool| {
+            (0..SIDE)
+                .flat_map(|y| (0..SIDE).map(move |x| (x, y)))
+                .filter(|&(x, y)| (x >= SIDE / 2) == right && sw[y * SIDE + x] > 128)
+                .count()
+        };
+        assert!(side(true) > side(false), "drawn thrown on, to the right");
     }
 
     #[test]

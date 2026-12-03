@@ -199,12 +199,15 @@ pub fn state_glyph(
         Some(false) => off_color.gamma_multiply(0.35),
         _ => on_color,
     };
-    let r = crate::glyph_lib::show(ui, glyph, size, ink, crate::glyph_lib::tip(glyph));
-    if on == Some(true) {
-        ui.painter()
-            .circle_filled(r.rect.center(), size * 0.62, on_color.gamma_multiply(0.18));
-        crate::glyph_lib::paint(ui.painter(), r.rect, glyph, ink);
+    let (rect, r) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
+    if ui.is_rect_visible(rect) {
+        if on == Some(true) {
+            ui.painter()
+                .circle_filled(rect.center(), size * 0.62, on_color.gamma_multiply(0.18));
+        }
+        crate::glyph_lib::paint_state(ui.painter(), rect, glyph, ink, on);
     }
+    r.on_hover_text(crate::glyph_lib::tip(glyph));
 }
 
 /// A BOOL's icon as the control of an input: [`state_glyph`]'s look on a
@@ -231,7 +234,7 @@ pub fn state_button(
         ui.painter()
             .circle_filled(rect.center(), size * 0.62, on_color.gamma_multiply(0.18));
     }
-    crate::glyph_lib::paint(ui.painter(), rect, glyph, ink);
+    crate::glyph_lib::paint_state(ui.painter(), rect, glyph, ink, on);
     r
 }
 

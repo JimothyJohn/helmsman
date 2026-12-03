@@ -149,6 +149,7 @@ RUN_STATE = (900, 92, 190, 32)
 TAB_AGENT = (32, 118)
 TAB_CODE = (74, 118)
 TAB_IO = (114, 118)
+IO_RUN_ICON = (35, 254)  # the first input card's glyph in the I/O tab (traffic example)
 # One tab docked on the right: the first of its row.
 TAB_RIGHT_FIRST = (1218, 118)
 # The fold arrow of the Code tab's second line, in the gutter.
@@ -310,6 +311,12 @@ def playground(ctx, base, out):
     # view's key, so the page switches views; the tests cover the keys.)
     r.key("Escape"); r.wait(400)
     r.click(*TAB_IO); r.wait(600); r.shot("io-tab")
+    # An input's glyph is its switch: flipped off it is thrown to the other
+    # side and the lamps it feeds lose their rays (Nick, 2026-12-02); the
+    # shot is the "run" switch off beside the one above with it on. Flipped
+    # back so the steps after this one see the program as before.
+    r.click(*IO_RUN_ICON); r.wait(1500); r.page.mouse.move(700, 600); r.wait(400); r.shot("io-tab-input-off")
+    r.click(*IO_RUN_ICON); r.wait(1200); r.page.mouse.move(700, 600); r.wait(300)
     r.click(*TAB_CODE); r.wait(400)
     for sub, name in ((MENU_FILE, "file-menu"), (MENU_EDIT, "edit-menu"), (MENU_VIEW, "view-menu"), (MENU_HELP, "help-menu")):
         r.click(*MENU); r.wait(300); r.click(*sub); r.wait(500); r.shot(name); r.key("Escape"); r.key("Escape")
