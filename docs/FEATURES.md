@@ -114,17 +114,61 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   Apply writes it as before (the simulation runs it at once; on a box it
   is the file's PUT, deployed only from the sheet below); Discard changes
   nothing; Apply refuses when the file changed since Send. One step is at
-  most 8 blocks or 30 lines; past that Apply is off and `agent pending
-  refusal` says why. An output the instruction does not name (by its name
+  most 8 blocks or 30 lines: an instruction's checked answer over that
+  goes on in steps (next row) and is not held with Apply off. A design
+  batch's one final write over the cap is still held with Apply off,
+  `agent pending refusal` saying why; a new project is not held at any
+  size. A change whose size cannot be read is refused, `agent pending
+  refusal` saying why. An output the instruction does not name (by its name
   in any case, `_` or space, a plural or -ed/-ing form of it, the name of
   its device in the project's io.map or the Skipper's I/O list, or the
   block in focus; io.map's reserved words box, screen, sim and module,
   and a token that is no device name, name nothing) is a warning,
   `agent pending warning`, inside the panel's width, and Apply stays on. A current file that does not
-  compile is held to the line cap, with `agent pending note`. A new
+  compile is held to the line cap, with `agent pending note`; over it,
+  it goes on in steps. A new
   program from an example is not held. Tests: `ui_tests::show_changes`,
   `instruct_tests::a_held_change_*`, `box_projects_tests::on_a_box_*`,
   `box_projects_tests::on_a_skippers_page_a_device_*`.
+- **A change over one step goes on in steps** (docs/UI.md "One step is
+  small", Nick 2026-12-02). Describe tab, Send an instruction whose
+  checked answer is over 8 blocks or 30 lines, or one that runs out of
+  room, or a big ask: nothing is typed again. The page asks for a plan by
+  itself, lists the steps (`agent plan steps`) and asks for step 1 with
+  no click. Each step is checked and held with Apply on, `agent pending
+  step` ("Step {k} of {n}: ...") above the buttons and `agent pending
+  next` (the steps to come) below them. Apply writes the step as its own
+  version in History (on a box, its own save) and asks for the next step
+  with nothing typed; after the last nothing more is asked. Discard drops
+  the held step and the ones after it, keeps the steps applied and puts
+  the instruction back in the box. A step that runs out of room or is
+  over the size is split once by the Agent; a split that fails, or a step
+  that fails its checks after its retries, pauses the plan: nothing of
+  that step is written, the reason says nothing was changed by it and
+  never asks the engineer for a part, and "Try this step again" (`agent
+  run steps`) asks for the same step; Stop keeps the steps applied and
+  drops the rest, and the pause text and Stop's tooltip say the same. A
+  plan request answered with code, with prose that has no numbered
+  steps, or with a one-step plan ends there: nothing more is asked, and
+  the engineer reads that the change is bigger than one step, no plan of
+  smaller steps came back and nothing was changed, never that it "did
+  not fit". A design's batch and a new project still run every step on
+  a copy and write once: their plan's tooltip does not say to apply each
+  step, and a design batch or a new project's plan that pauses says
+  nothing has been written and promises no steps already applied, as its
+  Stop tooltip says. On a box, a step whose save is
+  refused (a version conflict) says the step was not saved and the plan
+  stopped; a project switched while a step saves ends the plan with an
+  outcome saying it stopped, that the project is no longer open, that it
+  is not known whether the box saved that step, and to look at History
+  before sending the instruction again, never that the step was saved
+  or applied; a new
+  instruction sent while a step saves drops the old plan, whose next
+  step is never asked for. Tests: `ui_tests::too_big_steps`,
+  `box_projects_tests::too_big_steps_tests`, `steps_tests`,
+  `design_page_tests::a_design_batch_*`,
+  `ui_tests::show_changes::exactly_eight_*`,
+  `ui_tests::show_changes::past_the_cap_*`.
 - **Show Changes.** `agent show changes` with a change held: the Code tab
   shows the proposed file read-only (`st proposed`, `changes code note`)
   and the canvas the proposed diagram under the banner "Proposed change,

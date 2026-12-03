@@ -629,10 +629,18 @@ staged and slowly implemented specs.
   name, as the Agent tab shows it. The machine (the simulation or the
   box) keeps running the current program the whole time.
 - **One step is small.** The Agent is told to make the smallest change that
-  does the one thing asked. A change can't be applied when it adds,
-  changes or removes more than 8 blocks or 30 lines: Apply is off and the
-  tab says why, "Too big for one step: 12 blocks, 48 lines (one step is at
-  most 8 blocks or 30 lines). Ask for part of it." A change of the logic
+  does the one thing asked. One step adds, changes or removes at most 8
+  blocks or 30 lines. An answer over that is not refused and nothing is
+  typed again (Nick, 2026-12-02): the Agent plans the change in steps
+  and the first step is held with Apply on, under "Step 1 of 3: ..." and
+  above "Next:" with the steps to come. Apply writes that step as a
+  version in History and the next step starts by itself, until the last
+  one. Discard drops the held step and the ones after it, keeps the
+  steps already applied and puts the instruction back in the box. A step
+  that is itself over the size is split once by the Agent; if that fails
+  the plan pauses with why and "Try this step again". Only a design's
+  batch and a new project still run every step on a copy and write once.
+  A change of the logic
   of an output the instruction does not name is shown with a warning that
   names the output, and Apply stays on (Nick, 2026-11-29). The
   instruction names an output by its name (any case, `_` or space), by a
