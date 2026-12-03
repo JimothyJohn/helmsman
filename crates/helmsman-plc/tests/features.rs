@@ -280,8 +280,20 @@ fn a_box_without_the_console_option_reports_device_config_as_not_run() {
         "#!/bin/sh\nfor a in \"$@\"; do\n  if [ \"$a\" = --devconf-console-port ]; then echo \"unknown flag $a\" >&2; exit 2; fi\ndone\nif [ \"$1\" = --help ]; then \"{real}\" --help 2>&1 | grep -v devconf-console-port; exit 0; fi\nexec \"{real}\" \"$@\"\n",
         real = real.display()
     );
-    std::fs::write(&old, script).unwrap();
-    std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o755)).unwrap();
+    // The executable is made by a `cp` child, never by this process. A file
+    // this process holds open for writing can be inherited by a child that
+    // another test thread forks in that moment, and exec of the file then
+    // fails with "Text file busy" until that child has exec'd. The source
+    // is only ever read, so its descriptor leaking is harmless.
+    let src = dir.join("old-helmsman-plc.src");
+    std::fs::write(&src, script).unwrap();
+    std::fs::set_permissions(&src, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let cp = std::process::Command::new("cp")
+        .arg(&src)
+        .arg(&old)
+        .status()
+        .unwrap();
+    assert!(cp.success(), "cp of the stand-in failed: {cp}");
     let help = boxp::help_text(&old).unwrap();
     assert!(
         !help.contains("devconf-console-port"),
