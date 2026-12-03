@@ -9257,3 +9257,7 @@ mod skipper_running_tests;
 // ---- Space over a side pane on a box (Nick, 2026-12-01) ----
 
 mod space_snap_tests;
+
+// ---- A change over the cap goes on in steps, on a box (Nick, 2026-12-02) ----
+
+mod too_big_steps_tests;
