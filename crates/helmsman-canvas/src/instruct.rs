@@ -1776,7 +1776,7 @@ impl Instruct {
         run.attempts.clear();
         if plan.splits >= crate::steps::MAX_SPLITS {
             plan.state = PlanState::Paused(vec![format!(
-                "Step {} changes more than one step may ({size}; one step is at most {} blocks or {} lines) and could not be split into smaller steps. Nothing was changed by this step. Try it again, or stop and describe this part on its own.",
+                "Step {} changes more than one step may ({size}; one step is at most {} blocks or {} lines) and could not be split into smaller steps. Nothing was changed by this step. Try this step again, or stop here and keep the steps already applied.",
                 plan.done + 1,
                 crate::change::MAX_BLOCKS,
                 crate::change::MAX_LINES
@@ -2183,7 +2183,7 @@ fn sentence(why: &str) -> String {
 /// be split: what happened and the two ways on.
 fn too_big(k: usize) -> String {
     format!(
-        "Step {} is too big for one answer and could not be split. Try it again, or stop and ask for this part by itself in a few words.",
+        "Step {} is too big for one answer and could not be split. Nothing was changed by this step. Try this step again, or stop here and keep the steps already applied.",
         k + 1
     )
 }
@@ -3202,7 +3202,7 @@ pub const ONE_GO: &str = "Send in one go";
 fn plan_ui(ui: &mut egui::Ui, chrome: &mut crate::editor::Chrome, p: &Plan) -> bool {
     use egui::RichText;
 
-    use crate::st_view::brand::{GREEN, RED};
+    use crate::st_view::brand::GREEN;
     let t = crate::theme::theme(ui);
     let n = p.steps.len();
     // A design's batch: the numbers are the design's own.
@@ -3228,12 +3228,11 @@ fn plan_ui(ui: &mut egui::Ui, chrome: &mut crate::editor::Chrome, p: &Plan) -> b
     };
     let r = ui
         .add(egui::Label::new(RichText::new(head).color(t.fg)).wrap())
-        .tip(if p.of.is_some() {
-            "A big change goes in steps, one after the other. Each step is checked like any answer, on a copy; the file is written once, at the end, as one version in History. Stop drops the steps and leaves the file as it is."
-        } else {
-            "A big change goes in steps, one after the other. Each step is checked like any answer and held for you to apply; the next step starts when you apply it. Stop drops the steps not yet applied."
-        });
+        .tip(plan_tip(p));
     chrome.hit("agent plan steps", r.rect);
+    // A paused plan says why and offers the way on above its steps, so a
+    // long list never pushes them out of sight.
+    let clicked = plan_paused_ui(ui, chrome, p);
     for (k, step) in p.steps.iter().enumerate() {
         let num = before + k + 1;
         let (text, ink) = match k.cmp(&p.done) {
@@ -3248,6 +3247,27 @@ fn plan_ui(ui: &mut egui::Ui, chrome: &mut crate::editor::Chrome, p: &Plan) -> b
         let r = ui.add(egui::Label::new(rt).wrap());
         chrome.hit(format!("agent step {}", k + 1), r.rect);
     }
+    clicked
+}
+
+/// What the plan's head says on hover: a plan written once at the end,
+/// or one whose steps the engineer applies.
+fn plan_tip(p: &Plan) -> &'static str {
+    if p.of.is_some() {
+        "The change goes in steps on a copy. The file is written once, at the end. Stop leaves it as it is."
+    } else {
+        "A big change goes in steps. Apply each one and the next starts. Stop drops the steps not yet applied."
+    }
+}
+
+/// Why a paused plan waits, and the button that tries its step again:
+/// whether it was clicked. Nothing while the plan runs.
+fn plan_paused_ui(ui: &mut egui::Ui, chrome: &mut crate::editor::Chrome, p: &Plan) -> bool {
+    use egui::RichText;
+
+    use crate::st_view::brand::RED;
+
+    let t = crate::theme::theme(ui);
     let (label, tip) = match &p.state {
         PlanState::Running | PlanState::Splitting => return false,
         PlanState::Paused(problems) => {
@@ -3264,7 +3284,9 @@ fn plan_ui(ui: &mut egui::Ui, chrome: &mut crate::editor::Chrome, p: &Plan) -> b
         .add(egui::Button::new(RichText::new(label).size(18.0)))
         .tip(tip);
     chrome.hit("agent run steps", r.rect);
-    r.clicked()
+    let clicked = r.clicked();
+    ui.add_space(4.0);
+    clicked
 }
 
 /// The things collected with "Chat about this", one chip each in a
@@ -4195,19 +4217,8 @@ fn pending_ui(
         let head = format!("Step {} of {n}: {}", plan.done + 1, clean(step, MAX_REASON));
         let r = ui
             .add(egui::Label::new(RichText::new(head).strong().color(t.fg)).wrap())
-            .tip("This change goes on in steps. Apply writes this step as a version in History, and the next step starts by itself.");
+            .tip("Apply writes this step as a version in History, and the next step starts by itself.");
         chrome.hit("agent pending step", r.rect);
-        let later = &plan.steps[plan.done + 1..];
-        if !later.is_empty() {
-            let mut next = String::from("Next:");
-            for (k, s) in later.iter().enumerate() {
-                let _ = write!(next, "\n{}. {}", plan.done + 2 + k, clean(s, MAX_REASON));
-            }
-            let r = ui
-                .add(egui::Label::new(RichText::new(next).color(t.muted)).wrap())
-                .tip("The steps still to come, in order. Each is asked for when the one before it is applied. Discard drops this step and these.");
-            chrome.hit("agent pending next", r.rect);
-        }
         ui.add_space(4.0);
     }
     let why = p.apply.why.as_deref().map_or_else(
@@ -4294,6 +4305,21 @@ fn pending_ui(
             act = Some(Act::DiscardChange);
         }
     });
+    // What comes after this step goes under the buttons, so a long plan
+    // never pushes Apply out of sight.
+    if let Some(Mode::Steps(plan)) = ahead.map(|r| &r.mode) {
+        let later = &plan.steps[plan.done + 1..];
+        if !later.is_empty() {
+            let mut next = String::from("Next:");
+            for (k, s) in later.iter().enumerate() {
+                let _ = write!(next, "\n{}. {}", plan.done + 2 + k, clean(s, MAX_REASON));
+            }
+            let r = ui
+                .add(egui::Label::new(RichText::new(next).color(t.muted)).wrap())
+                .tip("The steps still to come. Each starts when the one before it is applied. Discard drops this step and these.");
+            chrome.hit("agent pending next", r.rect);
+        }
+    }
     act
 }
 
