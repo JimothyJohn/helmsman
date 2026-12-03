@@ -752,6 +752,29 @@ pub struct Instruct {
     /// brief, which the engineer approved, so every output they name is
     /// named ([`Self::name_design`]).
     pub(crate) design_named: String,
+    /// The plan whose step is the change held ([`Self::hold`]): its next
+    /// step is asked for when that one is applied ([`Self::advance`]).
+    pub(crate) ahead: Option<Box<Run>>,
+}
+
+/// What became of an answer that changes more than one step may
+/// ([`Instruct::oversize`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Over {
+    /// Asked of the Agent instead: a plan in steps, or the step as
+    /// smaller steps.
+    Ask(Ask),
+    /// The step could not be split: its plan waits for the engineer.
+    Paused,
+    /// Nothing to do in steps here: the change is held as it is.
+    Hold,
+}
+
+/// Whether `run` is a plan whose steps are held and applied one at a
+/// time: one the Agent made, for a file that exists. A design's batch and
+/// a new project are written once, at the end.
+fn per_step(run: &Run) -> bool {
+    matches!(&run.mode, Mode::Steps(p) if p.briefs.is_empty() && p.scope != Scope::NewProject)
 }
 
 impl Instruct {
@@ -1070,7 +1093,7 @@ impl Instruct {
                 // It ran out of room in one go and the Agent still sees
                 // one step: nothing more to split.
                 self.run = Some(run);
-                self.failed("the change ran out of room in one answer, and could not be split into steps. Ask for one part first");
+                self.failed("the change did not fit in one step, and no plan of smaller steps came back. Send it again, or describe one part of it first");
                 return Step::Done;
             }
             let message = env.message(&run.instruction, &run.earlier, self.edits, &self.about);
@@ -1127,6 +1150,7 @@ impl Instruct {
         }
         self.outcome = None;
         self.pending = None;
+        self.ahead = None;
         self.run_sent = None;
         self.batch_label = label.to_string();
         self.design_named.clear();
@@ -1496,6 +1520,37 @@ impl Instruct {
             }
         };
         let written = run.scope.file().unwrap_or(helmsman_project::MAIN).to_string();
+        if plan.briefs.is_empty() && plan.scope != Scope::NewProject {
+            // Held for the engineer by itself; the plan moves on when it
+            // is applied ([`Self::advance`]), so it is left as it is.
+            let (k, n) = (plan.done + 1, plan.steps.len());
+            let Some(text) = landed.get(&written).cloned() else {
+                plan.state = PlanState::Paused(vec![format!(
+                    "Step {k} left no file to write. Nothing was changed by this step. Try it again, or stop."
+                )]);
+                run.mode = Mode::Steps(plan);
+                self.run = Some(run);
+                return Step::Wait;
+            };
+            run.mode = Mode::Steps(plan);
+            let why = reason(answer);
+            let line = format!("Step {k} of {n}: {}", status(&written, check));
+            let record = record(&run, &written, why.as_deref(), &line, check, answer);
+            let apply = Apply {
+                project: run.project.clone(),
+                scope: run.scope.clone(),
+                file: written,
+                text,
+                tests: check.add.clone(),
+                warnings: check.warnings(),
+                record,
+                status: line,
+                why,
+                instruction: run.instruction.clone(),
+            };
+            self.run = Some(run);
+            return Step::Apply(apply);
+        }
         if run.scope == Scope::NewProject {
             plan.files = landed;
         } else {
@@ -1679,6 +1734,93 @@ impl Instruct {
         })
     }
 
+    /// The green answer just returned ([`Step::Apply`]) changes more than
+    /// one step may (`size`, as the page words it). Instead of a change
+    /// that can only be discarded: an answer in one go is asked for as a
+    /// plan in steps, and a plan's step as smaller steps; a step that
+    /// cannot be split again pauses its plan.
+    pub fn oversize(&mut self, size: &str, env: &Env<'_>) -> Over {
+        let Some(run) = self.run.as_mut() else {
+            return Over::Hold;
+        };
+        if run.scope == Scope::NewProject {
+            return Over::Hold;
+        }
+        if run.mode == Mode::Direct {
+            run.mode = Mode::Planning { cut_off: true };
+            run.retries = 0;
+            run.asked_scenarios = false;
+            run.attempts.clear();
+            let text = crate::steps::plan_request_for_size(&run.instruction, size);
+            let env = Env {
+                scope: run.scope.clone(),
+                ..env.clone()
+            };
+            let message = env.message(&text, &run.earlier, self.edits, &self.about);
+            run.asked.clone_from(&message);
+            return Over::Ask(Ask {
+                text,
+                message,
+                context: Vec::new(),
+                retry: false,
+            });
+        }
+        if !per_step(run) {
+            return Over::Hold;
+        }
+        let Mode::Steps(plan) = &mut run.mode else {
+            return Over::Hold;
+        };
+        run.retries = 0;
+        run.asked_scenarios = false;
+        run.attempts.clear();
+        if plan.splits >= crate::steps::MAX_SPLITS {
+            plan.state = PlanState::Paused(vec![format!(
+                "Step {} changes more than one step may ({size}; one step is at most {} blocks or {} lines) and could not be split into smaller steps. Nothing was changed by this step. Try it again, or stop and describe this part on its own.",
+                plan.done + 1,
+                crate::change::MAX_BLOCKS,
+                crate::change::MAX_LINES
+            )]);
+            return Over::Paused;
+        }
+        plan.state = PlanState::Splitting;
+        plan.splits += 1;
+        let text = crate::steps::split_request_for_size(&run.instruction, &plan.steps, plan.done, size);
+        Over::Ask(Self::plan_ask(run, env, text, self.edits, &self.about))
+    }
+
+    /// The held step of a plan was applied and saved: `env` is the
+    /// project with it in. Asks for the plan's next step; `None` when
+    /// that was its last, or no plan was waiting.
+    pub fn advance(&mut self, env: &Env<'_>) -> Option<Ask> {
+        if self.busy() || self.pending.is_some() {
+            return None;
+        }
+        let mut run = *self.ahead.take()?;
+        let written = run.scope.file().unwrap_or(helmsman_project::MAIN).to_string();
+        let Mode::Steps(plan) = &mut run.mode else {
+            return None;
+        };
+        plan.done += 1;
+        plan.splits = 0;
+        plan.state = PlanState::Running;
+        plan.files.clone_from(env.files);
+        plan.written = Some(written.clone());
+        if plan.done >= plan.steps.len() {
+            return None;
+        }
+        self.sent = crate::change::hash(env.files.get(&written).map_or("", String::as_str));
+        self.run_sent = None;
+        self.run_era = self.gens.now(env.project);
+        run.scope = Scope::File(written);
+        run.retries = 0;
+        run.asked_scenarios = false;
+        run.attempts.clear();
+        let ask = Self::step_ask(&mut run, env, self.edits, &self.about);
+        self.run = Some(run);
+        Some(ask)
+    }
+
     /// The run just started is a design's build step: the design document
     /// and the step briefs name what it may change.
     pub fn name_design(&mut self, document: &str, briefs: &[String]) {
@@ -1695,7 +1837,7 @@ impl Instruct {
     /// Holds a green answer as the change waiting for the engineer: the
     /// run is over and nothing is written.
     pub fn hold(&mut self, apply: Apply, summary: crate::change::Summary) {
-        self.run = None;
+        self.ahead = self.run.take().filter(per_step).map(Box::new);
         self.outcome = None;
         if let Some(h) = self.run_sent.take() {
             self.sent = h;
@@ -1730,6 +1872,7 @@ impl Instruct {
             let instruction = p.apply.instruction.clone();
             let project = p.apply.project.clone();
             self.pending = None;
+            self.ahead = None;
             let why = format!("{file} changed since this was asked for. Nothing was applied: ask again.");
             let mut o = Outcome::new(Kind::Refused, format!("{} is unchanged.", capital(&file)));
             o.problems = vec![why.clone()];
@@ -1747,10 +1890,23 @@ impl Instruct {
     /// is back in the box to say again.
     pub fn discard(&mut self) {
         let Some(p) = self.pending.take() else { return };
-        self.outcome = Some(Outcome::new(
-            Kind::Said,
-            format!("Discarded. {} is unchanged.", capital(&p.apply.file)),
-        ));
+        let file = capital(&p.apply.file);
+        let status = match self.ahead.take().as_deref().map(|r| &r.mode) {
+            Some(Mode::Steps(plan)) if plan.done > 0 => {
+                let (k, n) = (plan.done, plan.steps.len());
+                format!(
+                    "Discarded step {} of {n} and the steps after it. {file} keeps the {}.",
+                    k + 1,
+                    if k == 1 {
+                        "step already applied".to_string()
+                    } else {
+                        format!("{k} steps already applied")
+                    }
+                )
+            }
+            _ => format!("Discarded. {file} is unchanged."),
+        };
+        self.outcome = Some(Outcome::new(Kind::Said, status));
         self.recall_held(&p.apply.instruction, &p.apply.project);
     }
 
@@ -1786,9 +1942,30 @@ impl Instruct {
 
     /// A green answer the caller could not write, and why.
     pub fn not_written(&mut self, file: &str, why: &str) {
+        self.ahead = None;
         let mut o = Outcome::new(Kind::Refused, format!("{} is unchanged.", capital(file)));
         o.problems = vec![why.to_string()];
         self.outcome = Some(o);
+    }
+
+    /// The applied step of a plan did not reach the box: the steps after
+    /// it are dropped, and the page says so.
+    pub fn step_not_saved(&mut self, file: &str) {
+        let Some(run) = self.ahead.take() else { return };
+        let Mode::Steps(plan) = &run.mode else { return };
+        let mut o = Outcome::new(
+            Kind::Refused,
+            format!(
+                "Step {} of {} was not saved to the box, so the steps after it were not asked for.",
+                plan.done + 1,
+                plan.steps.len()
+            ),
+        );
+        o.problems = vec![format!(
+            "The step is in {file} on this page, unsaved. Save it once the box answers, then send the instruction again for the rest."
+        )];
+        self.outcome = Some(o);
+        self.recall_held(&run.instruction, &run.project);
     }
 
     /// The request could not be made, was stopped, or its answer broke:
@@ -1803,7 +1980,21 @@ impl Instruct {
                 c.next()
                     .map_or_else(String::new, |f| f.to_uppercase().chain(c).collect())
             },
-            |r| format!("{} is unchanged: {}", capital(&r.target()), sentence(why)),
+            |r| match &r.mode {
+                // Its earlier steps were applied, each a version of its own.
+                Mode::Steps(plan) if per_step(&r) && plan.done > 0 => format!(
+                    "{} of {} applied; step {} was not done and changed nothing: {}",
+                    if plan.done == 1 {
+                        "Step 1".to_string()
+                    } else {
+                        format!("Steps 1 to {}", plan.done)
+                    },
+                    plan.steps.len(),
+                    plan.done + 1,
+                    sentence(why)
+                ),
+                _ => format!("{} is unchanged: {}", capital(&r.target()), sentence(why)),
+            },
         );
         let mut o = Outcome::new(Kind::Failed, status);
         if let Some(r) = &self.outcome {
@@ -3037,7 +3228,11 @@ fn plan_ui(ui: &mut egui::Ui, chrome: &mut crate::editor::Chrome, p: &Plan) -> b
     };
     let r = ui
         .add(egui::Label::new(RichText::new(head).color(t.fg)).wrap())
-        .tip("A big change goes in steps, one after the other. Each step is checked like any answer, on a copy; the file is written once, at the end, as one version in History. Stop drops the steps and leaves the file as it is.");
+        .tip(if p.of.is_some() {
+            "A big change goes in steps, one after the other. Each step is checked like any answer, on a copy; the file is written once, at the end, as one version in History. Stop drops the steps and leaves the file as it is."
+        } else {
+            "A big change goes in steps, one after the other. Each step is checked like any answer and held for you to apply; the next step starts when you apply it. Stop drops the steps not yet applied."
+        });
     chrome.hit("agent plan steps", r.rect);
     for (k, step) in p.steps.iter().enumerate() {
         let num = before + k + 1;
@@ -3903,12 +4098,28 @@ fn answer_area(
         // A change held beside the request: Apply waits, Discard does not.
         if let Some(p) = &s.pending {
             ui.add_space(8.0);
-            act = pending_ui(ui, chrome, p, s.apply_off().as_deref(), s.show_off().as_deref()).or(act);
+            act = pending_ui(
+                ui,
+                chrome,
+                p,
+                s.ahead.as_deref(),
+                s.apply_off().as_deref(),
+                s.show_off().as_deref(),
+            )
+            .or(act);
         }
         return act;
     }
     if let Some(p) = &s.pending {
-        act = pending_ui(ui, chrome, p, s.apply_off().as_deref(), s.show_off().as_deref()).or(act);
+        act = pending_ui(
+            ui,
+            chrome,
+            p,
+            s.ahead.as_deref(),
+            s.apply_off().as_deref(),
+            s.show_off().as_deref(),
+        )
+        .or(act);
         // The answer to a later instruction, while the change stays held.
         if let Some(o) = &s.outcome {
             ui.add_space(8.0);
@@ -3967,6 +4178,7 @@ fn pending_ui(
     ui: &mut egui::Ui,
     chrome: &mut crate::editor::Chrome,
     p: &Pending,
+    ahead: Option<&Run>,
     off: Option<&str>,
     elsewhere: Option<&str>,
 ) -> Option<Act> {
@@ -3976,6 +4188,28 @@ fn pending_ui(
 
     let t = crate::theme::theme(ui);
     let mut act = None;
+    if let Some(Mode::Steps(plan)) = ahead.map(|r| &r.mode)
+        && let Some(step) = plan.steps.get(plan.done)
+    {
+        let n = plan.steps.len();
+        let head = format!("Step {} of {n}: {}", plan.done + 1, clean(step, MAX_REASON));
+        let r = ui
+            .add(egui::Label::new(RichText::new(head).strong().color(t.fg)).wrap())
+            .tip("This change goes on in steps. Apply writes this step as a version in History, and the next step starts by itself.");
+        chrome.hit("agent pending step", r.rect);
+        let later = &plan.steps[plan.done + 1..];
+        if !later.is_empty() {
+            let mut next = String::from("Next:");
+            for (k, s) in later.iter().enumerate() {
+                let _ = write!(next, "\n{}. {}", plan.done + 2 + k, clean(s, MAX_REASON));
+            }
+            let r = ui
+                .add(egui::Label::new(RichText::new(next).color(t.muted)).wrap())
+                .tip("The steps still to come, in order. Each is asked for when the one before it is applied. Discard drops this step and these.");
+            chrome.hit("agent pending next", r.rect);
+        }
+        ui.add_space(4.0);
+    }
     let why = p.apply.why.as_deref().map_or_else(
         || "A change is ready.".to_string(),
         |w| sentence(&clean(w, MAX_REASON)),
