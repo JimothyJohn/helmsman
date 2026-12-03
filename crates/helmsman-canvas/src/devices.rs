@@ -1188,13 +1188,18 @@ pub(crate) fn menu_item(
 fn glyph_row(
     ui: &mut egui::Ui,
     glyph: Option<(&str, Color32)>,
+    on: Option<bool>,
     text: RichText,
     indent: f32,
 ) -> egui::Response {
     ui.horizontal(|ui| {
         ui.add_space(indent);
         if let Some((g, color)) = glyph {
-            crate::glyph_lib::show(ui, g, crate::glyphs::ROW, color, crate::glyph_lib::tip(g));
+            let (rect, r) = ui.allocate_exact_size(Vec2::splat(crate::glyphs::ROW), Sense::hover());
+            if ui.is_rect_visible(rect) {
+                crate::glyph_lib::paint_state(ui.painter(), rect, g, color, on);
+            }
+            r.on_hover_text(crate::glyph_lib::tip(g));
         }
         ui.add(egui::Label::new(text).truncate().sense(Sense::click()))
     })
@@ -1408,7 +1413,16 @@ impl DevicesUi {
                 };
                 let glyph =
                     crate::glyph_lib::for_point(&p.signal, p.dir == "in", p.ty.eq_ignore_ascii_case("bool"));
-                let r = glyph_row(ui, Some((glyph, color)), RichText::new(text).color(color), 22.0);
+                let r = glyph_row(
+                    ui,
+                    Some((glyph, color)),
+                    match p.value {
+                        Some(Value::Bool(b)) => Some(b),
+                        _ => None,
+                    },
+                    RichText::new(text).color(color),
+                    22.0,
+                );
                 chrome.hit(format!("point {}", p.signal), r.rect);
                 if write.is_ok() && r.double_clicked() {
                     self.renaming = Some((p.signal.clone(), p.signal.clone()));
