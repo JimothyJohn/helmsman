@@ -1994,7 +1994,7 @@ impl Instruct {
         let mut o = Outcome::new(
             Kind::Refused,
             format!(
-                "Step {} of {} was applied. The plan stopped there: the steps after it were not asked for.",
+                "The plan stopped at step {} of {}: the steps after it were not asked for.",
                 plan.done + 1,
                 plan.steps.len()
             ),
