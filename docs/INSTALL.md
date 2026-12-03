@@ -1,17 +1,21 @@
-# Installing Helmsman on a Linux machine
+# Installing Helmsman on a Linux machine or a Mac
 
-A release is one archive per processor: the box as a static binary (no
-libraries needed from the machine), the browser editor it serves, and its
-systemd unit. `scripts/install.sh` installs it; nothing is compiled on the
-machine and no container runs.
+A release is one archive per system and processor: the box as one binary,
+the browser editor it serves, and on Linux its systemd unit.
+`scripts/install.sh` installs it; nothing is compiled on the machine and
+no container runs.
 
 | Archive | For |
 |---|---|
-| `helmsman-x86_64-unknown-linux-musl.tar.gz` | 64-bit Intel and AMD |
-| `helmsman-aarch64-unknown-linux-musl.tar.gz` | 64-bit ARM |
+| `helmsman-x86_64-unknown-linux-musl.tar.gz` | Linux, 64-bit Intel and AMD |
+| `helmsman-aarch64-unknown-linux-musl.tar.gz` | Linux, 64-bit ARM |
+| `helmsman-aarch64-apple-darwin.tar.gz` | macOS on Apple Silicon |
 
-Each has a `.sha256` beside it. The machine needs systemd, `curl` and
-`tar`.
+Each has a `.sha256` beside it. The Linux binaries are static (no
+libraries needed from the machine) and the machine needs systemd, `curl`
+and `tar`. The macOS binary uses only the libraries macOS itself ships.
+A Mac is covered in [On a Mac](#on-a-mac); the sections before it are
+Linux.
 
 ## Install
 
@@ -70,9 +74,44 @@ until the installer is run again.
 The projects stay in `/var/lib/helmsman-plc` (under `/var/lib/private` on
 a current systemd) until you remove that too.
 
+## On a Mac
+
+The same command, with the release's tag, on a Mac with Apple Silicon:
+
+    curl -fsSL https://raw.githubusercontent.com/JimothyJohn/helmsman/master/scripts/install.sh \
+      | sudo bash -s -- v0.1.0
+
+or `sudo ./install.sh --local helmsman-aarch64-apple-darwin.tar.gz` for an
+archive already on the Mac. The checksum and the archive's contents are
+checked as on Linux. The installer puts the binary at
+`/usr/local/bin/helmsman-plc` and the editor under
+`/usr/local/share/helmsman-plc/ui`, and installs no service: Helmsman runs
+while you run it. Start it from your own account, without `sudo`:
+
+    helmsman-plc --projects \
+      --state-dir "$HOME/Library/Application Support/helmsman-plc" \
+      --api 127.0.0.1:8080 --ui /usr/local/share/helmsman-plc/ui
+
+The editor is then at `http://127.0.0.1:8080/` on that Mac, and the box's
+token is printed at the first start. The projects, their history and the
+accounts are in the `--state-dir` folder, which the installer never
+touches. Make the first login against the same folder:
+
+    helmsman-plc account add <name> engineer \
+      --state-dir "$HOME/Library/Application Support/helmsman-plc"
+
+To upgrade, run the installer with the newer tag, then stop Helmsman and
+start it again. To remove it:
+
+    sudo rm /usr/local/bin/helmsman-plc
+    sudo rm -r /usr/local/share/helmsman-plc
+
+There is no release for a Mac with an Intel processor, and `--lan` does
+not apply (it writes the Linux service's settings).
+
 ## Making a release (maintainers)
 
-`.github/workflows/release.yml` builds both archives on a `v*` tag and
+`.github/workflows/release.yml` builds the archives on a `v*` tag and
 attaches them to a GitHub release. The tag must be the box's version:
 `v0.1.0` for `helmsman-plc` 0.1.0 in `crates/helmsman-plc/Cargo.toml`, or
 the workflow stops before building.
@@ -81,7 +120,7 @@ the workflow stops before building.
     git push origin v0.1.0
 
 A pull request that touches the workflow, the installer, the packer or the
-unit runs the same build, packs both archives and installs each into a
+unit runs the same build, packs every archive and installs each into a
 test root, and publishes nothing.
 
 To try an archive of your own build:
@@ -92,6 +131,9 @@ To try an archive of your own build:
 
 ## Not in a release yet
 
-- The Skipper's own image, macOS and Windows.
+- The Skipper's own image.
+- Windows, and a Mac with an Intel processor.
+- A service on a Mac (start at login, restart after an upgrade).
 - Signatures: the checksum shows the download is whole, not who made it.
+  The macOS binary is not signed with a Developer ID or notarised.
 - Automatic updates.

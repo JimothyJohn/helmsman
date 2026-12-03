@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 #
-# install.sh: put Helmsman on a Linux machine from a release.
+# install.sh: put Helmsman on a Linux machine or a Mac from a release.
 #
-# One static binary, the browser editor it serves, one systemd unit. No
-# Docker and no toolchain on the machine. Run as root on it:
+# One binary and the browser editor it serves; on Linux one systemd unit
+# too. No Docker and no toolchain on the machine. Run as root on it:
 #
 #   curl -fsSL https://raw.githubusercontent.com/JimothyJohn/helmsman/master/scripts/install.sh \
 #     | sudo bash -s -- v0.1.0
@@ -23,6 +23,12 @@
 # Afterwards:
 #   helmsman-plc account add <name> engineer    the first login (asks the password)
 #   journalctl -u helmsman-plc | grep 'API token'
+#
+# On a Mac (Apple Silicon) the same two commands install the binary and
+# the editor, and no service: a Mac has no systemd, so --lan does not
+# apply and the installer ends with the command that starts Helmsman.
+# Its projects, history and accounts are in the folder that command
+# names, which the installer never touches.
 #
 set -e
 set -o nounset
@@ -84,17 +90,34 @@ if [ -n "$tag" ]; then
     esac
 fi
 
-if [ -z "$ROOT" ]; then
-    [ "$(id -u)" -eq 0 ] || die "run as root (sudo): installs under $PREFIX, $ETC and $UNIT_DIR"
-    command -v systemctl >/dev/null 2>&1 || die "systemd not found: this installer only knows systemd"
-fi
-
+system="${HELMSMAN_INSTALL_SYSTEM:-$(uname -s)}"
 machine="${HELMSMAN_INSTALL_MACHINE:-$(uname -m)}"
-case "$machine" in
-aarch64 | arm64) TARGET="aarch64-unknown-linux-musl" ;;
-x86_64 | amd64) TARGET="x86_64-unknown-linux-musl" ;;
-*) die "unsupported machine: $machine (releases are built for aarch64 and x86_64)" ;;
+case "$system" in
+Linux)
+    case "$machine" in
+    aarch64 | arm64) TARGET="aarch64-unknown-linux-musl" ;;
+    x86_64 | amd64) TARGET="x86_64-unknown-linux-musl" ;;
+    *) die "unsupported machine: $machine (releases are built for aarch64 and x86_64): nothing installed" ;;
+    esac
+    ;;
+Darwin)
+    case "$machine" in
+    aarch64 | arm64) TARGET="aarch64-apple-darwin" ;;
+    *) die "unsupported Mac: $machine (the macOS release is built for Apple Silicon only): nothing installed" ;;
+    esac
+    [ "$lan" -eq 0 ] || die "--lan sets up the Linux service; on a Mac, start Helmsman with --api 0.0.0.0:8080 instead: nothing installed"
+    ;;
+*) die "unsupported system: $system (releases are built for Linux and macOS): nothing installed" ;;
 esac
+
+if [ -z "$ROOT" ]; then
+    if [ "$system" = Darwin ]; then
+        [ "$(id -u)" -eq 0 ] || die "run as root (sudo): installs under $PREFIX"
+    else
+        [ "$(id -u)" -eq 0 ] || die "run as root (sudo): installs under $PREFIX, $ETC and $UNIT_DIR"
+        command -v systemctl >/dev/null 2>&1 || die "systemd not found: on Linux this installer only knows systemd"
+    fi
+fi
 ARCHIVE="helmsman-$TARGET.tar.gz"
 
 sha256_check() { # <dir> <file with "HASH  NAME">
@@ -133,11 +156,14 @@ else
 fi
 
 # Only what a release holds, and nothing that could land outside $WORK:
-# the binary, the unit, and files under ui/.
+# the binary, the unit (Linux), and files under ui/.
 names="$(tar -tzf "$WORK/$ARCHIVE")" || die "$ARCHIVE is not a readable archive: nothing installed"
 while IFS= read -r name; do
     case "$name" in
-    "" | helmsman-plc | helmsman-plc.service | ui/) ;;
+    helmsman-plc.service)
+        [ "$system" != Darwin ] || die "this archive is a Linux release (it holds helmsman-plc.service); a Mac takes helmsman-$TARGET.tar.gz: nothing installed"
+        ;;
+    "" | helmsman-plc | ui/) ;;
     /* | *..* | *//*) die "the archive holds a path it should not ($name): nothing installed" ;;
     ui/*) ;;
     *) die "the archive holds a file it should not ($name): nothing installed" ;;
@@ -148,7 +174,7 @@ EOF
 mkdir "$WORK/x"
 tar -xzf "$WORK/$ARCHIVE" -C "$WORK/x"
 [ -f "$WORK/x/helmsman-plc" ] && [ ! -L "$WORK/x/helmsman-plc" ] || die "the archive holds no helmsman-plc: nothing installed"
-[ -f "$WORK/x/helmsman-plc.service" ] || die "the archive holds no helmsman-plc.service: nothing installed"
+[ "$system" = Darwin ] || [ -f "$WORK/x/helmsman-plc.service" ] || die "the archive holds no helmsman-plc.service (is it the macOS release? Linux takes helmsman-$TARGET.tar.gz): nothing installed"
 [ -f "$WORK/x/ui/index.html" ] || die "the archive holds no editor (ui/index.html): nothing installed"
 if [ -n "$(find "$WORK/x" -type l)" ]; then
     die "the archive holds a symbolic link: nothing installed"
@@ -170,6 +196,17 @@ rm -rf "$UI_DIR.old"
 [ ! -d "$UI_DIR" ] || mv "$UI_DIR" "$UI_DIR.old"
 mv "$UI_DIR.new" "$UI_DIR"
 rm -rf "$UI_DIR.old"
+
+if [ "$system" = Darwin ]; then
+    ui="${UI_DIR#"$ROOT"}"
+    [ -z "$ROOT" ] || log "installed under $ROOT (a test root)"
+    log "done. No service is installed on a Mac. Start Helmsman, from your own account (no sudo), with:"
+    log "  $SERVICE --projects --state-dir \"\$HOME/Library/Application Support/$SERVICE\" --api 127.0.0.1:8080 --ui $ui"
+    log "  then open http://127.0.0.1:8080/ on this Mac. Its API token is printed at the first start."
+    log "  the first login (same --state-dir):   $SERVICE account add <name> engineer --state-dir \"\$HOME/Library/Application Support/$SERVICE\""
+    log "  a Helmsman that is already running keeps the old version until it is stopped and started again."
+    exit 0
+fi
 
 log "preparing $ETC"
 install -d -m 0755 "$ETC"

@@ -90,8 +90,13 @@ feature), below.
 
 CI builds, lints and tests the box (`helmsman-plc` and the crates it needs) on
 Linux x86_64 (`gate`), Linux aarch64 and macOS on Apple Silicon (`box (...)`
-in ci.yml) and Windows x86_64 (`box (windows-latest)`). EtherNet/IP and Modbus
-TCP run on all four. Unix-only, so absent or refused on Windows: raw Ethernet
+in ci.yml); those three have a download (docs/INSTALL.md). On Windows x86_64
+CI builds and lints the box and does not run its tests (`box builds
+(windows-latest)`, since 2026-12-03: the test run failed now and then for
+causes nobody had named, and there is no Windows download), so what follows
+about Windows is what the code is written to do, not what a run shows.
+EtherNet/IP and Modbus TCP are built on all four. Unix-only, so absent or
+refused on Windows: raw Ethernet
 (`helmsman-l2`, `--dhcp`, PROFINET), the `deploy/` systemd and firstboot
 scripts and their tests, and `--time-zone` (it reads `/usr/share/zoneinfo`).
 Linux-only: the packet socket and the gpio board. Windows files take the
