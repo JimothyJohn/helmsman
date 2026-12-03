@@ -87,6 +87,11 @@ The canvas must feel alive and professionally built. The theme basics stay
   keeps its width as the pointer enters, and a click on a glyph goes to the
   glyph, not to the control under it. A simulated input's
   icon is lit when on and dimmed when off, as an output's is.
+- **A BOOL's glyph shows its state in its shape too** (Nick, 2026-12-02):
+  in the I/O tab, in the list and in the grid, an input drawn as a switch
+  or a selector is thrown to one side when on and to the other when off
+  or unknown; a lamp has its rays only when on and is a bare disc when off
+  or unknown. Pinned by `ui_tests::io_glyph_state`.
 - **A dot grid** on the canvas, panned and zoomed with the diagram, one or
   two levels above the ground, fading out as the zoom gets small.
 - **Signals pane.** Thin lane separators and gridlines; a gradient under
