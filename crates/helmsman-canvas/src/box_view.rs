@@ -1206,7 +1206,7 @@ impl BoxView {
             return self.log_agent();
         }
         let scope = Some(crate::scope::Scope::File(file));
-        if let Some(ask) = self.with_env(scope, |i, env| i.advance(env)).flatten() {
+        if let Some(ask) = self.with_env(scope, crate::instruct::Instruct::advance).flatten() {
             self.agent_send(&ask.text, false, ctx);
         }
     }
@@ -2080,7 +2080,7 @@ impl BoxView {
             // A paused step of a plan is tried again.
             Some(Act::RunSteps) => {
                 let scope = self.instruct.run.as_ref().map(|r| r.scope.clone());
-                if let Some(ask) = self.with_env(scope, |i, env| i.approve(env)).flatten() {
+                if let Some(ask) = self.with_env(scope, crate::instruct::Instruct::approve).flatten() {
                     self.agent_send(&ask.text, false, &ctx);
                 }
             }
