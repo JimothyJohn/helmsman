@@ -1098,6 +1098,15 @@ impl Instruct {
             run.mode = Mode::Direct;
             if steps.is_empty() || cut_off {
                 if steps.is_empty() {
+                    // Words where a plan was asked for, after an answer
+                    // over the size of a step: nothing to go on with.
+                    let code = crate::edits::expand(&run.scope, env.files, answer)
+                        .map_or(true, |w| verify::check(&run.scope, env.files, &w, env.settings).code);
+                    if self.sized && !code {
+                        self.run = Some(run);
+                        self.failed(NO_PLAN_SIZED);
+                        return Step::Done;
+                    }
                     return self.checked(run, answer, env);
                 }
                 // It ran out of room in one go and the Agent still sees
@@ -1980,7 +1989,7 @@ impl Instruct {
         let mut o = Outcome::new(
             Kind::Refused,
             format!(
-                "The steps after step {} of {} were not asked for.",
+                "Step {} of {} was applied. The plan stopped there: the steps after it were not asked for.",
                 plan.done + 1,
                 plan.steps.len()
             ),
@@ -2001,7 +2010,7 @@ impl Instruct {
         let mut o = Outcome::new(
             Kind::Refused,
             format!(
-                "Step {} of {} was not saved to the box, so the steps after it were not asked for.",
+                "Step {} of {} was not saved to the box. The plan stopped there: the steps after it were not asked for.",
                 plan.done + 1,
                 plan.steps.len()
             ),
@@ -3319,6 +3328,16 @@ fn plan_tip(p: &Plan) -> &'static str {
     }
 }
 
+/// What Stop says on hover while `run` is in flight.
+fn stop_tip(run: Option<&Run>) -> &'static str {
+    match run.map(|r| &r.mode) {
+        Some(Mode::Steps(p)) if applied_by_step(p) && p.done > 0 => {
+            "Stop: stops waiting. It keeps the steps already applied and drops the rest."
+        }
+        _ => "Stop: stops waiting. The file stays as it is.",
+    }
+}
+
 /// Whether `p`'s steps are applied one at a time ([`per_step`]).
 fn applied_by_step(p: &Plan) -> bool {
     p.briefs.is_empty() && p.scope != Scope::NewProject
@@ -4011,7 +4030,7 @@ fn buttons_ui(
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if s.busy() {
                 let r = crate::glyphs::action_wide(ui, crate::glyphs::Icon::Stop, true, false, wide)
-                    .tip("Stop: stops waiting. The file stays as it is.");
+                    .tip(stop_tip(s.run.as_ref()));
                 chrome.hit("agent stop", r.rect);
                 if r.clicked() {
                     act = Some(Act::Stop);
