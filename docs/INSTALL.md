@@ -82,7 +82,10 @@ The same command, with the release's tag, on a Mac with Apple Silicon:
       | sudo bash -s -- v0.1.0
 
 or `sudo ./install.sh --local helmsman-aarch64-apple-darwin.tar.gz` for an
-archive already on the Mac. The checksum and the archive's contents are
+archive already on the Mac. An archive saved by a browser is refused:
+macOS marks it and would not start the program installed from it, so let
+the installer fetch the release by its tag, or fetch the archive with
+`curl`. The checksum and the archive's contents are
 checked as on Linux. The installer puts the binary at
 `/usr/local/bin/helmsman-plc` and the editor under
 `/usr/local/share/helmsman-plc/ui`, and installs no service: Helmsman runs
@@ -95,7 +98,10 @@ while you run it. Start it from your own account, without `sudo`:
 The editor is then at `http://127.0.0.1:8080/` on that Mac, and the box's
 token is printed at the first start. The projects, their history and the
 accounts are in the `--state-dir` folder, which the installer never
-touches. Make the first login against the same folder:
+touches. The first time Helmsman reaches a device on the network, macOS
+asks whether it may use the local network: allow it, at the Mac's own
+screen. Started over SSH there is no one to ask, and the devices do not
+answer. Make the first login against the same folder:
 
     helmsman-plc account add <name> engineer \
       --state-dir "$HOME/Library/Application Support/helmsman-plc"

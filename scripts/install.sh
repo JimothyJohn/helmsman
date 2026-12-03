@@ -133,6 +133,13 @@ trap 'rm -rf "$WORK"' EXIT
 
 if [ -n "$local_file" ]; then
     [ -f "$local_file" ] || die "no such file: $local_file"
+    # macOS marks what a browser downloads, the mark follows every file out
+    # of the archive, and it will not start a marked program that carries
+    # no Developer ID: an install that could not run is refused here.
+    if [ "$system" = Darwin ] && command -v xattr >/dev/null 2>&1 &&
+        xattr -p com.apple.quarantine "$local_file" >/dev/null 2>&1; then
+        die "$local_file was downloaded with a browser, and macOS will not start a program installed from it; run the installer with the release's tag instead (e.g. v0.1.0) and it fetches the archive itself: nothing installed"
+    fi
     log "using the archive $local_file"
     cp "$local_file" "$WORK/$ARCHIVE"
     if [ -f "$local_file.sha256" ]; then
