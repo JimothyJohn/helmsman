@@ -265,6 +265,25 @@ impl Bench {
     /// Opens the event stream at `path` and returns its first `n` events
     /// (name, data), parsed the way `EventSource` does.
     pub fn events(&self, path: &str, n: usize) -> Vec<(String, String)> {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Some(got) = self.try_events(path, n, deadline) {
+                return got;
+            }
+            // Refused for the stream limit: the slots of streams this
+            // client just dropped are freed on the box's next writes to
+            // them. Ask again until the box has caught up.
+            assert!(
+                Instant::now() < deadline,
+                "{path} refused for 10 s: too many event streams"
+            );
+            std::thread::yield_now();
+        }
+    }
+
+    /// One try of [`Self::events`]: `None` when the box answered 503
+    /// "too many event streams".
+    fn try_events(&self, path: &str, n: usize, deadline: Instant) -> Option<Vec<(String, String)>> {
         let mut s = TcpStream::connect(self.addr).unwrap();
         s.set_read_timeout(Some(Duration::from_millis(200))).unwrap();
         write!(
@@ -272,16 +291,18 @@ impl Bench {
             "GET {path} HTTP/1.1\r\nHost: box\r\nAuthorization: Bearer {TOKEN}\r\n\r\n"
         )
         .unwrap();
-        let deadline = Instant::now() + Duration::from_secs(10);
         let mut buf = String::new();
         let mut chunk = [0u8; 8192];
         loop {
             let events = sse(&buf);
             if events.len() >= n {
-                return events.into_iter().take(n).collect();
+                return Some(events.into_iter().take(n).collect());
             }
             assert!(Instant::now() < deadline, "{n} events from {path}: {buf:.300}");
             if let Ok(k) = s.read(&mut chunk) {
+                if k == 0 && buf.starts_with("HTTP/1.1 503") && buf.contains("too many event streams") {
+                    return None;
+                }
                 assert!(k > 0, "{path} closed: {buf:.300}");
                 buf.push_str(&String::from_utf8_lossy(&chunk[..k]));
             }
@@ -574,4 +595,26 @@ fn the_box_tree_nests_the_programs_instances_and_a_refetch_keeps_the_arrangement
         moved,
         "the arrangement survives a refetch"
     );
+}
+
+/// The box frees an event stream's slot when its next write to a closed
+/// client fails, a tick or two after the client left. A reader that opens
+/// streams one after another (the page does it on every reconnect, the
+/// `watch` loop on every round) can therefore be refused for a moment
+/// while the ones it dropped are still counted; `events` waits for the
+/// slot instead of reading the refusal as a closed stream.
+#[test]
+fn events_waits_for_the_slots_of_streams_just_dropped() {
+    let b = Bench::new();
+    let limit = helmsman_plc::api::Limits::default().streams;
+    for _ in 0..limit * 4 {
+        let mut s = TcpStream::connect(b.addr).unwrap();
+        write!(
+            s,
+            "GET /api/modules/cell/trace/events HTTP/1.1\r\nHost: box\r\nAuthorization: Bearer {TOKEN}\r\n\r\n"
+        )
+        .unwrap();
+    }
+    let got = b.events("/api/modules/cell/trace/events", 1);
+    assert_eq!(got.len(), 1, "{got:?}");
 }
