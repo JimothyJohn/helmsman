@@ -114,9 +114,12 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   Apply writes it as before (the simulation runs it at once; on a box it
   is the file's PUT, deployed only from the sheet below); Discard changes
   nothing; Apply refuses when the file changed since Send. One step is at
-  most 8 blocks or 30 lines: a checked answer over that goes on in steps
-  (next row), never held with Apply off; a change whose size cannot be
-  read is refused, `agent pending refusal` saying why. An output the instruction does not name (by its name
+  most 8 blocks or 30 lines: an instruction's checked answer over that
+  goes on in steps (next row) and is not held with Apply off. A design
+  batch's one final write over the cap is still held with Apply off,
+  `agent pending refusal` saying why; a new project is not held at any
+  size. A change whose size cannot be read is refused, `agent pending
+  refusal` saying why. An output the instruction does not name (by its name
   in any case, `_` or space, a plural or -ed/-ing form of it, the name of
   its device in the project's io.map or the Skipper's I/O list, or the
   block in focus; io.map's reserved words box, screen, sim and module,
@@ -143,10 +146,23 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   that fails its checks after its retries, pauses the plan: nothing of
   that step is written, the reason says nothing was changed by it and
   never asks the engineer for a part, and "Try this step again" (`agent
-  run steps`) asks for the same step; Stop keeps the steps applied. A
-  design's batch and a new project still run every step on a copy and
-  write once. Tests: `ui_tests::too_big_steps`,
+  run steps`) asks for the same step; Stop keeps the steps applied and
+  drops the rest, and the pause text and Stop's tooltip say the same. A
+  plan request answered with code, with prose that has no numbered
+  steps, or with a one-step plan ends there: nothing more is asked, and
+  the engineer reads that the change is bigger than one step, no plan of
+  smaller steps came back and nothing was changed, never that it "did
+  not fit". A design's batch and a new project still run every step on
+  a copy and write once: their plan's tooltip does not say to apply each
+  step, and a design batch that pauses says nothing has been written and
+  promises no steps already applied. On a box, a step whose save is
+  refused (a version conflict) says the step was not saved and the plan
+  stopped; a project switched while a step saves ends the plan with an
+  outcome saying it stopped and which steps were applied; a new
+  instruction sent while a step saves drops the old plan, whose next
+  step is never asked for. Tests: `ui_tests::too_big_steps`,
   `box_projects_tests::too_big_steps_tests`, `steps_tests`,
+  `design_page_tests::a_design_batch_*`,
   `ui_tests::show_changes::exactly_eight_*`,
   `ui_tests::show_changes::past_the_cap_*`.
 - **Show Changes.** `agent show changes` with a change held: the Code tab

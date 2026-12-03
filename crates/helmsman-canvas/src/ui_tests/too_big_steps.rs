@@ -500,3 +500,213 @@ fn the_step_and_whats_next_stay_inside_the_panels_default_width() {
         );
     }
 }
+
+/// The page with [`INSTRUCTION`] sent, answered over the cap, and the plan
+/// asked for; then the plan request answered with `reply_text`. How many
+/// requests the page sent after that reply.
+fn plan_request_answered_with(h: &mut Harness, reply_text: &str) -> usize {
+    type_and_send(h, INSTRUCTION);
+    let more = answered(h, &answer(&noted(31)));
+    assert_eq!(more, 1, "an answer over the cap asks for a plan");
+    answered(h, reply_text)
+}
+
+/// Round 3, 1 and 2: the plan request answered with no plan of smaller
+/// steps ends there. No further request, now or a second later; nothing
+/// written or held; the engineer reads that the change is bigger than one
+/// step, that no plan of smaller steps came back, and that nothing was
+/// changed. Returns the outcome text for the caller's own checks.
+fn assert_no_plan_ends_it(h: &mut Harness, more: usize, before: usize, case: &str) -> String {
+    let page = screen_text(h);
+    assert_eq!(
+        more, 0,
+        "{case}: the page stops; no further request is sent; the page shows: {page}"
+    );
+    let n = requests(h);
+    h.wait(1.0);
+    assert_eq!(requests(h), n, "{case}: nothing is asked a second later");
+    assert_eq!(main_st(h), LAMP, "{case}: nothing written");
+    assert_eq!(versions(h), before, "{case}: no version");
+    assert!(
+        !h.has("agent pending"),
+        "{case}: nothing held: {}",
+        screen_text(h)
+    );
+    assert!(!h.has("agent apply"), "{case}: no Apply");
+    let page = screen_text(h);
+    let low = page.to_lowercase();
+    assert!(
+        low.contains("one step"),
+        "{case}: the engineer reads that the change is bigger than one step: {page}"
+    );
+    assert!(
+        low.contains("plan") && (low.contains("smaller") || low.contains("steps")),
+        "{case}: and that no plan of smaller steps came back: {page}"
+    );
+    assert!(
+        low.contains("nothing") || low.contains("not changed") || low.contains("unchanged"),
+        "{case}: and that nothing was changed: {page}"
+    );
+    page
+}
+
+/// Round 3, 1: the plan request answered with code again (31 lines, a
+/// fenced block, no numbered list) never loops.
+#[test]
+fn a_plan_request_answered_with_code_stops_and_says_nothing_was_changed() {
+    let mut h = page();
+    let before = versions(&mut h);
+    let more = plan_request_answered_with(&mut h, &answer(&noted(31)));
+    assert_no_plan_ends_it(&mut h, more, before, "code for a plan");
+}
+
+/// Round 3, 1: the plan request answered with prose and no numbered lines
+/// ends the same way.
+#[test]
+fn a_plan_request_answered_with_prose_stops_and_says_nothing_was_changed() {
+    let mut h = page();
+    let before = versions(&mut h);
+    let prose = "This change is best made all at once: the notes belong together \
+                 and splitting them would leave the program half commented.";
+    let more = plan_request_answered_with(&mut h, prose);
+    assert_no_plan_ends_it(&mut h, more, before, "prose for a plan");
+}
+
+/// Round 3, 2: the plan request answered with a one-step plan ends the
+/// same way, and nothing on the page says the answer ran out of room
+/// (nothing did: it was over the cap).
+#[test]
+fn a_one_step_plan_for_an_answer_over_the_cap_stops_without_saying_it_ran_out_of_room() {
+    let mut h = page();
+    let before = versions(&mut h);
+    let more = plan_request_answered_with(&mut h, &plan(&STEPS[..1]));
+    let page = assert_no_plan_ends_it(&mut h, more, before, "a one-step plan");
+    let low = page.to_lowercase();
+    for wrong in [
+        "did not fit",
+        "didn't fit",
+        "ran out of room",
+        "out of room",
+        "cut off",
+    ] {
+        assert!(
+            !low.contains(wrong),
+            "a one-step plan for an answer over the cap does not say {wrong:?}: {page}"
+        );
+    }
+}
+
+/// Every piece of text the last frame drew, one line per piece, in lower
+/// case.
+fn screen_lines(h: &Harness) -> Vec<String> {
+    fn walk(s: &eframe::egui::Shape, out: &mut Vec<String>) {
+        match s {
+            eframe::egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+            eframe::egui::Shape::Text(t) => out.push(squash(t.galley.text()).to_lowercase()),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    for c in &h.shapes {
+        walk(&c.shape, &mut out);
+    }
+    out
+}
+
+/// The text that appears, in lower case, with the pointer resting on
+/// `key`: its tip, joined.
+fn tip_of(h: &mut Harness, key: &str) -> String {
+    let away = eframe::egui::pos2(2.0, 2.0);
+    h.frame(vec![Event::PointerMoved(away)]);
+    h.wait(0.3);
+    let before = screen_lines(h);
+    let at = h.rect(key).center();
+    h.frame(vec![Event::PointerMoved(at)]);
+    h.wait(1.5);
+    let tip: Vec<String> = screen_lines(h)
+        .into_iter()
+        .filter(|l| !l.trim().is_empty() && !before.contains(l))
+        .collect();
+    tip.join(" ")
+}
+
+/// Round 3, 4: on a plan paused at a step that cannot be split, the pause
+/// and the Stop tip say the same thing (docs/help/agent.md: "Try this step
+/// again, or Stop to keep what is applied so far"): Stop keeps the steps
+/// already applied and drops the rest.
+#[test]
+fn a_paused_plans_text_and_its_stop_tip_agree_stop_keeps_the_applied_steps() {
+    let mut h = page();
+    step_one_held(&mut h);
+    h.press("agent apply");
+    h.wait(0.3);
+    assert_eq!(
+        answered(&mut h, &answer(&noted(41))),
+        1,
+        "step 2 over the cap is split"
+    );
+    assert_eq!(
+        answered(&mut h, &plan(&STEPS[1..2])),
+        0,
+        "its split is one step: paused"
+    );
+    assert!(h.has("agent run steps"), "paused: {}", screen_text(&h));
+    assert!(
+        h.has("agent stop"),
+        "a paused plan offers Stop: {}",
+        screen_text(&h)
+    );
+    let page = screen_text(&h).to_lowercase();
+    assert!(
+        page.contains("keep") && page.contains("applied"),
+        "the pause says Stop keeps the steps applied: {page}"
+    );
+    let tip = tip_of(&mut h, "agent stop");
+    assert!(
+        tip.contains("keep") && tip.contains("applied"),
+        "the Stop tip says it keeps the steps applied, as the pause does: {tip:?}"
+    );
+    assert!(
+        tip.contains("rest")
+            || tip.contains("drop")
+            || tip.contains("the steps after")
+            || tip.contains("not done"),
+        "and that it drops the rest: {tip:?}"
+    );
+}
+
+/// Round 3, 5: a new project is built in steps on a copy and written once
+/// (docs/help/agent.md), so nothing on its plan tells the engineer to
+/// apply each step for the next to start.
+#[test]
+fn a_new_projects_plan_does_not_say_apply_each_step() {
+    use crate::steps_tests::{PLAN, cut_off};
+    let mut h = page();
+    sim(&mut h).open_project("blink");
+    h.wait(0.2);
+    assert_eq!(sim(&mut h).scope(), crate::scope::Scope::NewProject);
+    type_and_send(&mut h, "add a horn and latch the lamp");
+    cut_off(sim(&mut h));
+    h.wait(0.3);
+    let n = requests(&mut h);
+    reply(sim(&mut h), PLAN);
+    h.wait(0.3);
+    assert_eq!(requests(&mut h), n + 1, "step 1 goes by itself");
+    assert!(
+        h.has("agent plan steps"),
+        "the plan is listed: {}",
+        screen_text(&h)
+    );
+    let mut said = vec![("page".to_string(), screen_text(&h).to_lowercase())];
+    for key in ["agent plan steps", "agent step 1", "agent step 2", "agent stop"] {
+        if h.has(key) {
+            said.push((key.to_string(), tip_of(&mut h, key)));
+        }
+    }
+    for (what, text) in said {
+        assert!(
+            !text.contains("apply each one") && !text.contains("the next starts"),
+            "a new project is written once; {what} does not say to apply each step: {text:?}"
+        );
+    }
+}
