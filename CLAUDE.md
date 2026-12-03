@@ -25,6 +25,11 @@ board). Branch flow and everything general is in ~/.claude/CLAUDE.md.
   `make canvas-smoke` (`BOX=1` for the box-served page too) drives the
   browser build headless and leaves a screenshot per step in
   target/canvas-smoke/ to look at (2026-11-08).
+- One full gate or browser run on the machine at a time. Three at once
+  on 2026-12-02 starved each other into timeouts that were no finding.
+  A shell that waits for one is bounded and watches a pid or a marker
+  file: `pgrep -f` on a pattern its own command line contains matches
+  itself, and sixteen such waiters kept each other alive for a day.
 
 ## Rules that cost a day to learn
 
@@ -101,6 +106,15 @@ board). Branch flow and everything general is in ~/.claude/CLAUDE.md.
   (`horizontal_wrapped`), cap widths to the column, leave 12 pt for the
   bar, and keep `every_tab_leaves_the_panels_their_width` (ui_tests.rs)
   green: it visits every tab and asserts the panels stayed put.
+- **egui does three things nobody asked for** (2026-12-02, the question
+  card and the Space snap). Space or Enter on a focused button is a
+  click, so a rule about keys that only reads key events is bypassed
+  by Tab then Enter: test the keyboard path to every button the rule
+  covers. A temp value under one id is shared by everything drawn in
+  the frame, so two panes that collect into it read each other's rows:
+  clear it before each pane's body and read it right after. A truncated
+  label reports the width it was cut to, so the width a name needs is
+  measured where the label is laid out, from the whole text.
 
 ## Voice (anything a user reads: the site, README intro, UI text, release notes)
 
