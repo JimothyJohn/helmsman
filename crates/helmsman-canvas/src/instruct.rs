@@ -1412,7 +1412,7 @@ impl Instruct {
                     || plan.splits >= crate::steps::MAX_SPLITS
                     || !plan.briefs.is_empty()
                 {
-                    plan.state = PlanState::Paused(vec![too_big(plan.done, plan.briefs.is_empty())]);
+                    plan.state = PlanState::Paused(vec![too_big(plan.done, applied_by_step(plan))]);
                     return Step::Wait;
                 }
                 plan.state = PlanState::Splitting;
@@ -1439,7 +1439,7 @@ impl Instruct {
         };
         let parts = crate::steps::parse(answer);
         if parts.len() < 2 {
-            plan.state = PlanState::Paused(vec![too_big(plan.done, plan.briefs.is_empty())]);
+            plan.state = PlanState::Paused(vec![too_big(plan.done, applied_by_step(plan))]);
             self.run = Some(run);
             return Step::Wait;
         }
@@ -2000,7 +2000,7 @@ impl Instruct {
             ),
         );
         o.problems = vec![format!(
-            "{} is no longer open on this page. Open it and send the instruction again for the rest.",
+            "{} is no longer open on this page, so it is not known whether the box saved that step. Open it, look at History, then send the instruction again for the rest.",
             capital(&run.project)
         )];
         self.outcome = Some(o);
