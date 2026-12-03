@@ -211,3 +211,19 @@ fn the_state_colours_and_the_disc_stay_with_the_new_shapes() {
         "the lamp that follows is lit too"
     );
 }
+
+/// The lamp alone, so a failing switch cannot hide it: a lamp that is
+/// off is another picture than the same lamp on, in either view, and
+/// the lamp that is on is the one every on lamp shows.
+#[test]
+fn a_lamp_that_goes_off_loses_its_rays_in_the_list_and_the_grid() {
+    for grid in [false, true] {
+        let mut h = tab(grid);
+        park(&mut h);
+        let lit = look(&h, "always_lamp");
+        let off = look(&h, "feed_lamp");
+        assert_ne!(off.texture, lit.texture, "grid {grid}: off is bare, on has rays");
+        flip(&mut h, "feed_sw");
+        assert_eq!(look(&h, "feed_lamp"), lit, "grid {grid}: on again has its rays");
+    }
+}
