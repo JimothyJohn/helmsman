@@ -366,3 +366,267 @@ fn on_a_box_discard_of_a_held_step_keeps_the_saved_steps_on_the_box() {
         "the instruction is back in the box: {field:?}"
     );
 }
+
+/// What the page says of the last instruction: its outcome line, if any,
+/// and everything drawn, in lower case.
+fn told(h: &mut Harness) -> String {
+    let outcome = h
+        .bv()
+        .instruct
+        .outcome
+        .as_ref()
+        .map(|o| format!("{o:?}"))
+        .unwrap_or_default();
+    format!("{outcome} {}", screen_text(h)).to_lowercase()
+}
+
+/// Apply pressed on the step held and one frame drawn: the page's save of
+/// the step, taken off the wire so the box has not had it yet.
+fn apply_and_hold_the_save(h: &mut Harness) -> Vec<PReq> {
+    h.press("agent apply");
+    h.frame(vec![]);
+    let held = std::mem::take(&mut h.bv().psent);
+    assert_eq!(
+        saves(&held),
+        1,
+        "Apply sends the step's save: {:?}",
+        held.iter()
+            .map(|q| format!("{} {}", q.method, q.url))
+            .collect::<Vec<_>>()
+    );
+    held
+}
+
+/// The saves taken off the wire reach the box and its answers reach the
+/// page.
+fn deliver(b: &Bench, jar: &Jar, h: &mut Harness, held: Vec<PReq>) {
+    let answers = held
+        .into_iter()
+        .map(|q| {
+            let a = b.send(jar, &q);
+            (q.call, a)
+        })
+        .collect();
+    let (ctx, now) = (h.ctx.clone(), h.time);
+    h.bv().step_all(&ctx, vec![], answers, now);
+}
+
+/// Round 3, 6 (review of PR #717): a step's save the box refuses (a second
+/// page saved `main.st` in between: a version conflict) stops the plan.
+/// The page says the step was not saved and the plan stopped, and never
+/// "once the box answers" (it did answer). Step 2 is not asked.
+#[test]
+fn on_a_box_a_steps_save_refused_says_not_saved_and_the_plan_stopped() {
+    let b = Bench::new();
+    let (jar, jb) = (Jar::default(), Jar::default());
+    let mut h = box_page(&b, &jar);
+    let mut sent = Vec::new();
+    box_step_one_held(&b, &jar, &mut h, &mut sent);
+    // A second page saves main.st under the held step.
+    let mut c = page(&b, &jb, Some(("alice", ALICE)));
+    c.projects.open_project("line");
+    settle(&b, &jb, &mut c.projects);
+    c.projects.open_file("main.st");
+    settle(&b, &jb, &mut c.projects);
+    let theirs = format!("(* theirs *)\n{LAMP}");
+    c.projects.current_mut().unwrap().text.clone_from(&theirs);
+    c.projects.save();
+    settle(&b, &jb, &mut c.projects);
+    assert_eq!(on_box(&b, "line", "main.st"), theirs, "their save landed");
+    let n = asked(&mut h);
+    h.press("agent apply");
+    sent.extend(settle_box(&b, &jar, &mut h));
+    h.wait(0.3);
+    sent.extend(settle_box(&b, &jar, &mut h));
+    assert_eq!(
+        on_box(&b, "line", "main.st"),
+        theirs,
+        "the step did not overwrite theirs"
+    );
+    assert_eq!(asked(&mut h), n, "step 2 is not asked after a refused save");
+    let said = told(&mut h);
+    assert!(
+        said.contains("not saved"),
+        "the page says the step was not saved: {said}"
+    );
+    assert!(said.contains("stopped"), "and that the plan stopped: {said}");
+    assert!(
+        !said.contains("once the box answers"),
+        "the box did answer; nothing says to wait for it: {said}"
+    );
+}
+
+/// Round 3, 6: the project switched while a step's save is on its way.
+/// The save lands, the plan ends, and an outcome line says the plan
+/// stopped and which steps were applied. Step 2 is never asked.
+#[test]
+fn on_a_box_a_plan_ended_by_a_project_switch_mid_save_says_it_stopped_and_what_was_applied() {
+    let b = Bench::new();
+    let jar = Jar::default();
+    let mut h = box_page(&b, &jar);
+    make(&b, &jar, &mut h.bv().projects, "second", &[("main.st", LAMP)]);
+    settle_box(&b, &jar, &mut h);
+    open_line(&b, &jar, &mut h);
+    let mut sent = Vec::new();
+    box_step_one_held(&b, &jar, &mut h, &mut sent);
+    let n = asked(&mut h);
+    let held = apply_and_hold_the_save(&mut h);
+    h.bv().projects.open_project("second");
+    sent.extend(settle_box(&b, &jar, &mut h));
+    deliver(&b, &jar, &mut h, held);
+    sent.extend(settle_box(&b, &jar, &mut h));
+    h.wait(0.3);
+    sent.extend(settle_box(&b, &jar, &mut h));
+    let file = on_box(&b, "line", "main.st");
+    assert!(
+        file.contains("(* note 9 *)") && !file.contains("(* note 10 *)"),
+        "step 1's save reached the box: {file}"
+    );
+    assert_eq!(asked(&mut h), n, "step 2 is never asked");
+    let outcome = h
+        .bv()
+        .instruct
+        .outcome
+        .as_ref()
+        .map(|o| format!("{o:?}").to_lowercase());
+    let Some(outcome) = outcome else {
+        panic!(
+            "an outcome line says the plan stopped; there is none: {}",
+            screen_text(&h)
+        )
+    };
+    assert!(
+        outcome.contains("stopped") && outcome.contains("step 1"),
+        "the outcome says the plan stopped and that step 1 was applied: {outcome}"
+    );
+}
+
+/// Round 3, 7: a new instruction sent while a held step's save is on its
+/// way drops the old plan: once the save lands, the old plan's next step
+/// is never asked, and nothing of it is held.
+#[test]
+fn on_a_box_a_new_instruction_while_a_step_saves_drops_the_old_plan() {
+    let b = Bench::new();
+    let jar = Jar::default();
+    let mut h = box_page(&b, &jar);
+    let mut sent = Vec::new();
+    box_step_one_held(&b, &jar, &mut h, &mut sent);
+    let held = apply_and_hold_the_save(&mut h);
+    let n = asked(&mut h);
+    h.bv().instruct.draft = "comment it".into();
+    assert!(
+        has(&h, "agent send"),
+        "Send is offered while the step saves: {}",
+        screen_text(&h)
+    );
+    h.press("agent send");
+    h.frame(vec![]);
+    assert_eq!(asked(&mut h), n + 1, "the new instruction is sent");
+    assert!(asked_last(&mut h).contains("comment it"));
+    deliver(&b, &jar, &mut h, held);
+    sent.extend(settle_box(&b, &jar, &mut h));
+    h.wait(0.3);
+    sent.extend(settle_box(&b, &jar, &mut h));
+    let after: Vec<String> = h.bv().chat_sent[n + 1..]
+        .iter()
+        .map(|q| {
+            let body: Json = serde_json::from_str(&q.body).unwrap_or_default();
+            body["message"].as_str().unwrap_or_default().to_string()
+        })
+        .collect();
+    for m in &after {
+        assert!(
+            !m.contains(NAMES[1]) && !m.contains("Step 2"),
+            "the old plan's step 2 is never asked after a new instruction: {m}"
+        );
+    }
+    // The new instruction answered (two notes more than the box holds, a
+    // change within the cap): still nothing of the old plan.
+    let more = answered(&b, &jar, &mut h, &mut sent, &answer(&noted(12)));
+    let last = asked_last(&mut h);
+    assert!(
+        !last.contains(NAMES[1]) && !last.contains("Step 2"),
+        "the old plan's step 2 is never asked: {last}"
+    );
+    assert_eq!(more, 0, "the new instruction's answer asks nothing more: {last}");
+    assert!(
+        !has(&h, "agent pending step"),
+        "nothing of the old plan is held: {}",
+        screen_text(&h)
+    );
+    // Its change held and applied: the old plan does not come back.
+    assert!(
+        has(&h, "agent apply"),
+        "the new change is held: {}",
+        screen_text(&h)
+    );
+    let n = asked(&mut h);
+    h.press("agent apply");
+    sent.extend(settle_box(&b, &jar, &mut h));
+    h.wait(0.3);
+    sent.extend(settle_box(&b, &jar, &mut h));
+    assert_eq!(
+        on_box(&b, "line", "main.st"),
+        noted(12),
+        "the new change is saved"
+    );
+    assert_eq!(
+        asked(&mut h),
+        n,
+        "nothing is asked after the new change is applied: {}",
+        if asked(&mut h) > n {
+            asked_last(&mut h)
+        } else {
+            String::new()
+        }
+    );
+    assert!(!has(&h, "agent run steps"), "no old plan left to go on with");
+}
+
+/// Round 3, 7, the other order: the new instruction is answered while the
+/// old step's save is still on its way, and then the save lands. The old
+/// plan's next step is never asked, and the new change stays the one held.
+#[test]
+fn on_a_box_a_new_instruction_answered_before_the_steps_save_lands_drops_the_old_plan() {
+    let b = Bench::new();
+    let jar = Jar::default();
+    let mut h = box_page(&b, &jar);
+    let mut sent = Vec::new();
+    box_step_one_held(&b, &jar, &mut h, &mut sent);
+    let held = apply_and_hold_the_save(&mut h);
+    let n = asked(&mut h);
+    h.bv().instruct.draft = "comment it".into();
+    h.press("agent send");
+    h.frame(vec![]);
+    assert_eq!(asked(&mut h), n + 1, "the new instruction is sent");
+    box_answer(&mut h, &answer(&noted(12)));
+    h.frame(vec![]);
+    h.frame(vec![]);
+    deliver(&b, &jar, &mut h, held);
+    sent.extend(settle_box(&b, &jar, &mut h));
+    h.wait(0.3);
+    sent.extend(settle_box(&b, &jar, &mut h));
+    let later: Vec<String> = h.bv().chat_sent[n + 1..]
+        .iter()
+        .map(|q| {
+            let body: Json = serde_json::from_str(&q.body).unwrap_or_default();
+            body["message"].as_str().unwrap_or_default().to_string()
+        })
+        .collect();
+    for m in &later {
+        assert!(
+            !m.contains(NAMES[1]) && !m.contains("Step 2"),
+            "the old plan's step 2 is never asked after a new instruction: {m}"
+        );
+    }
+    assert!(
+        !has(&h, "agent pending step"),
+        "nothing of the old plan is held: {}",
+        screen_text(&h)
+    );
+    let file = on_box(&b, "line", "main.st");
+    assert!(
+        file.contains("(* note 9 *)") && !file.contains("(* note 10 *)"),
+        "the old step's save landed: {file}"
+    );
+}
