@@ -1100,8 +1100,9 @@ impl Instruct {
                 if steps.is_empty() {
                     // Words where a plan was asked for, after an answer
                     // over the size of a step: nothing to go on with.
-                    let code = crate::edits::expand(&run.scope, env.files, answer)
-                        .map_or(true, |w| verify::check(&run.scope, env.files, &w, env.settings).code);
+                    let code = crate::edits::expand(&run.scope, env.files, answer).map_or(true, |w| {
+                        verify::check(&run.scope, env.files, &w, env.settings).code
+                    });
                     if self.sized && !code {
                         self.run = Some(run);
                         self.failed(NO_PLAN_SIZED);
@@ -1112,7 +1113,11 @@ impl Instruct {
                 // It ran out of room in one go and the Agent still sees
                 // one step: nothing more to split.
                 self.run = Some(run);
-                self.failed(if self.sized { NO_PLAN_SIZED } else { NO_PLAN_CUT_OFF });
+                self.failed(if self.sized {
+                    NO_PLAN_SIZED
+                } else {
+                    NO_PLAN_CUT_OFF
+                });
                 return Step::Done;
             }
             let message = env.message(&run.instruction, &run.earlier, self.edits, &self.about);
