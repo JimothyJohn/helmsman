@@ -136,11 +136,80 @@ fn archive_named(stage: &Path, target: &str, members: &[&str]) -> PathBuf {
         .arg(&out)
         .args(members));
     assert!(tar.status.success(), "{}", said(&tar));
+    with_checksum(stage, &name);
+    out
+}
+
+/// `stage/name`'s `.sha256` beside it, as a release carries it.
+fn with_checksum(stage: &Path, name: &str) {
     let sum = run(Command::new("bash").current_dir(stage).arg("-c").arg(format!(
         "if command -v sha256sum >/dev/null; then sha256sum {name}; else shasum -a 256 {name}; fi > {name}.sha256"
     )));
     assert!(sum.status.success(), "{}", said(&sum));
+}
+
+/// A member of a hand-written archive: its name exactly as stored, its
+/// bytes (`None`: a directory) and its mode.
+type Member<'a> = (&'a str, Option<&'a [u8]>, u32);
+
+/// `target`'s release archive in `stage`, with its checksum, written byte
+/// by byte (ustar, then gzip) so every member's name is stored exactly as
+/// given: GNU tar drops a leading `../` when it packs and bsdtar keeps it,
+/// so an archive the host's tar packs would not hold the same names on a
+/// Linux runner as on a Mac.
+fn written_archive(stage: &Path, target: &str, entries: &[Member]) -> PathBuf {
+    fn octal(field: &mut [u8], value: u64) {
+        let digits = format!("{value:0width$o}", width = field.len() - 1);
+        field[..digits.len()].copy_from_slice(digits.as_bytes());
+    }
+    let mut tar = Vec::new();
+    for &(name, bytes, mode) in entries {
+        assert!(name.len() < 100, "{name}: a ustar name has 100 bytes");
+        let mut header = [0u8; 512];
+        header[..name.len()].copy_from_slice(name.as_bytes());
+        octal(&mut header[100..108], u64::from(mode));
+        octal(&mut header[108..116], 0);
+        octal(&mut header[116..124], 0);
+        octal(&mut header[124..136], bytes.map_or(0, |b| b.len() as u64));
+        octal(&mut header[136..148], 0);
+        header[148..156].fill(b' ');
+        header[156] = if bytes.is_some() { b'0' } else { b'5' };
+        header[257..263].copy_from_slice(b"ustar\0");
+        header[263..265].copy_from_slice(b"00");
+        let sum: u64 = header.iter().map(|&b| u64::from(b)).sum();
+        octal(&mut header[148..155], sum);
+        tar.extend_from_slice(&header);
+        if let Some(b) = bytes {
+            tar.extend_from_slice(b);
+            tar.resize(tar.len().div_ceil(512) * 512, 0);
+        }
+    }
+    tar.resize(tar.len() + 1024, 0);
+    let name = format!("helmsman-{target}.tar.gz");
+    let plain = stage.join(format!("helmsman-{target}.tar"));
+    fs::write(&plain, tar).unwrap();
+    let gz = Command::new("gzip").arg("-nc").arg(&plain).output().unwrap();
+    assert!(gz.status.success(), "{}", said(&gz));
+    fs::remove_file(&plain).unwrap();
+    let out = stage.join(&name);
+    fs::write(&out, gz.stdout).unwrap();
+    with_checksum(stage, &name);
     out
+}
+
+/// A release for `target` as [`written_archive`] writes it (the unit only
+/// for Linux), and `extra` beside its members.
+fn written_release_with(stage: &Path, target: &str, extra: &str) -> PathBuf {
+    let mut entries: Vec<Member> = vec![
+        ("helmsman-plc", Some(b"#!/bin/sh\necho x\n"), 0o755),
+        ("ui/", None, 0o755),
+        ("ui/index.html", Some(b"<!doctype html><title>x</title>"), 0o644),
+        (extra, Some(b"x"), 0o644),
+    ];
+    if target != MAC {
+        entries.insert(1, ("helmsman-plc.service", Some(b"[Unit]\n"), 0o644));
+    }
+    written_archive(stage, target, &entries)
 }
 
 /// The installer on an `x86_64` Linux machine, whatever the host is.
@@ -319,7 +388,7 @@ fn an_upgrade_replaces_the_box_and_the_whole_editor_and_keeps_the_settings() {
 fn an_archive_that_is_not_exactly_a_release_installs_nothing() {
     // (what it is, how it is made, what the installer says)
     type Make = fn(&Path) -> PathBuf;
-    let cases: [(&str, Make, &str); 7] = [
+    let cases: [(&str, Make, &str); 8] = [
         (
             "a checksum that does not match",
             |_| {
@@ -334,31 +403,13 @@ fn an_archive_that_is_not_exactly_a_release_installs_nothing() {
         ),
         (
             "a path that leaves the folder",
-            |d| {
-                pieces(d, "x");
-                fs::create_dir_all(d.join("ui")).unwrap();
-                fs::write(d.join("ui/index.html"), "x").unwrap();
-                fs::write(d.join("helmsman-plc.service"), "[Unit]\n").unwrap();
-                fs::write(d.join("escaped"), "x").unwrap();
-                fs::create_dir_all(d.join("in")).unwrap();
-                // tar keeps the name as given: `in/../escaped`.
-                let name = format!("helmsman-{TARGET}.tar.gz");
-                let out = Command::new("tar")
-                    .current_dir(d.join("in"))
-                    .args([
-                        "-czf",
-                        &format!("../{name}"),
-                        "../escaped",
-                        "../helmsman-plc",
-                        "../helmsman-plc.service",
-                        "../ui",
-                    ])
-                    .output()
-                    .unwrap();
-                assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-                d.join(name)
-            },
-            "nothing installed",
+            |d| written_release_with(d, TARGET, "../escaped"),
+            "a path it should not",
+        ),
+        (
+            "a path that leaves the folder through the editor's",
+            |d| written_release_with(d, TARGET, "ui/../../escaped"),
+            "a path it should not",
         ),
         (
             "a file a release does not hold",
@@ -637,7 +688,7 @@ fn a_mac_archive_that_is_not_exactly_a_release_installs_nothing() {
     // (what it is, how it is made, what the installer says beside
     // "nothing installed")
     type Make = fn(&Path) -> PathBuf;
-    let cases: [(&str, Make, &str); 7] = [
+    let cases: [(&str, Make, &str); 8] = [
         (
             "a checksum that does not match",
             |_| {
@@ -652,26 +703,13 @@ fn a_mac_archive_that_is_not_exactly_a_release_installs_nothing() {
         ),
         (
             "a path that leaves the folder",
-            |d| {
-                staged_mac(d);
-                fs::write(d.join("escaped"), "x").unwrap();
-                fs::create_dir_all(d.join("in")).unwrap();
-                let name = format!("helmsman-{MAC}.tar.gz");
-                let out = Command::new("tar")
-                    .current_dir(d.join("in"))
-                    .args([
-                        "-czf",
-                        &format!("../{name}"),
-                        "../escaped",
-                        "../helmsman-plc",
-                        "../ui",
-                    ])
-                    .output()
-                    .unwrap();
-                assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-                d.join(name)
-            },
-            "",
+            |d| written_release_with(d, MAC, "../escaped"),
+            "a path it should not",
+        ),
+        (
+            "a path that leaves the folder through the editor's",
+            |d| written_release_with(d, MAC, "ui/../../escaped"),
+            "a path it should not",
         ),
         (
             "a file a release does not hold",
@@ -851,4 +889,113 @@ fn without_an_override_the_installer_takes_the_hosts_system() {
         said(&out)
     );
     assert!(root.join("usr/local/bin/helmsman-plc").is_file());
+}
+
+/// macOS marks a file a browser saved (`com.apple.quarantine`) and would
+/// not start a program installed from it. Only macOS can set the mark, so
+/// on any other host there is nothing to check and the test says so as
+/// its ignore reason.
+#[test]
+#[cfg_attr(
+    not(target_os = "macos"),
+    ignore = "only macOS can mark a file as a browser download: nothing to check on this host"
+)]
+fn on_a_mac_an_archive_a_browser_saved_installs_nothing_and_says_to_use_the_tag() {
+    fn mark(file: &Path) {
+        let out = run(Command::new("xattr")
+            .args(["-w", "com.apple.quarantine", "0083;00000000;Safari;"])
+            .arg(file));
+        assert!(out.status.success(), "marking {}: {}", file.display(), said(&out));
+    }
+    fn unmark(file: &Path) {
+        let out = run(Command::new("xattr")
+            .args(["-d", "com.apple.quarantine"])
+            .arg(file));
+        assert!(
+            out.status.success(),
+            "unmarking {}: {}",
+            file.display(),
+            said(&out)
+        );
+    }
+    let refused = |what: &str, archive: &Path| {
+        let root = fresh("root");
+        let out = install_mac(&root, &["--local", archive.to_str().unwrap()]);
+        let text = said(&out);
+        assert!(!out.status.success(), "{what}: {text}");
+        for says in ["browser", "tag", "nothing installed"] {
+            assert!(text.contains(says), "{what}: says {says:?}: {text}");
+        }
+        assert!(!text.contains("fetching"), "{what}: nothing is fetched: {text}");
+        assert_eq!(tree(&root), Vec::<String>::new(), "{what}: nothing is installed");
+    };
+
+    let mac = packed_for(MAC, "saved");
+    mark(&mac);
+    refused("the Mac release, saved by a browser", &mac);
+
+    // Where a browser saves it: a folder whose name has a space.
+    let downloads = fresh("saved").join("My Downloads");
+    fs::create_dir_all(&downloads).unwrap();
+    let spaced = downloads.join(format!("helmsman-{MAC}.tar.gz"));
+    fs::copy(&mac, &spaced).unwrap();
+    fs::copy(
+        mac.with_extension("gz.sha256"),
+        spaced.with_extension("gz.sha256"),
+    )
+    .unwrap();
+    mark(&spaced);
+    refused("under a folder with a space in its name", &spaced);
+
+    // The mark is on the file, whatever name reaches it.
+    let linked = fresh("link");
+    let link = linked.join(format!("helmsman-{MAC}.tar.gz"));
+    std::os::unix::fs::symlink(&mac, &link).unwrap();
+    std::os::unix::fs::symlink(mac.with_extension("gz.sha256"), link.with_extension("gz.sha256")).unwrap();
+    refused("through a symbolic link", &link);
+
+    // A Mac with no `xattr` command cannot read the mark: the check does
+    // not apply and the archive installs as before.
+    let path = fresh("path");
+    for dir in ["/usr/bin", "/bin", "/usr/sbin", "/sbin"] {
+        for e in fs::read_dir(dir).unwrap().flatten() {
+            let to = path.join(e.file_name());
+            if e.file_name() != "xattr" && !to.exists() {
+                std::os::unix::fs::symlink(e.path(), to).unwrap();
+            }
+        }
+    }
+    let root = fresh("root");
+    let out = run(installer(&root, "Darwin", "arm64")
+        .env("PATH", &path)
+        .args(["--local", mac.to_str().unwrap()]));
+    assert!(out.status.success(), "no xattr: {}", said(&out));
+    assert!(
+        root.join("usr/local/bin/helmsman-plc").is_file(),
+        "no xattr: {}",
+        said(&out)
+    );
+
+    // Linux never looks at the mark.
+    let linux = packed("saved");
+    mark(&linux);
+    let root = fresh("root");
+    let out = install(&root, &["--local", linux.to_str().unwrap()]);
+    assert!(out.status.success(), "Linux: {}", said(&out));
+    assert!(
+        root.join("etc/systemd/system/helmsman-plc.service").is_file(),
+        "Linux: {}",
+        said(&out)
+    );
+
+    // The same archive without the mark installs as before.
+    unmark(&mac);
+    let root = fresh("root");
+    let out = install_mac(&root, &["--local", mac.to_str().unwrap()]);
+    assert!(out.status.success(), "unmarked: {}", said(&out));
+    assert!(
+        root.join("usr/local/share/helmsman-plc/ui/index.html").is_file(),
+        "unmarked: {}",
+        said(&out)
+    );
 }
