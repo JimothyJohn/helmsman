@@ -216,6 +216,16 @@ help the Agent or fix it at the machine. Text follows the Voice section above.
     a shared cargo `build-dir` was tried the same day and broke every
     test that starts a binary (cargo reuses one worktree's compiled test,
     with another worktree's paths in it), so do not share it.
+  - Staging site, `https://staging.helmsman.advin.io` (Nick, 2026-12-02:
+    "a public, internet (but restricted) facing instance, not a local
+    server"): CloudFormation stack `helmsman-staging-site`
+    (infra/staging-site.yaml, us-east-1) with the relay's
+    `agent-relay-staging` beside it, one shared password. Nothing runs
+    on the Studio. `make staging` updates it; by hand
+    `scripts/staging-site.sh deploy|publish|check|password`
+    (docs/PARITY.md, "The staging site"). Stop for good: `aws
+    cloudformation delete-stack --stack-name helmsman-staging-site`
+    after emptying its bucket, and the same for `agent-relay-staging`.
   - A new service (board, mock-up server) gets its own entry here first.
   - Anything else running is a leftover: `scripts/dev-processes.sh` lists
     every Helmsman process with its port and checkout, `--stop` stops all

@@ -17,7 +17,8 @@ leaves it there.
 make parity                                   # every journey on this checkout's box (no relay: agent journeys not run)
 make parity ARGS="--relay-bin target/compat/build/agent-relay-dev/debug/agent-relay-local"   # agent journeys on the stub (the relay make compat builds at agent-relay dev)
 make staging ARGS=--dry-run                   # check the dev tips: contracts, CI, journeys, tabs; nothing promoted
-make staging                                  # rebuild a stale playground, check the dev tips, promote them to staging
+make staging                                  # rebuild a stale playground, check the dev tips, promote them to staging, update the staging site
+make staging-site CMD=check                   # the staging site: 401 without the password, 200 with it, its relay answers
 make ship ARGS=--dry-run                      # check the staging tips the same way; nothing promoted
 make ship                                     # check staging, ask, promote to production, deploy the relay, wait for live, check live, report
 make ship ARGS=--live-only                    # the live half again
@@ -96,8 +97,8 @@ and stops, with the command that updates the checkout, if they differ
    ahead gets a `ship/<stamp>` branch at the candidate commit and a pull
    request from it into `staging` (`make staging`) or the default branch
    (`make ship`), merged with a merge commit once its checks are green. What
-   merged after the check is not promoted with it. `make staging` ends
-   here. For `make ship`, agent-relay is
+   merged after the check is not promoted with it. `make staging` then
+   updates the staging site (below) and ends there. For `make ship`, agent-relay is
    then deployed from a throwaway worktree at `main` (`make deploy`, which
    keeps the stack's settings).
 3. **Live.** It waits for `scripts/live-state.sh --at` each candidate commit
@@ -131,3 +132,28 @@ put it in that file's `JOURNEYS`. The gate tells you if you forgot either.
   drives the playground; `make canvas-smoke BOX=1` drives a box's page), and the
   Pi image, which `box-image.yml` boots under QEMU on its own schedule.
 - A box on site with `--site` (multicast, a fixed port).
+
+## The staging site
+
+`https://staging.helmsman.advin.io` serves the `staging` branch's `docs/`
+behind one shared password, from any network. Its playground is built
+against the staging relay (stack `agent-relay-staging`, deployed from
+agent-relay's `staging` branch by its `make deploy-staging`), so a chat
+there never reaches production's relay. Both are their own CloudFormation
+stacks beside production's; `infra/staging-site.yaml` is the site's (a
+private bucket, CloudFront, a certificate, and a function that asks every
+request for the password).
+
+```sh
+make staging-site CMD=deploy     # create or update the stack; the first run generates the password
+make staging-site CMD=publish    # build origin/staging's playground for the staging relay and upload docs/
+make staging-site CMD=check      # 401 without the password, 200 with it, the relay answers the site
+make staging-site CMD=password   # user name and password, to a terminal only
+```
+
+`make staging` runs the relay deploy, `publish` and `check` after it has
+promoted. The committed `docs/playground` is not what the staging site
+serves: that page is built for production's relay, and the address is
+compiled into it, so `publish` builds its own. The password lives in
+Secrets Manager (`helmsman/staging-site-password`); the stack holds only a
+hash. For a new password, delete the secret and deploy again.

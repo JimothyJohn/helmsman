@@ -2,7 +2,7 @@
 # Each target is a thin wrapper over a script in ./scripts/ so CI and humans run
 # the same thing.
 
-.PHONY: help staging ship install-dev lint fmt test-unit test-integration test-all live-state live-smoke compat help-site help-site-check help-shots test-interop opener-up opener-down opener-logs rusty-image test-oracle test-plcopen-corpus canvas canvas-web canvas-smoke canvas-serve playground playground-serve node-build node-clippy node-bench node-bench-check reclaim
+.PHONY: help staging staging-site ship install-dev lint fmt test-unit test-integration test-all live-state live-smoke compat help-site help-site-check help-shots test-interop opener-up opener-down opener-logs rusty-image test-oracle test-plcopen-corpus canvas canvas-web canvas-smoke canvas-serve playground playground-serve node-build node-clippy node-bench node-bench-check reclaim
 
 help:  ## Show this help.
 	@awk 'BEGIN{FS=":.*##"} /^[a-zA-Z_-]+:.*##/ { printf "  \033[1m%-18s\033[0m %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
@@ -39,8 +39,11 @@ parity:  ## Every feature in docs/FEATURES.md walked on this checkout's box (doc
 	cargo build -q --locked -p helmsman-compat
 	./target/debug/helmsman-compat parity --box target/debug/helmsman-plc --helmsman . --work target/parity $(ARGS)
 
-staging:  ## dev to staging: check the four dev tips (contracts, CI, every feature) and promote them to each repository's staging branch; nothing deploys (docs/PARITY.md; ARGS=--dry-run).
+staging:  ## dev to staging: check the four dev tips (contracts, CI, every feature) and promote them to each repository's staging branch, then update the staging site and its relay; production is untouched (docs/PARITY.md; ARGS=--dry-run).
 	./scripts/ship.sh --staging $(ARGS)
+
+staging-site:  ## The password-protected staging site (CMD=deploy|publish|check|password; scripts/staging-site.sh).
+	./scripts/staging-site.sh $(CMD)
 
 ship:  ## staging to production: check the four staging tips, promote them to the default branches, deploy the relay and show live does what staging does (docs/PARITY.md; ARGS=--dry-run, --yes, --live-only).
 	./scripts/ship.sh $(ARGS)
