@@ -460,7 +460,7 @@ fn on_a_box_a_steps_save_refused_says_not_saved_and_the_plan_stopped() {
 /// The save lands, the plan ends, and an outcome line says the plan
 /// stopped and which steps were applied. Step 2 is never asked.
 #[test]
-fn on_a_box_a_plan_ended_by_a_project_switch_mid_save_says_it_stopped_and_what_was_applied() {
+fn on_a_box_a_plan_ended_by_a_project_switch_mid_save_says_it_stopped_and_claims_no_save() {
     let b = Bench::new();
     let jar = Jar::default();
     let mut h = box_page(&b, &jar);
@@ -497,8 +497,29 @@ fn on_a_box_a_plan_ended_by_a_project_switch_mid_save_says_it_stopped_and_what_w
     };
     assert!(
         outcome.contains("stopped") && outcome.contains("step 1"),
-        "the outcome says the plan stopped and that step 1 was applied: {outcome}"
+        "the outcome says the plan stopped and names step 1: {outcome}"
     );
+    // Round 4, 2: the page cannot know whether the box saved the step of
+    // a project no longer open, so it claims no save and says where to
+    // look before sending the instruction again.
+    assert!(
+        outcome.contains("no longer open"),
+        "the outcome says the project is no longer open: {outcome}"
+    );
+    assert!(
+        outcome.contains("not known") || outcome.contains("not know"),
+        "the outcome says it is not known whether the box saved the step: {outcome}"
+    );
+    assert!(
+        outcome.contains("history"),
+        "the outcome says to look at History before sending it again: {outcome}"
+    );
+    for claim in ["updated main.st", "was saved", "saved to the box", "was applied"] {
+        assert!(
+            !outcome.contains(claim),
+            "the outcome does not claim the box saved it ({claim:?}): {outcome}"
+        );
+    }
 }
 
 /// Round 3, 7: a new instruction sent while a held step's save is on its

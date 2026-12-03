@@ -154,11 +154,15 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   smaller steps came back and nothing was changed, never that it "did
   not fit". A design's batch and a new project still run every step on
   a copy and write once: their plan's tooltip does not say to apply each
-  step, and a design batch that pauses says nothing has been written and
-  promises no steps already applied. On a box, a step whose save is
+  step, and a design batch or a new project's plan that pauses says
+  nothing has been written and promises no steps already applied, as its
+  Stop tooltip says. On a box, a step whose save is
   refused (a version conflict) says the step was not saved and the plan
   stopped; a project switched while a step saves ends the plan with an
-  outcome saying it stopped and which steps were applied; a new
+  outcome saying it stopped, that the project is no longer open, that it
+  is not known whether the box saved that step, and to look at History
+  before sending the instruction again, never that the step was saved
+  or applied; a new
   instruction sent while a step saves drops the old plan, whose next
   step is never asked for. Tests: `ui_tests::too_big_steps`,
   `box_projects_tests::too_big_steps_tests`, `steps_tests`,

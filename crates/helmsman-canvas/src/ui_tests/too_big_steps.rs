@@ -710,3 +710,77 @@ fn a_new_projects_plan_does_not_say_apply_each_step() {
         );
     }
 }
+
+/// Round 4, 1: a new project is built on a copy and written once, so when
+/// a step of its plan runs out of room and the plan pauses, nothing has
+/// been applied to a file. The pause promises no steps "already applied";
+/// it agrees with the Stop and "Try this step again" tooltips, which say
+/// Stop drops the plan and leaves the file as it is; and the file is
+/// unchanged.
+#[test]
+fn a_new_projects_paused_plan_promises_no_steps_already_applied() {
+    use crate::steps_tests::{PLAN, cut_off};
+    let mut h = page();
+    sim(&mut h).open_project("blink");
+    h.wait(0.2);
+    assert_eq!(sim(&mut h).scope(), crate::scope::Scope::NewProject);
+    let before = sim(&mut h).proj.files.clone();
+    let revs = versions(&mut h);
+    type_and_send(&mut h, "add a horn and latch the lamp");
+    cut_off(sim(&mut h));
+    h.wait(0.3);
+    let n = requests(&mut h);
+    reply(sim(&mut h), PLAN);
+    h.wait(0.3);
+    assert_eq!(requests(&mut h), n + 1, "step 1 goes by itself");
+    // Step 1 runs out of room; a split that comes back as the one step
+    // again cannot be split, and the plan pauses.
+    for _ in 0..3 {
+        if h.has("agent run steps") {
+            break;
+        }
+        let n = requests(&mut h);
+        cut_off(sim(&mut h));
+        h.wait(0.3);
+        if requests(&mut h) > n && !h.has("agent run steps") {
+            let more = answered(&mut h, &plan(&["add the horn output"]));
+            assert!(more <= 1, "no loop while splitting: {more} requests");
+        }
+    }
+    assert!(
+        h.has("agent run steps"),
+        "the plan pauses with Try this step again: {}",
+        screen_text(&h)
+    );
+    assert!(!h.has("agent apply"), "nothing held to apply");
+    let page = screen_text(&h);
+    let low = page.to_lowercase();
+    for promise in [
+        "already applied",
+        "keep the steps",
+        "keeps the steps",
+        "keep what is applied",
+        "keeps what is applied",
+        "steps applied",
+        "applied so far",
+    ] {
+        assert!(
+            !low.contains(promise),
+            "a new project is written once; the pause does not say {promise:?}: {page}"
+        );
+    }
+    let stop = tip_of(&mut h, "agent stop");
+    let again = tip_of(&mut h, "agent run steps");
+    for (what, tip) in [("Stop", &stop), ("Try this step again", &again)] {
+        assert!(
+            !tip.contains("already applied") && !tip.contains("keeps the steps"),
+            "the {what} tip promises no applied steps either: {tip:?}"
+        );
+    }
+    assert!(
+        stop.contains("as it is") || stop.contains("unchanged") || stop.contains("nothing"),
+        "the Stop tip says the file is left as it is: {stop:?}"
+    );
+    assert!(sim(&mut h).proj.files == before, "nothing written to a file");
+    assert_eq!(versions(&mut h), revs, "no version in History");
+}
