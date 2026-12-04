@@ -784,3 +784,300 @@ fn a_new_projects_paused_plan_promises_no_steps_already_applied() {
     assert!(sim(&mut h).proj.files == before, "nothing written to a file");
     assert_eq!(versions(&mut h), revs, "no version in History");
 }
+
+// ---- a checked step over the cap that will not split is held whole
+// (Nick, 2026-12-04, on the pause "Step 5 changes more than one step may
+// ... and could not be split into smaller steps. Nothing was changed by
+// this step.": "I hate this so much and wish it was banished from this
+// earth") ----
+
+/// Step 2 split in two by the Agent: these are its parts.
+const PARTS: [&str; 2] = [
+    "Add notes 10 to 14, note 10 to note 14, as comment lines just before the end.",
+    "Add notes 15 to 19, note 15 to note 19, as comment lines just before the end.",
+];
+
+/// The words of the pause that threw a checked step away.
+const THE_OLD_PAUSE: [&str; 3] = [
+    "could not be split into smaller steps",
+    "changes more than one step may",
+    "Nothing was changed by this step",
+];
+
+/// The step warning a step held whole over the cap carries, after its
+/// size.
+const BIGGER_THAN_USUAL: &str = "(a step is usually at most 8 blocks or 30 lines). It could not be made smaller. Look it over before you apply.";
+
+/// Step 1 applied; step 2 answered over the cap (31 lines more, its
+/// checks pass), split in two by the Agent, and the first part answered
+/// over the cap again (31 lines more). The page has the step's checked
+/// answer and has split once already.
+fn whole_step_answered(h: &mut Harness) {
+    step_one_held(h);
+    h.press("agent apply");
+    h.wait(0.3);
+    assert_eq!(main_st(h), noted(10), "step 1 applied");
+    assert!(asked_last(h).contains(NAMES[1]), "step 2 asked");
+    let more = answered(h, &answer(&noted(41)));
+    assert_no_refusal(h, "step 2 answered over the cap");
+    assert_eq!(more, 1, "step 2 over the cap is asked for as smaller steps first");
+    let more = answered(h, &plan(&PARTS));
+    assert_eq!(more, 1, "the split's first part is asked for at once");
+    assert!(asked_last(h).contains("note 10 to note 14"), "{}", asked_last(h));
+    let more = answered(h, &answer(&noted(41)));
+    assert_eq!(
+        more,
+        0,
+        "the part over the cap again is not split a second time: {}",
+        screen_text(h)
+    );
+}
+
+/// What a step held whole over the cap shows: held like any step, Apply
+/// on, nothing paused, no refusal, the old pause nowhere, and the warning.
+fn assert_held_whole(h: &Harness, k: usize, name: &str, size: &str) {
+    let page = screen_text(h);
+    for old in THE_OLD_PAUSE {
+        assert!(!page.contains(old), "the old pause {old:?} is gone: {page}");
+    }
+    assert!(
+        !h.has("agent run steps"),
+        "the plan is not paused (no Try this step again): {page}"
+    );
+    assert!(h.has("agent pending"), "the step is held: {page}");
+    assert!(h.has("agent apply"), "Apply is there: {page}");
+    assert!(
+        !h.has("agent pending refusal"),
+        "not held refused: {}",
+        text_of(h, "agent pending refusal")
+    );
+    assert!(
+        !page.contains("Too big for one step") && !page.contains("Ask for part of it"),
+        "nobody is sent to ask for a part: {page}"
+    );
+    let step = text_of(h, "agent pending step");
+    assert!(
+        step.starts_with(&format!("Step {k} of ")),
+        "the head says which step this is: {step:?}"
+    );
+    assert!(step.contains(name), "and its words: {step:?}");
+    let shown = text_of(h, "agent pending size");
+    assert!(shown.contains(size), "the size held: {shown:?}");
+    assert!(
+        h.has("agent pending warning"),
+        "the step held whole carries a warning: {page}"
+    );
+    // "This step is bigger than usual: {the size line as the panel shows
+    // it} (a step is usually ...". Look it over before you apply."
+    let warning = text_of(h, "agent pending warning");
+    let prefix = "This step is bigger than usual: ";
+    let Some(start) = warning.find(prefix) else {
+        panic!("the warning says the step is bigger than usual: {warning:?}")
+    };
+    let rest = &warning[start + prefix.len()..];
+    let Some(end) = rest.find(" (a step is usually") else {
+        panic!("the warning says how big a step usually is: {warning:?}")
+    };
+    let said = &rest[..end];
+    assert!(
+        said.ends_with(size) && shown.starts_with(said),
+        "the warning gives the step's size as the panel shows it ({shown:?}): {warning:?}"
+    );
+    assert!(
+        rest[end..].starts_with(&format!(" {BIGGER_THAN_USUAL}")),
+        "the warning says it could not be made smaller and to look it over: {warning:?}"
+    );
+}
+
+/// [`page`] in a window tall enough that a held step's buttons are in view
+/// whatever the warning's height, for the behaviour after Apply or Discard
+/// apart from the layout (which
+/// [`the_warning_of_a_step_held_whole_never_pushes_apply_out_of_view`]
+/// holds at the default height).
+fn tall_page() -> Harness {
+    let mut h = page();
+    h.size.y = 1600.0;
+    h.wait(0.3);
+    h
+}
+
+/// Nick's case, 2026-12-04: a step whose checked answer is over the cap and
+/// could not be made smaller is held for the engineer like any step, Apply
+/// on, with a warning that it is bigger than usual. Nothing is paused or
+/// thrown away, and nothing is written until Apply.
+#[test]
+fn a_checked_step_over_the_cap_that_cannot_be_made_smaller_is_held_with_a_warning() {
+    let mut h = page();
+    whole_step_answered(&mut h);
+    let before = versions(&mut h);
+    assert_held_whole(&h, 2, "note 10 to note 14", "31 lines");
+    assert_eq!(main_st(&h), noted(10), "held, not written");
+    assert_eq!(versions(&mut h), before, "no version until Apply");
+    let n = requests(&mut h);
+    h.wait(1.0);
+    assert_eq!(requests(&mut h), n, "nothing more is asked while it is held");
+    assert!(h.has("agent pending"), "and it stays held");
+}
+
+/// Apply on the step held whole writes it as its own version and starts
+/// the plan's next step with nothing typed, as for any step.
+#[test]
+fn apply_on_a_step_held_whole_writes_it_and_asks_for_the_next_step() {
+    let mut h = tall_page();
+    whole_step_answered(&mut h);
+    let before = versions(&mut h);
+    let n = requests(&mut h);
+    h.press("agent apply");
+    h.wait(0.3);
+    assert_eq!(main_st(&h), noted(41), "Apply wrote the step held whole");
+    assert_eq!(versions(&mut h), before + 1, "as its own version");
+    assert_eq!(
+        requests(&mut h),
+        n + 1,
+        "the next step is asked for with nothing typed: {}",
+        screen_text(&h)
+    );
+    let asked = asked_last(&mut h);
+    assert!(
+        asked.contains("note 15 to note 19"),
+        "the request is for the split's second part: {asked}"
+    );
+    assert!(
+        asked.contains("(* note 40 *)"),
+        "and works on the file with the step held whole in it: {asked}"
+    );
+    let more = answered(&mut h, &answer(&noted(42)));
+    assert_eq!(more, 0, "the next step within the cap is held");
+    assert_step_held(&h, 3, 4, "note 15 to note 19");
+    assert!(
+        !h.has("agent pending warning"),
+        "a step within the cap carries no size warning: {}",
+        screen_text(&h)
+    );
+}
+
+/// Discard on a step held whole is Discard on any held step: it drops the
+/// step and the rest of the plan, keeps the steps applied, asks nothing,
+/// and puts the instruction back in the box.
+#[test]
+fn discard_of_a_step_held_whole_drops_the_plan_and_keeps_the_steps_applied() {
+    let mut h = tall_page();
+    whole_step_answered(&mut h);
+    let before = versions(&mut h);
+    let n = requests(&mut h);
+    h.press("agent discard");
+    h.wait(0.5);
+    assert_eq!(
+        main_st(&h),
+        noted(10),
+        "step 1 stays written, the step held whole is dropped"
+    );
+    assert_eq!(versions(&mut h), before);
+    assert!(!h.has("agent pending"), "nothing held");
+    assert!(!h.has("agent run steps"), "no plan left to go on with");
+    assert_eq!(requests(&mut h), n, "the rest of the plan is not asked for");
+    let field = text_of(&h, "agent instruction");
+    assert!(
+        field.contains(INSTRUCTION),
+        "the instruction is back in the box: {field:?}"
+    );
+}
+
+/// The warning of a step held whole is laid out inside the right panel at
+/// its default width, with Apply, and neither panel grows.
+#[test]
+fn the_warning_of_a_step_held_whole_stays_inside_the_panels_default_width() {
+    let mut h = page();
+    let (left, right) = (h.rect("left"), h.rect("right"));
+    whole_step_answered(&mut h);
+    h.wait(0.3);
+    let (l, r) = (
+        h.rect("left").right() - left.right(),
+        right.left() - h.rect("right").left(),
+    );
+    assert!(
+        l.abs() <= 8.0 && r.abs() <= 8.0,
+        "the panels kept their width: left grew {l}, right grew {r}"
+    );
+    let edge = h.size.x - crate::editor::RIGHT_W;
+    for key in [
+        "agent pending warning",
+        "agent pending step",
+        "agent apply",
+        "agent discard",
+    ] {
+        let k = h.rect(key);
+        assert!(
+            k.left() >= edge - 1.0 && k.right() <= h.size.x + 1.0,
+            "{key} {k:?} stays in the panel's {} pt default width",
+            crate::editor::RIGHT_W
+        );
+    }
+}
+
+/// At the page's default height, where an ordinary step's Apply is in view
+/// in the answer area with room to spare (as a held change's is,
+/// `enter_deploy::a_long_check_list_never_pushes_apply_out_of_view`), the
+/// warning of a step held whole does not push Apply or Discard out of it,
+/// and Apply works from where it is drawn. (At 900 pt an ordinary step's
+/// Apply is already below the area on this page, so that height is not
+/// held here.)
+#[test]
+fn the_warning_of_a_step_held_whole_never_pushes_apply_out_of_view() {
+    let height = super::TALL_H;
+    let mut h = page();
+    h.size.y = height;
+    h.wait(0.3);
+    whole_step_answered(&mut h);
+    h.wait(0.4);
+    let area = h.rect("agent answer area");
+    for key in ["agent apply", "agent discard"] {
+        let k = h.rect(key);
+        assert!(
+            area.contains_rect(k),
+            "{height} pt tall: {key} {k:?} is in view in the answer area {area:?} (the warning is {:?})",
+            h.rect("agent pending warning")
+        );
+    }
+    let before = versions(&mut h);
+    h.press("agent apply");
+    h.wait(0.3);
+    assert_eq!(versions(&mut h), before + 1, "{height} pt tall: Apply applied");
+}
+
+/// Unchanged: a plan's step that runs out of room (no checked answer) and
+/// whose split is the one step again still pauses, says the step is too
+/// big for one answer and nothing was changed by it, and holds nothing.
+#[test]
+fn a_step_that_runs_out_of_room_and_cannot_be_split_still_pauses() {
+    use crate::steps_tests::cut_off;
+    let mut h = page();
+    step_one_held(&mut h);
+    h.press("agent apply");
+    h.wait(0.3);
+    assert!(asked_last(&mut h).contains(NAMES[1]), "step 2 asked");
+    let n = requests(&mut h);
+    cut_off(sim(&mut h));
+    h.wait(0.3);
+    assert_eq!(
+        requests(&mut h),
+        n + 1,
+        "the step cut off is asked for as smaller steps"
+    );
+    let more = answered(&mut h, &plan(&STEPS[1..2]));
+    assert_eq!(more, 0, "its split is the one step: no loop");
+    assert!(
+        h.has("agent run steps"),
+        "the plan pauses with Try this step again: {}",
+        screen_text(&h)
+    );
+    assert!(!h.has("agent apply"), "nothing held to apply");
+    assert!(!h.has("agent pending warning"), "nothing held whole");
+    let page = screen_text(&h);
+    assert!(
+        page.contains("Step 2 is too big for one answer and could not be split"),
+        "the pause says so: {page}"
+    );
+    assert!(page.contains("Nothing was changed by this step"), "{page}");
+    assert_eq!(main_st(&h), noted(10), "step 1 stays written");
+}

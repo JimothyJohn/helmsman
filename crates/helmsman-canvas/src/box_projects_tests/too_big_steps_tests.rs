@@ -651,3 +651,128 @@ fn on_a_box_a_new_instruction_answered_before_the_steps_save_lands_drops_the_old
         "the old step's save landed: {file}"
     );
 }
+
+/// Step 2 split in two by the box's Agent: its parts.
+const PARTS: [&str; 2] = [
+    "Add notes 10 to 14, note 10 to note 14, as comment lines just before the end.",
+    "Add notes 15 to 19, note 15 to note 19, as comment lines just before the end.",
+];
+
+/// Nick's case on a box (2026-12-04): step 2's checked answer over the cap,
+/// split once, and its first part over the cap again is held whole like
+/// any step, Apply on, with a warning that it is bigger than usual and
+/// could not be made smaller; the old pause never shows. Apply saves it to
+/// the box, and only then is the next step asked. Discard of it, on a
+/// second page, keeps step 1 on the box and asks nothing.
+#[test]
+fn on_a_box_a_checked_step_over_the_cap_that_cannot_be_made_smaller_is_held_and_applies() {
+    for discard in [false, true] {
+        let b = Bench::new();
+        let jar = Jar::default();
+        let mut h = box_page(&b, &jar);
+        let (left, right) = (h.rect("left"), h.rect("right"));
+        let mut sent = Vec::new();
+        box_step_one_held(&b, &jar, &mut h, &mut sent);
+        h.press("agent apply");
+        sent.extend(settle_box(&b, &jar, &mut h));
+        h.wait(0.2);
+        sent.extend(settle_box(&b, &jar, &mut h));
+        assert!(asked_last(&mut h).contains(NAMES[1]), "step 2 asked");
+        let more = answered(&b, &jar, &mut h, &mut sent, &answer(&noted(41)));
+        assert_no_refusal(&h, "step 2 answered over the cap");
+        assert_eq!(more, 1, "step 2 over the cap is asked for as smaller steps first");
+        let more = answered(&b, &jar, &mut h, &mut sent, &plan(&PARTS));
+        assert_eq!(more, 1, "the split's first part is asked at once");
+        let more = answered(&b, &jar, &mut h, &mut sent, &answer(&noted(41)));
+        assert_eq!(more, 0, "not split a second time: {}", screen_text(&h));
+        let page = screen_text(&h);
+        for old in [
+            "could not be split into smaller steps",
+            "changes more than one step may",
+            "Nothing was changed by this step",
+        ] {
+            assert!(!page.contains(old), "the old pause {old:?} is gone: {page}");
+        }
+        assert!(!has(&h, "agent run steps"), "not paused: {page}");
+        assert_step_held(&h, 2, 4, "note 10 to note 14");
+        assert!(has(&h, "agent pending warning"), "it carries a warning: {page}");
+        let warning = squash(&text_in(&h, "agent pending warning"));
+        let shown = squash(&text_in(&h, "agent pending size"));
+        let size = shown.find("31 lines").map(|k| &shown[..k + "31 lines".len()]);
+        assert!(size.is_some(), "the size held: {shown:?}");
+        assert!(
+            warning.contains(&format!(
+                "This step is bigger than usual: {} (a step is usually at most 8 blocks or 30 lines). It could not be made smaller. Look it over before you apply.",
+                size.unwrap_or_default()
+            )),
+            "the warning gives the size as the panel shows it ({shown:?}): {warning:?}"
+        );
+        let (l, r) = (
+            h.rect("left").right() - left.right(),
+            right.left() - h.rect("right").left(),
+        );
+        assert!(
+            l.abs() <= 8.0 && r.abs() <= 8.0,
+            "the panels kept their width: left grew {l}, right grew {r}"
+        );
+        let edge = 1400.0 - crate::editor::RIGHT_W;
+        let k = h.rect("agent pending warning");
+        assert!(
+            k.left() >= edge - 1.0 && k.right() <= 1401.0,
+            "the warning {k:?} stays in the panel's default width"
+        );
+        let file = on_box(&b, "line", "main.st");
+        assert!(
+            file.contains("(* note 9 *)") && !file.contains("(* note 10 *)"),
+            "held, not saved: {file}"
+        );
+        assert_eq!(saves(&sent), 1);
+        let area = h.rect("agent answer area");
+        for key in ["agent apply", "agent discard"] {
+            let k = h.rect(key);
+            assert!(
+                area.contains_rect(k),
+                "{key} {k:?} is in view in the answer area {area:?} (the warning is {:?})",
+                h.rect("agent pending warning")
+            );
+        }
+        let n = asked(&mut h);
+        if discard {
+            h.press("agent discard");
+            sent.extend(settle_box(&b, &jar, &mut h));
+            h.wait(0.5);
+            sent.extend(settle_box(&b, &jar, &mut h));
+            let file = on_box(&b, "line", "main.st");
+            assert!(
+                file.contains("(* note 9 *)") && !file.contains("(* note 10 *)"),
+                "the box keeps step 1, the step held whole is dropped: {file}"
+            );
+            assert_eq!(saves(&sent), 1, "nothing more saved");
+            assert!(!has(&h, "agent pending"), "nothing held");
+            assert!(!has(&h, "agent run steps"), "no plan left");
+            assert_eq!(asked(&mut h), n, "the rest of the plan is not asked for");
+            continue;
+        }
+        h.press("agent apply");
+        for _ in 0..10 {
+            h.frame(vec![]);
+        }
+        assert_eq!(asked(&mut h), n, "the next step waits for the save");
+        sent.extend(settle_box(&b, &jar, &mut h));
+        h.wait(0.2);
+        sent.extend(settle_box(&b, &jar, &mut h));
+        assert_eq!(
+            on_box(&b, "line", "main.st"),
+            noted(41),
+            "the step held whole is saved"
+        );
+        assert_eq!(saves(&sent), 2, "as its own save");
+        assert_eq!(asked(&mut h), n + 1, "then the next step is asked, nothing typed");
+        let msg = asked_last(&mut h);
+        assert!(
+            msg.contains("note 15 to note 19"),
+            "for the split's second part: {msg}"
+        );
+        assert_eq!(deploys(&sent), 0, "saved, not deployed");
+    }
+}
