@@ -1114,3 +1114,203 @@ fn the_code_headers_deploy_is_green_with_an_edit_to_deploy() {
         assert!(!c.is_some_and(is_yellow), "{k}: not yellow: {c:?}");
     }
 }
+
+// ======================================================================
+// Review round 1 (2026-12-03): Deploy goes on only from a change that was
+// written, and only says it can deploy where it does
+// ======================================================================
+
+/// What the page's Messages log gained since it held `from` lines.
+fn logged_since(h: &mut Harness, from: usize) -> Vec<String> {
+    sim(h).log.iter().skip(from).map(|m| m.text.clone()).collect()
+}
+
+/// docs/UI.md "Apply refuses if the file changed since Send", and Deploy
+/// with a change held is Apply then deploy: when the Apply part is
+/// refused, nothing is deployed either. The edit by hand stays in the
+/// file, is not run, and no version is added; the tab says nothing was
+/// applied.
+#[test]
+fn after_an_edit_by_hand_since_send_deploy_or_enter_applies_nothing_and_deploys_nothing() {
+    for by_enter in [false, true] {
+        let what = if by_enter {
+            "Enter in the empty box"
+        } else {
+            "a click on Deploy"
+        };
+        let mut h = held(ARM + 0.3);
+        let ran = running(&mut h);
+        let mark = type_in_editor(&mut h);
+        h.wait(ARM + 0.2);
+        assert!(sim(&mut h).instruct.pending.is_some(), "{what}: still held");
+        let (revs, edited) = (versions(&mut h), main_st(&mut h));
+        let logs = sim(&mut h).log.len();
+        if by_enter {
+            focus_field(&mut h);
+            assert!(sim(&mut h).instruct.draft.is_empty(), "{what}: the box is empty");
+            tap(&mut h);
+        } else {
+            h.press("agent deploy");
+        }
+        h.wait(0.4);
+        let said = logged_since(&mut h, logs);
+        assert_eq!(versions(&mut h), revs, "{what}: no version was added: {said:?}");
+        assert_eq!(main_st(&mut h), edited, "{what}: the edit by hand stands");
+        assert!(
+            !running(&mut h).contains(mark),
+            "{what}: the edit by hand was deployed: {said:?}"
+        );
+        assert_eq!(running(&mut h), ran, "{what}: the page runs what it ran");
+        assert!(
+            !said.iter().any(|m| m.starts_with("Deployed")),
+            "{what}: a deploy was logged: {said:?}"
+        );
+        let notice = sim(&mut h).notice.clone().unwrap_or_default();
+        assert!(
+            !notice.contains("is running in this page"),
+            "{what}: the page says something runs: {notice:?}"
+        );
+        h.frame(vec![]);
+        let tab = text_in(&h, "agent answer area").to_lowercase();
+        assert!(
+            tab.contains("nothing was applied") || tab.contains("not applied"),
+            "{what}: the tab says the change was not applied: {tab:?}"
+        );
+    }
+}
+
+/// A new program from the Agent asks for its project's name before it is
+/// anywhere (docs/UI.md, "a new project ... written once"). While that
+/// is asked, Deploy deploys nothing: what is open is not run again and
+/// the name is still asked.
+#[test]
+fn a_new_program_waiting_for_its_name_is_not_deployed_and_what_is_open_is_not_redeployed() {
+    let mut h = plain_page();
+    sim(&mut h).open_project("blink");
+    h.wait(0.3);
+    assert_eq!(sim(&mut h).scope(), crate::scope::Scope::NewProject);
+    focus_field(&mut h);
+    h.frame(vec![Event::Text("make a lamp that latches".into())]);
+    h.press("agent send");
+    h.frame(vec![]);
+    for _ in 0..3 {
+        if !sim(&mut h).instruct.busy() {
+            break;
+        }
+        reply(sim(&mut h), &latched_answer());
+        h.wait(0.2);
+    }
+    assert!(sim(&mut h).program_name.is_some(), "the name is asked");
+    h.wait(ARM + 0.3);
+    let (ran, logs) = (running(&mut h), sim(&mut h).log.len());
+    h.press("agent deploy");
+    h.wait(0.4);
+    let said = logged_since(&mut h, logs);
+    assert!(
+        !said.iter().any(|m| m.starts_with("Deployed")),
+        "a deploy was logged before the name: {said:?}"
+    );
+    assert_eq!(running(&mut h), ran, "what is open was not run again");
+    assert!(sim(&mut h).program_name.is_some(), "the name is still asked");
+}
+
+/// docs/UI.md: "A plan with steps still to come is not deployed this
+/// way", and the warning "says it can be deployed" only where the button
+/// deploys it. A held step with steps to come whose checks did not all
+/// pass says it can be applied, not deployed. (The single held change's
+/// "apply and deploy" is
+/// `a_change_whose_checks_did_not_pass_reads_as_a_warning_that_says_it_can_be_applied_and_deployed`.)
+#[test]
+fn a_held_step_with_more_to_come_whose_checks_did_not_pass_does_not_promise_a_deploy() {
+    let mut h = plain_page();
+    let answer = |code: &str| format!("Why: as asked.\n\n```st\n{code}```\n\n{}", follows());
+    focus_field(&mut h);
+    h.frame(vec![Event::Text("add thirty-one notes before the end".into())]);
+    h.press("agent send");
+    h.frame(vec![]);
+    reply(sim(&mut h), &answer(&noted(31)));
+    h.wait(0.3);
+    reply(
+        sim(&mut h),
+        "1. Add the first ten notes, note 0 to note 9, as comment lines just before the end of the program.\n2. Add the next ten notes, note 10 to note 19, as comment lines just before the end of the program.\n3. Add the last eleven notes, note 20 to note 30, as comment lines just before the end of the program.\n",
+    );
+    h.wait(0.3);
+    // Step 1, with a scenario of its own that fails.
+    let red = answer_with(&noted(10), &[off("off_0", false)]);
+    for _ in 0..4 {
+        if !sim(&mut h).instruct.busy() {
+            break;
+        }
+        reply(sim(&mut h), &red);
+        h.wait(0.2);
+    }
+    h.wait(ARM + 0.3);
+    assert!(h.has("agent pending step"), "step 1 of 3 is held");
+    assert!(
+        h.has("agent pending checks"),
+        "its checks that did not pass are said: {:?}",
+        sim(&mut h).instruct.outcome
+    );
+    let line = text_in(&h, "agent pending checks");
+    let low = line.to_lowercase();
+    assert!(line.starts_with("Warning:"), "a warning: {line:?}");
+    assert!(
+        !low.contains("deploy"),
+        "a step with more to come promises no deploy: {line:?}"
+    );
+    assert!(low.contains("apply"), "it says it can still be applied: {line:?}");
+    let fill = fill_of(&h.shapes, h.rect("agent deploy"));
+    assert!(
+        fill.is_none_or(|c| !is_green(c)),
+        "and Deploy is off for it: {fill:?}"
+    );
+}
+
+/// docs/UI.md: Deploy is "gray when there is nothing to deploy (in the
+/// page: the files are what runs, and the Code header's Deploy is gray
+/// with it)". Its tip says there is nothing new and names the shortcut,
+/// Ctrl Shift Enter. Any edit that reaches the files turns it green, typed
+/// or not, and deploying it makes it gray again.
+#[test]
+fn the_code_headers_deploy_is_gray_with_nothing_new_and_green_after_any_edit() {
+    let mut h = plain_page();
+    h.app.chrome.show(crate::editor::Pane::Code);
+    h.wait(0.6);
+    assert!(h.has("code deploy"));
+    let c = fill_of(&h.shapes, h.rect("code deploy"));
+    assert!(
+        c.is_none_or(|c| !is_green(c)),
+        "gray with the files what runs: {c:?}"
+    );
+    let tip = tip_of(&mut h, "code deploy");
+    let low = tip.to_lowercase();
+    assert!(
+        low.contains("nothing new") || low.contains("nothing to deploy") || low.contains("already runs"),
+        "the tip says there is nothing new: {tip:?}"
+    );
+    assert!(
+        tip.contains("Ctrl Shift Enter"),
+        "the tip names the shortcut: {tip:?}"
+    );
+
+    // An edit that reaches the files without a key typed (as a paste or a
+    // restore does): green.
+    sim(&mut h)
+        .proj
+        .current_text_mut()
+        .expect("main.st is open")
+        .clone_from(&latched());
+    h.frame(vec![Event::PointerMoved(egui::pos2(2.0, 2.0))]);
+    h.wait(0.6);
+    let c = fill_of(&h.shapes, h.rect("code deploy"));
+    assert!(c.is_some_and(is_green), "green with an edit to deploy: {c:?}");
+
+    // Deployed: what runs is the files again, gray again.
+    h.press("code deploy");
+    h.wait(0.6);
+    assert_eq!(running(&mut h), latched(), "the edit runs");
+    h.frame(vec![Event::PointerMoved(egui::pos2(2.0, 2.0))]);
+    h.wait(0.3);
+    let c = fill_of(&h.shapes, h.rect("code deploy"));
+    assert!(c.is_none_or(|c| !is_green(c)), "gray once it runs: {c:?}");
+}

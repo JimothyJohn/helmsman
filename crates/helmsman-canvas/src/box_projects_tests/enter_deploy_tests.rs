@@ -435,3 +435,284 @@ fn is_yellow(c: egui::Color32) -> bool {
     let (r, g, b) = (i32::from(c.r()), i32::from(c.g()), i32::from(c.b()));
     r >= 180 && g >= 140 && b < 110 && (r - g).abs() < 90
 }
+
+// ---- review round 1 (2026-12-03): the sheet opens only for the change's
+// own project and file, once it is saved ----
+
+/// Frames for `secs`, what the page asks carried out; whether the sheet
+/// was up in any of them, and the requests.
+fn watch_for_sheet(b: &Bench, jar: &Jar, h: &mut Harness, secs: f64) -> (bool, Vec<PReq>) {
+    let mut seen = Vec::new();
+    let mut up = sheet_up(h);
+    let end = h.time + secs;
+    while h.time < end {
+        h.frame(vec![]);
+        up |= sheet_up(h);
+        let (ctx, now) = (h.ctx.clone(), h.time);
+        seen.extend(h.bv().psent.iter().cloned());
+        pump(b, jar, h.bv(), &ctx, now);
+        h.frame(vec![]);
+        up |= sheet_up(h);
+    }
+    (up, seen)
+}
+
+/// Deploy on project `line`'s held change, then project `second` opened
+/// before the box has answered the change's save: the sheet never opens
+/// for `second` from that press, and nothing is deployed.
+#[test]
+fn another_project_opened_while_the_changes_save_is_on_its_way_gets_no_sheet() {
+    use crate::instruct_tests::LAMP;
+    let b = Bench::new();
+    let jar = Jar::default();
+    // `second`, made on the box from another page.
+    let other = Jar::default();
+    let mut o = page(&b, &other, Some(("alice", ALICE)));
+    make(&b, &other, &mut o.projects, "second", &[("main.st", LAMP)]);
+    let (mut h, inverted) = held(&b, &jar, ARM + 0.3);
+    h.press("agent deploy");
+    let in_flight = h.sent();
+    assert_eq!(
+        puts_of_main(&in_flight),
+        1,
+        "the press sent the change's save: {in_flight:?}"
+    );
+    assert!(!sheet_up(&h), "no sheet before the save is answered");
+    // `second` opened; its own requests answered first.
+    h.bv().projects.open_project("second");
+    let mut seen = settle_box(&b, &jar, &mut h);
+    h.frame(vec![]);
+    assert_eq!(
+        h.bv().projects.open.as_ref().map(|o| o.name.clone()).as_deref(),
+        Some("second"),
+        "{:?}",
+        h.bv().projects.notice
+    );
+    let mut up = sheet_up(&h);
+    // Now the save of `line`'s main.st answers.
+    let answers = in_flight
+        .iter()
+        .map(|q| (q.call.clone(), b.send(&jar, q)))
+        .collect();
+    let (ctx, now) = (h.ctx.clone(), h.time);
+    h.bv().step_all(&ctx, vec![], answers, now);
+    let (later, more) = watch_for_sheet(&b, &jar, &mut h, 1.5);
+    up |= later;
+    seen.extend(more);
+    assert_eq!(
+        b.json("/api/projects/line/files/main.st")["text"],
+        inverted.as_str(),
+        "the change was saved to line"
+    );
+    assert!(!up, "a sheet opened for second from line's Deploy: {seen:?}");
+    assert_eq!(deploys(&seen), 0, "nothing deployed: {seen:?}");
+}
+
+/// An edit by hand in another file of the same project, not saved, does
+/// not stop the press: once the change's own file is saved the sheet
+/// opens.
+#[test]
+fn an_unsaved_edit_in_another_file_does_not_stop_deploy_from_opening_the_sheet() {
+    for by_enter in [false, true] {
+        let what = if by_enter { "Enter" } else { "a tap" };
+        let b = Bench::new();
+        let jar = Jar::default();
+        let ran = b.json("/api/running");
+        let (mut h, inverted) = held(&b, &jar, ARM + 0.3);
+        {
+            let p = &mut h.bv().projects;
+            p.open_file("blocks.st");
+            p.current_mut().expect("blocks.st is open").text = format!("{BLOCKS}(* by hand *)\n");
+            p.open_file("main.st");
+        }
+        h.frame(vec![]);
+        assert!(h.bv().projects.dirty(), "{what}: blocks.st has an unsaved edit");
+        h.wait(0.2);
+        let sent = ask_deploy(&b, &jar, &mut h, by_enter);
+        let (later, more) = watch_for_sheet(&b, &jar, &mut h, 0.5);
+        let sent = [sent, more].concat();
+        assert_eq!(
+            b.json("/api/projects/line/files/main.st")["text"],
+            inverted.as_str(),
+            "{what}: the change is saved: {sent:?}"
+        );
+        let up = later || sheet_up(&h);
+        let said = (h.bv().projects.notice.clone(), h.bv().instruct.outcome.clone());
+        assert!(
+            up,
+            "{what}: the sheet opened once main.st was saved: {sent:?} {said:?}"
+        );
+        assert_eq!(deploys(&sent), 0, "{what}: nothing deployed yet: {sent:?}");
+        assert_eq!(b.json("/api/running"), ran, "{what}: the box runs what it ran");
+    }
+}
+
+/// The change's own save refused by the box (someone else saved main.st
+/// since): no sheet opens, nothing is deployed, the other save stands,
+/// and the page says the save failed.
+#[test]
+fn when_the_box_refuses_the_changes_save_no_sheet_opens_and_the_page_says_so() {
+    use crate::instruct_tests::LAMP;
+    for by_enter in [false, true] {
+        let what = if by_enter { "Enter" } else { "a tap" };
+        let b = Bench::new();
+        let jar = Jar::default();
+        let ran = b.json("/api/running");
+        let (mut h, _) = held(&b, &jar, ARM + 0.3);
+        // Another screen saves main.st first.
+        let other = Jar::default();
+        let mut o = page(&b, &other, Some(("alice", ALICE)));
+        o.projects.open_project("line");
+        settle(&b, &other, &mut o.projects);
+        o.projects.open_file("main.st");
+        settle(&b, &other, &mut o.projects);
+        let theirs = format!("(* theirs *)\n{LAMP}");
+        o.projects.current_mut().expect("main.st").text = theirs.clone();
+        o.projects.save();
+        settle(&b, &other, &mut o.projects);
+        assert_eq!(
+            b.json("/api/projects/line/files/main.st")["text"],
+            theirs.as_str()
+        );
+        let sent = ask_deploy(&b, &jar, &mut h, by_enter);
+        let (up, more) = watch_for_sheet(&b, &jar, &mut h, 1.0);
+        let sent = [sent, more].concat();
+        assert!(puts_of_main(&sent) >= 1, "{what}: the save was asked: {sent:?}");
+        assert!(!up, "{what}: a sheet opened after a refused save: {sent:?}");
+        assert_eq!(deploys(&sent), 0, "{what}: nothing deployed: {sent:?}");
+        assert_eq!(
+            b.json("/api/projects/line/files/main.st")["text"],
+            theirs.as_str(),
+            "{what}: the other save stands"
+        );
+        assert_eq!(b.json("/api/running"), ran, "{what}: the box runs what it ran");
+        let notice = h.bv().projects.notice.clone();
+        assert!(
+            notice
+                .as_ref()
+                .is_some_and(|(m, err)| *err && m.contains("main.st")),
+            "{what}: the page says the save of main.st failed: {notice:?}"
+        );
+    }
+}
+
+/// On a box the Describe tab's Deploy stays on with nothing described
+/// (docs/UI.md "a box cannot tell, so its buttons stay on"); "Tab to the
+/// button, then Enter or Space, follows the same rule" as a click: a new
+/// press opens the sheet, a key held down (its repeats) does not.
+#[test]
+fn with_nothing_described_tab_to_the_box_deploy_then_enter_or_space_opens_the_sheet() {
+    use crate::instruct_tests::LAMP;
+    // Control: a click.
+    let b = Bench::new();
+    let jar = Jar::default();
+    let mut h = sheet_page(&b, &jar, LAMP);
+    h.app.chrome.dock(crate::editor::Pane::Claude, true);
+    h.wait(0.2);
+    if h.app.chrome.rect("agent instruction").is_none() {
+        h.press("tab claude");
+    }
+    h.wait(ARM + 0.3);
+    assert!(h.bv().instruct.pending.is_none(), "nothing described");
+    h.press("agent deploy");
+    let (up, _) = watch_for_sheet(&b, &jar, &mut h, 0.5);
+    assert!(up, "a click opens the sheet");
+
+    for key in [egui::Key::Enter, egui::Key::Space] {
+        let b = Bench::new();
+        let jar = Jar::default();
+        let ran = b.json("/api/running");
+        let mut h = sheet_page(&b, &jar, LAMP);
+        h.app.chrome.dock(crate::editor::Pane::Claude, true);
+        h.wait(0.2);
+        if h.app.chrome.rect("agent instruction").is_none() {
+            h.press("tab claude");
+        }
+        h.wait(ARM + 0.3);
+        h.ctx
+            .memory_mut(|m| m.surrender_focus(m.focused().unwrap_or(egui::Id::NULL)));
+        h.frame(vec![]);
+        for _ in 0..60 {
+            if focused_on(&h, "agent deploy") {
+                break;
+            }
+            h.frame(vec![
+                Event::Key {
+                    key: egui::Key::Tab,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::SHIFT,
+                },
+                Event::Key {
+                    key: egui::Key::Tab,
+                    physical_key: None,
+                    pressed: false,
+                    repeat: false,
+                    modifiers: Modifiers::SHIFT,
+                },
+            ]);
+            h.frame(vec![]);
+        }
+        assert!(
+            focused_on(&h, "agent deploy"),
+            "{key:?}: Tab reached agent deploy"
+        );
+        // Repeats alone, as a key already down when the keyboard came.
+        let mut up = false;
+        let mut sent = Vec::new();
+        for _ in 0..20 {
+            h.frame(vec![key_ev(key, true, true)]);
+            up |= sheet_up(&h);
+            let (ctx, now) = (h.ctx.clone(), h.time);
+            sent.extend(h.bv().psent.iter().cloned());
+            pump(&b, &jar, h.bv(), &ctx, now);
+            h.frame(vec![]);
+            up |= sheet_up(&h);
+        }
+        h.frame(vec![key_ev(key, false, false)]);
+        let (later, more) = watch_for_sheet(&b, &jar, &mut h, 0.3);
+        sent.extend(more);
+        assert!(
+            !(up || later),
+            "{key:?}: a held key's repeats opened the sheet: {sent:?}"
+        );
+        assert!(
+            focused_on(&h, "agent deploy"),
+            "{key:?}: the keyboard is still on Deploy"
+        );
+        // A new press.
+        tap(&mut h, key);
+        let (up, more) = watch_for_sheet(&b, &jar, &mut h, 0.5);
+        sent.extend(more);
+        assert!(up, "{key:?}: a new press on Deploy opened the sheet: {sent:?}");
+        assert_eq!(deploys(&sent), 0, "{key:?}: nothing deployed yet: {sent:?}");
+        assert_eq!(b.json("/api/running"), ran, "{key:?}: the box runs what it ran");
+    }
+}
+
+/// docs/help/agent.md: "Once a described change is there to deploy,
+/// Enter with nothing typed in the box does what the green button does."
+/// With nothing described, Enter in the empty box opens no sheet.
+#[test]
+fn with_nothing_described_enter_in_the_empty_box_opens_no_sheet() {
+    use crate::instruct_tests::LAMP;
+    let b = Bench::new();
+    let jar = Jar::default();
+    let mut h = sheet_page(&b, &jar, LAMP);
+    h.app.chrome.dock(crate::editor::Pane::Claude, true);
+    h.wait(0.2);
+    if h.app.chrome.rect("agent instruction").is_none() {
+        h.press("tab claude");
+    }
+    h.wait(ARM + 0.3);
+    assert!(h.bv().instruct.pending.is_none(), "nothing described");
+    let at = h.rect("agent instruction").center();
+    h.click(at);
+    h.frame(vec![]);
+    assert!(h.bv().instruct.draft.is_empty(), "the box is empty");
+    tap(&mut h, egui::Key::Enter);
+    let (up, sent) = watch_for_sheet(&b, &jar, &mut h, 0.6);
+    assert!(!up, "Enter with nothing described opened the sheet: {sent:?}");
+    assert_eq!(deploys(&sent), 0, "{sent:?}");
+}
