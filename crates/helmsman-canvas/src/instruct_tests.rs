@@ -1482,6 +1482,8 @@ fn plan_of(n: usize, done: usize, state: instruct::PlanState) -> instruct::Plan 
         untested: Vec::new(),
         briefs: Vec::new(),
         of: None,
+        spare: None,
+        split_failed: None,
     }
 }
 

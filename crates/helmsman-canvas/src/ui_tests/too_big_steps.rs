@@ -658,7 +658,14 @@ fn a_paused_plan_still_lists_its_steps_with_the_done_ones_passed() {
     h.press("agent apply");
     h.wait(0.3);
     assert_one_line_no_steps(&h, "Working on step 2 of 3", "step 2 asked after Apply");
-    assert_eq!(answered(&mut h, &answer(&noted(41))), 1, "step 2 is split");
+    // Step 2 runs out of room (no checked answer of it), so a split that
+    // comes back as the one step pauses; a checked answer over the cap
+    // would be held whole instead (Nick, 2026-12-04; docs/FEATURES.md,
+    // the steps row).
+    let n = requests(&mut h);
+    crate::steps_tests::cut_off(sim(&mut h));
+    h.wait(0.3);
+    assert_eq!(requests(&mut h), n + 1, "step 2 is split");
     assert_eq!(answered(&mut h, &plan(&STEPS[1..2])), 0, "and pauses");
     assert!(h.has("agent run steps"), "paused: {}", screen_text(&h));
     assert!(!h.has("agent working"), "nothing is waiting");
