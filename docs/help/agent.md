@@ -9,18 +9,18 @@ no conversation to read through.
 <img src="img/agent-tab.png" alt="The Describe tab: the instruction box and Send." width="300">
 
 The lower half of the tab is the answer. While it works it shows one
-line, how long the instruction has been running and the range it takes
-for a file of that size, from the least to the usual most (5 to 30
-seconds for a short file, a few minutes for a long one). The time
-includes any second try, so it is the whole wait. The Code tab shows the
+line, how long the instruction has been running and the most it should take
+(up to 30 seconds for a short file, a few minutes for a long one or for
+a change in steps). The time includes any second try and every step
+that runs without you, so it is the whole wait. The Code tab shows the
 draft in place of the file as it is written. The file itself changes
 only once the draft compiles and its checks pass; Stop, or a draft that
 fails, leaves it as it was.
 
 A change too big for one answer goes in steps. A long instruction, one
 in several parts or one on a long file is planned first, and so is any
-change whose answer ran out of room. The tab lists the steps in plain
-words and starts on the first at once. Each step is checked like any
+change whose answer ran out of room. The first step starts at once, and the line says which step is under
+way. Each step is checked like any
 answer and then waits for you: the tab shows which step it is and what
 comes next. Apply writes the step as a version in History and the next
 step starts by itself. Discard drops that step and the ones after it and

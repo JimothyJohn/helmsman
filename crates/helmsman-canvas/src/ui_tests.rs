@@ -1710,9 +1710,10 @@ END_PROGRAM",
             h.wait(0.3);
         };
         assert!(h.drew("Working on it · "), "the clock from the start");
+        // Nick, 2026-12-04: only the most it should take is shown.
         assert!(
-            h.drew("takes 5 to 30 s"),
-            "and how long it takes, least to most (9 lines)"
+            h.drew("up to 30 s") && !h.drew("takes 5 to 30 s"),
+            "and the most it should take (9 lines)"
         );
         // Thinking: its last line, faint.
         chunk(
@@ -1835,9 +1836,16 @@ END_PROGRAM",
             sent + 1,
             "step 1 goes by itself"
         );
-        assert!(h.drew("Doing this in 2 steps. Step 1 of 2:"));
+        // Nick, 2026-12-04: "You don't need to show the continued steps
+        // during the question as its currently posed": while it runs, one
+        // line names the step; no head, no list.
+        assert!(!h.drew("Doing this in 2 steps"), "no head while it runs");
+        assert!(h.drew("Working on step 1 of 2 · "), "the line names the step");
         assert!(!h.drew("planned"), "what it will do, not how it got there");
-        for key in ["agent plan steps", "agent step 1", "agent step 2", "agent stop"] {
+        for key in ["agent plan steps", "agent step 1", "agent step 2"] {
+            assert!(!h.has(key), "{key} is not shown while the plan runs");
+        }
+        for key in ["agent working", "agent stop"] {
             let r = h.rect(key);
             assert!(
                 r.bottom() <= h.size.y && r.right() <= left.right() + 8.0,
@@ -1877,7 +1885,8 @@ END_PROGRAM",
         h.frame(vec![Event::Text("comment it".into())]);
         h.press("agent send");
         h.wait(4.0);
-        assert!(h.drew("Working on it · 4 s · takes 5 to 30 s"));
+        // Nick, 2026-12-04: the most it should take, not a range.
+        assert!(h.drew("Working on it · 4 s · up to 30 s"));
         // Code that does not compile: the Agent is asked again.
         let v = h.app.sim.as_mut().unwrap();
         let (seq, _) = v.link.sent.last().cloned().unwrap();
@@ -1893,12 +1902,37 @@ END_PROGRAM",
         h.wait(2.0);
         assert_eq!(h.app.sim.as_ref().unwrap().link.sent.len(), 2, "a retry");
         assert!(h.drew("Fixing what failed, try 2 of 3"));
+        // The line the page drew that holds `needle`.
+        let line = |h: &Harness, needle: &str| -> String {
+            fn walk(s: &egui::Shape, needle: &str, out: &mut Option<String>) {
+                match s {
+                    egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, needle, out)),
+                    egui::Shape::Text(t) if t.galley.text().contains(needle) => {
+                        *out = Some(t.galley.text().to_string());
+                    }
+                    _ => {}
+                }
+            }
+            let mut out = None;
+            for c in &h.shapes {
+                walk(&c.shape, needle, &mut out);
+            }
+            out.unwrap_or_else(|| panic!("no {needle:?} drawn"))
+        };
+        // The clock runs on from Send (4 s, then 2 s more). A retry does
+        // not move the bound: it is still the 30 s of one request on a
+        // 9-line file (Nick, 2026-12-04, review round 1).
+        let retry = line(&h, "Fixing what failed");
         assert!(
-            h.drew("6 s · takes 5 to 30 s"),
-            "the clock started again at the retry"
+            retry.ends_with(" · 6 s · up to 30 s"),
+            "the clock runs on through the retry against the same bound: {retry:?}"
         );
         h.wait(30.0);
-        assert!(h.drew("36 s · longer than the usual 30 s"));
+        let past = line(&h, "Fixing what failed");
+        assert!(
+            past.ends_with(" · 36 s · longer than the 30 s expected"),
+            "past the bound it says so: {past:?}"
+        );
     }
 
     /// Stopped while it writes: the draft goes and the file is as it was.
