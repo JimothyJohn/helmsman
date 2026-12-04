@@ -8222,6 +8222,7 @@ mod design;
 mod device_io;
 mod device_rename;
 mod diagram_menu;
+mod enter_deploy;
 mod files_tab;
 mod find_replace;
 mod first_visit;

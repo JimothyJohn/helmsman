@@ -9261,3 +9261,7 @@ mod space_snap_tests;
 // ---- A change over the cap goes on in steps, on a box (Nick, 2026-12-02) ----
 
 mod too_big_steps_tests;
+
+// ---- Enter for the deployment, on a box (Nick, 2026-12-03) ----
+
+mod enter_deploy_tests;
