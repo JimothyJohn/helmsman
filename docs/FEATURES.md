@@ -160,7 +160,19 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   under Show Changes, Apply and Discard, above the check list and the
   steps to come, `agent pending whole` says "This step is bigger than
   usual: {size} (a step is usually at most 8 blocks or 30 lines). It
-  could not be made smaller. Look it over before you apply."; an output
+  could not be made smaller. Look it over before you apply." When the
+  step is held because the request to split it failed (it ran out of
+  room, could not be sent, failed or ended unfinished), the note says
+  what happened instead (round 5, "Errors a user meets"): "This step is
+  bigger than usual: {size} (a step is usually at most 8 blocks or 30
+  lines). The request to split it into smaller steps failed: {why}. It
+  is held as it came. Look it over before you apply.", {why} the
+  failure's own words (the error with its status, "timed out", "the
+  answer was cut off (budget)") with their last period trimmed, never
+  telling the engineer to ask for a part; its tip leaves out "This one
+  could not be made smaller." The reason belongs to that step: a later
+  step held whole for another cause says only that it could not be made
+  smaller. An output
   the instruction does not name still warns above the buttons (`agent
   pending warning`). Apply and Discard stay where they are for any held
   step, in view at the default window height and inside the panel's

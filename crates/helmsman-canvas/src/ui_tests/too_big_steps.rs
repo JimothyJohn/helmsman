@@ -820,6 +820,14 @@ const THE_OLD_PAUSE: [&str; 3] = [
 /// The note a step held whole over the cap carries, after its size.
 const BIGGER_THAN_USUAL: &str = "(a step is usually at most 8 blocks or 30 lines). It could not be made smaller. Look it over before you apply.";
 
+/// Round 5: the note of a step held because the request to split it
+/// failed, after its size, up to the reason ...
+const SPLIT_FAILED: &str =
+    "(a step is usually at most 8 blocks or 30 lines). The request to split it into smaller steps failed: ";
+
+/// ... and after the reason (its own last period trimmed).
+const HELD_AS_IT_CAME: &str = ". It is held as it came. Look it over before you apply.";
+
 /// The pause of a step that ran out of room and could not be split.
 const OUT_OF_ROOM: &str = "is too big for one answer and could not be split";
 
@@ -923,11 +931,20 @@ fn whole_step_answered(h: &mut Harness) {
     );
 }
 
+/// What a step held whole over the cap shows when it could not be made
+/// smaller: [`assert_held_whole_because`] with no failure.
+fn assert_held_whole(h: &Harness, k: usize, name: &str, size: &str) {
+    assert_held_whole_because(h, k, name, size, None);
+}
+
 /// What a step held whole over the cap shows: held like any step, Apply
 /// on, nothing paused, no refusal, the old pause nowhere; the note under
 /// Show Changes, Apply and Discard and above the check list and the steps
-/// to come; the size line in the warning ink.
-fn assert_held_whole(h: &Harness, k: usize, name: &str, size: &str) {
+/// to come; the size line in the warning ink. With `failed`, the request to
+/// split it failed: the note says so and gives a reason with `failed` in
+/// it, and never that it could not be made smaller; without, it says it
+/// could not be made smaller and names no failure.
+fn assert_held_whole_because(h: &Harness, k: usize, name: &str, size: &str, failed: Option<&str>) {
     let page = screen_text(h);
     for old in THE_OLD_PAUSE {
         assert!(!page.contains(old), "the old pause {old:?} is gone: {page}");
@@ -977,11 +994,40 @@ fn assert_held_whole(h: &Harness, k: usize, name: &str, size: &str) {
         said.ends_with(size) && shown.starts_with(said),
         "the note gives the step's size as the panel shows it ({shown:?}): {note:?}"
     );
-    assert_eq!(
-        &rest[end..],
-        format!(" {BIGGER_THAN_USUAL}"),
-        "the note says it could not be made smaller and to look it over"
-    );
+    let tail = &rest[end..];
+    if let Some(failed) = failed {
+        let Some(why) = tail
+            .strip_prefix(&format!(" {SPLIT_FAILED}"))
+            .and_then(|t| t.strip_suffix(HELD_AS_IT_CAME))
+        else {
+            panic!("the note says the request to split it failed, and why: {note:?}")
+        };
+        assert!(
+            why.contains(failed),
+            "the reason is the failure's own ({failed:?}): {note:?}"
+        );
+        assert!(
+            !why.is_empty() && !why.ends_with('.'),
+            "the reason, its last period trimmed: {why:?}"
+        );
+        assert!(
+            !note.contains("could not be made smaller"),
+            "a failed split is not said to be one that could not be made smaller: {note:?}"
+        );
+        let low = note.to_lowercase();
+        for part in ["ask for one part", "ask for part", "split the change in two"] {
+            assert!(
+                !low.contains(part),
+                "the page is already working in steps: the note does not send the engineer to {part:?}: {note:?}"
+            );
+        }
+    } else {
+        assert_eq!(
+            tail,
+            format!(" {BIGGER_THAN_USUAL}"),
+            "the note says it could not be made smaller and to look it over"
+        );
+    }
     let n = h.rect("agent pending whole");
     for key in ["agent show changes", "agent apply", "agent discard"] {
         if h.has(key) {
@@ -1222,7 +1268,7 @@ fn a_checked_step_whose_split_request_runs_out_of_room_is_held_whole() {
     cut_off(sim(&mut h));
     h.wait(0.3);
     assert_eq!(requests(&mut h), n, "nothing more asked: {}", screen_text(&h));
-    assert_held_whole(&h, 2, NAMES[1], "31 lines");
+    assert_held_whole_because(&h, 2, NAMES[1], "31 lines", Some("ran out of room"));
     h.press("agent apply");
     h.wait(0.3);
     assert_eq!(main_st(&h), noted(41), "Apply wrote the kept answer");
@@ -1366,6 +1412,20 @@ const FAILURES: [&str; 7] = [
     "relay_error in the stream",
 ];
 
+/// What of each of [`FAILURES`] the reason in the note carries.
+fn reason_of(how: &str) -> &'static str {
+    match how {
+        "500" => "500",
+        "429" => "429",
+        "529" => "529",
+        "unreachable" => "network error",
+        "timed out" => "timed out",
+        "stream dropped" => "stopped",
+        "relay_error in the stream" => "the relay stream failed",
+        _ => unreachable!("{how}"),
+    }
+}
+
 /// The request in flight fails `how` (one of [`FAILURES`]); the page
 /// takes it in.
 fn request_fails(h: &mut Harness, how: &str) {
@@ -1424,7 +1484,10 @@ fn request_fails(h: &mut Harness, how: &str) {
         "relay_error in the stream" => {
             let text = [
                 start,
-                format!("event: relay_error\ndata: {}\n\n", error("relay_error")),
+                format!(
+                "event: relay_error\ndata: {}\n\n",
+                serde_json::json!({"type": "error", "error": {"type": "relay_error", "message": "the relay stream failed", "retryable": true}})
+            ),
             ]
             .concat();
             v.link.inbox.push(Incoming::Chunk { seq, text });
@@ -1455,7 +1518,7 @@ fn a_checked_step_whose_split_request_fails_is_held_whole() {
             !page.contains("was not done and changed nothing"),
             "{how}: the plan did not stop: {page}"
         );
-        assert_held_whole(&h, 2, NAMES[1], "31 lines");
+        assert_held_whole_because(&h, 2, NAMES[1], "31 lines", Some(reason_of(how)));
         assert_eq!(main_st(&h), noted(10), "{how}: held, not written");
         let before = versions(&mut h);
         h.press("agent apply");
@@ -1525,8 +1588,9 @@ fn size_tip(h: &mut Harness) -> String {
 
 /// Round 4: the size line's tip on a step held whole says why it is bigger
 /// than a step: "How much it changes. A step is usually at most 8 blocks
-/// or 30 lines. This one could not be made smaller." An ordinary step's
-/// tip and a change held outside any plan keep the tip they had.
+/// or 30 lines. This one could not be made smaller." Round 5: held because
+/// its split failed, the tip leaves the last sentence out. An ordinary
+/// step's tip and a change held outside any plan keep the tip they had.
 #[test]
 fn the_size_tip_of_a_step_held_whole_says_it_could_not_be_made_smaller() {
     let ordinary = "how much it changes. one step is at most 8 blocks or 30 lines.";
@@ -1545,9 +1609,10 @@ fn the_size_tip_of_a_step_held_whole_says_it_could_not_be_made_smaller() {
     request_fails(&mut h, "500");
     h.wait(0.3);
     assert!(h.has("agent pending whole"), "{}", screen_text(&h));
-    assert!(
-        size_tip(&mut h).ends_with("this one could not be made smaller."),
-        "a step held whole after its split failed"
+    assert_eq!(
+        size_tip(&mut h),
+        "how much it changes. a step is usually at most 8 blocks or 30 lines.",
+        "a step held whole after its split failed (round 5): not said to be one that could not be made smaller"
     );
     let mut h = tall_page();
     let inverted = LAMP.replace("lamp := start;", "lamp := NOT start;");
@@ -1555,4 +1620,40 @@ fn the_size_tip_of_a_step_held_whole_says_it_could_not_be_made_smaller() {
     h.wait(0.5);
     assert!(h.has("agent pending"), "a change outside any plan is held");
     assert_eq!(size_tip(&mut h), ordinary, "a change outside any plan");
+}
+
+/// Round 5: the reason a step's split failed belongs to that step. Step 2's
+/// split fails (the relay answers 500) and step 2 is held with the reason;
+/// after Apply, step 3's checked answer is over the cap and its split comes
+/// back as the one step: step 3 is held whole as one that could not be made
+/// smaller, with no word of step 2's failure in its note or its tip.
+#[test]
+fn a_reason_from_one_steps_failed_split_never_shows_on_a_later_step_held_whole() {
+    let mut h = tall_page();
+    step_two_over_the_cap(&mut h, &noted(41));
+    request_fails(&mut h, "500");
+    h.wait(0.3);
+    assert_held_whole_because(&h, 2, NAMES[1], "31 lines", Some("500"));
+    h.press("agent apply");
+    h.wait(0.3);
+    assert_eq!(main_st(&h), noted(41), "step 2 applied");
+    assert!(asked_last(&mut h).contains(NAMES[2]), "step 3 asked");
+    // 34 lines more than step 2: over the cap.
+    let more = answered(&mut h, &answer(&noted(75)));
+    assert_eq!(more, 1, "step 3 over the cap is asked for as smaller steps");
+    let more = answered(&mut h, &plan(&STEPS[2..3]));
+    assert_eq!(more, 0, "its split is the one step: held whole");
+    assert_held_whole_because(&h, 3, NAMES[2], "34 lines", None);
+    let note = note_text(&h);
+    for stale in ["500", "failed", "relay_error", "held as it came"] {
+        assert!(
+            !note.contains(stale),
+            "step 2's failure {stale:?} is not in step 3's note: {note:?}"
+        );
+    }
+    assert_eq!(
+        size_tip(&mut h),
+        "how much it changes. a step is usually at most 8 blocks or 30 lines. this one could not be made smaller.",
+        "step 3's tip is that of a step that could not be made smaller"
+    );
 }

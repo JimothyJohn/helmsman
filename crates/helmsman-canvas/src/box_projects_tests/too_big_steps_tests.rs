@@ -717,6 +717,14 @@ fn is_amber(c: egui::Color32) -> bool {
 /// (the change names no output); the size line in the warning ink; Apply
 /// and Discard in view, inside the panel's default width.
 fn assert_box_held_whole(h: &Harness, k: usize, n: usize, name: &str) {
+    assert_box_held_whole_because(h, k, n, name, None);
+}
+
+/// [`assert_box_held_whole`]; with `failed`, the request to split the step
+/// failed (round 5): the note says so with a reason that has `failed` in
+/// it, its last period trimmed, and never that it could not be made
+/// smaller.
+fn assert_box_held_whole_because(h: &Harness, k: usize, n: usize, name: &str, failed: Option<&str>) {
     let page = screen_text(h);
     for old in [
         "could not be split into smaller steps",
@@ -737,14 +745,32 @@ fn assert_box_held_whole(h: &Harness, k: usize, n: usize, name: &str) {
     let shown = squash(&text_in(h, "agent pending size"));
     let size = shown.find("31 lines").map(|k| &shown[..k + "31 lines".len()]);
     assert!(size.is_some(), "the size held: {shown:?}");
-    assert_eq!(
-        note,
-        format!(
-            "This step is bigger than usual: {} {BIGGER_THAN_USUAL}",
-            size.unwrap_or_default()
-        ),
-        "the note gives the size as the panel shows it ({shown:?})"
-    );
+    let size = size.unwrap_or_default();
+    if let Some(failed) = failed {
+        let Some(why) = note
+            .strip_prefix(&format!(
+                "This step is bigger than usual: {size} (a step is usually at most 8 blocks or 30 lines). The request to split it into smaller steps failed: "
+            ))
+            .and_then(|t| t.strip_suffix(". It is held as it came. Look it over before you apply."))
+        else {
+            panic!("the note gives the size as the panel shows it ({shown:?}) and says the split failed, and why: {note:?}")
+        };
+        assert!(
+            why.contains(failed),
+            "the reason is the failure's own ({failed:?}): {note:?}"
+        );
+        assert!(
+            !why.is_empty() && !why.ends_with('.'),
+            "the reason, its last period trimmed: {why:?}"
+        );
+        assert!(!note.contains("could not be made smaller"), "{note:?}");
+    } else {
+        assert_eq!(
+            note,
+            format!("This step is bigger than usual: {size} {BIGGER_THAN_USUAL}"),
+            "the note gives the size as the panel shows it ({shown:?})"
+        );
+    }
     let w = h.rect("agent pending whole");
     for key in ["agent show changes", "agent apply", "agent discard"] {
         if has(h, key) {
@@ -882,7 +908,7 @@ fn on_a_box_a_checked_step_whose_split_request_runs_out_of_room_is_held_whole() 
     assert_eq!(more, 1, "a request to split step 2 goes out");
     let more = box_cut_off(&b, &jar, &mut h, &mut sent);
     assert_eq!(more, 0, "nothing more asked: {}", screen_text(&h));
-    assert_box_held_whole(&h, 2, 3, NAMES[1]);
+    assert_box_held_whole_because(&h, 2, 3, NAMES[1], Some("cut off (budget)"));
     h.press("agent apply");
     sent.extend(settle_box(&b, &jar, &mut h));
     h.wait(0.2);
@@ -892,8 +918,8 @@ fn on_a_box_a_checked_step_whose_split_request_runs_out_of_room_is_held_whole() 
 }
 
 /// The box's Agent ends the turn in flight `how`: `"failed"` (the request
-/// broke), `"status"` (the box answered 500) or `"max_tokens"` (the answer
-/// was cut off at the model's limit). The page's calls to the box carried
+/// broke, its reason ending in a period), `"status"` (the box answered 500)
+/// or `"max_tokens"` (the answer was cut off at the model's limit). The page's calls to the box carried
 /// out; how many messages the page sent after it.
 fn box_split_ends(b: &Bench, jar: &Jar, h: &mut Harness, sent: &mut Vec<PReq>, how: &str) -> usize {
     use crate::box_agent::Incoming;
@@ -903,7 +929,7 @@ fn box_split_ends(b: &Bench, jar: &Jar, h: &mut Harness, sent: &mut Vec<PReq>, h
     match how {
         "failed" => h.bv().agent.apply(Incoming::Failed {
             seq,
-            why: "connection reset by peer".into(),
+            why: "connection reset by peer.".into(),
         }),
         "status" => h.bv().agent.apply(Incoming::Status {
             seq,
@@ -950,7 +976,12 @@ fn on_a_box_a_checked_step_whose_split_request_fails_is_held_whole() {
             !page.contains("was not done and changed nothing"),
             "{how}: the plan did not stop: {page}"
         );
-        assert_box_held_whole(&h, 2, 3, NAMES[1]);
+        let reason = match how {
+            "failed" => "connection reset by peer",
+            "status" => "500",
+            _ => "cut off (max_tokens)",
+        };
+        assert_box_held_whole_because(&h, 2, 3, NAMES[1], Some(reason));
         let file = on_box(&b, "line", "main.st");
         assert!(
             file.contains("(* note 9 *)") && !file.contains("(* note 10 *)"),
@@ -1080,7 +1111,7 @@ fn on_a_box_a_checked_step_whose_split_cannot_be_sent_is_held_whole() {
         !page.contains("was not done and changed nothing"),
         "the plan did not stop: {page}"
     );
-    assert_box_held_whole(&h, 2, 3, NAMES[1]);
+    assert_box_held_whole_because(&h, 2, 3, NAMES[1], Some("no relay on this box"));
     let file = on_box(&b, "line", "main.st");
     assert!(
         file.contains("(* note 9 *)") && !file.contains("(* note 10 *)"),
@@ -1136,7 +1167,9 @@ fn box_size_tip(h: &mut Harness) -> String {
 
 /// Round 4 on a box: the size line's tip on a step held whole reads "How
 /// much it changes. A step is usually at most 8 blocks or 30 lines. This
-/// one could not be made smaller."; an ordinary step's is as it was.
+/// one could not be made smaller."; round 5: held because its split ran
+/// out of room, it leaves the last sentence out. An ordinary step's is as
+/// it was.
 #[test]
 fn on_a_box_the_size_tip_of_a_step_held_whole_says_it_could_not_be_made_smaller() {
     let b = Bench::new();
@@ -1154,11 +1187,70 @@ fn on_a_box_the_size_tip_of_a_step_held_whole_says_it_could_not_be_made_smaller(
     h.wait(0.2);
     sent.extend(settle_box(&b, &jar, &mut h));
     assert_eq!(answered(&b, &jar, &mut h, &mut sent, &answer(&noted(41))), 1);
-    assert_eq!(box_cut_off(&b, &jar, &mut h, &mut sent), 0);
+    assert_eq!(answered(&b, &jar, &mut h, &mut sent, &plan(&STEPS[1..2])), 0);
     assert!(has(&h, "agent pending whole"), "{}", screen_text(&h));
     assert_eq!(
         box_size_tip(&mut h),
         "how much it changes. a step is usually at most 8 blocks or 30 lines. this one could not be made smaller.",
-        "a step held whole"
+        "a step held whole, its split the one step"
+    );
+    let b = Bench::new();
+    let jar = Jar::default();
+    let mut h = box_page(&b, &jar);
+    let mut sent = Vec::new();
+    box_step_two_asked(&b, &jar, &mut h, &mut sent);
+    assert_eq!(answered(&b, &jar, &mut h, &mut sent, &answer(&noted(41))), 1);
+    assert_eq!(box_cut_off(&b, &jar, &mut h, &mut sent), 0);
+    assert!(has(&h, "agent pending whole"), "{}", screen_text(&h));
+    assert_eq!(
+        box_size_tip(&mut h),
+        "how much it changes. a step is usually at most 8 blocks or 30 lines.",
+        "a step held whole after its split ran out of room"
+    );
+}
+
+/// Round 5 on a box: the reason a step's split failed belongs to that step.
+/// Step 2's split runs out of room and step 2 is held with the reason;
+/// after Apply, step 3's checked answer is over the cap and its split comes
+/// back as the one step: step 3 is held whole as one that could not be
+/// made smaller, with no word of step 2's failure.
+#[test]
+fn on_a_box_a_reason_from_one_steps_failed_split_never_shows_on_a_later_step_held_whole() {
+    let b = Bench::new();
+    let jar = Jar::default();
+    let mut h = box_page(&b, &jar);
+    let mut sent = Vec::new();
+    box_step_two_asked(&b, &jar, &mut h, &mut sent);
+    assert_eq!(answered(&b, &jar, &mut h, &mut sent, &answer(&noted(41))), 1);
+    assert_eq!(box_cut_off(&b, &jar, &mut h, &mut sent), 0);
+    assert_box_held_whole_because(&h, 2, 3, NAMES[1], Some("cut off (budget)"));
+    h.press("agent apply");
+    sent.extend(settle_box(&b, &jar, &mut h));
+    h.wait(0.2);
+    sent.extend(settle_box(&b, &jar, &mut h));
+    assert_eq!(on_box(&b, "line", "main.st"), noted(41), "step 2 saved");
+    assert!(asked_last(&mut h).contains(NAMES[2]), "step 3 asked");
+    // 34 lines more than step 2: over the cap.
+    let more = answered(&b, &jar, &mut h, &mut sent, &answer(&noted(75)));
+    assert_eq!(more, 1, "step 3 over the cap is asked for as smaller steps");
+    let more = answered(&b, &jar, &mut h, &mut sent, &plan(&STEPS[2..3]));
+    assert_eq!(more, 0, "its split is the one step: held whole");
+    let note = squash(&text_in(&h, "agent pending whole"));
+    for stale in ["budget", "failed", "cut off", "held as it came"] {
+        assert!(
+            !note.contains(stale),
+            "step 2's failure {stale:?} is not in step 3's note: {note:?}"
+        );
+    }
+    let shown = squash(&text_in(&h, "agent pending size"));
+    assert!(shown.contains("34 lines"), "{shown:?}");
+    assert!(
+        note.ends_with("It could not be made smaller. Look it over before you apply."),
+        "step 3 is one that could not be made smaller: {note:?}"
+    );
+    assert_eq!(
+        box_size_tip(&mut h),
+        "how much it changes. a step is usually at most 8 blocks or 30 lines. this one could not be made smaller.",
+        "and its tip says so"
     );
 }

@@ -500,6 +500,16 @@ mod a_whole_step {
         )
     }
 
+    /// The note, word for word, for a step of `size` held because the
+    /// request to split it failed `why` (round 5, under "Errors a user
+    /// meets" in CLAUDE.md: it says what happened, not that it could not
+    /// be made smaller).
+    fn split_failed(size: &str, why: &str) -> String {
+        format!(
+            "This step is bigger than usual: {size} (a step is usually at most {MAX_BLOCKS} blocks or {MAX_LINES} lines). The request to split it into smaller steps failed: {why}. It is held as it came. Look it over before you apply."
+        )
+    }
+
     /// Nick's step 5: 10 blocks, 4 lines.
     fn step_five(whole: bool) -> Summary {
         Summary {
@@ -522,6 +532,34 @@ mod a_whole_step {
             )
         );
         assert_eq!(s.warning(), None, "no output it does not name: no warning");
+    }
+
+    /// Round 5: step 5 held because the request to split it failed says
+    /// so, and why, in these words; it is still not refused, and not
+    /// whole it is refused as before whatever the reason.
+    #[test]
+    fn nicks_step_five_held_after_its_split_failed_says_why_in_these_words() {
+        let s = Summary {
+            whole_why: Some("the relay answered 429".into()),
+            ..step_five(true)
+        };
+        assert_eq!(s.refusal(), None, "{s:?}");
+        assert_eq!(
+            s.whole_note().as_deref(),
+            Some(
+                "This step is bigger than usual: 10 blocks, 4 lines (a step is usually at most 8 blocks or 30 lines). The request to split it into smaller steps failed: the relay answered 429. It is held as it came. Look it over before you apply."
+            )
+        );
+        let not = Summary {
+            whole: false,
+            ..s.clone()
+        };
+        assert_eq!(not.whole_note(), None, "{not:?}");
+        assert!(
+            not.refusal()
+                .is_some_and(|r| r.starts_with("Too big for one step")),
+            "{not:?}"
+        );
     }
 
     #[test]
@@ -654,9 +692,10 @@ mod a_whole_step {
             any::<bool>(),
             any::<bool>(),
             any::<bool>(),
+            prop::option::of("[a-z0-9(]([a-z0-9 ()]{0,22}[a-z0-9)])?"),
         )
             .prop_map(
-                |((ba, bc, br), (la, lr), unnamed, unknown, old_broken, whole)| Summary {
+                |((ba, bc, br), (la, lr), unnamed, unknown, old_broken, whole, whole_why)| Summary {
                     lines_added: la,
                     lines_removed: lr,
                     blocks_added: if old_broken { 0 } else { ba },
@@ -667,6 +706,7 @@ mod a_whole_step {
                     unknown: unknown.then(|| "cannot be worked out".to_string()),
                     old_broken,
                     whole,
+                    whole_why,
                 },
             )
     }
@@ -696,12 +736,25 @@ mod a_whole_step {
                 }
                 prop_assert_eq!(
                     whole.whole_note(),
-                    s.over_cap().then(|| bigger(&s.size_line())),
+                    s.over_cap().then(|| s.whole_why.as_deref().map_or_else(
+                        || bigger(&s.size_line()),
+                        |why| split_failed(&s.size_line(), why),
+                    )),
                     "{:?}", whole
                 );
             }
             prop_assert_eq!(not.whole_note(), None, "{:?}", not);
             prop_assert_eq!(whole.warning(), not.warning(), "{:?}", s);
+        }
+
+        /// Why the split failed changes the note and nothing else: the
+        /// refusal and the warning are what they are without it.
+        #[test]
+        fn why_the_split_failed_changes_only_the_note(s in summary()) {
+            let without = Summary { whole_why: None, ..s.clone() };
+            prop_assert_eq!(s.refusal(), without.refusal(), "{:?}", s);
+            prop_assert_eq!(s.warning(), without.warning(), "{:?}", s);
+            prop_assert_eq!(s.over_cap(), without.over_cap(), "{:?}", s);
         }
     }
 }
