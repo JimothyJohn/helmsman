@@ -2963,9 +2963,15 @@ pub fn estimate_secs(lines: Option<usize>) -> (u64, u64) {
 /// twice it, which holds a retry, and never more than `one`.
 #[must_use]
 pub fn wait_most(one: u64, left: usize, slowest: Option<f64>) -> u64 {
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    // Capped as a float first: a time beyond reason must not overflow.
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        clippy::cast_precision_loss
+    )]
     let each = slowest.map_or(one, |s| {
-        (((s.max(0.0) * 2.0 / 5.0).ceil() as u64) * 5).clamp(15, one.max(15))
+        let fifths = (s.max(0.0) * 2.0 / 5.0).ceil().min(one as f64);
+        (fifths as u64).saturating_mul(5).clamp(15, one.max(15))
     });
     each.saturating_mul(u64::try_from(left.max(1)).unwrap_or(u64::MAX))
 }
