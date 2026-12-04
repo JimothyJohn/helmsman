@@ -529,6 +529,22 @@ impl PlaygroundView {
         ))
     }
 
+    /// Whether what is open is not what runs: an edit that was not
+    /// deployed (checked or still waiting for its check), or another
+    /// project is the one running.
+    fn undeployed(&self) -> bool {
+        // The files themselves are compared: an edit reaches them by more
+        // ways than typing.
+        self.session.stale()
+            || self.pending.is_some()
+            || self
+                .session
+                .build
+                .as_ref()
+                .is_none_or(|b| b.src != self.proj.build_src())
+            || self.proj.running.as_deref() != Some(self.proj.open.as_str())
+    }
+
     /// Loads the open project's build into the session, compiled and
     /// stopped.
     fn reload(&mut self) {
@@ -4083,13 +4099,19 @@ impl Body for PlaygroundView {
         let said = first
             .as_ref()
             .map(|d| format!("{} line {}: {}", d.file, d.line, d.message));
+        // Gray with nothing to deploy, as the Describe tab's is.
+        let nothing_new = if self.undeployed() {
+            Ok(())
+        } else {
+            Err("Nothing new to deploy: this version is the one that runs. Ctrl Shift Enter deploys it again.".to_string())
+        };
         let pressed = editor::header_right(
             &mut right,
             chrome,
             &editor::Status {
                 errors: if self.pending.is_some() { 0 } else { errors },
                 first: said.as_deref(),
-                deploy: &Ok(()),
+                deploy: &nothing_new,
                 deploy_tip: "Ctrl Shift Enter: deploy this version.\nCompiles the open project and runs it in the page.",
                 busy: None,
                 steps: steps.as_ref(),
@@ -5035,6 +5057,9 @@ impl PlaygroundView {
             if let Some(act) = crate::design_ui::entry_ui(ui, chrome, &mut self.design, &view) {
                 self.design_act(act, &ctx);
             }
+            // What is open is not what runs: an edit that was not deployed,
+            // or another project is the one running.
+            let undeployed = self.undeployed();
             let view = crate::instruct::View {
                 target: self.scope().label().replacen("Editing: ", "", 1),
                 blocked: self.chat.route().err().map(str::to_string),
@@ -5052,6 +5077,13 @@ impl PlaygroundView {
                     .map(|b| b.1),
                 io: Some(self.phrasing_io()),
                 versions: Some(self.versions()),
+                deploy: Some(crate::instruct::DeployView {
+                    off: None,
+                    on: undeployed,
+                    waiting: undeployed,
+                    does: "compiles the open project and runs it in the page.".into(),
+                    busy: None,
+                }),
             };
             match crate::instruct::ui(ui, chrome, &mut self.instruct, &view) {
                 Some(crate::instruct::Act::Send) => self.send_instruction(&ctx),
@@ -5073,6 +5105,23 @@ impl PlaygroundView {
                     | crate::instruct::Act::ApplyChange
                     | crate::instruct::Act::DiscardChange),
                 ) => self.change_act(a, &ctx),
+                Some(crate::instruct::Act::Deploy) => self.deploy(),
+                Some(crate::instruct::Act::ApplyDeploy) => {
+                    self.change_act(crate::instruct::Act::ApplyChange, &ctx);
+                    // Only a change that was written is deployed. One that
+                    // was refused (the file changed since it was asked
+                    // for, its project is gone, a new project still wants
+                    // its name) deploys nothing: the tab says why.
+                    let applied = self.instruct.pending.is_none()
+                        && self
+                            .instruct
+                            .outcome
+                            .as_ref()
+                            .is_some_and(|o| o.kind == crate::instruct::Kind::Applied);
+                    if applied {
+                        self.deploy();
+                    }
+                }
                 Some(crate::instruct::Act::Review(_)) | None => {}
             }
         });

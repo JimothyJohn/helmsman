@@ -54,6 +54,24 @@ in. None of this is sent anywhere.
 On a box nothing runs until you deploy it, as with any edit of your own.
 In the simulation the changed program runs at once.
 
+**Deploy** is the green button to the right of Send. In the simulation
+it is green when there is something to deploy and gray when what is open
+already runs; on a box it stays green. Once a described change is there
+to deploy, <kbd>Enter</kbd> with nothing typed in the box does what the
+green button does, so a change takes three presses of one key: <kbd>Enter</kbd>
+sends the instruction, <kbd>Enter</kbd> takes the first answer when
+Helmsman asks a question, and <kbd>Enter</kbd> deploys. While a change is
+held, that press applies it as a version in History and then deploys it.
+In the simulation the program runs at once. On a box the press opens
+**What changes on the machine**, and one more <kbd>Enter</kbd> there, or
+its Deploy button, sends it; <kbd>Esc</kbd> cancels and sends nothing.
+A key that is held down never deploys, and neither does the press that
+sent the instruction or answered the question.
+
+A change whose checks did not all pass is shown as a warning, in amber,
+with the checks listed. It can still be applied and deployed; the
+warning says so.
+
 The instruction box is at the top of the tab, one row tall. It grows as
 you type, to ten rows, and scrolls inside after that. Under it are the
 buttons, and under those the answer, down to the bottom of the tab. A
