@@ -825,10 +825,29 @@ fn a_design_batchs_clock_runs_through_its_steps_and_its_bound_covers_the_rest() 
         &format!("Why: step done.\n\n```st\n{latched}```\n\n{}", latches()),
     );
     assert!(!h.has("agent working"), "the batch is back and held");
-    // Step 1 came back in 12 s, under half its figure: the bound shown did
-    // not rise from step 1 to step 2.
+    // Step 1 came back in 12 s, under half its figure. The bound is what
+    // is expected from the file as it now is (Nick, 2026-12-04, review
+    // round 2): from step 1 to step 2 it rises by no more than the growth
+    // of the per-request figure over the requests still to come (step 2,
+    // in flight, in full), and is exactly the time taken plus step 2 at
+    // the figure for the copy with the horn in it.
+    let figure = |code: &str| crate::instruct::estimate_secs(Some(code.lines().count())).1;
+    let (one_1, one_2) = (figure(LAMP), figure(&horn));
+    assert_eq!(
+        first,
+        crate::instruct::wait_most(one_1, 2),
+        "step 1's bound: both steps at the 9-line copy's {one_1} s"
+    );
+    let (now_1, now_2) = (
+        crate::instruct::wait_most(one_1, 1),
+        crate::instruct::wait_most(one_2, 1),
+    );
     assert!(
-        second <= first,
-        "a step back in under half its figure never raises the bound: {first} then {second}"
+        (12 + now_2..=13 + now_2).contains(&second),
+        "step 2's bound: 12 s taken and {now_2} s for step 2 on the copy step 1 left: {second}"
+    );
+    assert!(
+        second <= first + now_2.saturating_sub(now_1),
+        "the bound rose from {first} to {second}, more than the figure grew ({one_1} s to {one_2} s)"
     );
 }
