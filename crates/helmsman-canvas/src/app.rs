@@ -34,6 +34,12 @@ const TITLE_ROOM: f32 = 70.0;
 /// The product site, and its help page (Help menu, the ? glyph).
 pub const SITE_URL: &str = "https://helmsman.advin.io/";
 pub const HELP_URL: &str = "https://helmsman.advin.io/help/";
+/// The safety notice a first-time visitor reads: on the tour's first card
+/// and in Help › About. The licence disclaimer binds whoever takes the
+/// licence, so the warning is also said in plain words.
+pub const SAFETY_NOTICE: &str = "Do not rely on this software for safety. Helmsman is provided as is, \
+without warranty (Apache License 2.0, sections 7 and 8). Machinery must be designed to comply \
+with local and national safety codes, and that is the machine builder's job.";
 
 /// Seconds between re-reads of the proposal list for the ⋯ badge.
 const PROPOSALS_EVERY: f64 = 30.0;
@@ -2367,6 +2373,8 @@ impl App {
                     stamp::CANVAS
                 ));
                 ui.label("Licensed under the Apache License, Version 2.0.");
+                ui.add_space(4.0);
+                ui.add(egui::Label::new(RichText::new(SAFETY_NOTICE).color(t.muted)).wrap());
                 // The box's HTTPS certificate, to compare with the
                 // browser's and the box's startup line (`box-https`).
                 let policy = self.review.as_ref().and_then(|r| r.state.policy.as_ref());
