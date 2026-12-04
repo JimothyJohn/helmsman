@@ -169,6 +169,36 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   `design_page_tests::a_design_batch_*`,
   `ui_tests::show_changes::exactly_eight_*`,
   `ui_tests::show_changes::past_the_cap_*`.
+- **Enter for the instruction, Enter for the answer, Enter for the
+  deployment** (docs/UI.md, Nick 2026-12-03). Describe tab: type an
+  instruction, Enter sends it; a question's card takes the next Enter as
+  its answer; with the checked change held, the next Enter in the empty
+  box applies it as a version in History and deploys it. Deploy (`agent
+  deploy`) is a solid green button at Send's height immediately right of
+  Send, at the right end of the Describe row; Send stays yellow; the
+  six buttons of the row never overlap or widen the pane at its default
+  width. Gray, and a press does nothing, when what is open already runs
+  (the tip says so). A click or a tap on it does the same as that Enter;
+  Apply by itself stays. The deploying Enter is a new press only: never a
+  repeat or a key held from the Send or the answer, not within 0.5 s of
+  the change arriving, not with text typed in the box (that is sent), a
+  question open, a menu open or the Agent at work; Tab onto `agent
+  deploy` then Enter or Space follows the same rule. A step of a plan
+  with steps to come is not deployed this way. A held change whose
+  checks did not pass shows `agent pending checks` ("Warning: N check(s)
+  did not pass. You can still apply and deploy this change.", in the
+  warning ink, never red) with the checks under the buttons (`agent
+  pending check list`), Apply still in view, and deploys by the button or
+  Enter; after Apply the status starts "Warning: the change is in the
+  program and can be deployed". A refused change stays red and is not
+  deployable. On a box the press saves the change once and opens "What
+  changes on the machine"; its Deploy (`deploy sheet deploy`, green) is
+  pressed by a click at once, by a new Enter only once the sheet has
+  been up 0.5 s; Enter with the keyboard on Cancel (`deploy sheet
+  cancel`) or Esc cancels and sends nothing. The Code header's Deploy
+  (`code deploy`) is green with an edit to deploy. Tests:
+  `ui_tests::enter_deploy`, `box_projects_tests::enter_deploy_tests`,
+  `ui_tests::polish::the_agent_tab_is_a_tall_box_*`.
 - **Show Changes.** `agent show changes` with a change held: the Code tab
   shows the proposed file read-only (`st proposed`, `changes code note`)
   and the canvas the proposed diagram under the banner "Proposed change,
