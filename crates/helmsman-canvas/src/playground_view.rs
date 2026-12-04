@@ -529,8 +529,6 @@ impl PlaygroundView {
         ))
     }
 
-    /// Loads the open project's build into the session, compiled and
-    /// stopped.
     /// Whether what is open is not what runs: an edit that was not
     /// deployed (checked or still waiting for its check), or another
     /// project is the one running.
@@ -547,6 +545,8 @@ impl PlaygroundView {
             || self.proj.running.as_deref() != Some(self.proj.open.as_str())
     }
 
+    /// Loads the open project's build into the session, compiled and
+    /// stopped.
     fn reload(&mut self) {
         let src = self.proj.build_src();
         self.session.load(&src);
@@ -4103,7 +4103,7 @@ impl Body for PlaygroundView {
         let nothing_new = if self.undeployed() {
             Ok(())
         } else {
-            Err("Deploy: nothing new to deploy. This version is the one that runs.".to_string())
+            Err("Nothing new to deploy: this version is the one that runs. Ctrl Shift Enter deploys it again.".to_string())
         };
         let pressed = editor::header_right(
             &mut right,
@@ -5108,9 +5108,17 @@ impl PlaygroundView {
                 Some(crate::instruct::Act::Deploy) => self.deploy(),
                 Some(crate::instruct::Act::ApplyDeploy) => {
                     self.change_act(crate::instruct::Act::ApplyChange, &ctx);
-                    // A change that was refused stays held, and nothing is
-                    // deployed for it.
-                    if self.instruct.pending.is_none() {
+                    // Only a change that was written is deployed. One that
+                    // was refused (the file changed since it was asked
+                    // for, its project is gone, a new project still wants
+                    // its name) deploys nothing: the tab says why.
+                    let applied = self.instruct.pending.is_none()
+                        && self
+                            .instruct
+                            .outcome
+                            .as_ref()
+                            .is_some_and(|o| o.kind == crate::instruct::Kind::Applied);
+                    if applied {
                         self.deploy();
                     }
                 }

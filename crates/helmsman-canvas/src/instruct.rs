@@ -3847,9 +3847,15 @@ fn enter_deploy(ui: &egui::Ui, s: &Instruct, v: &View) -> Option<Act> {
     let act = deploy_act(s, v).ok().filter(|a| {
         !asked && !s.busy() && (*a == Act::ApplyDeploy || v.deploy.as_ref().is_some_and(|d| d.waiting))
     });
+    let button = ctx.data(|d| d.get_temp::<egui::Id>(deploy_id_key()));
+    let on_button = watch.focus.is_some() && watch.focus == button && !watch.covered && !v.menu_open;
     let Some(act) = act else {
         watch.ready = None;
-        return None;
+        // Nothing waits for Enter, but the keyboard is on the button and
+        // the button is on (a box's always is): a new press is its click.
+        return deploy_act(s, v)
+            .ok()
+            .filter(|_| on_button && !asked && !s.busy() && (watch.press || watch.space));
     };
     let time = ui.input(|i| i.time);
     if watch.ready.is_none_or(|at| at > time) {
@@ -3859,8 +3865,7 @@ fn enter_deploy(ui: &egui::Ui, s: &Instruct, v: &View) -> Option<Act> {
     if watch.covered || v.menu_open {
         return None;
     }
-    let button = ctx.data(|d| d.get_temp::<egui::Id>(deploy_id_key()));
-    if watch.focus.is_some() && watch.focus == button {
+    if on_button {
         // egui's own click of the focused button is not taken
         // ([`buttons_ui`]): the key is judged here.
         return ((watch.press || watch.space) && armed).then_some(act);
@@ -4565,9 +4570,18 @@ fn pending_ui(
     if checks {
         // Checks that did not pass refuse nothing (Nick, 2026-12-03: it
         // must look like a warning and say the program can be deployed).
+        // What is promised is what the buttons do: a step with more to
+        // come is applied and not deployed, and Apply may be off.
+        let can = if off.is_some() {
+            "They do not refuse this change."
+        } else if ahead.is_some() {
+            "You can still apply this change."
+        } else {
+            "You can still apply and deploy this change."
+        };
         let text = match p.apply.warnings.len() {
-            1 => "Warning: 1 check did not pass. You can still apply and deploy this change.".to_string(),
-            n => format!("Warning: {n} checks did not pass. You can still apply and deploy this change."),
+            1 => format!("Warning: 1 check did not pass. {can}"),
+            n => format!("Warning: {n} checks did not pass. {can}"),
         };
         let r = ui
             .add(

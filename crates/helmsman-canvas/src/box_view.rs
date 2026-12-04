@@ -78,7 +78,7 @@ pub struct BoxView {
     next_after_save: Option<String>,
     /// Deploy was pressed on a held change: the sheet opens once the box
     /// has saved it ([`Self::deploy_after_save`]).
-    deploy_when_saved: bool,
+    deploy_when_saved: Option<(String, String)>,
     /// The Deploy sheet's diagram: the source it draws and its viewer.
     sheet_diagram: Option<(String, crate::st_view::Viewer)>,
     /// The Trend tab: pinned signals from the box's history.
@@ -422,7 +422,7 @@ impl BoxView {
             agent_change: None,
             shown_change: None,
             next_after_save: None,
-            deploy_when_saved: false,
+            deploy_when_saved: None,
             sheet_diagram: None,
             layers: Layers::load(tweaks),
             generation: 0,
@@ -1188,18 +1188,28 @@ impl BoxView {
     /// the machine" opens. A change the box did not save opens nothing
     /// (the save's own message says why), and nothing is deployed.
     fn deploy_after_save(&mut self) {
-        if !self.deploy_when_saved {
-            return;
-        }
-        let Some(o) = &self.projects.open else {
-            self.deploy_when_saved = false;
+        let Some((project, file)) = self.deploy_when_saved.clone() else {
             return;
         };
-        if o.bufs.values().any(|b| b.saving.is_some()) {
+        // Another project was opened meanwhile: the press was not for it.
+        let Some(buf) = self
+            .projects
+            .open
+            .as_ref()
+            .filter(|o| o.name == project)
+            .and_then(|o| o.bufs.get(&file))
+        else {
+            self.deploy_when_saved = None;
+            return;
+        };
+        if buf.saving.is_some() {
             return;
         }
-        self.deploy_when_saved = false;
-        if !self.projects.dirty() {
+        self.deploy_when_saved = None;
+        // The file as the box has it. One the box refused is still an
+        // unsaved edit, and its own message says why. Other files' edits
+        // are the sheet's to save, as with any Deploy.
+        if !buf.dirty() {
             self.deploy();
         }
     }
@@ -2093,7 +2103,14 @@ impl BoxView {
             // the sheet opens once the box has it ([`Self::deploy_after_save`]).
             Some(Act::ApplyDeploy) => {
                 self.change_act(Act::ApplyChange);
-                self.deploy_when_saved = self.agent_pending && self.instruct.pending.is_none();
+                // The project and the file the change went into: the
+                // sheet is for that save and nothing else.
+                self.deploy_when_saved = self
+                    .projects
+                    .open
+                    .as_ref()
+                    .filter(|_| self.agent_pending && self.instruct.pending.is_none())
+                    .and_then(|o| Some((o.name.clone(), o.current.clone()?)));
             }
             Some(Act::Send) => self.send_instruction(&ctx),
             Some(Act::Stop) => self.stop_run(),

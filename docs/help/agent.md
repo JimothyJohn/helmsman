@@ -54,10 +54,11 @@ in. None of this is sent anywhere.
 On a box nothing runs until you deploy it, as with any edit of your own.
 In the simulation the changed program runs at once.
 
-**Deploy** is the green button to the right of Send. It is green when
-there is something to deploy and gray when what is open already runs.
-With nothing typed in the box, <kbd>Enter</kbd> does what the green
-button does, so a change takes three presses of one key: <kbd>Enter</kbd>
+**Deploy** is the green button to the right of Send. In the simulation
+it is green when there is something to deploy and gray when what is open
+already runs; on a box it stays green. Once a described change is there
+to deploy, <kbd>Enter</kbd> with nothing typed in the box does what the
+green button does, so a change takes three presses of one key: <kbd>Enter</kbd>
 sends the instruction, <kbd>Enter</kbd> takes the first answer when
 Helmsman asks a question, and <kbd>Enter</kbd> deploys. While a change is
 held, that press applies it as a version in History and then deploys it.
