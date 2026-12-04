@@ -2067,31 +2067,64 @@ END_PROGRAM",
         assert!(h.drew("Done: it says why the lamp is on."));
         assert!(!h.has("agent details"), "nothing to look up");
         assert!(h.has("agent back") && h.has("agent forward"));
-        // Nick, 2026-11-23: the clock on the left, the arrows between,
-        // Send at the right end, all inside the box's width.
+        // Nick, 2026-11-23: the clock on the left, the arrows between, all
+        // inside the box's width. Nick, 2026-12-03 (docs/UI.md "Enter for
+        // the instruction, Enter for the answer, Enter for the deployment"):
+        // Deploy immediately right of Send, so Deploy, not Send, is at the
+        // right end of the row.
         {
-            let [clock, back, forward, send, field] = [
+            let [clock, back, forward, send, deploy, field] = [
                 "agent versions",
                 "agent back",
                 "agent forward",
                 "agent send",
+                "agent deploy",
                 "agent instruction",
             ]
             .map(|k| h.rect(k));
             assert!(
                 clock.right() <= back.left() + 1.0
                     && back.right() <= forward.left() + 1.0
-                    && forward.right() <= send.left() + 1.0,
-                "clock, back, forward, send: {clock:?} {back:?} {forward:?} {send:?}"
+                    && forward.right() <= send.left() + 1.0
+                    && send.right() <= deploy.left() + 1.0,
+                "clock, back, forward, send, deploy: {clock:?} {back:?} {forward:?} {send:?} {deploy:?}"
             );
             assert!(
-                clock.left() >= field.left() - 1.0 && send.right() <= field.right() + 1.0,
-                "inside the box's width: {clock:?} {send:?} in {field:?}"
+                deploy.left() - send.right() <= 12.0,
+                "Deploy immediately right of Send: {send:?} {deploy:?}"
             );
             assert!(
-                (send.right() - field.right()).abs() <= 4.0,
-                "Send at the right end: {send:?} under {field:?}"
+                clock.left() >= field.left() - 1.0 && deploy.right() <= field.right() + 1.0,
+                "inside the box's width: {clock:?} {deploy:?} in {field:?}"
             );
+            assert!(
+                (deploy.right() - field.right()).abs() <= 4.0,
+                "Deploy at the right end: {deploy:?} under {field:?}"
+            );
+            assert!(
+                (deploy.height() - send.height()).abs() <= 1.0,
+                "Deploy at Send's height: {send:?} {deploy:?}"
+            );
+            // Every control drawn in the row, none on another.
+            let row: Vec<(String, egui::Rect)> = h
+                .app
+                .chrome
+                .hits
+                .iter()
+                .filter(|(k, r)| {
+                    k.starts_with("agent ")
+                        && *k != "agent instruction"
+                        && r.center().y > send.top()
+                        && r.center().y < send.bottom()
+                })
+                .cloned()
+                .collect();
+            assert!(row.len() >= 6, "six buttons share the row: {row:?}");
+            for (i, (a, ra)) in row.iter().enumerate() {
+                for (b, rb) in &row[i + 1..] {
+                    assert!(ra.intersect(*rb).width() <= 1.0, "{a} {ra:?} overlaps {b} {rb:?}");
+                }
+            }
         }
         assert!(
             !h.drew("Before") && !h.drew("After"),
