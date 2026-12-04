@@ -1075,6 +1075,11 @@ impl BoxView {
         match turn.end {
             Some(End::Done { stop, .. }) if stop == "end_turn" => {}
             Some(End::Done { why, stop }) => {
+                // A split that did not come back: the step it was for had
+                // passed its checks, and is held whole.
+                if let Some(apply) = self.instruct.spared() {
+                    return self.agent_hold(apply, ctx);
+                }
                 // Any other stop ended the turn early: whatever text there
                 // is may be half an answer, and half a file is never written.
                 let said = match stop.as_str() {
@@ -1086,6 +1091,9 @@ impl BoxView {
                 return;
             }
             Some(End::Failed(why)) => {
+                if let Some(apply) = self.instruct.spared() {
+                    return self.agent_hold(apply, ctx);
+                }
                 self.instruct.failed(&why);
                 self.instruct.proposed(&proposals);
                 return;

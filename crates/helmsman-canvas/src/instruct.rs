@@ -1867,6 +1867,25 @@ impl Instruct {
         }
     }
 
+    /// The request for smaller steps came to nothing (it failed or was
+    /// cut off): the checked answer kept for the step ([`Self::spare`]),
+    /// to hold whole. `None` when no such answer is kept.
+    pub fn spared(&mut self) -> Option<Apply> {
+        let Some(Run {
+            mode: Mode::Steps(plan),
+            ..
+        }) = &mut self.run
+        else {
+            return None;
+        };
+        if plan.state != PlanState::Splitting {
+            return None;
+        }
+        let apply = plan.spare.take()?;
+        plan.state = PlanState::Running;
+        Some(apply)
+    }
+
     /// The held step of a plan was applied and saved: `env` is the
     /// project with it in. Asks for the plan's next step; `None` when
     /// that was its last, or no plan was waiting.
