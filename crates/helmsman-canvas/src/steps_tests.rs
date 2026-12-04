@@ -484,15 +484,16 @@ fn no_split_after_a_cut_off_ends_the_instruction() {
 
 /// A plan's step that passed its checks over the cap and could not be made
 /// smaller is held whole (Nick, 2026-12-04: the pause that threw such a
-/// step away, "I hate this so much"): the cap warns instead of refusing.
-/// Only such a step: an ordinary change over the cap is still refused, and
-/// a change whose effect cannot be worked out is refused, whole or not.
+/// step away, "I hate this so much"): the cap is lifted and a note says how
+/// big it is. Only such a step: an ordinary change over the cap is still
+/// refused, and a change whose effect cannot be worked out is refused,
+/// whole or not. The unnamed-output warning is what it was.
 mod a_whole_step {
     use proptest::prelude::*;
 
     use crate::change::{MAX_BLOCKS, MAX_LINES, Summary};
 
-    /// The cap's warning, word for word, for a step of `size`.
+    /// The note, word for word, for a step of `size`.
     fn bigger(size: &str) -> String {
         format!(
             "This step is bigger than usual: {size} (a step is usually at most {MAX_BLOCKS} blocks or {MAX_LINES} lines). It could not be made smaller. Look it over before you apply."
@@ -510,35 +511,32 @@ mod a_whole_step {
     }
 
     #[test]
-    fn nicks_step_five_held_whole_is_not_refused_and_warns_in_these_words() {
+    fn nicks_step_five_held_whole_is_not_refused_and_its_note_says_so_in_these_words() {
         let s = step_five(true);
         assert!(s.over_cap(), "{s:?}");
         assert_eq!(s.refusal(), None, "held whole, not refused: {s:?}");
         assert_eq!(
-            s.warning().as_deref(),
+            s.whole_note().as_deref(),
             Some(
                 "This step is bigger than usual: 10 blocks, 4 lines (a step is usually at most 8 blocks or 30 lines). It could not be made smaller. Look it over before you apply."
             )
         );
+        assert_eq!(s.warning(), None, "no output it does not name: no warning");
     }
 
     #[test]
-    fn the_same_change_not_whole_is_still_refused_as_too_big() {
+    fn the_same_change_not_whole_is_still_refused_as_too_big_and_has_no_note() {
         let s = step_five(false);
         let why = s.refusal().expect("refused");
         assert!(
             why.starts_with("Too big for one step: 10 blocks, 4 lines"),
             "{why}"
         );
-        assert!(
-            s.warning().is_none_or(|w| !w.contains("bigger than usual")),
-            "an ordinary change over the cap gets no step warning: {:?}",
-            s.warning()
-        );
+        assert_eq!(s.whole_note(), None);
     }
 
     #[test]
-    fn within_the_cap_whole_changes_nothing() {
+    fn within_the_cap_whole_changes_nothing_and_has_no_note() {
         for (blocks, lines) in [
             (0, 0),
             (1, 1),
@@ -555,15 +553,17 @@ mod a_whole_step {
                 whole: true,
                 ..not.clone()
             };
-            assert!(!whole.over_cap(), "{blocks} blocks, {lines} lines");
-            assert_eq!(whole.refusal(), None, "{blocks} blocks, {lines} lines");
-            assert_eq!(whole.refusal(), not.refusal(), "{blocks} blocks, {lines} lines");
-            assert_eq!(whole.warning(), not.warning(), "{blocks} blocks, {lines} lines");
+            let at = format!("{blocks} blocks, {lines} lines");
+            assert!(!whole.over_cap(), "{at}");
+            assert_eq!(whole.refusal(), None, "{at}");
+            assert_eq!(whole.refusal(), not.refusal(), "{at}");
+            assert_eq!(whole.warning(), not.warning(), "{at}");
+            assert_eq!(whole.whole_note(), None, "{at}");
         }
     }
 
     #[test]
-    fn one_past_either_cap_held_whole_warns() {
+    fn one_past_either_cap_held_whole_has_the_note() {
         for (blocks, lines) in [
             (MAX_BLOCKS + 1, 0),
             (0, MAX_LINES + 1),
@@ -577,7 +577,8 @@ mod a_whole_step {
             };
             assert!(s.over_cap(), "{s:?}");
             assert_eq!(s.refusal(), None, "{s:?}");
-            assert_eq!(s.warning(), Some(bigger(&s.size_line())), "{s:?}");
+            assert_eq!(s.whole_note(), Some(bigger(&s.size_line())), "{s:?}");
+            assert_eq!(s.warning(), None, "{s:?}");
         }
     }
 
@@ -599,38 +600,31 @@ mod a_whole_step {
     }
 
     #[test]
-    fn an_unnamed_output_follows_the_size_warning_on_its_own_line() {
+    fn an_unnamed_output_still_warns_as_it_did_and_the_note_stays_apart() {
         let s = Summary {
             outputs: vec!["VALVE".into(), "LAMP".into()],
             unnamed: vec!["VALVE".into()],
             ..step_five(true)
         };
-        let alone = Summary {
+        let not = Summary {
             whole: false,
-            blocks_changed: 1,
             ..s.clone()
         };
-        let unnamed = alone.warning().expect("the unnamed output warns on its own");
-        assert!(unnamed.contains("VALVE"), "{unnamed}");
         assert_eq!(s.refusal(), None);
-        let w = s.warning().expect("a warning");
-        let lines: Vec<String> = w
-            .lines()
-            .filter(|l| !l.trim().is_empty())
-            .map(str::to_string)
-            .collect();
-        let want: Vec<String> = std::iter::once(bigger("10 blocks, 4 lines"))
-            .chain(unnamed.lines().map(str::to_string))
-            .filter(|l| !l.trim().is_empty())
-            .collect();
-        assert_eq!(
-            lines, want,
-            "the size first, the unnamed output on its own line: {w:?}"
+        let w = s.warning().expect("the unnamed output warns");
+        assert!(w.contains("VALVE"), "{w}");
+        assert_eq!(Some(&w), not.warning().as_ref(), "the warning is what it was");
+        assert!(
+            !w.contains("bigger than usual"),
+            "the size is not in the warning: {w}"
         );
+        let note = s.whole_note().expect("the note");
+        assert_eq!(note, bigger("10 blocks, 4 lines"));
+        assert!(!note.contains("VALVE"), "the warning is not in the note: {note}");
     }
 
     #[test]
-    fn a_file_that_did_not_compile_held_whole_over_the_line_cap_warns_with_its_lines() {
+    fn a_file_that_did_not_compile_held_whole_over_the_line_cap_has_the_note_with_its_lines() {
         let s = Summary {
             lines_added: MAX_LINES + 3,
             old_broken: true,
@@ -639,15 +633,7 @@ mod a_whole_step {
         };
         assert!(s.over_cap(), "{s:?}");
         assert_eq!(s.refusal(), None, "{s:?}");
-        let w = s.warning().expect("a warning");
-        assert!(
-            w.starts_with(&format!("This step is bigger than usual: {}", s.size_line())),
-            "{w}"
-        );
-        assert!(
-            w.contains("It could not be made smaller. Look it over before you apply."),
-            "{w}"
-        );
+        assert_eq!(s.whole_note(), Some(bigger(&s.size_line())), "{s:?}");
         let not = Summary {
             whole: false,
             ..s.clone()
@@ -657,6 +643,7 @@ mod a_whole_step {
                 .is_some_and(|r| r.starts_with("Too big for one step")),
             "not whole, it is refused: {not:?}"
         );
+        assert_eq!(not.whole_note(), None);
     }
 
     fn summary() -> impl Strategy<Value = Summary> {
@@ -688,11 +675,10 @@ mod a_whole_step {
         #![proptest_config(ProptestConfig::with_cases(512))]
 
         /// Whatever the change: unknown is always refused; whole lifts the
-        /// cap's refusal and nothing else; the step warning is there exactly
-        /// when whole and over the cap; and whole never drops a warning the
-        /// change has without it.
+        /// cap's refusal and nothing else; the warning is the same whole or
+        /// not; the note is there exactly when whole and over the cap.
         #[test]
-        fn whole_lifts_the_cap_and_nothing_else(s in summary()) {
+        fn whole_lifts_the_cap_and_only_adds_the_note(s in summary()) {
             let not = Summary { whole: false, ..s.clone() };
             let whole = Summary { whole: true, ..s.clone() };
             if s.unknown.is_some() {
@@ -708,19 +694,14 @@ mod a_whole_step {
                 } else {
                     prop_assert_eq!(not.refusal(), None, "{:?}", not);
                 }
+                prop_assert_eq!(
+                    whole.whole_note(),
+                    s.over_cap().then(|| bigger(&s.size_line())),
+                    "{:?}", whole
+                );
             }
-            let has_step = |w: Option<String>| w.is_some_and(|w| w.contains("This step is bigger than usual"));
-            prop_assert!(!has_step(not.warning()), "not whole, no step warning: {:?}", not.warning());
-            if s.unknown.is_none() {
-                prop_assert_eq!(has_step(whole.warning()), s.over_cap(), "{:?}: {:?}", whole, whole.warning());
-            }
-            // Held whole, a change keeps every warning it has without it.
-            if let (Some(w), None) = (not.warning(), &s.unknown) {
-                let got = whole.warning().unwrap_or_default();
-                for line in w.lines().filter(|l| !l.trim().is_empty()) {
-                    prop_assert!(got.contains(line), "whole keeps {line:?}: {got:?}");
-                }
-            }
+            prop_assert_eq!(not.whole_note(), None, "{:?}", not);
+            prop_assert_eq!(whole.warning(), not.warning(), "{:?}", s);
         }
     }
 }
