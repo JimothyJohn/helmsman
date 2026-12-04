@@ -5035,6 +5035,10 @@ impl PlaygroundView {
             if let Some(act) = crate::design_ui::entry_ui(ui, chrome, &mut self.design, &view) {
                 self.design_act(act, &ctx);
             }
+            // What is open is not what runs: an edit that was not deployed,
+            // or another project is the one running.
+            let undeployed = self.session.stale()
+                || self.proj.running.as_deref() != Some(self.proj.open.as_str());
             let view = crate::instruct::View {
                 target: self.scope().label().replacen("Editing: ", "", 1),
                 blocked: self.chat.route().err().map(str::to_string),
@@ -5052,6 +5056,13 @@ impl PlaygroundView {
                     .map(|b| b.1),
                 io: Some(self.phrasing_io()),
                 versions: Some(self.versions()),
+                deploy: Some(crate::instruct::DeployView {
+                    off: None,
+                    on: undeployed,
+                    waiting: undeployed,
+                    does: "compiles the open project and runs it in the page.".into(),
+                    busy: None,
+                }),
             };
             match crate::instruct::ui(ui, chrome, &mut self.instruct, &view) {
                 Some(crate::instruct::Act::Send) => self.send_instruction(&ctx),
@@ -5073,6 +5084,15 @@ impl PlaygroundView {
                     | crate::instruct::Act::ApplyChange
                     | crate::instruct::Act::DiscardChange),
                 ) => self.change_act(a, &ctx),
+                Some(crate::instruct::Act::Deploy) => self.deploy(),
+                Some(crate::instruct::Act::ApplyDeploy) => {
+                    self.change_act(crate::instruct::Act::ApplyChange, &ctx);
+                    // A change that was refused stays held, and nothing is
+                    // deployed for it.
+                    if self.instruct.pending.is_none() {
+                        self.deploy();
+                    }
+                }
                 Some(crate::instruct::Act::Review(_)) | None => {}
             }
         });

@@ -76,6 +76,9 @@ pub struct BoxView {
     /// The file an applied step of a plan is being saved to: the next
     /// step is asked for once the box has it ([`Self::step_after_save`]).
     next_after_save: Option<String>,
+    /// Deploy was pressed on a held change: the sheet opens once the box
+    /// has saved it ([`Self::deploy_after_save`]).
+    deploy_when_saved: bool,
     /// The Deploy sheet's diagram: the source it draws and its viewer.
     sheet_diagram: Option<(String, crate::st_view::Viewer)>,
     /// The Trend tab: pinned signals from the box's history.
@@ -419,6 +422,7 @@ impl BoxView {
             agent_change: None,
             shown_change: None,
             next_after_save: None,
+            deploy_when_saved: false,
             sheet_diagram: None,
             layers: Layers::load(tweaks),
             generation: 0,
@@ -751,6 +755,7 @@ impl BoxView {
         self.sync_open();
         self.settle_agent(ctx);
         self.step_after_save(ctx);
+        self.deploy_after_save();
         self.design_settle(ctx);
         self.watch(now);
     }
@@ -1177,6 +1182,26 @@ impl BoxView {
         self.instruct.hold(apply, summary);
         self.shown_change = None;
         self.log_agent();
+    }
+
+    /// The change Deploy applied is on the box: the sheet "What changes on
+    /// the machine" opens. A change the box did not save opens nothing
+    /// (the save's own message says why), and nothing is deployed.
+    fn deploy_after_save(&mut self) {
+        if !self.deploy_when_saved {
+            return;
+        }
+        let Some(o) = &self.projects.open else {
+            self.deploy_when_saved = false;
+            return;
+        };
+        if o.bufs.values().any(|b| b.saving.is_some()) {
+            return;
+        }
+        self.deploy_when_saved = false;
+        if !self.projects.dirty() {
+            self.deploy();
+        }
     }
 
     /// The applied step of a plan is on the box: its next step is asked
@@ -2036,11 +2061,10 @@ impl BoxView {
             big: None,
             io: None,
             versions: self.versions(),
+            deploy: Some(self.agent_deploy()),
         };
         let design_off = self.design_blocked();
         let mut design_act = None;
-        let deploy_state = self.agent_deploy();
-        let mut deploy_go = false;
         let act = egui::ScrollArea::vertical()
             .id_salt("box-agent")
             .show(ui, |ui| {
@@ -2048,7 +2072,6 @@ impl BoxView {
                 // row that overflows it).
                 ui.set_max_width(ui.available_width() - 12.0);
                 let act = crate::instruct::ui(ui, chrome, &mut self.instruct, &view);
-                deploy_go = deploy_row(ui, chrome, &deploy_state);
                 let view = crate::design_ui::EntryView {
                     now: ctx.input(|i| i.time),
                     blocked: design_off.clone(),
@@ -2061,13 +2084,17 @@ impl BoxView {
                 act
             })
             .inner;
-        if deploy_go {
-            self.deploy();
-        }
         if let Some(a) = design_act {
             self.design_act(a, &ctx);
         }
         match act {
+            Some(Act::Deploy) => self.deploy(),
+            // One press for both: the change is saved as a version, and
+            // the sheet opens once the box has it ([`Self::deploy_after_save`]).
+            Some(Act::ApplyDeploy) => {
+                self.change_act(Act::ApplyChange);
+                self.deploy_when_saved = self.agent_pending && self.instruct.pending.is_none();
+            }
             Some(Act::Send) => self.send_instruction(&ctx),
             Some(Act::Stop) => self.stop_run(),
             Some(Act::Undo) => self.undo_change(),
@@ -2899,26 +2926,31 @@ impl BoxView {
         editor::st_editor(ui, id, &mut m.text, &[], &[], MAX_FILE, chrome);
     }
 
-    /// The Agent tab's Deploy: whether it may be pressed, whether what is
-    /// saved is not running yet, and where it goes.
-    fn agent_deploy(&self) -> AgentDeploy {
-        // It pulses for the Agent's written answer only (Nick, 2026-11-24:
-        // "only pulse once the agent has a successful output").
-        let pending = self.agent_pending;
+    /// The Describe tab's Deploy, beside Send: whether it may be pressed,
+    /// whether what is saved is not running yet, and where it goes.
+    fn agent_deploy(&self) -> crate::instruct::DeployView {
         let ready = if self.has_projects() {
             self.writable()
         } else {
             self.module_writable()
         };
-        let ready = if self.projects.deploy.busy() {
-            Err("Deploying…".to_string())
+        let off = if self.projects.deploy.busy() {
+            Some("Deploying\u{2026}".to_string())
         } else {
-            ready
+            ready.err()
         };
-        AgentDeploy {
-            ready,
-            pending,
-            to_node: self.watches_node,
+        let where_to = if self.watches_node { "the Skipper" } else { "the box" };
+        crate::instruct::DeployView {
+            off,
+            // A box cannot tell from here that what is saved is what runs,
+            // so Deploy stays on; the sheet says when nothing changes.
+            on: true,
+            // It pulses for a written answer only (Nick, 2026-11-24:
+            // "only pulse once the agent has a successful output").
+            waiting: self.agent_pending,
+            does: format!(
+                "opens What changes on the machine, where Enter or Deploy checks this version, replays it in the simulation if the policy asks, and runs it on {where_to}."
+            ),
             busy: self.projects.deploy.stage(self.watches_node),
         }
     }
@@ -4962,71 +4994,6 @@ fn box_locate<'a>(
         Some(at) => running.then_some(at),
         None => single().map(|f| (f, l)),
     }
-}
-
-/// What the Agent tab's Deploy row shows ([`BoxView::agent_deploy`]).
-struct AgentDeploy {
-    ready: Result<(), String>,
-    /// Saved changes that are not running yet: the button pulses.
-    pending: bool,
-    /// Deploy sends to the Skipper this page watches.
-    to_node: bool,
-    /// A deploy under way: what it is doing.
-    busy: Option<&'static str>,
-}
-
-/// The Agent tab's Deploy (Nick, 2026-11-24: "there needs to be a deploy
-/// button on the agent tab as well ... make it pulse or something to
-/// indicate that it's required"): the Code tab's yellow arrow, with a ring
-/// that pulses while what the agent (or anyone) saved is not running; the
-/// pulse is the whole reminder (Nick, 2026-11-26: no line beside it).
-/// Whether it was pressed.
-fn deploy_row(ui: &mut egui::Ui, chrome: &mut Chrome, s: &AgentDeploy) -> bool {
-    let where_to = if s.to_node { "the Skipper" } else { "the box" };
-    let tip = match &s.ready {
-        Ok(()) => format!(
-            "Deploy: checks this version, replays it in the simulation if the policy asks, and runs it on {where_to}."
-        ),
-        Err(why) => why.clone(),
-    };
-    let pulse = s.pending && s.ready.is_ok();
-    ui.add_space(4.0);
-    // At the tab's right edge, as Send is (Nick, 2026-11-24).
-    // One row of one button's height: a bare right-to-left layout takes
-    // all the height below it and pushed the rest of the tab off the end.
-    let r = ui
-        .allocate_ui_with_layout(
-            Vec2::new(ui.available_width(), crate::glyphs::ROW),
-            egui::Layout::right_to_left(egui::Align::Center),
-            |ui| {
-                let r = crate::glyphs::deploy(ui, s.ready.is_ok()).tip(tip);
-                if let Some(stage) = s.busy {
-                    crate::editor::busy(ui, chrome, stage, "agent deploying");
-                }
-                r
-            },
-        )
-        .inner;
-    chrome.hit("agent deploy", r.rect);
-    if pulse {
-        // A ring that breathes about once a second, and nothing else
-        // moves: the eye finds it without the page flashing.
-        let time = ui.input(|i| i.time);
-        #[allow(clippy::cast_possible_truncation)]
-        let phase = ((time * std::f64::consts::TAU).sin() * 0.5 + 0.5) as f32;
-        ui.painter().rect_stroke(
-            r.rect.expand(1.0 + 4.0 * phase),
-            egui::CornerRadius::same(7),
-            egui::Stroke::new(
-                2.0,
-                crate::st_view::brand::YELLOW.gamma_multiply(1.0 - 0.7 * phase),
-            ),
-            egui::StrokeKind::Outside,
-        );
-        ui.ctx()
-            .request_repaint_after(std::time::Duration::from_millis(33));
-    }
-    r.clicked()
 }
 
 /// What the diagram and the I/O tab read values from: the module's trace

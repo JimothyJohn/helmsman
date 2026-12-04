@@ -177,18 +177,30 @@ pub fn send_off(ui: &mut egui::Ui, width: f32) -> Response {
 pub const DEPLOY_W: f32 = ROW * 1.7;
 
 /// Deploy as a button that reads as one (Nick, 2026-11-23) without
-/// outgrowing its row (Nick, 2026-11-24: "too big, green, and awkward"):
-/// the height of the glyphs beside it, filled in the brand yellow with a
-/// black arrow, as Send is. The caller tips it.
+/// outgrowing its row (Nick, 2026-11-24): the height of the glyphs beside
+/// it, filled green with a black arrow (Nick, 2026-12-03: "a bold green
+/// play or deploy button"; yellow is Send's), gray when there is nothing
+/// to deploy. The caller tips it.
 pub fn deploy(ui: &mut egui::Ui, enabled: bool) -> Response {
-    let size = Vec2::new(DEPLOY_W, ROW);
+    let r = deploy_sized(ui, enabled, Vec2::new(DEPLOY_W, ROW));
+    badge(ui, r.rect, Some(Action::Deploy));
+    r
+}
+
+/// [`deploy`] the height of an [`action`] button and `width` points wide:
+/// the one beside Send in the Describe tab.
+pub fn deploy_wide(ui: &mut egui::Ui, enabled: bool, width: f32) -> Response {
+    deploy_sized(ui, enabled, Vec2::new(width, TAP * 0.75))
+}
+
+fn deploy_sized(ui: &mut egui::Ui, enabled: bool, size: Vec2) -> Response {
     let sense = if enabled { Sense::click() } else { Sense::hover() };
     let (rect, r) = ui.allocate_exact_size(size, sense);
     let t = theme(ui);
     let (fill, ink) = if enabled {
         (
             crate::theme::mix(
-                YELLOW,
+                GREEN,
                 Color32::BLACK,
                 0.15 * crate::theme::ease(ui, &r, "hover", r.hovered()),
             ),
@@ -202,14 +214,13 @@ pub fn deploy(ui: &mut egui::Ui, enabled: bool) -> Response {
     if enabled {
         crate::theme::focus_ring(ui, &r, rect, 5);
     }
-    let side = rect.height() * 0.5;
+    let side = (rect.height() * 0.5).min(rect.width() * 0.5);
     draw(
         painter,
         Rect::from_center_size(rect.center(), Vec2::new(side * 1.3, side)),
         Icon::Deploy,
         ink,
     );
-    badge(ui, rect, Some(Action::Deploy));
     r
 }
 

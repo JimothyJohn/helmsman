@@ -435,8 +435,30 @@ pub struct Context<'a> {
 }
 
 /// The sheet, over the page.
+///
+/// Enter deploys from it, as the Deploy button does (Nick, 2026-12-03:
+/// "enter for the agent, enter for the answer, enter for the deployment"):
+/// a new press, once the sheet has been up for
+/// [`crate::instruct::CONFIRM_ARM`], so the Enter that opened it, held or
+/// pressed twice, never runs through it. Enter on Cancel is Cancel's.
 pub fn ui(ctx: &egui::Context, chrome: &mut Chrome, sheet: &Sheet, c: &mut Context<'_>) -> Option<Act> {
     let mut act = None;
+    let (enter, space) = crate::instruct::new_press(ctx);
+    // A key-down of either in this pass, held or new: egui clicks the
+    // focused button with it, and that click is not taken below.
+    let keyed = ctx.input(|i| {
+        i.events.iter().any(|e| {
+            matches!(
+                e,
+                egui::Event::Key {
+                    key: egui::Key::Enter | egui::Key::Space,
+                    pressed: true,
+                    ..
+                }
+            )
+        })
+    });
+    let armed = up_for(ctx, &sheet.project) >= crate::instruct::CONFIRM_ARM;
     let m = egui::Modal::new(egui::Id::unique("deploy-sheet")).show(ctx, |ui| {
         let t = crate::theme::theme(ui);
         let screen = ctx.content_rect();
@@ -478,18 +500,29 @@ pub fn ui(ctx: &egui::Context, chrome: &mut Chrome, sheet: &Sheet, c: &mut Conte
         ui.add_space(6.0);
         ui.horizontal(|ui| {
             let can = blocked.is_none();
-            let r = ui
-                .add_enabled(
-                    can,
-                    egui::Button::new(RichText::new("Deploy").size(18.0).strong()),
-                )
-                .tip(
-                    blocked
-                        .clone()
-                        .unwrap_or_else(|| "Deploy: sends the project, as listed above.".into()),
-                );
+            // Green as every Deploy is; gray while it cannot.
+            let mut button = egui::Button::new(
+                RichText::new("Deploy")
+                    .size(18.0)
+                    .strong()
+                    .color(if can { crate::st_view::brand::BLACK } else { t.muted }),
+            );
+            if can {
+                button = button.fill(crate::st_view::brand::GREEN);
+            }
+            let r = ui.add_enabled(can, button).tip(
+                blocked
+                    .clone()
+                    .unwrap_or_else(|| "Deploy (Enter): sends the project, as listed above.".into()),
+            );
             chrome.hit("deploy sheet deploy", r.rect);
-            if r.clicked() && can {
+            let focus = ui.memory(egui::Memory::focused);
+            let on_deploy = focus == Some(r.id);
+            // A pointer's click, or the key judged here: nothing else in
+            // the sheet has the keyboard, or Deploy itself has it.
+            let key = (focus.is_none() && enter) || (on_deploy && (enter || space));
+            let clicked = r.clicked_by(egui::PointerButton::Primary) || (r.clicked() && !keyed);
+            if can && (clicked || (key && armed)) {
                 act = Some(Act::Deploy);
             }
             let r = ui
@@ -505,6 +538,23 @@ pub fn ui(ctx: &egui::Context, chrome: &mut Chrome, sheet: &Sheet, c: &mut Conte
         act = Some(Act::Cancel);
     }
     act
+}
+
+/// How long the sheet for `project` has been on the page, seconds: counted
+/// from the first of the frames in a row that drew it.
+fn up_for(ctx: &egui::Context, project: &str) -> f64 {
+    let id = egui::Id::unique("deploy-sheet-up");
+    let now = ctx.input(|i| i.time);
+    let frame = ctx.cumulative_frame_nr();
+    let since = ctx.data_mut(|d| {
+        let was = d.get_temp::<(String, u64, f64)>(id);
+        let since = was
+            .filter(|(p, last, at)| p == project && frame.saturating_sub(*last) <= 1 && *at <= now)
+            .map_or(now, |(_, _, at)| at);
+        d.insert_temp(id, (project.to_string(), frame, since));
+        since
+    });
+    now - since
 }
 
 fn body(ui: &mut egui::Ui, chrome: &mut Chrome, sheet: &Sheet, c: &mut Context<'_>, blocked: Option<&str>) {
