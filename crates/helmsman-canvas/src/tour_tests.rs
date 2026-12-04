@@ -30,6 +30,14 @@ fn started(s: &Seen) -> Tour {
 }
 
 #[test]
+fn the_first_card_carries_the_safety_notice() {
+    let (_, body) = words(Step::Welcome, &opened(), "Ctrl+D");
+    assert!(body.contains("Do not rely on this software for safety"), "{body}");
+    assert!(body.contains("safety codes"), "{body}");
+    assert!(body.contains("machine builder"), "{body}");
+}
+
+#[test]
 fn the_welcome_waits_for_start_and_nothing_else_moves_it() {
     let mut t = Tour::new();
     let mut s = opened();

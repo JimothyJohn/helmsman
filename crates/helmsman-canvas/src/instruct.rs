@@ -2772,6 +2772,12 @@ pub enum Act {
     ApplyChange,
     /// Drop the pending change.
     DiscardChange,
+    /// Deploy the version that is saved (the green button beside Send,
+    /// or Enter with nothing typed).
+    Deploy,
+    /// Write the pending change, then deploy it: one press for both
+    /// (Nick, 2026-12-03).
+    ApplyDeploy,
 }
 
 /// What the owner tells the tab.
@@ -2809,6 +2815,60 @@ pub struct View {
     /// The open project's versions, for the clock's index; `None`: no
     /// clock (no project open, or none saved yet).
     pub versions: Option<Versions>,
+    /// The Deploy button at Send's right; `None`: no button.
+    pub deploy: Option<DeployView>,
+}
+
+/// What the owner says about deploying, for the button beside Send
+/// (Nick, 2026-12-03: Enter for the instruction, Enter for the answer,
+/// Enter for the deployment, and a green button to tap in the same spot).
+#[derive(Debug, Clone, Default)]
+pub struct DeployView {
+    /// Why nothing can be deployed now, if so (a read-only project, a
+    /// deploy under way).
+    pub off: Option<String>,
+    /// Deploy may be pressed with no change held.
+    pub on: bool,
+    /// A saved version is not what runs: the button pulses, and Enter
+    /// with nothing typed deploys it.
+    pub waiting: bool,
+    /// What a deploy does here, to end "Deploy: " in the tip.
+    pub does: String,
+    /// A deploy under way: what it is doing.
+    pub busy: Option<&'static str>,
+}
+
+/// What Deploy beside Send does now, or why it is off.
+fn deploy_act(s: &Instruct, v: &View) -> Result<Act, String> {
+    let Some(d) = &v.deploy else {
+        return Err(String::new());
+    };
+    if let Some(why) = &d.off {
+        return Err(why.clone());
+    }
+    if let Some(p) = &s.pending {
+        if let Some(why) = p.summary.refusal().or_else(|| s.apply_off()) {
+            return Err(why);
+        }
+        if s.ahead.is_some() {
+            return Err(
+                "Deploy: this plan has steps still to come. Apply writes this step and the next one starts by itself."
+                    .to_string(),
+            );
+        }
+        return Ok(Act::ApplyDeploy);
+    }
+    if d.on {
+        Ok(Act::Deploy)
+    } else {
+        Err("Deploy: nothing new to deploy. This version is the one that runs.".to_string())
+    }
+}
+
+/// Where the Deploy button beside Send left its id for the next pass
+/// ([`enter_deploy`] reads whether it has the keyboard).
+fn deploy_id_key() -> egui::Id {
+    egui::Id::unique("agent-deploy-id")
 }
 
 /// The open project's versions as the clock's index shows them.
@@ -3232,8 +3292,11 @@ pub fn answer(o: &Outcome) -> Answer {
         Kind::Applied => (
             Tone::Warn,
             match o.problems.len() {
-                1 => "Done, but 1 check did not pass:".to_string(),
-                n => format!("Done, but {n} checks did not pass:"),
+                1 => "Warning: the change is in the program and can be deployed, but 1 check did not pass:"
+                    .to_string(),
+                n => format!(
+                    "Warning: the change is in the program and can be deployed, but {n} checks did not pass:"
+                ),
             },
         ),
         Kind::Undone => (Tone::Done, clean(body, MAX_REASON)),
@@ -3541,8 +3604,9 @@ fn box_height(ui: &egui::Ui, text_empty: bool) -> f32 {
 /// fixes for names the draft spells another way ([`crate::phrasing`]).
 pub fn ui(ui: &mut egui::Ui, chrome: &mut crate::editor::Chrome, s: &mut Instruct, v: &View) -> Option<Act> {
     let pick = enter_pick(ui, s, v);
+    let deploy = enter_deploy(ui, s, v);
     let act = tab_ui(ui, chrome, s, v);
-    pick.map(Act::Answer).or(act)
+    pick.map(Act::Answer).or(deploy).or(act)
 }
 
 /// What the input of a pass says, read before egui touches it and before
@@ -3582,6 +3646,8 @@ struct EnterWatch {
     covered: bool,
     /// When the question on show first showed open, page time.
     opened: Option<f64>,
+    /// Since when there has been something for Enter to deploy, page time.
+    ready: Option<f64>,
 }
 
 impl egui::Plugin for EnterWatch {
@@ -3742,6 +3808,90 @@ fn enter_pick(ui: &egui::Ui, s: &Instruct, v: &View) -> Option<usize> {
     ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
     let armed = watch.opened.is_some_and(|at| time - at >= ENTER_ARM);
     (watch.press && enter && !repeat && armed).then_some(0)
+}
+
+/// Whether this pass's input holds a new press of Enter and of Space,
+/// without modifiers: the first key-down since the key's release, never
+/// the repeat of a held key ([`EnterWatch`]). For a confirmation outside
+/// the Describe tab that Enter answers (the deploy sheet).
+pub(crate) fn new_press(ctx: &egui::Context) -> (bool, bool) {
+    let handle = ctx.plugin_or_default::<EnterWatch>();
+    let watch = handle.lock();
+    (watch.press, watch.space)
+}
+
+/// How long a thing Enter confirms has to be up before Enter is taken
+/// for it, seconds: a key held or pressed twice in a hurry does not run
+/// through it.
+pub(crate) const CONFIRM_ARM: f64 = ENTER_ARM;
+
+/// A new press of Enter with nothing typed deploys what the answer left
+/// (Nick, 2026-12-03: "enter for the agent, enter for the answer, enter
+/// for the deployment"): the held change, applied and deployed in one, or
+/// the applied version that is not running yet. By [`enter_pick`]'s rules:
+/// not a repeat, no modifier, no question open, no popup or menu, the
+/// keyboard on the box (empty, or holding only the instruction put back)
+/// or on nothing, and something to deploy for [`ENTER_ARM`] s, so the
+/// press that sent the instruction or picked the answer never deploys.
+/// With the keyboard on the Deploy button, Enter or Space is the same
+/// press, under the same rule (the button itself takes only the pointer).
+/// A key that is not yet the deployment does nothing at all.
+fn enter_deploy(ui: &egui::Ui, s: &Instruct, v: &View) -> Option<Act> {
+    let ctx = ui.ctx();
+    let handle = ctx.plugin_or_default::<EnterWatch>();
+    let mut watch = handle.lock();
+    let asked = v
+        .card
+        .as_ref()
+        .is_some_and(|c| c.state == crate::ask::State::Open && c.picked.is_none() && c.shown().is_some());
+    let act = deploy_act(s, v).ok().filter(|a| {
+        !asked && !s.busy() && (*a == Act::ApplyDeploy || v.deploy.as_ref().is_some_and(|d| d.waiting))
+    });
+    let button = ctx.data(|d| d.get_temp::<egui::Id>(deploy_id_key()));
+    let on_button = watch.focus.is_some() && watch.focus == button && !watch.covered && !v.menu_open;
+    let Some(act) = act else {
+        watch.ready = None;
+        // Nothing waits for Enter, but the keyboard is on the button and
+        // the button is on (a box's always is): a new press is its click.
+        return deploy_act(s, v)
+            .ok()
+            .filter(|_| on_button && !asked && !s.busy() && (watch.press || watch.space));
+    };
+    let time = ui.input(|i| i.time);
+    if watch.ready.is_none_or(|at| at > time) {
+        watch.ready = Some(time);
+    }
+    let armed = watch.ready.is_some_and(|at| time - at >= ENTER_ARM);
+    if watch.covered || v.menu_open {
+        return None;
+    }
+    if on_button {
+        // egui's own click of the focused button is not taken
+        // ([`buttons_ui`]): the key is judged here.
+        return ((watch.press || watch.space) && armed).then_some(act);
+    }
+    let down = ui.input(|i| {
+        i.events.iter().any(|e| {
+            matches!(e, egui::Event::Key { key: egui::Key::Enter, pressed: true, modifiers, .. }
+                if modifiers.is_none())
+        })
+    });
+    if !down {
+        return None;
+    }
+    let field = ctx.data(|d| d.get_temp::<egui::Id>(egui::Id::unique("agent-field-id")));
+    let text_ok = s.draft.trim().is_empty() || (!s.last.is_empty() && s.draft == s.last);
+    let ours = match watch.focus {
+        None => text_ok,
+        Some(f) => Some(f) == field && text_ok,
+    };
+    if !ours {
+        return None;
+    }
+    // The deployment's key, or one that is not yet: the box must not
+    // send with it or say there is nothing to send.
+    ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+    (watch.press && armed).then_some(act)
 }
 
 fn tab_ui(ui: &mut egui::Ui, chrome: &mut crate::editor::Chrome, s: &mut Instruct, v: &View) -> Option<Act> {
@@ -3921,7 +4071,8 @@ fn box_ui(
 
 /// One row, left to right (Nick, 2026-11-23): the clock of the
 /// versions' index, the arrows through the revisions (or Undo), and at
-/// the row's right end Send, or Stop while an answer is under way.
+/// the row's right end Send, or Stop while an answer is under way, with
+/// Deploy in green at its right when the owner has one (Nick, 2026-12-03).
 fn buttons_ui(
     ui: &mut egui::Ui,
     chrome: &mut crate::editor::Chrome,
@@ -3943,7 +4094,9 @@ fn buttons_ui(
         .or_else(|| if empty { None } else { s.refusal() });
     // As many buttons as the row holds share its width, none wider than
     // an action button is: four of those do not fit the pane's default.
+    let go = deploy_act(s, v);
     let count = 1
+        + usize::from(v.deploy.is_some())
         + usize::from(v.versions.is_some())
         + if v.steps.is_some() {
             3
@@ -3961,7 +4114,9 @@ fn buttons_ui(
     let wide = ((ui.available_width() - gap * (count as f32 - 1.0)) / count as f32)
         // Five of them (the arrows with their info button) are narrower
         // than a tap target to stay in the pane at its default width.
-        .clamp(30.0, crate::glyphs::ACTION_W);
+        // Six (Deploy beside Send) are narrower still there, 26 pt: one
+        // row keeps Deploy where Send is, and they never overlap.
+        .clamp(if count > 5 { 24.0 } else { 30.0 }, crate::glyphs::ACTION_W);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = gap;
         if v.versions.is_some() {
@@ -4033,6 +4188,46 @@ fn buttons_ui(
         }
         // Send has the right end of the row, under the box's right edge.
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if let Some(d) = &v.deploy {
+                let r = crate::glyphs::deploy_wide(ui, go.is_ok(), wide).tip(match &go {
+                    Ok(Act::ApplyDeploy) => format!(
+                        "Deploy (Enter, with nothing typed): applies the held change as a version in History, then {}",
+                        d.does
+                    ),
+                    Ok(_) => format!("Deploy (Enter, with nothing typed): {}", d.does),
+                    Err(why) => why.clone(),
+                });
+                chrome.hit("agent deploy", r.rect);
+                ui.data_mut(|m| m.insert_temp(deploy_id_key(), r.id));
+                if go.is_ok() && (s.pending.is_some() || d.waiting) {
+                    // A ring that breathes about once a second, and
+                    // nothing else moves: the eye finds it without the
+                    // page flashing.
+                    let time = ui.input(|i| i.time);
+                    #[allow(clippy::cast_possible_truncation)]
+                    let phase = ((time * std::f64::consts::TAU).sin() * 0.5 + 0.5) as f32;
+                    ui.painter().rect_stroke(
+                        r.rect.expand(1.0 + 3.0 * phase),
+                        egui::CornerRadius::same(7),
+                        egui::Stroke::new(
+                            2.0,
+                            crate::st_view::brand::GREEN.gamma_multiply(1.0 - 0.7 * phase),
+                        ),
+                        egui::StrokeKind::Outside,
+                    );
+                    ui.ctx()
+                        .request_repaint_after(std::time::Duration::from_millis(33));
+                }
+                // egui clicks a focused button on Enter or Space (Tab
+                // reaches it): the button takes the pointer's click, and
+                // the keys go by [`enter_deploy`]'s rule.
+                let keyed = ui.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Space));
+                if (r.clicked_by(egui::PointerButton::Primary) || (r.clicked() && !keyed))
+                    && let Ok(a) = &go
+                {
+                    act = Some(*a);
+                }
+            }
             if s.busy() {
                 let r = crate::glyphs::action_wide(ui, crate::glyphs::Icon::Stop, true, false, wide)
                     .tip(stop_tip(s.run.as_ref()));
@@ -4071,6 +4266,15 @@ fn buttons_ui(
             }
         });
     });
+    if let Some(stage) = v.deploy.as_ref().and_then(|d| d.busy) {
+        // One row of one glyph's height: a bare right-to-left layout
+        // takes all the height below it.
+        ui.allocate_ui_with_layout(
+            egui::Vec2::new(ui.available_width(), crate::glyphs::ROW),
+            egui::Layout::right_to_left(egui::Align::Center),
+            |ui| crate::editor::busy(ui, chrome, stage, "agent deploying"),
+        );
+    }
     act
 }
 
@@ -4362,6 +4566,35 @@ fn pending_ui(
             .tip("Apply stays off until this is put right.");
         chrome.hit("agent pending refusal", r.rect);
     }
+    let checks = refusal.is_none() && !p.apply.warnings.is_empty();
+    if checks {
+        // Checks that did not pass refuse nothing (Nick, 2026-12-03: it
+        // must look like a warning and say the program can be deployed).
+        // What is promised is what the buttons do: a step with more to
+        // come is applied and not deployed, and Apply may be off.
+        let can = if off.is_some() {
+            "They do not refuse this change."
+        } else if ahead.is_some() {
+            "You can still apply this change."
+        } else {
+            "You can still apply and deploy this change."
+        };
+        let text = match p.apply.warnings.len() {
+            1 => format!("Warning: 1 check did not pass. {can}"),
+            n => format!("Warning: {n} checks did not pass. {can}"),
+        };
+        let r = ui
+            .add(
+                egui::Label::new(
+                    RichText::new(text)
+                        .strong()
+                        .color(t.ink(crate::st_view::brand::WARN)),
+                )
+                .wrap(),
+            )
+            .tip("These checks warn and refuse nothing. Apply and Deploy stay on.");
+        chrome.hit("agent pending checks", r.rect);
+    }
     ui.add_space(4.0);
     let wide = ((ui.available_width() - 2.0 * ui.spacing().item_spacing.x) / 3.0)
         .clamp(30.0, crate::glyphs::ACTION_W);
@@ -4399,6 +4632,25 @@ fn pending_ui(
             act = Some(Act::DiscardChange);
         }
     });
+    // Which checks, under the buttons: the list never pushes Apply out
+    // of sight.
+    if checks {
+        let mut text = String::new();
+        for w in p.apply.warnings.iter().take(ANSWER_LINES) {
+            let _ = writeln!(text, "{}", clean(w, ANSWER_CHARS));
+        }
+        if p.apply.warnings.len() > ANSWER_LINES {
+            let _ = write!(text, "and {} more.", p.apply.warnings.len() - ANSWER_LINES);
+        }
+        let r = ui
+            .add(
+                egui::Label::new(RichText::new(text.trim_end()).color(t.ink(crate::st_view::brand::WARN)))
+                    .wrap()
+                    .selectable(true),
+            )
+            .tip("The checks that did not pass. The Log lists them all after Apply.");
+        chrome.hit("agent pending check list", r.rect);
+    }
     // What comes after this step goes under the buttons, so a long plan
     // never pushes Apply out of sight.
     if let Some(Mode::Steps(plan)) = ahead.map(|r| &r.mode) {
@@ -4447,7 +4699,9 @@ fn outcome_ui(ui: &mut egui::Ui, chrome: &mut crate::editor::Chrome, o: &Outcome
                 Tone::Ask => {
                     "A question for you: type your answer in the box and send. It goes with the question."
                 }
-                Tone::Warn => "The change is in the program. The Log lists what did not pass.",
+                Tone::Warn => {
+                    "The change is in the program and can be deployed. The Log lists what did not pass."
+                }
                 Tone::Error => "Nothing in the program changed.",
             });
         chrome.hit("agent result", r.rect);

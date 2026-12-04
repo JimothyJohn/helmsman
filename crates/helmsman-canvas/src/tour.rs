@@ -279,8 +279,9 @@ pub fn words(step: Step, seen: &Seen, deploy: &str) -> (&'static str, String) {
             format!(
                 "{} steps through the playground: copy an example, change it, deploy it, watch it run, \
                  then describe a change in words. Each step moves on when you do what it asks. \
-                 The program runs in this page and nothing reaches a controller.",
-                spelled(Step::ACTIONS)
+                 The program runs in this page and nothing reaches a controller. {}",
+                spelled(Step::ACTIONS),
+                crate::app::SAFETY_NOTICE
             ),
         ),
         Step::OpenBlink => (

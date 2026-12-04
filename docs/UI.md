@@ -376,7 +376,8 @@ The canvas must feel alive and professionally built. The theme basics stay
   writes with each change are the tests. `test_NAME.st` files still run,
   after every build change and before Deploy and "Use this code" in the
   page, when a project opens, after each save and before a deploy on a
-  box; a red one refuses both, naming the test. Test files stay out of
+  box; a red one refuses neither: it is said with the deploy as a
+  warning that names the test. Test files stay out of
   the Files list.) Agent (Nick, 2026-11-05, `crate::instruct`, the
   same on the page and on a box: no conversation. The tab is an
   instruction box, Send or Stop, Undo, and after an answer a status line
@@ -618,6 +619,33 @@ staged and slowly implemented specs.
   brings a new change to hold; after Stop, a failed request, a refused
   answer or a reply that is only words, it is still pending and the reply
   is shown. A pending change lives in the page; a reload drops it.
+- **Enter for the instruction, Enter for the answer, Enter for the
+  deployment** (Nick, 2026-12-03: "Buttery smooth"). Deploy is in the
+  Describe tab's row, immediately right of Send: the Code header's black
+  arrow on a solid green button at Send's height (`glyphs::deploy_wide`,
+  "agent deploy"), gray when there is nothing to deploy (in the page:
+  the files are what runs, and the Code header's Deploy is gray with it;
+  a box cannot tell, so its buttons stay on).
+  It pulses while a change is held or an applied one waits for a deploy.
+  With a change held, one press applies it as a version in History and
+  goes on to deploy it (`Act::ApplyDeploy`); Apply by itself stays the
+  tick. A plan with steps still to come is not deployed this way: Apply
+  writes the step and the next one starts. Enter with the box empty (or
+  holding only the instruction put back after a failed run) is that
+  button: a new press, never a repeat, not for 0.5 s after there first
+  was something to deploy, not while a question is open (Enter is the
+  answer's), a menu is open or the Agent works. Tab to the button, then
+  Enter or Space, follows the same rule. In the page the deploy happens
+  at once. On a box the press opens "What changes on the machine", after
+  the applied change has been saved, and Enter there deploys once the
+  sheet has been up 0.5 s (a new press again; with the keyboard on
+  Cancel, Enter cancels); its Deploy button is green too.
+- **A change with checks that did not pass reads as a warning, and says
+  it can be deployed** (Nick, 2026-12-03). The held change lists them
+  under "Warning: N check(s) did not pass. You can still apply and deploy
+  this change." in the warning ink; after Apply the status line starts
+  "Warning: the change is in the program and can be deployed, but …". A
+  refusal stays red and is never deployable.
 - **Show Changes** puts the proposed version on screen without running it:
   the Code tab shows the proposed file read-only with its lines marked as a
   diff draws (`+` green tint, `−` red tint), and the canvas shows the

@@ -73,8 +73,10 @@ board). Branch flow and everything general is in ~/.claude/CLAUDE.md.
   and `dev` only, so a promotion is gated by its PR's checks.
 - **dev no longer requires branches to be up to date** (turned off
   2026-11-06): a green PR lands without re-running behind each merge; the
-  push run on dev catches a clash. .github/workflows/update-branches.yml
-  still updates auto-merge PRs when dev moves.
+  push run on dev catches a clash. Nothing updates an open PR when dev
+  moves any more (update-branches.yml, removed 2026-12-03: each merge
+  restarted every other open PR's 20-minute gate), so a PR's checks ran
+  against the dev it was cut from.
 - **Protocol claims** get a docs/SOURCES.md entry and a § / page citation.
   Language claims too, but IEC 61131-3 itself is not held (Nick,
   2026-11-08): cite the secondary references in its SOURCES.md entry,

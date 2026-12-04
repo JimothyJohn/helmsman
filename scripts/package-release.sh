@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
-# Pack one release archive: the box binary, the browser editor it serves
-# and its systemd unit, with a .sha256 beside it. scripts/install.sh
+# Pack one release archive: the box binary and the browser editor it
+# serves, and on Linux its systemd unit (a Mac has no systemd, so its
+# archive holds none), with a .sha256 beside it. scripts/install.sh
 # installs exactly this and refuses an archive that holds anything else.
 #
 #   scripts/package-release.sh TARGET BINARY UI_DIR OUT_DIR
 #
-#   TARGET   aarch64-unknown-linux-musl | x86_64-unknown-linux-musl
+#   TARGET   aarch64-unknown-linux-musl | x86_64-unknown-linux-musl |
+#            aarch64-apple-darwin
 #   BINARY   the built helmsman-plc for TARGET
 #   UI_DIR   target/canvas-dist (make canvas-web)
 #   OUT_DIR  where helmsman-TARGET.tar.gz and its .sha256 are written
@@ -27,7 +29,8 @@ out="$4"
 repo="$(cd "$(dirname "$0")/.." && pwd)"
 
 case "$target" in
-aarch64-unknown-linux-musl | x86_64-unknown-linux-musl) ;;
+aarch64-unknown-linux-musl | x86_64-unknown-linux-musl) members="helmsman-plc helmsman-plc.service ui" ;;
+aarch64-apple-darwin) members="helmsman-plc ui" ;;
 *)
     echo "[package] not a release target: $target" >&2
     exit 2
@@ -45,7 +48,9 @@ esac
 stage="$(mktemp -d)"
 trap 'rm -rf "$stage"' EXIT
 install -m 0755 "$bin" "$stage/helmsman-plc"
-install -m 0644 "$repo/deploy/helmsman-plc.service" "$stage/helmsman-plc.service"
+case " $members " in
+*" helmsman-plc.service "*) install -m 0644 "$repo/deploy/helmsman-plc.service" "$stage/helmsman-plc.service" ;;
+esac
 cp -R "$ui" "$stage/ui"
 
 mkdir -p "$out"
@@ -56,8 +61,12 @@ name="helmsman-$target.tar.gz"
 # attributes, and install.sh refuses an archive that holds one.
 xattrs=""
 tar --no-xattrs -cf /dev/null -T /dev/null 2>/dev/null && xattrs="--no-xattrs"
-(cd "$stage" && COPYFILE_DISABLE=1 tar $xattrs -czf "$out/$name" helmsman-plc helmsman-plc.service ui)
-if tar -tzf "$out/$name" | grep -Ev '^(helmsman-plc|helmsman-plc\.service|ui/.*)$' >&2; then
+(cd "$stage" && COPYFILE_DISABLE=1 tar $xattrs -czf "$out/$name" $members)
+allowed='^(helmsman-plc|ui/.*)$'
+case " $members " in
+*" helmsman-plc.service "*) allowed='^(helmsman-plc|helmsman-plc\.service|ui/.*)$' ;;
+esac
+if tar -tzf "$out/$name" | grep -Ev "$allowed" >&2; then
     echo "[package] the archive holds the names above, which a release must not" >&2
     rm -f "$out/$name"
     exit 1

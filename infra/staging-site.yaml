@@ -89,8 +89,24 @@ Resources:
         SigningBehavior: always
         SigningProtocol: sigv4
 
+  # A certificate authority reads the CAA record of the name, then of each
+  # parent. A name under one that is a CNAME (helmsman.advin.io points at
+  # GitHub Pages) inherits the target's list, which does not name Amazon,
+  # and the certificate was refused on 2026-12-04. This name's own record
+  # is read first and ends the search.
+  DnsCaa:
+    Type: AWS::Route53::RecordSet
+    Properties:
+      HostedZoneId: !Ref HostedZoneId
+      Name: !Ref DomainName
+      Type: CAA
+      TTL: "300"
+      ResourceRecords:
+        - '0 issue "amazon.com"'
+
   Certificate:
     Type: AWS::CertificateManager::Certificate
+    DependsOn: DnsCaa
     Properties:
       DomainName: !Ref DomainName
       ValidationMethod: DNS
