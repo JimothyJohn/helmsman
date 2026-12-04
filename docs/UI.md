@@ -666,10 +666,11 @@ staged and slowly implemented specs.
   one. Discard drops the held step and the ones after it, keeps the
   steps already applied and puts the instruction back in the box. A step
   that is itself over the size is split once by the Agent; if no smaller
-  steps come back it is held as it is, with a note of its size under the
-  buttons, and Apply stays on. A step whose answer ran out of room and
-  cannot be split pauses the plan with why and "Try this step again". Only a design's
-  batch and a new project still run every step on a copy and write once.
+  steps come back (Stop aside) it is held as it is, with a note of its
+  size under the buttons, and Apply stays on. A step whose answer ran
+  out of room and cannot be split pauses the plan with why and "Try
+  this step again". Only a design's batch and a new project still run
+  every step on a copy and write once.
   A change of the logic
   of an output the instruction does not name is shown with a warning that
   names the output, and Apply stays on (Nick, 2026-11-29). The
