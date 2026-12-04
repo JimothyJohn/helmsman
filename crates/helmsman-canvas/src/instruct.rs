@@ -4606,7 +4606,11 @@ fn pending_ui(
             }))
             .wrap(),
         )
-        .tip("How much it changes. One step is at most 8 blocks or 30 lines.");
+        .tip(if whole.is_some() {
+            "How much it changes. A step is usually at most 8 blocks or 30 lines. This one could not be made smaller."
+        } else {
+            "How much it changes. One step is at most 8 blocks or 30 lines."
+        });
     chrome.hit("agent pending size", r.rect);
     if let Some(note) = p.summary.note() {
         let r = ui

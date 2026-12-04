@@ -956,7 +956,10 @@ impl BoxView {
     /// a new conversation there.
     fn agent_send(&mut self, message: &str, fresh: bool, ctx: &egui::Context) {
         if let Err(why) = self.agent_send_with(message, &[], fresh, ctx) {
-            self.instruct.failed(&why);
+            match self.instruct.spared() {
+                Some(apply) => self.agent_hold(apply, ctx),
+                None => self.instruct.failed(&why),
+            }
         }
     }
 

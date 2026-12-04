@@ -665,8 +665,10 @@ staged and slowly implemented specs.
   version in History and the next step starts by itself, until the last
   one. Discard drops the held step and the ones after it, keeps the
   steps already applied and puts the instruction back in the box. A step
-  that is itself over the size is split once by the Agent; if that fails
-  the plan pauses with why and "Try this step again". Only a design's
+  that is itself over the size is split once by the Agent; if no smaller
+  steps come back it is held as it is, with a note of its size under the
+  buttons, and Apply stays on. A step whose answer ran out of room and
+  cannot be split pauses the plan with why and "Try this step again". Only a design's
   batch and a new project still run every step on a copy and write once.
   A change of the logic
   of an output the instruction does not name is shown with a warning that

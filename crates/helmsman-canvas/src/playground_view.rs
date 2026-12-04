@@ -2431,7 +2431,10 @@ impl PlaygroundView {
         };
         match self.chat.send_turn(&ask.message, &ask.context, turn) {
             Ok((seq, req)) => self.link.send(seq, req, ctx),
-            Err(why) => self.instruct.failed(&why),
+            Err(why) => match self.instruct.spared() {
+                Some(apply) => self.landed(apply, ctx),
+                None => self.instruct.failed(&why),
+            },
         }
     }
 
@@ -2824,6 +2827,11 @@ impl PlaygroundView {
             Phase::Done => Ok(a.text.clone()),
             Phase::Failed(why) if ran_out => Err(why.clone()),
             Phase::Failed(why) => {
+                // A split that did not come back: the step it was for
+                // had passed its checks, and is held whole.
+                if let Some(apply) = self.instruct.spared() {
+                    return self.landed(apply, ctx);
+                }
                 let why = why.clone();
                 self.instruct.failed(&why);
                 return self.log_outcome();
