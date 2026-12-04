@@ -269,8 +269,14 @@ pub struct PlaygroundView {
     /// That change, kept while the Agent corrects it to do what was
     /// answered: written after all if the correction does not pass.
     fallback: Option<crate::instruct::Apply>,
-    /// When the request in flight went (page time, s): the Agent tab's clock.
+    /// When the request in flight went (page time, s).
     asked_at: f64,
+    /// When the first request of this wait went (page time, s): the Agent
+    /// tab's clock. A plan written once at the end is one wait.
+    wait_from: f64,
+    /// The longest a step of this wait took to come back, s
+    /// ([`crate::instruct::wait_most`]).
+    slowest_step: Option<f64>,
     /// A checked new program waiting for its project's name.
     to_name: Option<crate::instruct::Apply>,
     /// The revision on view (the History modal).
@@ -394,6 +400,8 @@ impl PlaygroundView {
             big: None,
             fallback: None,
             asked_at: 0.0,
+            wait_from: 0.0,
+            slowest_step: None,
             to_name: None,
             revision: None,
             tests: crate::requirements::Results::default(),
@@ -1037,7 +1045,7 @@ impl PlaygroundView {
         };
         match self.instruct.start_with(&env, &earlier, plan) {
             Ok(ask) => {
-                self.asked_at = ctx.input(|i| i.time);
+                self.wait_starts(ctx.input(|i| i.time));
                 self.send_ask(&ask, ctx);
                 self.ask_question(plan, ctx);
                 self.ask_summary(&earlier, &file, log.len(), ctx);
@@ -1226,7 +1234,7 @@ impl PlaygroundView {
         }
         self.chat.stop();
         self.link.abort();
-        self.asked_at = ctx.input(|i| i.time);
+        self.wait_starts(ctx.input(|i| i.time));
         self.send_ask(&ask, ctx);
         true
     }
@@ -1300,7 +1308,7 @@ impl PlaygroundView {
             Some(ask) => {
                 self.chat.stop();
                 self.link.abort();
-                self.asked_at = ctx.input(|i| i.time);
+                self.wait_starts(ctx.input(|i| i.time));
                 self.send_ask(&ask, ctx);
             }
             // It cannot go out again (a retry is under way): compared
@@ -1399,7 +1407,7 @@ impl PlaygroundView {
             let size = summary.size_line();
             match self.with_env(|i, env| i.oversize(&size, env)) {
                 Some(crate::instruct::Over::Ask(ask)) => {
-                    self.asked_at = ctx.input(|i| i.time);
+                    self.wait_starts(ctx.input(|i| i.time));
                     return self.send_ask(&ask, ctx);
                 }
                 Some(crate::instruct::Over::Paused) => return,
@@ -1427,7 +1435,7 @@ impl PlaygroundView {
             settings,
         };
         if let Some(ask) = self.instruct.advance(&env) {
-            self.asked_at = ctx.input(|i| i.time);
+            self.wait_starts(ctx.input(|i| i.time));
             self.send_ask(&ask, ctx);
         }
     }
@@ -2286,7 +2294,7 @@ impl PlaygroundView {
             Ok(ask) => {
                 self.instruct.name_design(&doc, &briefs);
                 self.design_building = Some((self.proj.open.clone(), n));
-                self.asked_at = ctx.input(|i| i.time);
+                self.wait_starts(ctx.input(|i| i.time));
                 self.drop_question();
                 self.send_ask(&ask, ctx);
             }
@@ -2413,7 +2421,7 @@ impl PlaygroundView {
             settings,
         };
         if let Some(ask) = self.instruct.approve(&env) {
-            self.asked_at = ctx.input(|i| i.time);
+            self.wait_starts(ctx.input(|i| i.time));
             self.send_ask(&ask, ctx);
         }
     }
@@ -2781,11 +2789,30 @@ impl PlaygroundView {
             .and_then(|r| r.scope.file())
             .and_then(|f| self.proj.files.get(f))
             .map(|t| t.lines().count());
+        // What this wait has already taken, then the most the requests
+        // still to come should.
+        let (least, one) = crate::instruct::estimate_secs(lines);
+        let left = self
+            .instruct
+            .run
+            .as_ref()
+            .map_or(1, crate::instruct::requests_left);
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let before = (self.asked_at - self.wait_from).max(0.0).ceil() as u64;
+        let most = before + crate::instruct::wait_most(one, left, self.slowest_step);
         Some(crate::instruct::Progress {
-            estimate: Some(crate::instruct::estimate_secs(lines)),
-            secs: now - self.asked_at,
+            estimate: Some((least, most)),
+            secs: now - self.wait_from,
             naming: false,
         })
+    }
+
+    /// A wait for the Agent starts at page time `now`: its first request
+    /// goes.
+    fn wait_starts(&mut self, now: f64) {
+        self.asked_at = now;
+        self.wait_from = now;
+        self.slowest_step = None;
     }
 
     /// The code the Agent is writing into the open file, while it streams:
@@ -2849,13 +2876,23 @@ impl PlaygroundView {
         };
         match step {
             Step::Ask(ask) => {
-                // The clock runs through a retry (the range it is read
-                // against covers one); a plan's next step starts it again.
+                // The clock runs through a retry and through a plan's
+                // steps; each step that came back tells how long the
+                // next may take.
                 let next_step = self.instruct.run.as_ref().is_some_and(|r| {
                     r.mode != crate::instruct::Mode::Direct && r.retries == 0 && !r.asked_scenarios
                 });
                 if next_step {
-                    self.asked_at = ctx.input(|i| i.time);
+                    let now = ctx.input(|i| i.time);
+                    let stepped =
+                        self.instruct.run.as_ref().is_some_and(
+                            |r| matches!(&r.mode, crate::instruct::Mode::Steps(p) if p.done > 0),
+                        );
+                    if stepped {
+                        let took = now - self.asked_at;
+                        self.slowest_step = Some(self.slowest_step.map_or(took, |s| s.max(took)));
+                    }
+                    self.asked_at = now;
                 }
                 self.send_ask(&ask, ctx);
             }

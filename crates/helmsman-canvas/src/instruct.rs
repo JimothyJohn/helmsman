@@ -2912,20 +2912,24 @@ pub struct Steps {
 /// live state, past the newest revision with an exchange.
 pub const LIVE: u32 = u32::MAX;
 
-/// The answer under way: how long it has taken and how long it usually
-/// takes. Nick, 2026-11-13, wanted to see the change being made as it
+/// The answer under way: how long it has taken and the most it should
+/// take. Nick, 2026-11-13, wanted to see the change being made as it
 /// streamed; with answers back in a few seconds he asked on 2026-11-22
 /// for none of it ("you're just waiting for an answer"): the tab shows
-/// one line and the clock, and the Code tab still shows the draft.
+/// one line and the clock, and the Code tab still shows the draft. A
+/// plan's steps are not listed while it runs either (Nick, 2026-12-04:
+/// "the user purely is curious as to how long its currently expected to
+/// take ... a high end pessimistic view of that"): the clock covers
+/// every request until the engineer is next needed.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Progress {
-    /// Since the request went, s.
+    /// Since the first request of this wait went, s.
     pub secs: f64,
     /// The answer is in and checked; the program waits for its name (a
     /// change to a built-in example becomes a project of its own).
     pub naming: bool,
-    /// The least and the usual most this instruction takes, s
-    /// ([`estimate_secs`]).
+    /// The least one request takes and the most this whole wait should,
+    /// s ([`estimate_secs`], [`wait_most`]).
     pub estimate: Option<(u64, u64)>,
 }
 
@@ -2952,15 +2956,59 @@ pub fn estimate_secs(lines: Option<usize>) -> (u64, u64) {
     (least, most)
 }
 
-/// The clock in the status line: `4 s · takes 5 to 30 s`, and once past
-/// the range `41 s · longer than the usual 30 s`; just `4 s` with no
-/// estimate.
+/// The most the requests still to come should take, s, on the high side:
+/// `left` of them (this one included), each at most `one`
+/// ([`estimate_secs`]'s most). Once a step of this plan has come back,
+/// `slowest` (the longest so far, s) stands in for the general figure:
+/// twice it, which holds a retry, and never more than `one`.
+#[must_use]
+pub fn wait_most(one: u64, left: usize, slowest: Option<f64>) -> u64 {
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let each = slowest.map_or(one, |s| {
+        (((s.max(0.0) * 2.0 / 5.0).ceil() as u64) * 5).clamp(15, one.max(15))
+    });
+    each.saturating_mul(u64::try_from(left.max(1)).unwrap_or(u64::MAX))
+}
+
+/// How many requests `run` still makes before the engineer is next
+/// needed, the one in flight included: the steps left of a plan written
+/// once at the end, one for anything else (a step the engineer applies,
+/// the plan itself, a change in one go).
+#[must_use]
+pub fn requests_left(run: &Run) -> usize {
+    match &run.mode {
+        Mode::Steps(p) if !applied_by_step(p) && !matches!(p.state, PlanState::Paused(_)) => {
+            p.steps.len().saturating_sub(p.done).max(1)
+        }
+        _ => 1,
+    }
+}
+
+/// A time as the clock words it: `45 s`, and from two minutes `2 min 5 s`.
+fn span(secs: u64) -> String {
+    match (secs / 60, secs % 60) {
+        (m, _) if m < 2 => format!("{secs} s"),
+        (m, 0) => format!("{m} min"),
+        (m, s) => format!("{m} min {s} s"),
+    }
+}
+
+/// The clock in the status line: `4 s · up to 30 s`, and once past that
+/// `41 s · longer than the usual 30 s`; just `4 s` with no estimate. Only
+/// the high end is shown, rounded up to a whole minute from two minutes.
 #[must_use]
 pub fn clock(secs: u64, estimate: Option<(u64, u64)>) -> String {
+    let took = span(secs);
     match estimate {
-        Some((least, most)) if secs <= most => format!("{secs} s · takes {least} to {most} s"),
-        Some((_, most)) => format!("{secs} s · longer than the usual {most} s"),
-        None => format!("{secs} s"),
+        Some((_, most)) => {
+            let most = if most >= 120 { most.div_ceil(60) * 60 } else { most };
+            if secs <= most {
+                format!("{took} · up to {}", span(most))
+            } else {
+                format!("{took} · longer than the usual {}", span(most))
+            }
+        }
+        None => took,
     }
 }
 
@@ -3169,7 +3217,11 @@ fn progress_ui(ui: &mut egui::Ui, chrome: &mut crate::editor::Chrome, run: &Run,
         clock(secs, p.estimate)
     });
     let tip = if run.retries == 0 {
-        "Nothing in the program changes until the answer passes its checks.".to_string()
+        match &run.mode {
+            Mode::Steps(p) => plan_tip(p),
+            _ => "Nothing in the program changes until the answer passes its checks.",
+        }
+        .to_string()
     } else {
         run.attempts
             .last()
@@ -3195,17 +3247,26 @@ pub fn waiting(run: &Run, clock: Option<&str>) -> String {
             run.retries + 1,
             verify::RETRIES + 1
         )
-    } else if matches!(run.mode, Mode::Planning { .. }) {
-        "Working out the steps".to_string()
     } else {
-        "Working on it".to_string()
+        match &run.mode {
+            Mode::Planning { .. } => "Working out the steps".to_string(),
+            Mode::Steps(p) => {
+                let n = p.steps.len();
+                let k = (p.done + 1).min(n);
+                match (&p.state, p.of) {
+                    (PlanState::Splitting, _) => format!("Splitting step {k} of {n} into smaller steps"),
+                    (_, Some((before, total))) => {
+                        format!("Building step {} of {total} of the design", before + k)
+                    }
+                    (_, None) => format!("Working on step {k} of {n}"),
+                }
+            }
+            Mode::Direct => "Working on it".to_string(),
+        }
     };
     clock.map_or_else(|| format!("{words}…"), |c| format!("{words} · {c}"))
 }
 
-/// A plan in steps: why, the steps (done, this one, later), and while it
-/// waits for the engineer, the button that runs it (or tries a paused
-/// step again) beside what went wrong. `true` when that was clicked.
 /// The notice for a big ask, before anything is sent: steps are the way
 /// on offer (the first button), one go the engineer's own risk.
 fn big_ui(ui: &mut egui::Ui, chrome: &mut crate::editor::Chrome, (least, most): (u64, u64)) -> Option<Act> {
@@ -3335,32 +3396,25 @@ pub fn big_notice(least: u64, most: u64) -> String {
 pub const SPLIT: &str = "Split into steps";
 pub const ONE_GO: &str = "Send in one go";
 
+/// A plan that waits for the engineer: where it paused, what went wrong
+/// with the button that tries the step again, and its steps (done, this
+/// one, later). `true` when the button was clicked. Nothing while the
+/// plan runs ([`waiting`] says which step and how long).
 fn plan_ui(ui: &mut egui::Ui, chrome: &mut crate::editor::Chrome, p: &Plan) -> bool {
     use egui::RichText;
 
     use crate::st_view::brand::GREEN;
+    // Under way: the waiting line says which step and how long.
+    if matches!(p.state, PlanState::Running | PlanState::Splitting) {
+        return false;
+    }
     let t = crate::theme::theme(ui);
     let n = p.steps.len();
     // A design's batch: the numbers are the design's own.
     let (before, total) = p.of.unwrap_or((0, n));
-    let head = match (&p.state, p.of) {
-        (PlanState::Running, Some(_)) => format!(
-            "Building steps {} to {} of {total} of the design. Now step {}:",
-            before + 1,
-            before + n,
-            before + (p.done + 1).min(n)
-        ),
-        (PlanState::Paused(_), Some(_)) => {
-            format!("Paused at step {} of {total} of the design", before + p.done + 1)
-        }
-        (PlanState::Running, None) => {
-            format!("Doing this in {n} steps. Step {} of {n}:", (p.done + 1).min(n))
-        }
-        (PlanState::Splitting, _) => format!(
-            "Step {} of {n} is being split into smaller steps.",
-            (p.done + 1).min(n)
-        ),
-        (PlanState::Paused(_), None) => format!("Paused at step {} of {n}", p.done + 1),
+    let head = match p.of {
+        Some(_) => format!("Paused at step {} of {total} of the design", before + p.done + 1),
+        None => format!("Paused at step {} of {n}", p.done + 1),
     };
     let r = ui
         .add(egui::Label::new(RichText::new(head).color(t.fg)).wrap())
