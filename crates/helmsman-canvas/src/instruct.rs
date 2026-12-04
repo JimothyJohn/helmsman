@@ -4106,7 +4106,9 @@ fn buttons_ui(
     let wide = ((ui.available_width() - gap * (count as f32 - 1.0)) / count as f32)
         // Five of them (the arrows with their info button) are narrower
         // than a tap target to stay in the pane at its default width.
-        .clamp(30.0, crate::glyphs::ACTION_W);
+        // Six (Deploy beside Send) are narrower still there, 26 pt: one
+        // row keeps Deploy where Send is, and they never overlap.
+        .clamp(if count > 5 { 24.0 } else { 30.0 }, crate::glyphs::ACTION_W);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = gap;
         if v.versions.is_some() {
@@ -4556,23 +4558,24 @@ fn pending_ui(
             .tip("Apply stays off until this is put right.");
         chrome.hit("agent pending refusal", r.rect);
     }
-    if refusal.is_none() && !p.apply.warnings.is_empty() {
+    let checks = refusal.is_none() && !p.apply.warnings.is_empty();
+    if checks {
         // Checks that did not pass refuse nothing (Nick, 2026-12-03: it
         // must look like a warning and say the program can be deployed).
-        let ink = t.ink(crate::st_view::brand::WARN);
-        let mut text = match p.apply.warnings.len() {
+        let text = match p.apply.warnings.len() {
             1 => "Warning: 1 check did not pass. You can still apply and deploy this change.".to_string(),
             n => format!("Warning: {n} checks did not pass. You can still apply and deploy this change."),
         };
-        for w in p.apply.warnings.iter().take(ANSWER_LINES) {
-            let _ = write!(text, "\n{}", clean(w, ANSWER_CHARS));
-        }
-        if p.apply.warnings.len() > ANSWER_LINES {
-            let _ = write!(text, "\nand {} more.", p.apply.warnings.len() - ANSWER_LINES);
-        }
         let r = ui
-            .add(egui::Label::new(RichText::new(text).strong().color(ink)).wrap().selectable(true))
-            .tip("These checks warn and refuse nothing: Apply and Deploy stay on. Look at the change first, or send a new instruction over it.");
+            .add(
+                egui::Label::new(
+                    RichText::new(text)
+                        .strong()
+                        .color(t.ink(crate::st_view::brand::WARN)),
+                )
+                .wrap(),
+            )
+            .tip("These checks warn and refuse nothing. Apply and Deploy stay on.");
         chrome.hit("agent pending checks", r.rect);
     }
     ui.add_space(4.0);
@@ -4612,6 +4615,25 @@ fn pending_ui(
             act = Some(Act::DiscardChange);
         }
     });
+    // Which checks, under the buttons: the list never pushes Apply out
+    // of sight.
+    if checks {
+        let mut text = String::new();
+        for w in p.apply.warnings.iter().take(ANSWER_LINES) {
+            let _ = writeln!(text, "{}", clean(w, ANSWER_CHARS));
+        }
+        if p.apply.warnings.len() > ANSWER_LINES {
+            let _ = write!(text, "and {} more.", p.apply.warnings.len() - ANSWER_LINES);
+        }
+        let r = ui
+            .add(
+                egui::Label::new(RichText::new(text.trim_end()).color(t.ink(crate::st_view::brand::WARN)))
+                    .wrap()
+                    .selectable(true),
+            )
+            .tip("The checks that did not pass. The Log lists them all after Apply.");
+        chrome.hit("agent pending check list", r.rect);
+    }
     // What comes after this step goes under the buttons, so a long plan
     // never pushes Apply out of sight.
     if let Some(Mode::Steps(plan)) = ahead.map(|r| &r.mode) {

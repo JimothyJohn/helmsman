@@ -501,16 +501,17 @@ pub fn ui(ctx: &egui::Context, chrome: &mut Chrome, sheet: &Sheet, c: &mut Conte
         ui.horizontal(|ui| {
             let can = blocked.is_none();
             // Green as every Deploy is; gray while it cannot.
-            let mut button = egui::Button::new(
-                RichText::new("Deploy")
-                    .size(18.0)
-                    .strong()
-                    .color(if can { crate::st_view::brand::BLACK } else { t.muted }),
-            );
-            if can {
-                button = button.fill(crate::st_view::brand::GREEN);
-            }
-            let r = ui.add_enabled(can, button).tip(
+            let text = RichText::new("Deploy").size(18.0).strong().color(if can {
+                crate::st_view::brand::BLACK
+            } else {
+                t.muted
+            });
+            let fill = if can {
+                crate::st_view::brand::GREEN
+            } else {
+                ui.visuals().widgets.inactive.weak_bg_fill
+            };
+            let r = ui.add_enabled(can, egui::Button::new(text).fill(fill)).tip(
                 blocked
                     .clone()
                     .unwrap_or_else(|| "Deploy (Enter): sends the project, as listed above.".into()),
