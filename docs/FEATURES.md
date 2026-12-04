@@ -145,9 +145,13 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   over the size is split once by the Agent. A step's checked answer over
   the size is kept while the step is split (Nick, 2026-12-04): when the
   split comes back as fewer than two steps, or the split request runs
-  out of room, or a part's checked answer is over the size again, the
-  step is held whole like any step, Apply on, never paused or thrown
-  away. Its size (`agent pending size`) is in the warning ink, and
+  out of room, fails or ends any other way than a finished answer, or a
+  part's checked answer is over the size again, the step is held whole
+  like any step, Apply on, never paused or thrown away. Stop pressed
+  while the split is asked holds nothing: the plan stops as before
+  ("Step 1 of 3 applied; step 2 was not done and changed nothing:
+  stopped."), and an answer arriving after it is ignored. A step held
+  whole shows its size (`agent pending size`) in the warning ink, and
   under Show Changes, Apply and Discard, above the check list and the
   steps to come, `agent pending whole` says "This step is bigger than
   usual: {size} (a step is usually at most 8 blocks or 30 lines). It

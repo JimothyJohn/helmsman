@@ -890,3 +890,150 @@ fn on_a_box_a_checked_step_whose_split_request_runs_out_of_room_is_held_whole() 
     assert_eq!(on_box(&b, "line", "main.st"), noted(41), "saved");
     assert!(asked_last(&mut h).contains(NAMES[2]), "step 3 asked");
 }
+
+/// The box's Agent ends the turn in flight `how`: `"failed"` (the request
+/// broke), `"status"` (the box answered 500) or `"max_tokens"` (the answer
+/// was cut off at the model's limit). The page's calls to the box carried
+/// out; how many messages the page sent after it.
+fn box_split_ends(b: &Bench, jar: &Jar, h: &mut Harness, sent: &mut Vec<PReq>, how: &str) -> usize {
+    use crate::box_agent::Incoming;
+    let n = asked(h);
+    let seq = h.bv().chat_sent.last().expect("a message").seq;
+    let ev = |name: &str, d: Json| format!("event: {name}\ndata: {d}\n\n");
+    match how {
+        "failed" => h.bv().agent.apply(Incoming::Failed {
+            seq,
+            why: "connection reset by peer".into(),
+        }),
+        "status" => h.bv().agent.apply(Incoming::Status {
+            seq,
+            status: 500,
+            body: r#"{"type":"error","error":{"type":"relay_error","message":"x","retryable":true}}"#.into(),
+        }),
+        "max_tokens" => {
+            let body = [
+                ev("session", serde_json::json!({"id": "s1"})),
+                ev("text", serde_json::json!({ "delta": "1. Add note 10 to no" })),
+                ev("done", serde_json::json!({"stop": "max_tokens", "why": null})),
+            ]
+            .concat();
+            h.bv().agent.apply(Incoming::Chunk { seq, text: body });
+            h.bv().agent.apply(Incoming::End { seq });
+        }
+        _ => unreachable!("{how}"),
+    }
+    sent.extend(settle_box(b, jar, h));
+    h.wait(0.2);
+    sent.extend(settle_box(b, jar, h));
+    asked(h) - n
+}
+
+/// On a box, the request to split a step whose checked answer is over the
+/// cap fails outright, is refused by the box, or is cut off at the model's
+/// limit (coordinator's decision, 2026-12-04: any ending but `end_turn`
+/// counts): the kept answer is held whole, nothing more asked, the box
+/// keeps step 1 alone, and Apply saves it and asks for step 3.
+#[test]
+fn on_a_box_a_checked_step_whose_split_request_fails_is_held_whole() {
+    for how in ["failed", "status", "max_tokens"] {
+        let b = Bench::new();
+        let jar = Jar::default();
+        let mut h = box_page(&b, &jar);
+        let mut sent = Vec::new();
+        box_step_two_asked(&b, &jar, &mut h, &mut sent);
+        let more = answered(&b, &jar, &mut h, &mut sent, &answer(&noted(41)));
+        assert_eq!(more, 1, "{how}: a request to split step 2 goes out");
+        let more = box_split_ends(&b, &jar, &mut h, &mut sent, how);
+        assert_eq!(more, 0, "{how}: nothing more asked: {}", screen_text(&h));
+        let page = screen_text(&h);
+        assert!(
+            !page.contains("was not done and changed nothing"),
+            "{how}: the plan did not stop: {page}"
+        );
+        assert_box_held_whole(&h, 2, 3, NAMES[1]);
+        let file = on_box(&b, "line", "main.st");
+        assert!(
+            file.contains("(* note 9 *)") && !file.contains("(* note 10 *)"),
+            "{how}: held, not saved: {file}"
+        );
+        assert_eq!(saves(&sent), 1, "{how}");
+        h.press("agent apply");
+        sent.extend(settle_box(&b, &jar, &mut h));
+        h.wait(0.2);
+        sent.extend(settle_box(&b, &jar, &mut h));
+        assert_eq!(on_box(&b, "line", "main.st"), noted(41), "{how}: saved whole");
+        assert_eq!(saves(&sent), 2, "{how}: as its own save");
+        let msg = asked_last(&mut h);
+        assert!(msg.contains(NAMES[2]), "{how}: step 3 asked: {msg}");
+        assert_eq!(deploys(&sent), 0, "{how}: saved, not deployed");
+    }
+}
+
+/// On a box, the engineer presses Stop while a step's checked answer over
+/// the cap is being asked for as smaller steps: the plan stops as it does
+/// today, nothing is held (no Apply, no note), the box keeps step 1 alone,
+/// the page says step 2 was not done and changed nothing, and the box's
+/// answer to the split arriving after the Stop asks nothing and holds
+/// nothing.
+#[test]
+fn on_a_box_stop_during_the_split_holds_nothing() {
+    use crate::box_agent::Incoming;
+    let b = Bench::new();
+    let jar = Jar::default();
+    let mut h = box_page(&b, &jar);
+    let mut sent = Vec::new();
+    box_step_two_asked(&b, &jar, &mut h, &mut sent);
+    let more = answered(&b, &jar, &mut h, &mut sent, &answer(&noted(41)));
+    assert_eq!(more, 1, "a request to split step 2 goes out");
+    let n = asked(&mut h);
+    let seq = h.bv().chat_sent.last().expect("a message").seq;
+    assert!(has(&h, "agent stop"), "Stop is offered while the split is asked");
+    h.press("agent stop");
+    sent.extend(settle_box(&b, &jar, &mut h));
+    h.wait(0.2);
+    sent.extend(settle_box(&b, &jar, &mut h));
+    let check = |h: &mut Harness, sent: &[PReq], when: &str| {
+        let page = screen_text(h);
+        for key in [
+            "agent pending",
+            "agent pending whole",
+            "agent apply",
+            "agent run steps",
+        ] {
+            assert!(!has(h, key), "{when}: {key} is not there: {page}");
+        }
+        assert!(
+            !page.contains("This step is bigger than usual"),
+            "{when}: no note of a step held whole: {page}"
+        );
+        assert!(
+            page.contains("Step 1 of 3 applied")
+                && page.contains("step 2 was not done and changed nothing")
+                && page.contains("stopped"),
+            "{when}: the page says the plan stopped at step 2 with nothing changed: {page}"
+        );
+        let file = on_box(&b, "line", "main.st");
+        assert!(
+            file.contains("(* note 9 *)") && !file.contains("(* note 10 *)"),
+            "{when}: the box keeps step 1 alone: {file}"
+        );
+        assert_eq!(saves(sent), 1, "{when}: nothing more saved");
+        assert_eq!(deploys(sent), 0, "{when}: nothing deployed");
+        assert_eq!(asked(h), n, "{when}: nothing more asked");
+    };
+    check(&mut h, &sent, "after Stop");
+    // The box's answer to the split lands after the Stop.
+    let ev = |name: &str, d: Json| format!("event: {name}\ndata: {d}\n\n");
+    let late = [
+        ev("session", serde_json::json!({"id": "s1"})),
+        ev("text", serde_json::json!({ "delta": plan(&PARTS) })),
+        ev("done", serde_json::json!({"stop": "end_turn", "why": null})),
+    ]
+    .concat();
+    h.bv().agent.apply(Incoming::Chunk { seq, text: late });
+    h.bv().agent.apply(Incoming::End { seq });
+    sent.extend(settle_box(&b, &jar, &mut h));
+    h.wait(0.2);
+    sent.extend(settle_box(&b, &jar, &mut h));
+    check(&mut h, &sent, "after a late answer");
+}
