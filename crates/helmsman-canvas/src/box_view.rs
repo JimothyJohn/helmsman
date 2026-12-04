@@ -2939,7 +2939,11 @@ impl BoxView {
         } else {
             ready.err()
         };
-        let where_to = if self.watches_node { "the Skipper" } else { "the box" };
+        let where_to = if self.watches_node {
+            "the Skipper"
+        } else {
+            "the box"
+        };
         crate::instruct::DeployView {
             off,
             // A box cannot tell from here that what is saved is what runs,

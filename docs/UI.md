@@ -624,7 +624,8 @@ staged and slowly implemented specs.
   Describe tab's row, immediately right of Send: the Code header's black
   arrow on a solid green button at Send's height (`glyphs::deploy_wide`,
   "agent deploy"), gray when there is nothing to deploy (in the page:
-  what is open already runs; a box cannot tell, so its button stays on).
+  the files are what runs, and the Code header's Deploy is gray with it;
+  a box cannot tell, so its buttons stay on).
   It pulses while a change is held or an applied one waits for a deploy.
   With a change held, one press applies it as a version in History and
   goes on to deploy it (`Act::ApplyDeploy`); Apply by itself stays the

@@ -531,6 +531,22 @@ impl PlaygroundView {
 
     /// Loads the open project's build into the session, compiled and
     /// stopped.
+    /// Whether what is open is not what runs: an edit that was not
+    /// deployed (checked or still waiting for its check), or another
+    /// project is the one running.
+    fn undeployed(&self) -> bool {
+        // The files themselves are compared: an edit reaches them by more
+        // ways than typing.
+        self.session.stale()
+            || self.pending.is_some()
+            || self
+                .session
+                .build
+                .as_ref()
+                .is_none_or(|b| b.src != self.proj.build_src())
+            || self.proj.running.as_deref() != Some(self.proj.open.as_str())
+    }
+
     fn reload(&mut self) {
         let src = self.proj.build_src();
         self.session.load(&src);
@@ -4083,13 +4099,19 @@ impl Body for PlaygroundView {
         let said = first
             .as_ref()
             .map(|d| format!("{} line {}: {}", d.file, d.line, d.message));
+        // Gray with nothing to deploy, as the Describe tab's is.
+        let nothing_new = if self.undeployed() {
+            Ok(())
+        } else {
+            Err("Deploy: nothing new to deploy. This version is the one that runs.".to_string())
+        };
         let pressed = editor::header_right(
             &mut right,
             chrome,
             &editor::Status {
                 errors: if self.pending.is_some() { 0 } else { errors },
                 first: said.as_deref(),
-                deploy: &Ok(()),
+                deploy: &nothing_new,
                 deploy_tip: "Ctrl Shift Enter: deploy this version.\nCompiles the open project and runs it in the page.",
                 busy: None,
                 steps: steps.as_ref(),
@@ -5037,8 +5059,7 @@ impl PlaygroundView {
             }
             // What is open is not what runs: an edit that was not deployed,
             // or another project is the one running.
-            let undeployed = self.session.stale()
-                || self.proj.running.as_deref() != Some(self.proj.open.as_str());
+            let undeployed = self.undeployed();
             let view = crate::instruct::View {
                 target: self.scope().label().replacen("Editing: ", "", 1),
                 blocked: self.chat.route().err().map(str::to_string),
