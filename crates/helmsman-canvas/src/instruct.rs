@@ -2324,7 +2324,7 @@ const NO_PLAN_SIZED: &str = "the change is bigger than one step, and no plan of 
 const NO_PLAN_CUT_OFF: &str = "the change did not fit in one step, and no plan of smaller steps came back. Send it again, or describe one part of it first";
 
 /// Why a split request failed, when its answer ran out of room.
-const SPLIT_CUT_OFF: &str = "the answer ran out of room before it was finished";
+pub const SPLIT_CUT_OFF: &str = "the answer ran out of room before it was finished";
 
 /// What a plan says when step `k` (from 0) ran out of room and could not
 /// be split: what happened and the two ways on. `applied`: its steps are

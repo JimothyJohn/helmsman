@@ -1086,8 +1086,14 @@ impl BoxView {
                 };
                 let why = why.unwrap_or(said);
                 // A split that did not come back: the step it was for had
-                // passed its checks, and is held whole.
-                if let Some(apply) = self.instruct.spared(&why) {
+                // passed its checks, and is held whole. One that ran out
+                // of room says so as the page does, not by its stop code.
+                let split_why = if matches!(stop.as_str(), "budget" | "max_tokens") {
+                    crate::instruct::SPLIT_CUT_OFF
+                } else {
+                    why.as_str()
+                };
+                if let Some(apply) = self.instruct.spared(split_why) {
                     return self.agent_hold(apply, ctx);
                 }
                 self.instruct.failed(&why);
