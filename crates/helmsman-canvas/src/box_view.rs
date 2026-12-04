@@ -1161,7 +1161,7 @@ impl BoxView {
             return self.log_agent();
         };
         let focus = self.instruct.named_text();
-        let summary = crate::change::of_apply_with(
+        let mut summary = crate::change::of_apply_with(
             &files,
             &apply,
             &focus,
@@ -1176,6 +1176,7 @@ impl BoxView {
             match self.with_env(scope, |i, env| i.oversize(&size, env)) {
                 Some(crate::instruct::Over::Ask(ask)) => return self.agent_send(&ask.text, false, ctx),
                 Some(crate::instruct::Over::Paused) => return self.log_agent(),
+                Some(crate::instruct::Over::Whole) => summary.whole = true,
                 Some(crate::instruct::Over::Hold) | None => {}
             }
         }

@@ -50,6 +50,11 @@ pub struct Summary {
     /// The file as it is does not compile: its blocks and outputs cannot
     /// be compared, so only the line cap holds.
     pub old_broken: bool,
+    /// A plan's step that passed its checks over the cap and could not be
+    /// split into smaller steps: it is held whole, and the cap warns
+    /// instead of refusing (Nick, 2026-12-04, on the pause that threw
+    /// such a step away: "I hate this so much").
+    pub whole: bool,
 }
 
 impl Summary {
@@ -115,7 +120,7 @@ impl Summary {
                 "What this changes cannot be worked out ({why}), so it is not applied. Ask for less."
             ));
         }
-        if self.over_cap() {
+        if self.over_cap() && !self.whole {
             return Some(format!(
                 "Too big for one step: {} (one step is at most {MAX_BLOCKS} blocks or {MAX_LINES} lines). Ask for part of it.",
                 self.size_line()
@@ -124,15 +129,25 @@ impl Summary {
         None
     }
 
-    /// An output the instruction does not name: shown, never blocking.
+    /// What to look at before applying, shown and never blocking: a step
+    /// held whole over the cap, and an output the instruction does not
+    /// name (a line each).
     #[must_use]
     pub fn warning(&self) -> Option<String> {
-        (!self.unnamed.is_empty()).then(|| {
+        let big = (self.whole && self.over_cap()).then(|| {
+            format!(
+                "This step is bigger than usual: {} (a step is usually at most {MAX_BLOCKS} blocks or {MAX_LINES} lines). It could not be made smaller. Look it over before you apply.",
+                self.size_line()
+            )
+        });
+        let unnamed = (!self.unnamed.is_empty()).then(|| {
             format!(
                 "It changes {}, which the instruction does not name. Check it before you apply.",
                 join_names(&self.unnamed)
             )
-        })
+        });
+        let lines: Vec<String> = big.into_iter().chain(unnamed).collect();
+        (!lines.is_empty()).then(|| lines.join("\n"))
     }
 }
 

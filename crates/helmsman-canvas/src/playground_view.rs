@@ -1392,7 +1392,7 @@ impl PlaygroundView {
             return;
         }
         let focus = self.instruct.named_text();
-        let summary = crate::change::of_apply(&self.proj.files, &apply, &focus, crate::playground::SIZES);
+        let mut summary = crate::change::of_apply(&self.proj.files, &apply, &focus, crate::playground::SIZES);
         // More than one step may change: it is asked for again in steps,
         // each held alone, and nothing is refused.
         if summary.over_cap() && summary.unknown.is_none() {
@@ -1403,6 +1403,7 @@ impl PlaygroundView {
                     return self.send_ask(&ask, ctx);
                 }
                 Some(crate::instruct::Over::Paused) => return,
+                Some(crate::instruct::Over::Whole) => summary.whole = true,
                 Some(crate::instruct::Over::Hold) | None => {}
             }
         }

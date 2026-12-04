@@ -768,8 +768,13 @@ pub enum Over {
     /// Asked of the Agent instead: a plan in steps, or the step as
     /// smaller steps.
     Ask(Ask),
-    /// The step could not be split: its plan waits for the engineer.
+    /// Asked for in steps once already and one answer over the size came
+    /// back again: the instruction failed, and says so.
     Paused,
+    /// A plan's step that could not be split: it is held as it is, over
+    /// the cap, for the engineer to look over and apply
+    /// ([`crate::change::Summary::whole`]).
+    Whole,
     /// Nothing to do in steps here: the change is held as it is.
     Hold,
 }
@@ -1763,7 +1768,7 @@ impl Instruct {
     /// one step may (`size`, as the page words it). Instead of a change
     /// that can only be discarded: an answer in one go is asked for as a
     /// plan in steps, and a plan's step as smaller steps; a step that
-    /// cannot be split again pauses its plan.
+    /// cannot be split again is held whole ([`Over::Whole`]).
     pub fn oversize(&mut self, size: &str, env: &Env<'_>) -> Over {
         let Some(run) = self.run.as_mut() else {
             return Over::Hold;
@@ -1806,14 +1811,10 @@ impl Instruct {
         run.retries = 0;
         run.asked_scenarios = false;
         run.attempts.clear();
+        // Split once already and still over: a checked step is not
+        // thrown away for its size. The engineer sees it and applies it.
         if plan.splits >= crate::steps::MAX_SPLITS {
-            plan.state = PlanState::Paused(vec![format!(
-                "Step {} changes more than one step may ({size}; one step is at most {} blocks or {} lines) and could not be split into smaller steps. Nothing was changed by this step. Try this step again, or stop here and keep the steps already applied.",
-                plan.done + 1,
-                crate::change::MAX_BLOCKS,
-                crate::change::MAX_LINES
-            )]);
-            return Over::Paused;
+            return Over::Whole;
         }
         plan.state = PlanState::Splitting;
         plan.splits += 1;
