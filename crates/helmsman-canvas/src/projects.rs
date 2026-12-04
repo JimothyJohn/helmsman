@@ -235,6 +235,9 @@ pub struct Listing<'a> {
     pub deploy: Result<(), String>,
 }
 
+/// Why a kept file is greyed.
+pub const KEPT_TIP: &str = "Helmsman does not use this file. It stays with the project and is never built or run. It cannot be opened or edited here; right-click to delete it.";
+
 /// Which name the sidebar's text field is for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Naming {
@@ -409,6 +412,13 @@ impl FilesUi {
                 // long one cannot widen the pane.
                 ui.horizontal(|ui| {
                     let room = ui.available_width() - glyphs::ROW - ui.spacing().item_spacing.x;
+                    // A snap leaves the name whole beside the arrow. The label
+                    // pads its text by the button padding on both sides.
+                    crate::editor::snap_wants(
+                        ui,
+                        text.clone(),
+                        room.max(40.0) - 2.0 * ui.spacing().button_padding.x,
+                    );
                     let r = ui
                         .scope(|ui| {
                             ui.set_max_width(room.max(40.0));
@@ -591,6 +601,42 @@ impl FilesUi {
             }
         }
         for (f, dirty) in rows {
+            // A file this release has no use for (a newer release's) is
+            // listed, greyed and shut: it is kept with the project, not
+            // opened or edited.
+            if helmsman_project::kept_name(f) {
+                let r = ui
+                    .add(
+                        egui::Label::new(RichText::new(f).color(t.muted))
+                            .truncate()
+                            .sense(egui::Sense::click()),
+                    )
+                    .tip(KEPT_TIP);
+                chrome.hit(format!("file {f}"), r.rect);
+                // The row last clicked is this one, which nothing
+                // deletes: the Delete key must not fall back on the row
+                // clicked before it.
+                if r.clicked() {
+                    self.picked = Some(Picked::Gone);
+                }
+                // Its menu removes it and does nothing else: there is
+                // nothing here to open, copy or rename.
+                let tip = if is_example {
+                    "A built-in example stays as it is: copy the project first."
+                } else {
+                    l.write
+                        .as_ref()
+                        .err()
+                        .map_or("Deletes the file, asked first.", String::as_str)
+                };
+                r.context_menu(|ui| {
+                    if menu_item(ui, chrome, "menu delete", "Delete…", can_write, tip) {
+                        self.naming = None;
+                        self.confirm = Some(Act::DeleteFile(f.clone()));
+                    }
+                });
+                continue;
+            }
             let here = l.current == Some(f.as_str());
             let runs = l.running && f == helmsman_project::MAIN && !l.files.is_empty();
             let text = format!(

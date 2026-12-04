@@ -305,6 +305,27 @@ pub struct Chrome {
     /// The view has a Help tab this frame, so an error is a link to it
     /// ([`crate::messages::error_link`]).
     pub help_on: bool,
+    /// The open side panes as last drawn (left, right): what Space is
+    /// over. `None`: shut, collapsed to its strip, or not there.
+    pub panes: [Option<Rect>; 2],
+    /// How wide each side's pane or strip was last drawn, points: what
+    /// the other one leaves of the page.
+    pub(crate) side_w: [f32; 2],
+    /// Space was released over this side's pane (`true`: right): its
+    /// next frame measures the shown tab and snaps the pane to it.
+    pub snap_ask: Option<bool>,
+    /// A snap measures again at the width it chose (a layout puts things
+    /// by the width it has), up to `SNAP_PASSES` times, until it stays.
+    /// The pass count; 0 for a Space.
+    pub(crate) snap_pass: u8,
+    snap_more: bool,
+    snap_side: bool,
+    /// The last pass's pane body width, want and whether it was dropped.
+    snap_want: Option<(f32, f32, bool)>,
+    /// Each side's last snap: the tab, the width before and the width it
+    /// snapped to. A Space over the pane while it is still at that width
+    /// on that tab puts the earlier width back.
+    pub(crate) snapped: [Option<(Pane, f32, f32)>; 2],
 }
 
 impl Default for Chrome {
@@ -317,6 +338,14 @@ impl Default for Chrome {
             hidden: Vec::new(),
             sizes: crate::pane_layout::Sizes::default(),
             resize: None,
+            panes: [None; 2],
+            side_w: [0.0; 2],
+            snap_ask: None,
+            snap_pass: 0,
+            snap_more: false,
+            snap_side: false,
+            snap_want: None,
+            snapped: [None; 2],
             pane: Pane::Claude,
             side: Pane::Claude,
             trend: true,
@@ -1149,6 +1178,7 @@ fn side_pane(
     };
     let (open0, on0) = (open, on);
     let mut hide = false;
+    let mut measured = None;
     let (strip_panel, panel) = if right {
         (
             egui::Panel::right("ed-side-strip")
@@ -1157,7 +1187,10 @@ fn side_pane(
             egui::Panel::right(RIGHT_ID)
                 .frame(crate::theme::float_frame(ui))
                 .resizable(true)
-                .default_size(RIGHT_W),
+                .default_size(RIGHT_W)
+                // The left pane's limits (a snapped width stays inside the page).
+                .max_size((ui.ctx().content_rect().width() - 40.0).max(120.0))
+                .min_size(120.0),
         )
     } else {
         (
@@ -1252,7 +1285,31 @@ fn side_pane(
                     }
                 });
                 ui.separator();
+                let asked = chrome.snap_ask == Some(right);
+                let from = asked.then(|| paint_len(ui));
+                let (avail, left_x) = (ui.available_width(), ui.cursor().left());
+                // Each pane counts only the rows it draws.
+                ui.data_mut(|d| {
+                    d.remove::<(u64, f32)>(wants_id());
+                    d.remove::<Vec<Rect>>(fixed_id());
+                });
                 pane_body(ui, on, body, chrome);
+                if let Some(from) = from {
+                    // The tabs at their smallest are the least it keeps.
+                    let tabs_w = (24.0 + gap_x) * n + gap_x;
+                    // A name cut short by what its row keeps to its right
+                    // asked for the room it lacked ([`snap_wants`]).
+                    let wants = ui
+                        .data(|d| d.get_temp::<(u64, f32)>(wants_id()))
+                        .filter(|&(pass, _)| pass == ui.ctx().cumulative_pass_nr())
+                        .map(|(_, over)| over);
+                    let floor = settled_want(chrome, avail, wants).map_or(0.0, |over| avail + over);
+                    measured = Some(Measured {
+                        text: natural_right(ui, from, left_x, avail).max(floor),
+                        avail,
+                        tabs_w,
+                    });
+                }
             });
             ui.expand_to_include_rect(full);
             Some(t)
@@ -1282,6 +1339,9 @@ fn side_pane(
             Some(t)
         };
         if let Some(t) = toggle {
+            if right {
+                crate::glyphs::badge_inside(ui, t.rect, crate::hotkeys::Action::Panel);
+            }
             hits.push((if right { "right" } else { "left" }.to_string(), t.rect));
             t.clicked() || hide
         } else {
@@ -1307,11 +1367,17 @@ fn side_pane(
     if let Some(p) = hidden {
         chrome.hide(p);
     }
+    let side = usize::from(right);
+    chrome.side_w[side] = shown.response.rect.width();
+    chrome.panes[side] = (open0 && open).then_some(shown.response.rect);
     // The size a saved layout keeps: the open pane's, not its strip's.
     if open0
         && open
         && let Some(state) = egui::containers::panel::PanelState::load(ui.ctx(), pane_id(ui, right))
     {
+        if let Some(m) = measured {
+            snap(ui, chrome, right, on, state.size().x, m);
+        }
         let w = Some(state.size().x.round());
         if right {
             chrome.sizes.right = w;
@@ -1324,6 +1390,234 @@ fn side_pane(
         tabs: row_tabs,
     }
 }
+
+/// What a side pane's body measured for a snap (Space over it): the
+/// right edge of its widest text one line long, counted from the body's
+/// left edge, the width the body was given, and what its tabs need.
+#[derive(Clone, Copy)]
+struct Measured {
+    text: f32,
+    avail: f32,
+    tabs_w: f32,
+}
+
+/// How many shapes the ui's layer holds so far.
+fn paint_len(ui: &egui::Ui) -> usize {
+    ui.ctx()
+        .graphics(|g| g.get(ui.layer_id()).map_or(0, |l| l.all_entries().len()))
+}
+
+fn fixed_id() -> egui::Id {
+    egui::Id::NULL.with("snap fixed")
+}
+
+/// Marks `rect` as a place whose text a wider pane cannot give more room
+/// (a tile: a wider pane adds columns), so a snap does not count its text
+/// at its full length. Kept for this frame's pane only.
+pub(crate) fn snap_fixed(ui: &egui::Ui, rect: Rect) {
+    ui.data_mut(|d| d.get_temp_mut_or_default::<Vec<Rect>>(fixed_id()).push(rect));
+}
+
+fn wants_id() -> egui::Id {
+    egui::Id::NULL.with("snap wants")
+}
+
+/// A name about to be laid out in `room`, cut at its end because something
+/// of its row keeps the rest: the pane wants as much more width than it has
+/// as `text` is wider than the room, so a snap shows the name whole beside
+/// what the row keeps. Asked where the label is laid out, as the
+/// room it really gets is known there (a cut text's shown width is not it);
+/// kept for this pass only, and only for a row in view.
+pub(crate) fn snap_wants(ui: &egui::Ui, text: egui::RichText, room: f32) {
+    let galley = egui::WidgetText::from(text).into_galley(
+        ui,
+        Some(egui::TextWrapMode::Extend),
+        f32::INFINITY,
+        egui::TextStyle::Body,
+    );
+    // Any part of the row in view counts, a half scrolled out one too.
+    let row = Rect::from_min_size(ui.cursor().min, Vec2::new(1.0, galley.rect.height().max(1.0)));
+    if !ui.is_rect_visible(row) {
+        return;
+    }
+    let natural = galley.rect.width();
+    // Short of the room it is negative, and the sum still holds: the width
+    // the name and what the row keeps need, whatever width the pane has.
+    let over = natural - room;
+    let pass = ui.ctx().cumulative_pass_nr();
+    ui.data_mut(|d| {
+        let seen = d.get_temp::<(u64, f32)>(wants_id()).filter(|&(p, _)| p == pass);
+        d.insert_temp(wants_id(), (pass, seen.map_or(over, |(_, o)| o.max(over))));
+    });
+}
+
+/// A want a wider pane did not shrink cannot be met by width (a grid adds
+/// columns, a row keeps what it keeps): counted once, then dropped for the
+/// rest of the snap rather than added again each pass.
+fn settled_want(chrome: &mut Chrome, avail: f32, over: Option<f32>) -> Option<f32> {
+    let Some(over) = over else {
+        chrome.snap_want = None;
+        return None;
+    };
+    let dropped = match chrome.snap_want {
+        _ if chrome.snap_pass == 0 => false,
+        Some((_, _, true)) => true,
+        Some((a, o, false)) => avail > a + 1.0 && over > o - WANT_SHRINK,
+        None => false,
+    };
+    chrome.snap_want = Some((avail, over, dropped));
+    (!dropped).then_some(over)
+}
+
+/// How much of the width a pane gained a want must lose to count as met, pt.
+const WANT_SHRINK: f32 = 1.0;
+
+/// The text a pane's body drew since shape `from`, as each row of it
+/// would run on one line: the widest such row, counted from `left`, the
+/// body's left edge, in a body `avail` wide. The pieces are laid out again
+/// with no width to wrap or elide at, so the answer does not follow the
+/// width the pane has now. What the layout placed by the width is not
+/// counted where it sits, which would follow the pane: a text at the
+/// row's right end (a number box, a button pushed right) and a text
+/// centred in the body (a full-width button) count for their own width
+/// (and a little air), added after the row's left-placed text.
+fn natural_right(ui: &egui::Ui, from: usize, left: f32, avail: f32) -> f32 {
+    fn texts(s: &egui::Shape, out: &mut Vec<(Pos2, std::sync::Arc<egui::Galley>)>) {
+        match s {
+            egui::Shape::Text(t) => out.push((t.pos, t.galley.clone())),
+            egui::Shape::Vec(v) => v.iter().for_each(|s| texts(s, out)),
+            _ => {}
+        }
+    }
+    /// What a control adds around its text, and the gap before one.
+    const AIR: f32 = 16.0;
+    /// The body's width for prose, with its air: a comfortable line.
+    const READING: f32 = 480.0;
+    let fixed = ui
+        .data(|d| d.get_temp::<Vec<Rect>>(fixed_id()))
+        .unwrap_or_default();
+    let mut found = Vec::new();
+    ui.ctx().graphics(|g| {
+        if let Some(l) = g.get(ui.layer_id()) {
+            for c in l.all_entries().skip(from) {
+                texts(&c.shape, &mut found);
+            }
+        }
+    });
+    found.retain(|(pos, _)| !fixed.iter().any(|r| r.contains(*pos)));
+    let mid = left + avail / 2.0;
+    // (y, at, shown width, natural width, left-aligned, elided)
+    let mut items: Vec<(f32, f32, f32, f32, bool, bool)> = Vec::new();
+    for (pos, galley) in found {
+        let mut job = (*galley.job).clone();
+        // Prose (words that wrap to the body) reads at a line's width, not
+        // at the length of its longest paragraph; one long name has no
+        // words to break at, and code is not prose: both keep their length.
+        let prose = job.wrap.max_width.is_finite()
+            && job.wrap.max_rows == usize::MAX
+            && job.text.trim().contains(' ')
+            && job
+                .sections
+                .iter()
+                .all(|s| s.format.font_id.family != egui::FontFamily::Monospace);
+        job.wrap.max_width = f32::INFINITY;
+        job.wrap.max_rows = usize::MAX;
+        job.wrap.break_anywhere = false;
+        let mut w = ui.fonts_mut(|f| f.layout_job(job)).rect.width();
+        if prose {
+            w = w.min(READING - SNAP_AIR);
+        }
+        if w > 0.0 {
+            let aligned = galley.job.halign == egui::Align::Min;
+            items.push((
+                pos.y,
+                (pos.x - left).max(0.0),
+                galley.rect.width(),
+                w,
+                aligned,
+                galley.elided,
+            ));
+        }
+    }
+    let mut widest = 0.0_f32;
+    for (k, &(y, at, shown, w, aligned, elided)) in items.iter().enumerate() {
+        // Placed by the width, so counted after what is left of it: a text
+        // with another text of its row wholly to its left (a number box
+        // at the row's end), or one centred in the body with room either
+        // side. Its own width then, and a little air.
+        let beside = items
+            .iter()
+            .enumerate()
+            .any(|(j, o)| j != k && (o.0 - y).abs() < 8.0 && o.1 + o.2 <= at + 1.0);
+        let at_right = beside && !elided;
+        let centred = !elided && at > 16.0 && (left + at + shown / 2.0 - mid).abs() < 3.0;
+        if !aligned || at_right || centred {
+            // Beside a left-placed text of its row it follows that text.
+            let lead = items
+                .iter()
+                .enumerate()
+                .filter(|&(j, o)| j != k && (o.0 - y).abs() < 8.0 && o.1 + o.2 <= at + 1.0)
+                .map(|(_, o)| o.1 + o.3)
+                .fold(0.0, f32::max);
+            widest = widest.max(lead + w + AIR);
+        } else {
+            widest = widest.max(at + w);
+        }
+    }
+    widest
+}
+
+/// Space over a side pane: sets its width to fit what its tab shows, or,
+/// while it still has the width the last snap gave it on the same tab,
+/// puts back the width it had before. Given to the pane on the next
+/// frame through [`Chrome::resize`], like a saved layout's.
+fn snap(ui: &egui::Ui, chrome: &mut Chrome, right: bool, tab: Pane, now: f32, m: Measured) {
+    let side = usize::from(right);
+    let pass = chrome.snap_pass;
+    chrome.snap_side = right;
+    let target = match chrome.snapped[side] {
+        Some((t, before, snapped)) if pass == 0 && t == tab && (now - snapped).abs() <= 1.5 => {
+            chrome.snapped[side] = None;
+            before
+        }
+        _ => {
+            // The frame's padding and the ribbon are what the body was not
+            // given; the scroll bar and a little air go on top.
+            let pad = (now - m.avail).max(0.0);
+            let fit = m.text.max(m.tabs_w) + pad + SNAP_AIR;
+            let page = ui.ctx().content_rect().width();
+            let other = chrome.side_w[1 - side];
+            let most = (page - 40.0 - other).max(MIN_PANE);
+            let to = fit.clamp(MIN_PANE, most).round();
+            // A later pass keeps the width the person had before the Space.
+            let before = match chrome.snapped[side] {
+                Some((t, before, _)) if pass > 0 && t == tab => before,
+                _ => now,
+            };
+            chrome.snapped[side] = Some((tab, before, to));
+            if pass < SNAP_PASSES && (to - now).abs() > 1.0 {
+                chrome.snap_more = true;
+            }
+            to
+        }
+    };
+    let mut sizes = chrome.resize.take().unwrap_or_default();
+    if right {
+        sizes.right = Some(target);
+    } else {
+        sizes.left = Some(target);
+    }
+    chrome.resize = Some(sizes);
+}
+
+/// A pane never snaps under this, points (the least egui lets either
+/// side pane be).
+const MIN_PANE: f32 = 120.0;
+/// How many more times a snap measures at the width it chose.
+const SNAP_PASSES: u8 = 4;
+/// What a snap adds to the widest text beyond the frame: the scroll bar's
+/// 12 pt and a little air.
+const SNAP_AIR: f32 = 33.0;
 
 const LEFT_ID: &str = "ed-files";
 const RIGHT_ID: &str = "ed-side";
@@ -1599,6 +1893,25 @@ pub fn show(ui: &mut egui::Ui, chrome: &mut Chrome, body: &mut dyn Body) {
         trend_panel(ui, chrome, body, &cue, &mut hits);
     }
     let right = (!rights.is_empty()).then(|| side_pane(ui, true, &rights, body, chrome, &mut hits));
+    for (k, here) in [left.is_some(), right.is_some()].into_iter().enumerate() {
+        if !here {
+            chrome.side_w[k] = 0.0;
+            chrome.panes[k] = None;
+        }
+    }
+    chrome.snap_ask = None;
+    if chrome.snap_more {
+        chrome.snap_more = false;
+        chrome.snap_pass += 1;
+        chrome.snap_ask = Some(chrome.snap_side);
+    } else {
+        chrome.snap_pass = 0;
+    }
+    // With Show hotkeys on, each open pane wears the key that sets its width.
+    for pane in chrome.panes.into_iter().flatten() {
+        let at = Rect::from_center_size(pane.center(), Vec2::new(pane.width(), 0.0));
+        crate::glyphs::badge_text(ui, at, crate::hotkeys::Action::SnapPane, "Space");
+    }
     chrome.hits.extend(hits);
     dock_drop(ui, chrome, left.as_ref(), right.as_ref());
 

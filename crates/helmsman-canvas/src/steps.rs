@@ -11,13 +11,19 @@
 //!   its steps listed in the Agent tab with Stop beside them (Nick, later
 //!   the same day: "just go and assume it's fine, this is just a
 //!   simulation"); only a step that fails waits for the engineer.
-//! - **The steps** ([`step_request`]) run one after the other on a
-//!   working copy, each checked and retried like any answer. The file
-//!   changes once, when every step has passed, as one version in History.
-//!   A step that runs out of room is split into smaller steps by the
-//!   Agent ([`split_request`]) and the plan carries on. A step that fails
-//!   its checks, or cannot be split, pauses the plan for the engineer:
-//!   try it again, or stop.
+//! - **The steps** ([`step_request`]) are asked for one after the other,
+//!   each checked and retried like any answer. A design's batch and a new
+//!   project run on a working copy and are written once, when every step
+//!   has passed. Any other plan holds each step for the engineer, and the
+//!   next is asked for when that one is applied, so every step is a
+//!   version in History (Nick, 2026-12-02: "the user needs to be able to
+//!   advance rather than redo the entire prompt"). An answer in one go
+//!   that changes more than one step may is planned the same way
+//!   ([`plan_request_for_size`]) instead of being refused.
+//!   A step that runs out of room, or changes more than a step may, is
+//!   split into smaller steps by the Agent ([`split_request`]) and the
+//!   plan carries on. A step that fails its checks, or cannot be split,
+//!   pauses the plan for the engineer: try it again, or stop.
 
 /// Most steps a plan may have.
 pub const MAX_STEPS: usize = 6;
@@ -53,8 +59,29 @@ pub fn plan_request(instruction: &str, cut_off: bool) -> String {
     } else {
         "This instruction is big, so it is planned first."
     };
+    plan_words(
+        why,
+        " If the instruction fits in one answer after all, answer `1.` and the instruction itself.",
+        instruction,
+    )
+}
+
+/// [`plan_request`] after an answer in one go that passed its checks but
+/// changes more than one step may (`size`, as the page words it): each
+/// step of the plan has to stay within a step, and one step is no answer.
+#[must_use]
+pub fn plan_request_for_size(instruction: &str, size: &str) -> String {
+    let why = format!(
+        "The answer to this instruction in one go passed its checks, but it changes more than the engineer approves in one step: {size}. One step changes at most {} blocks or {} lines, so the engineer applies this change one step at a time. Keep each step within that.",
+        crate::change::MAX_BLOCKS,
+        crate::change::MAX_LINES
+    );
+    plan_words(&why, "", instruction)
+}
+
+fn plan_words(why: &str, last: &str, instruction: &str) -> String {
     format!(
-        "{why} Do not write any code in this answer. Split the instruction into 2 to {MAX_STEPS} steps, in the order to do them. Each step is one change to the file that can be written whole and checked on its own with a scenario, and builds on the steps before it. Answer with the numbered list only, one step per line, each step one short plain sentence of at most 12 words that an operator would understand, with no timings, variable names or code (`1. Add the start/stop latch for the motor.`); the instruction itself goes with every step, so its details need not be repeated. If the instruction fits in one answer after all, answer `1.` and the instruction itself.\n\nThe instruction: {instruction}"
+        "{why} Do not write any code in this answer. Split the instruction into 2 to {MAX_STEPS} steps, in the order to do them. Each step is one change to the file that can be written whole and checked on its own with a scenario, and builds on the steps before it. Answer with the numbered list only, one step per line, each step one short plain sentence of at most 12 words that an operator would understand, with no timings, variable names or code (`1. Add the start/stop latch for the motor.`); the instruction itself goes with every step, so its details need not be repeated.{last}\n\nThe instruction: {instruction}"
     )
 }
 
@@ -69,6 +96,19 @@ pub const MAX_SPLITS: u8 = 1;
 pub fn split_request(instruction: &str, steps: &[String], k: usize) -> String {
     format!(
         "Step {n} ran out of room before its code was finished, so it is too big for one answer. Do not write any code in this answer. Split step {n} alone into 2 or 3 smaller steps, in the order to do them. Each is one change to the file that can be written whole and checked on its own with a scenario. Answer with the numbered list only, one step per line, each step one short plain sentence of at most 12 words.\n\nThe whole change: {instruction}\nStep {n}, the step to split: {step}",
+        n = k + 1,
+        step = steps[k]
+    )
+}
+
+/// [`split_request`] for a step whose answer passed its checks but
+/// changes more than one step may (`size`, as the page words it).
+#[must_use]
+pub fn split_request_for_size(instruction: &str, steps: &[String], k: usize, size: &str) -> String {
+    format!(
+        "The answer to step {n} passed its checks, but it changes more than the engineer approves in one step: {size}. One step changes at most {} blocks or {} lines. Do not write any code in this answer. Split step {n} alone into 2 or 3 smaller steps, each within that, in the order to do them. Each is one change to the file that can be written whole and checked on its own with a scenario. Answer with the numbered list only, one step per line, each step one short plain sentence of at most 12 words.\n\nThe whole change: {instruction}\nStep {n}, the step to split: {step}",
+        crate::change::MAX_BLOCKS,
+        crate::change::MAX_LINES,
         n = k + 1,
         step = steps[k]
     )

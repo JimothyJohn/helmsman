@@ -8179,6 +8179,7 @@ mod devconf {
     }
 }
 
+mod ask_enter;
 mod assign;
 mod box_trend;
 mod chat_about;
@@ -8191,16 +8192,19 @@ mod diagram_menu;
 mod files_tab;
 mod find_replace;
 mod first_visit;
+mod held_change;
 mod help_tab;
 mod hotkeys;
 mod io_card_hover;
 mod io_cards;
+mod io_glyph_state;
 mod io_names;
 mod io_one_line;
 mod label_overlap;
 mod lamp_colours;
 mod layouts;
 mod make_it_stick;
+mod menu_glyph_centre;
 mod multi_select;
 mod outputs;
 mod proposal;
@@ -8212,8 +8216,11 @@ mod show_changes;
 mod sim_points;
 mod sim_popup;
 mod skipper_clock;
+mod space_snap;
 mod start_state;
 mod tank_example;
+mod too_big_steps;
+mod trend_bool_lane;
 mod vendor;
 mod versions;
 mod wire_it;

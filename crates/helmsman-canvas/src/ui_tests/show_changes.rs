@@ -14,6 +14,7 @@ use helmsman_iec::Value;
 use super::{App, Harness};
 use crate::instruct_tests::{FOLLOWS, LAMP, follows, reply};
 use crate::playground_view::PlaygroundView;
+use crate::scope::Files;
 
 /// A projects store whose text the test can read: what the page saved.
 #[derive(Clone, Default)]
@@ -472,51 +473,11 @@ fn send_with_a_change_held_replaces_it_and_the_request_carries_it() {
     }
 }
 
-/// A held change Apply is off for (past the cap) goes with the next
-/// instruction too, and the request carries why it could not be applied
-/// in the tab's own words, with its instruction; it stays held until a
-/// new change takes its place.
-#[test]
-fn a_held_change_past_the_cap_goes_with_the_next_instruction_with_its_refusal() {
-    let (mut h, _) = page_with(LAMP);
-    ask(&mut h, "add the notes", &grown("", "", 31), &follows());
-    assert!(
-        h.has("agent pending refusal"),
-        "past the cap: {:?}",
-        sim(&mut h).instruct.outcome
-    );
-    let refusal = words_in(&h, "agent pending refusal");
-    assert!(
-        refusal.iter().any(|l| l.contains("Too big for one step")),
-        "{refusal:?}"
-    );
-    let n = sim(&mut h).link.sent.len();
-    sim(&mut h).instruct.draft = "add only ten notes".into();
-    h.frame(vec![]);
-    h.press("agent send");
-    h.frame(vec![]);
-    assert_eq!(
-        sim(&mut h).link.sent.len(),
-        n + 1,
-        "sent with a refused change held: {:?}",
-        sim(&mut h).instruct.outcome
-    );
-    assert_eq!(
-        held_instruction(&mut h).as_deref(),
-        Some("add the notes"),
-        "still held while the answer comes"
-    );
-    let full = asked_last(&mut h);
-    assert_held_entry(&full, "add the notes", "past the cap");
-    let asked = squash(&full);
-    for line in &refusal {
-        assert!(
-            asked.contains(line.as_str()),
-            "the refusal {line:?} goes with it: {asked}"
-        );
-    }
-    assert_eq!(main_st(&h), LAMP);
-}
+// Dropped 2026-12-02 (too-big-advance): "a held change past the cap goes
+// with the next instruction with its refusal". A change over the cap is no
+// longer held refused: it goes on in steps with nothing typed (docs/UI.md
+// "One step is small", Nick 2026-12-02), so no page path holds a refusal
+// to carry. The warning half is pinned by the test below.
 
 /// A held change with an output the instruction does not name: the next
 /// instruction carries the warning the tab showed for it.
@@ -801,14 +762,85 @@ fn grown(decl: &str, body: &str, notes: usize) -> String {
         .replace("END_PROGRAM\n", &format!("{notes}END_PROGRAM\n"))
 }
 
-/// One step is at most 8 blocks or 30 lines (docs/UI.md "Show Changes"):
-/// exactly 8 blocks and exactly 30 lines apply; 9 blocks or 31 lines do
-/// not, and the tab says why in the spec's words.
+/// Types `instruction`, presses Send, and the Agent answers once with
+/// `answer`. How many requests the page sent after that answer, with
+/// nothing more typed.
+fn ask_once(h: &mut Harness, instruction: &str, answer: &str) -> usize {
+    sim(h).instruct.draft = instruction.into();
+    h.press("agent send");
+    h.frame(vec![]);
+    let n = sim(h).link.sent.len();
+    reply(sim(h), answer);
+    h.wait(0.2);
+    sim(h).link.sent.len() - n
+}
+
+/// An answer that passes its checks with `code` (the whole file) and
+/// `scenario`; `unchanged` says the lamp does as before, for a change of
+/// flags and notes the scenario cannot tell from the old file.
+fn green(code: &str, scenario: &str, unchanged: bool) -> String {
+    let keep = if unchanged {
+        "\nUnchanged behaviour: only flags and notes are added, the lamp does as before."
+    } else {
+        ""
+    };
+    format!("Why: as asked.{keep}\n\n```st\n{code}```\n\n{scenario}")
+}
+
+/// After an answer over the cap (`more` requests followed it): it goes on
+/// in steps (docs/UI.md "One step is small", Nick 2026-12-02). Nothing is
+/// held, refused or written, nobody is told to ask for a part, and the
+/// page asked for a plan by itself; answered with a plan of two, it asks
+/// for step 1 of 2 with no click.
+fn assert_goes_in_steps(
+    h: &mut Harness,
+    more: usize,
+    before: &str,
+    store: &Store,
+    saved: Option<&str>,
+    case: &str,
+) {
+    assert_eq!(
+        more,
+        1,
+        "{case}: one request by itself after the answer: {:?}",
+        sim(h).instruct.outcome
+    );
+    assert!(
+        sim(h).instruct.pending.is_none(),
+        "{case}: nothing held in one go"
+    );
+    assert!(!h.has("agent pending refusal"), "{case}: no refusal");
+    assert!(
+        !h.drew("Too big for one step") && !h.drew("Ask for part of it"),
+        "{case}: nobody is told to ask for a part"
+    );
+    assert_eq!(main_st(h), before, "{case}: nothing written");
+    assert_eq!(store.0.borrow().as_deref(), saved, "{case}: nothing saved");
+    let n = sim(h).link.sent.len();
+    reply(sim(h), "1. Add the first half.\n2. Add the second half.\n");
+    h.wait(0.2);
+    assert_eq!(
+        sim(h).link.sent.len(),
+        n + 1,
+        "{case}: the first request was for a plan, and step 1 follows it: {:?}",
+        sim(h).instruct.outcome
+    );
+    let asked = asked_last(h);
+    assert!(asked.contains("Step 1 of 2"), "{case}: {asked}");
+    assert_eq!(main_st(h), before, "{case}: still nothing written");
+}
+
+/// One step is at most 8 blocks or 30 lines (docs/UI.md "Show Changes",
+/// "One step is small"): exactly 8 blocks and exactly 30 lines are held,
+/// show their size and apply; 9 blocks or 31 lines go on in steps with
+/// nothing typed (Nick, 2026-12-02), where they used to be held with
+/// Apply off and "Too big for one step ... Ask for part of it."
 #[test]
-fn exactly_eight_blocks_and_thirty_lines_apply_nine_or_thirty_one_do_not() {
+fn exactly_eight_blocks_and_thirty_lines_apply_nine_or_thirty_one_go_in_steps() {
     let (decl4, body4) = flags(4);
     let nine = (format!("{decl4}  y : BOOL;\n"), format!("{body4}y := x0;\n"));
-    // (instruction text, file, blocks, lines, may it apply)
+    // (file, blocks, lines, within one step)
     let cases: Vec<(String, usize, usize, bool)> = vec![
         // 4 flags: 8 blocks, 10 lines; 20 notes more: 30 lines.
         (grown(&decl4, &body4, 20), 8, 30, true),
@@ -819,55 +851,32 @@ fn exactly_eight_blocks_and_thirty_lines_apply_nine_or_thirty_one_do_not() {
         (grown(&decl4, &body4, 21), 8, 31, false),
     ];
     for (code, blocks, lines, ok) in cases {
+        let case = format!("{blocks} blocks, {lines} lines");
         let (mut h, store) = page_with(LAMP);
         let saved = store.0.borrow().clone();
-        ask(&mut h, "add the flags and notes", &code, &follows());
+        let more = ask_once(&mut h, "add the flags and notes", &green(&code, &follows(), true));
+        if !ok {
+            assert_goes_in_steps(&mut h, more, LAMP, &store, saved.as_deref(), &case);
+            continue;
+        }
+        assert_eq!(more, 0, "{case}: nothing more asked");
         assert!(
             sim(&mut h).instruct.pending.is_some(),
-            "{blocks} blocks, {lines} lines: held {:?}",
+            "{case}: held {:?}",
             sim(&mut h).instruct.outcome
         );
+        assert!(!h.has("agent pending refusal"), "{case}: not refused");
         let size = text_of(&h, "agent pending size");
         assert!(
             size.contains(&format!("{blocks} blocks"))
                 || (blocks == 0 && !size.contains("block"))
                 || size.contains(&format!("{blocks} block,")),
-            "{blocks} blocks, {lines} lines: {size}"
+            "{case}: {size}"
         );
-        assert!(
-            size.contains(&format!("{lines} lines")),
-            "{blocks} blocks, {lines} lines: {size}"
-        );
+        assert!(size.contains(&format!("{lines} lines")), "{case}: {size}");
         h.press("agent apply");
         h.wait(0.2);
-        if ok {
-            assert_eq!(main_st(&h), code, "{blocks} blocks, {lines} lines: applied");
-        } else {
-            let refusal = format!(
-                "Too big for one step: {blocks} blocks, {lines} lines (one step is at most 8 blocks or 30 lines). Ask for part of it."
-            );
-            assert!(
-                h.has("agent pending refusal"),
-                "{blocks} blocks, {lines} lines: refused"
-            );
-            let said = text_of(&h, "agent pending refusal").replace('\n', " ");
-            assert!(
-                said.contains("Too big for one step")
-                    && said.contains(&format!(
-                        "{lines} lines (one step is at most 8 blocks or 30 lines). Ask for part of it."
-                    )),
-                "{blocks} blocks, {lines} lines: {said:?}, want {refusal:?}"
-            );
-            if blocks > 0 {
-                assert!(said.contains(&refusal), "{said:?}, want {refusal:?}");
-            }
-            assert_eq!(
-                main_st(&h),
-                LAMP,
-                "{blocks} blocks, {lines} lines: nothing written"
-            );
-            assert_eq!(*store.0.borrow(), saved);
-        }
+        assert_eq!(main_st(&h), code, "{case}: applied");
     }
 }
 
@@ -1446,41 +1455,13 @@ fn a_held_change_stays_when_the_next_instruction_holds_no_change() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
-/// A held change that showed both a refusal (past the cap) and a warning
-/// (an output the instruction does not name): the next request carries
-/// every line of both.
-#[test]
-fn a_held_change_with_a_refusal_and_a_warning_goes_with_both() {
-    let (mut h, _) = page_with(LAMP);
-    let code = grown("", "", 31).replace("lamp := start;", "lamp := NOT start;");
-    ask(&mut h, "add the notes", &code, &lamp_inverted());
-    assert!(
-        h.has("agent pending refusal") && h.has("agent pending warning"),
-        "past the cap and LAMP unnamed: refusal {} warning {}: {:?}",
-        h.has("agent pending refusal"),
-        h.has("agent pending warning"),
-        sim(&mut h).instruct.outcome
-    );
-    let refusal = words_in(&h, "agent pending refusal");
-    let warning = words_in(&h, "agent pending warning");
-    let n = sim(&mut h).link.sent.len();
-    sim(&mut h).instruct.draft = "add only ten notes".into();
-    h.frame(vec![]);
-    h.press("agent send");
-    h.frame(vec![]);
-    assert_eq!(
-        sim(&mut h).link.sent.len(),
-        n + 1,
-        "{:?}",
-        sim(&mut h).instruct.outcome
-    );
-    let full = asked_last(&mut h);
-    assert_held_entry(&full, "add the notes", "refusal and warning");
-    let asked = squash(&full);
-    for line in refusal.iter().chain(&warning) {
-        assert!(asked.contains(line.as_str()), "{line:?} goes with it: {asked}");
-    }
-}
+// Dropped 2026-12-02 (too-big-advance): "a held change with a refusal and
+// a warning goes with both". Past the cap nothing is held refused any more
+// (docs/UI.md "One step is small", Nick 2026-12-02); the warning alone
+// going with the next instruction is
+// `a_held_change_with_a_warning_goes_with_the_next_instruction_with_it`,
+// and the cap with a warning is
+// `past_the_cap_goes_in_steps_whatever_the_instruction_names`.
 
 /// The warning is where Apply is (Nick, 2026-11-29): with Show Changes
 /// open, the banner over the canvas, whose Apply is on, says the warning
@@ -1761,31 +1742,29 @@ fn the_warning_stays_inside_the_panels_default_width() {
     assert_eq!(main_st(&h), raised, "Apply is on");
 }
 
-/// Past the cap Apply stays off whether or not the instruction names what
-/// it changes, and writes nothing: the warning never stands in for the cap.
+/// Past the cap the change goes on in steps whether or not the instruction
+/// names what it changes, and nothing is written: the warning never stands
+/// in for the cap (docs/UI.md "One step is small", Nick 2026-12-02; it
+/// used to be held with Apply off).
 #[test]
-fn past_the_cap_apply_stays_off_whatever_the_instruction_names() {
+fn past_the_cap_goes_in_steps_whatever_the_instruction_names() {
     let code = grown("", "", 31).replace("lamp := start;", "lamp := NOT start;");
+    // The lamp's requirement test is replaced, so the answer is green.
+    let scenario = lamp_inverted().replacen("```st scenario", "```st scenario replaces test_lamp", 1);
     for instruction in ["add the notes", "invert the lamp and add the notes"] {
         let (mut h, store) = page_with(LAMP);
         let saved = store.0.borrow().clone();
-        ask(&mut h, instruction, &code, &lamp_inverted());
-        assert!(
-            sim(&mut h).instruct.pending.is_some(),
-            "{instruction:?}: held {:?}",
-            sim(&mut h).instruct.outcome
-        );
-        let said = text_of(&h, "agent pending refusal").replace('\n', " ");
-        assert!(said.contains("Too big for one step"), "{instruction:?}: {said:?}");
-        h.press("agent apply");
-        h.wait(0.2);
-        assert_eq!(main_st(&h), LAMP, "{instruction:?}: nothing written");
-        assert_eq!(*store.0.borrow(), saved, "{instruction:?}: nothing saved");
+        let more = ask_once(&mut h, instruction, &green(&code, &scenario, false));
+        assert_goes_in_steps(&mut h, more, LAMP, &store, saved.as_deref(), instruction);
     }
 }
 
 /// A current file that does not compile has no diagram to count blocks
 /// on: the change is held to the line cap alone, and the tab says so.
+/// Within 30 lines it is held and applies; past it, its size is still
+/// known in lines, so it goes on in steps as any change over the cap
+/// does (docs/UI.md "One step is small", Nick 2026-12-02), where it used
+/// to be held refused.
 #[test]
 fn a_broken_current_file_is_held_to_the_line_cap_with_a_note() {
     let broken = LAMP.replace("lamp := start;", "lamp := ;");
@@ -1796,7 +1775,19 @@ fn a_broken_current_file_is_held_to_the_line_cap_with_a_note() {
         let broken = main_st(&h);
         assert!(broken.contains("lamp :="), "{broken}");
         let fixed = grown("", "", notes);
-        ask(&mut h, "fix the lamp", &fixed, &follows());
+        let more = ask_once(&mut h, "fix the lamp", &green(&fixed, &follows(), false));
+        if !ok {
+            assert_goes_in_steps(
+                &mut h,
+                more,
+                &broken,
+                &store,
+                saved.as_deref(),
+                "40 lines on a broken file",
+            );
+            continue;
+        }
+        assert_eq!(more, 0, "nothing more asked");
         assert!(
             sim(&mut h).instruct.pending.is_some(),
             "held even when the file was broken: {:?}",
@@ -1806,13 +1797,7 @@ fn a_broken_current_file_is_held_to_the_line_cap_with_a_note() {
         assert_eq!(main_st(&h), broken, "nothing written");
         h.press("agent apply");
         h.wait(0.2);
-        if ok {
-            assert_eq!(main_st(&h), fixed, "within the line cap: applied");
-        } else {
-            assert_eq!(main_st(&h), broken, "past the line cap: refused");
-            assert_eq!(*store.0.borrow(), saved);
-            assert!(h.has("agent pending refusal"));
-        }
+        assert_eq!(main_st(&h), fixed, "within the line cap: applied");
     }
 }
 
@@ -1940,6 +1925,60 @@ mod naming {
         proptest::collection::vec("[a-z]{1,6}", 1..=3).prop_map(|w| w.join("_"))
     }
 
+    /// Every word the sentences of the properties below are built from
+    /// (the `before` and `after` fragments and the fixed words around the
+    /// name). A name or a part of it that is one of these really is in the
+    /// sentence, so the properties that say a name is NOT in the sentence
+    /// never generate it.
+    const TEMPLATE_WORDS: [&str; 7] = ["set", "make", "the", "please", "now", "to", "faster"];
+
+    /// A word of a name: one to six lower-case letters, none of
+    /// [`TEMPLATE_WORDS`].
+    fn clear_word() -> impl Strategy<Value = String> {
+        "[a-z]{1,6}".prop_filter("a word of the sentence template", |w| {
+            !TEMPLATE_WORDS.contains(&w.as_str())
+        })
+    }
+
+    /// [`name`] with no word of [`TEMPLATE_WORDS`], for the properties
+    /// that say a sentence does not name it.
+    fn clear_name() -> impl Strategy<Value = String> {
+        proptest::collection::vec(clear_word(), 1..=3).prop_map(|w| w.join("_"))
+    }
+
+    /// [`name`] whose last word has three to six letters (an inflection
+    /// of a shorter word is another word), built so, not filtered: a
+    /// `prop_assume!` on it threw away a third of the cases and aborted
+    /// long runs with "too many global rejects".
+    fn name_ending_in_a_long_word() -> impl Strategy<Value = String> {
+        (proptest::collection::vec("[a-z]{1,6}", 0..=2), "[a-z]{3,6}").prop_map(|(mut w, last)| {
+            w.push(last);
+            w.join("_")
+        })
+    }
+
+    /// A name that is a word of the sentence, or two of its words side by
+    /// side (a space reads as `_`), is in the sentence: the inputs the
+    /// properties used to hit by chance (2026-12-01: head = a, tail = now),
+    /// pinned on purpose.
+    #[test]
+    fn a_name_that_is_a_word_of_the_sentence_is_named() {
+        for (text, name) in [
+            ("set the motor now", "now"),
+            ("set the motor now", "set"),
+            ("set the motor now", "the"),
+            ("make the motor now", "make"),
+            ("set the a now", "a_now"),
+            ("set the motor now", "the_motor"),
+            ("set the motor now", "set_the"),
+            ("set the motor now", "motor_now"),
+            ("set the motor now", "set_the_motor_now"),
+            ("set a_aaaa a to 10", "a_aaaa_a"),
+        ] {
+            assert!(named(text, name), "{text:?} names {name:?}");
+        }
+    }
+
     /// `name` as an engineer may type it: any case, each `_` a `_` or a
     /// space.
     fn typed(name: &str, upper: &[bool], space: &[bool]) -> String {
@@ -1980,7 +2019,7 @@ mod naming {
         /// letter before an inflection among them, is another word.
         #[test]
         fn a_word_with_the_name_inside_it_is_not_the_name(
-            n in name(),
+            n in clear_name(),
             more in "[a-z0-9]{1,3}",
             before in "(set|make|the|)",
         ) {
@@ -1993,7 +2032,7 @@ mod naming {
         /// is another name.
         #[test]
         fn a_longer_identifier_is_not_the_name(
-            n in name(),
+            n in clear_name(),
             more in "(_[a-z]{1,6}|[0-9]{1,3}|_[0-9]{1,2})",
             before in "(set|make|the|)",
         ) {
@@ -2004,14 +2043,12 @@ mod naming {
         /// plural, -ed and -ing, in any case, among other words.
         #[test]
         fn an_inflection_of_the_name_names_it(
-            n in name(),
+            n in name_ending_in_a_long_word(),
             which in 0..3usize,
             upper in any::<bool>(),
             before in "(set|make|the|please|)",
             after in "(to 10|now|,|\\.|)",
         ) {
-            let last = n.rsplit('_').next().unwrap_or_default();
-            prop_assume!(last.len() >= 3);
             let e = n.ends_with('e');
             let word = match which {
                 0 if ["s", "x", "z", "ch", "sh"].iter().any(|t| n.ends_with(t)) => format!("{n}es"),
@@ -2029,8 +2066,8 @@ mod naming {
         /// Part of the name alone does not name it.
         #[test]
         fn part_of_a_name_does_not_name_it(
-            head in "[a-z]{1,6}",
-            tail in "[a-z]{1,6}",
+            head in clear_word(),
+            tail in clear_word(),
         ) {
             let n = format!("{head}_{tail}");
             prop_assert!(!named(&format!("set the {head} now"), &n), "{head} of {n}");
@@ -2264,5 +2301,869 @@ mod device_names {
             s.refusal().is_some(),
             "a change that does not build is refused: {s:?}"
         );
+    }
+}
+
+// ---- a held change and the project it was made in (cards
+// `show-changes-wrong-rows` and `held-summary-wrong-project`, 2026-11-29) ----
+
+/// A project other than `mine`: nothing of [`LAMP`] in it.
+const TANK: &str = "PROGRAM tank\nVAR_INPUT\n  level : BOOL;\nEND_VAR\nVAR_OUTPUT\n  pump : BOOL;\nEND_VAR\npump := level;\nEND_PROGRAM\n";
+
+/// A program of twelve outputs, `lamp` and `o1` to `o11`, each following
+/// `start`: inverting them all is past the cap of one step.
+fn twelve() -> String {
+    let mut out =
+        String::from("PROGRAM lamp\nVAR_INPUT\n  start : BOOL;\nEND_VAR\nVAR_OUTPUT\n  lamp : BOOL;\n");
+    for k in 1..=11 {
+        let _ = writeln!(out, "  o{k} : BOOL;");
+    }
+    out.push_str("END_VAR\nlamp := start;\n");
+    for k in 1..=11 {
+        let _ = writeln!(out, "o{k} := start;");
+    }
+    out.push_str("END_PROGRAM\n");
+    out
+}
+
+/// [`twelve`] with every output inverted.
+fn twelve_inverted() -> String {
+    twelve().replace(":= start;", ":= NOT start;")
+}
+
+/// Opens project `other` (made with `main`) beside whatever the page holds.
+fn open_other(h: &mut Harness, main: &str) {
+    let v = sim(h);
+    v.proj.create("other", None);
+    v.proj.files.insert("main.st".into(), main.into());
+    v.proj.save();
+    v.open_project("other");
+    v.proj.open_file("main.st");
+    h.wait(0.3);
+    assert_eq!(sim(h).proj.open, "other");
+}
+
+fn open_mine(h: &mut Harness) {
+    sim(h).open_project("mine");
+    sim(h).proj.open_file("main.st");
+    h.wait(0.3);
+    assert_eq!(sim(h).proj.open, "mine");
+}
+
+/// What `other`'s page must show with `mine`'s change held: its own file
+/// in the Code tab and nothing of the proposal for `mine`.
+fn assert_other_is_drawn_as_itself(h: &Harness, when: &str) {
+    assert!(
+        !h.has("st proposed"),
+        "{when}: the proposal for mine is the Code tab's file in other"
+    );
+    assert!(
+        !h.drew("lamp := NOT start;"),
+        "{when}: mine's proposed line is drawn in other"
+    );
+    assert!(
+        h.drew("pump := level;"),
+        "{when}: other's own file is what the Code tab shows"
+    );
+}
+
+/// With `mine`'s change held and shown, opening `other` does not draw it as
+/// `other`'s: the Code tab is `other`'s file, nothing of the proposal for
+/// `mine` is on it. Nothing is written into `other`, and `mine`'s change is
+/// still held. Pressing Show Changes there, if the page offers it, changes
+/// no drawing of `other`.
+#[test]
+fn a_shown_change_is_not_drawn_as_another_projects_file() {
+    let (mut h, store) = held();
+    h.press("agent show changes");
+    h.app.chrome.show_code();
+    h.wait(0.3);
+    assert!(
+        h.has("st proposed") && h.drew("lamp := NOT start;"),
+        "setup: shown in mine"
+    );
+    let saved = store.0.borrow().clone();
+    open_other(&mut h, TANK);
+    h.app.chrome.show_code();
+    h.wait(0.3);
+    assert_other_is_drawn_as_itself(&h, "shown, then other opened");
+    assert_eq!(held_instruction(&mut h).as_deref(), Some("invert the lamp"));
+    assert_eq!(sim(&mut h).proj.files["main.st"], TANK, "other is untouched");
+
+    // Show Changes pressed with other open (when offered), twice: on, off.
+    for turn in ["on", "off"] {
+        if h.has("agent show changes") {
+            h.press("agent show changes");
+            h.wait(0.3);
+            assert_other_is_drawn_as_itself(&h, &format!("Show Changes pressed {turn} in other"));
+        }
+    }
+    assert_eq!(sim(&mut h).proj.files["main.st"], TANK, "other is untouched");
+    assert_eq!(held_instruction(&mut h).as_deref(), Some("invert the lamp"));
+    let _ = saved;
+}
+
+/// Show Changes pressed for the first time with `other` open, the change
+/// held for `mine`, is not drawn as `other`'s either.
+#[test]
+fn show_changes_pressed_in_another_project_does_not_draw_the_change_as_its_file() {
+    let (mut h, _) = held_then_other_with(TANK);
+    h.app.chrome.show_code();
+    h.wait(0.3);
+    if h.has("agent show changes") {
+        h.press("agent show changes");
+        h.wait(0.3);
+    }
+    assert_other_is_drawn_as_itself(&h, "Show Changes pressed in other");
+    assert_eq!(sim(&mut h).proj.files["main.st"], TANK);
+}
+
+/// [`held`] in `mine`, then `other` (made with `main`) open.
+fn held_then_other_with(main: &str) -> (Harness, Store) {
+    let (mut h, store) = held();
+    open_other(&mut h, main);
+    assert_eq!(held_instruction(&mut h).as_deref(), Some("invert the lamp"));
+    (h, store)
+}
+
+/// Back in `mine`, its change is held as it was (the same size, cap and
+/// warning), Show Changes draws it as `mine`'s again, and Apply writes it
+/// into `mine` and nothing into `other`.
+#[test]
+fn back_in_the_project_a_held_change_is_there_and_correct() {
+    let (mut h, _) = held();
+    let before = sim(&mut h).instruct.pending.as_ref().map(|p| p.summary.clone());
+    assert!(before.is_some());
+    h.press("agent show changes");
+    h.wait(0.3);
+    open_other(&mut h, TANK);
+    open_mine(&mut h);
+    h.app.chrome.show_code();
+    h.wait(0.3);
+    let now = sim(&mut h).instruct.pending.as_ref().map(|p| p.summary.clone());
+    assert_eq!(
+        now, before,
+        "the same size, outputs, cap and warning as it was held with"
+    );
+    assert!(
+        sim(&mut h)
+            .instruct
+            .pending
+            .as_ref()
+            .is_some_and(|p| p.apply.project == "mine"),
+        "held for mine"
+    );
+    if !sim(&mut h).instruct.pending.as_ref().is_some_and(|p| p.showing) {
+        h.press("agent show changes");
+    }
+    h.wait(0.3);
+    assert!(h.has("st proposed"), "Show Changes draws it in mine");
+    assert!(h.drew("lamp := NOT start;"), "mine's proposal");
+    h.press("agent apply");
+    h.wait(0.2);
+    assert_eq!(main_st(&h), inverted(), "applied in its own project");
+    assert!(sim(&mut h).instruct.pending.is_none());
+    open_other(&mut h, TANK);
+    assert_eq!(
+        sim(&mut h).proj.files["main.st"],
+        TANK,
+        "nothing written into other"
+    );
+}
+
+/// The Agent answers while `other` is open: sends in `mine` (`files`, the
+/// first is open), opens `other` made with `other_main` before any answer
+/// arrives, then answers with `code` and `scenario`. Returns the page with
+/// `other` open.
+fn answered_in_other(
+    files: &[(&str, &str)],
+    other_main: &str,
+    instruction: &str,
+    code: &str,
+    scenario: &str,
+) -> Harness {
+    let (mut h, _) = page_of(files);
+    sim(&mut h).instruct.draft = instruction.into();
+    h.press("agent send");
+    h.frame(vec![]);
+    assert!(sim(&mut h).instruct.busy(), "{:?}", sim(&mut h).instruct.outcome);
+    open_other(&mut h, other_main);
+    let answer = format!("Why: as asked.\n\n```st\n{code}```\n\n{scenario}");
+    for _ in 0..5 {
+        let n = sim(&mut h).link.sent.len();
+        reply(sim(&mut h), &answer);
+        h.wait(0.2);
+        if !sim(&mut h).instruct.busy() || sim(&mut h).link.sent.len() == n {
+            break;
+        }
+    }
+    h
+}
+
+/// An answer for `mine` that comes in while `other` is open is either not
+/// held at all, or held for `mine` with the size, the refusal and the warning
+/// of `mine`'s file: never measured against `other`'s. Nothing is written
+/// into either project. Back in `mine`, a change held is held correctly:
+/// Apply writes it when it is within the cap and is off when it is not, and
+/// a change not held leaves `mine` as it was.
+fn assert_measured_in_mine(
+    mut h: Harness,
+    mine_files: &Files,
+    mine_main: &str,
+    other_main: &str,
+    proposed: &str,
+    refused: bool,
+) {
+    assert_eq!(
+        sim(&mut h).proj.files["main.st"],
+        other_main,
+        "nothing written into other"
+    );
+    let held = sim(&mut h).instruct.pending.clone();
+    if let Some(p) = &held {
+        assert_eq!(p.apply.project, "mine", "held for the project it was asked in");
+        let own = crate::change::of_apply(mine_files, &p.apply, "", crate::playground::SIZES);
+        assert_eq!(
+            p.summary.refusal().is_some(),
+            refused,
+            "refusal: {:?}",
+            p.summary.refusal()
+        );
+        assert_eq!(
+            (p.summary.blocks(), p.summary.lines(), p.summary.over_cap()),
+            (own.blocks(), own.lines(), own.over_cap()),
+            "the size is that of mine's file"
+        );
+    }
+    open_mine(&mut h);
+    assert_eq!(main_st(&h), mine_main, "nothing written into mine");
+    let again = sim(&mut h).instruct.pending.clone();
+    assert_eq!(again.is_some(), held.is_some(), "held the same with mine open");
+    if let Some(p) = again {
+        assert_eq!(
+            p.summary.refusal().is_some(),
+            refused,
+            "refusal in mine: {:?}",
+            p.summary.refusal()
+        );
+        h.press("agent apply");
+        h.wait(0.2);
+        if refused {
+            assert_eq!(main_st(&h), mine_main, "Apply is off for a change past the cap");
+            assert!(
+                sim(&mut h).instruct.pending.is_some(),
+                "and the change stays held"
+            );
+        } else {
+            assert_eq!(main_st(&h), proposed, "Apply writes it in mine");
+        }
+    }
+}
+
+/// An answer for `mine`, a small change, arrives with `other` open, a file
+/// that differs from it past the cap in every way. Measured against
+/// `other`'s file the change would be refused as too big; it is not.
+#[test]
+fn an_answer_that_arrives_in_another_project_is_not_refused_by_its_file() {
+    let (big, small) = (twelve(), inverted());
+    let files: Files = [("main.st".to_string(), LAMP.to_string())].into();
+    // The control: the wrong project's file would refuse it.
+    let apply = crate::instruct::Apply {
+        project: "mine".into(),
+        scope: crate::scope::Scope::File("main.st".into()),
+        file: "main.st".into(),
+        text: small.clone(),
+        tests: vec![],
+        warnings: vec![],
+        record: String::new(),
+        status: String::new(),
+        why: None,
+        instruction: "invert the lamp".into(),
+    };
+    let wrong: Files = [("main.st".to_string(), big.clone())].into();
+    assert!(
+        crate::change::of_apply(&wrong, &apply, "", crate::playground::SIZES)
+            .refusal()
+            .is_some(),
+        "setup: against the twelve outputs the change is past the cap"
+    );
+    assert!(
+        crate::change::of_apply(&files, &apply, "", crate::playground::SIZES)
+            .refusal()
+            .is_none(),
+        "setup: against its own file it is within it"
+    );
+    let h = answered_in_other(
+        &[("main.st", LAMP)],
+        &big,
+        "invert the lamp",
+        &small,
+        &lamp_inverted(),
+    );
+    assert_measured_in_mine(h, &files, LAMP, &big, &small, false);
+}
+
+/// An answer for `mine`, which has twelve outputs and inverts them all
+/// (past the cap), arrives with `other` open, whose file is the very file
+/// proposed (no change against it at all). Measured against `other`'s file
+/// the change would be within the cap; it is not applied past it.
+#[test]
+fn an_answer_that_arrives_in_another_project_is_not_passed_by_its_file() {
+    let (big, flipped) = (twelve(), twelve_inverted());
+    let files: Files = [("main.st".to_string(), big.clone())].into();
+    let apply = crate::instruct::Apply {
+        project: "mine".into(),
+        scope: crate::scope::Scope::File("main.st".into()),
+        file: "main.st".into(),
+        text: flipped.clone(),
+        tests: vec![],
+        warnings: vec![],
+        record: String::new(),
+        status: String::new(),
+        why: None,
+        instruction: "invert every output".into(),
+    };
+    assert!(
+        crate::change::of_apply(&files, &apply, "", crate::playground::SIZES)
+            .refusal()
+            .is_some(),
+        "setup: against its own file the change is past the cap"
+    );
+    let same: Files = [("main.st".to_string(), flipped.clone())].into();
+    assert!(
+        crate::change::of_apply(&same, &apply, "", crate::playground::SIZES)
+            .refusal()
+            .is_none(),
+        "setup: against the file proposed it is no change"
+    );
+    let h = answered_in_other(
+        &[("main.st", &big)],
+        &flipped,
+        "invert every output",
+        &flipped,
+        &lamp_inverted(),
+    );
+    assert_measured_in_mine(h, &files, &big, &flipped, &flipped, true);
+}
+
+// ---- Show Changes and Apply for a change held in another project ----
+
+/// A project name as long as one may be (48 characters).
+fn long_name() -> String {
+    format!("feeder_station_{}", "a".repeat(33))
+}
+
+/// [`held`] in a project called `name`: `mine`'s page, the project renamed
+/// before the instruction is sent.
+fn held_named(name: &str) -> (Harness, Store) {
+    let (mut h, store) = page_with(LAMP);
+    sim(&mut h).proj.rename("mine", name);
+    h.wait(0.2);
+    assert_eq!(sim(&mut h).proj.open, name);
+    ask(&mut h, "invert the lamp", &inverted(), &lamp_inverted());
+    assert!(
+        sim(&mut h).instruct.pending.is_some(),
+        "{:?}",
+        sim(&mut h).instruct.outcome
+    );
+    (h, store)
+}
+
+/// The right panel and the left one as they are now.
+fn panels(h: &Harness) -> (eframe::egui::Rect, eframe::egui::Rect) {
+    (h.rect("left"), h.rect("right"))
+}
+
+/// With another project open, Show Changes for the change held for `A` is
+/// off: the control is there, inside the right panel at its default width
+/// (a long name too), its tip names `A`, and the tip does not move either
+/// panel. A click does nothing: nothing is shown and nothing drawn of the
+/// change. Apply, by click or by Enter, writes nothing into either project.
+/// Discard drops the change and writes nothing. Back in `A` Show Changes
+/// works again, with no tip about another project.
+#[test]
+fn show_changes_is_off_in_another_project_and_its_tip_names_the_project() {
+    for name in ["mine".to_string(), long_name()] {
+        let (mut h, store) = held_named(&name);
+        open_other(&mut h, TANK);
+        h.app.chrome.show_code();
+        h.wait(0.3);
+        let saved = store.0.borrow().clone();
+        let edge = h.size.x - crate::editor::RIGHT_W;
+        for key in ["agent show changes", "agent apply", "agent discard"] {
+            assert!(h.has(key), "{name}: {key} is on the page");
+            let r = h.rect(key);
+            assert!(
+                r.left() >= edge - 1.0 && r.right() <= h.size.x + 1.0,
+                "{name}: {key} {r:?} stays in the panel's default {} pt",
+                crate::editor::RIGHT_W
+            );
+        }
+        let before = panels(&h);
+        let tip = tip_of(&mut h, "agent show changes").join(" ");
+        assert!(
+            tip.contains(&name),
+            "{name}: the tip names the project the change is for: {tip:?}"
+        );
+        assert_eq!(panels(&h), before, "{name}: the tip moved a panel");
+        let tip = tip_of(&mut h, "agent apply").join(" ");
+        assert!(tip.contains(&name), "{name}: Apply's tip names it too: {tip:?}");
+
+        h.press("agent show changes");
+        h.wait(0.3);
+        assert!(
+            !sim(&mut h).instruct.pending.as_ref().is_some_and(|p| p.showing),
+            "{name}: the click turned Show Changes on"
+        );
+        assert_other_is_drawn_as_itself(&h, &name);
+        h.press("agent apply");
+        h.wait(0.2);
+        h.key(eframe::egui::Modifiers::NONE, eframe::egui::Key::Enter);
+        h.key(eframe::egui::Modifiers::COMMAND, eframe::egui::Key::Enter);
+        h.wait(0.2);
+        assert_eq!(main_st(&h), TANK, "{name}: nothing written into other");
+        assert_eq!(*store.0.borrow(), saved, "{name}: nothing saved");
+        assert!(
+            held_instruction(&mut h).is_some(),
+            "{name}: the change is still held"
+        );
+
+        h.press("agent discard");
+        h.wait(0.2);
+        assert!(sim(&mut h).instruct.pending.is_none(), "{name}: discarded");
+        assert_eq!(main_st(&h), TANK, "{name}: Discard wrote nothing");
+        assert_eq!(*store.0.borrow(), saved, "{name}: Discard saved nothing");
+    }
+}
+
+/// Back in its own project the button is on again, with its usual tip, and
+/// a click shows the change.
+#[test]
+fn back_in_the_project_show_changes_works_and_its_tip_is_the_usual_one() {
+    let (mut h, _) = held_then_other_with(TANK);
+    open_mine(&mut h);
+    h.app.chrome.show_code();
+    h.wait(0.3);
+    let tip = tip_of(&mut h, "agent show changes").join(" ");
+    assert!(
+        !tip.contains("mine"),
+        "no word of another project in mine: {tip:?}"
+    );
+    h.press("agent show changes");
+    h.wait(0.3);
+    assert!(
+        h.has("st proposed") && h.drew("lamp := NOT start;"),
+        "shown in mine"
+    );
+}
+
+/// A change held for a project that was renamed or deleted is for a name
+/// nobody has open: Show Changes and Apply are off, naming it, and write
+/// nothing; Discard drops it.
+#[test]
+fn a_change_held_for_a_project_renamed_or_deleted_is_off_and_writes_nothing() {
+    type Step = fn(&mut Harness);
+    let cases: [(&str, Step); 2] = [
+        ("renamed", |h| sim(h).proj.rename("mine", "mine2")),
+        ("deleted", |h| sim(h).proj.delete("mine")),
+    ];
+    for (how, step) in cases {
+        let (mut h, store) = held();
+        h.press("agent show changes");
+        h.app.chrome.show_code();
+        h.wait(0.3);
+        step(&mut h);
+        h.wait(0.4);
+        h.app.chrome.show_code();
+        let open = sim(&mut h).proj.open.clone();
+        let text = sim(&mut h).proj.files.clone();
+        let saved = store.0.borrow().clone();
+        assert!(!h.has("st proposed"), "{how}: drawn as {open}'s file");
+        assert!(!h.drew("lamp := NOT start;"), "{how}: drawn in {open}");
+        let tip = tip_of(&mut h, "agent apply").join(" ");
+        assert!(tip.contains("mine"), "{how}: Apply's tip names mine: {tip:?}");
+        h.press("agent apply");
+        h.wait(0.2);
+        assert_eq!(sim(&mut h).proj.files, text, "{how}: nothing written into {open}");
+        assert_eq!(*store.0.borrow(), saved, "{how}: nothing saved");
+        assert!(held_instruction(&mut h).is_some(), "{how}: still held");
+        h.press("agent discard");
+        h.wait(0.2);
+        assert!(sim(&mut h).instruct.pending.is_none(), "{how}: discarded");
+        assert_eq!(sim(&mut h).proj.files, text, "{how}: Discard wrote nothing");
+    }
+}
+
+/// A project that takes the name of the one a change is held for is not
+/// that project. The change was made for the file of one project, and
+/// Apply must never write it into another, whatever file the new one holds
+/// (card `show-changes-wrong-rows`, reuse of a name, 2026-12-01):
+/// - `other` renamed to `mine` after `mine` was renamed away, both with the
+///   same program;
+/// - `mine` deleted, then a zip named `mine` uploaded with the same program;
+/// - `mine` deleted, then a new `mine` made (a different program): the
+///   proposal is not drawn as its file.
+///
+/// A safe alternative passes: the change dropped, or Apply refused with a
+/// reason. Apply may do nothing, but must write nothing.
+#[test]
+fn a_change_is_not_written_or_drawn_into_a_project_that_took_its_name() {
+    use helmsman_project::Files as Zip;
+    type Step = Box<dyn Fn(&mut Harness)>;
+    let zip = |main: &str| {
+        Zip([("main.st".to_string(), main.to_string())].into())
+            .to_zip()
+            .unwrap()
+    };
+    let uploaded = zip(LAMP);
+    let cases: Vec<(&str, Step)> = vec![
+        (
+            "other renamed to mine",
+            Box::new(|h| {
+                open_other(h, LAMP);
+                sim(h).proj.rename("mine", "old");
+                sim(h).proj.rename("other", "mine");
+            }),
+        ),
+        (
+            "mine deleted, a zip named mine uploaded",
+            Box::new(move |h| {
+                sim(h).proj.delete("mine");
+                h.wait(0.3);
+                sim(h).proj.upload("mine.zip", &uploaded);
+            }),
+        ),
+        (
+            "mine deleted, a new mine made",
+            Box::new(|h| {
+                sim(h).proj.delete("mine");
+                h.wait(0.3);
+                sim(h).proj.create("mine", None);
+            }),
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (how, step) in cases {
+        let (mut h, _) = held();
+        h.press("agent show changes");
+        h.app.chrome.show_code();
+        h.wait(0.3);
+        step(&mut h);
+        h.wait(0.4);
+        h.app.chrome.show_code();
+        assert_eq!(sim(&mut h).proj.open, "mine", "{how}: setup");
+        let before = sim(&mut h).proj.files.clone();
+        if h.has("st proposed") || h.drew("lamp := NOT start;") {
+            wrong.push(format!(
+                "{how}: the old change is drawn as the new project's file"
+            ));
+        }
+        if h.has("agent apply") {
+            h.press("agent apply");
+            h.wait(0.3);
+        }
+        if sim(&mut h).proj.files != before {
+            wrong.push(format!(
+                "{how}: Apply wrote the old change into the project that took the name"
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+// ---- a project this page renamed, deleted or replaced ----
+//
+// A change held for it can only be discarded, and an instruction running
+// for it ends: its answer is never held or written, whoever has the name
+// afterwards (cards `show-changes-wrong-rows`, `held-summary-wrong-project`).
+
+fn zip_of(main: &str) -> Vec<u8> {
+    helmsman_project::Files([("main.st".to_string(), main.to_string())].into())
+        .to_zip()
+        .unwrap()
+}
+
+/// `mine.zip` with `main` uploaded, and Replace pressed when the name is
+/// taken, as the page's controls do it.
+fn replace_mine(h: &mut Harness, main: &str) {
+    sim(h).proj.upload("mine.zip", &zip_of(main));
+    if sim(h).proj.pending.is_some() {
+        sim(h).proj.replace();
+    }
+    h.wait(0.3);
+}
+
+/// Nothing of the change held for `mine` is drawn, Apply writes nothing,
+/// it stays held until Discard, and Discard drops it. What went wrong.
+fn sim_off_for_good(h: &mut Harness, what: &str) -> Vec<String> {
+    let mut wrong = Vec::new();
+    h.app.chrome.show_code();
+    h.wait(0.3);
+    if h.has("st proposed") || h.drew("lamp := NOT start;") {
+        wrong.push(format!("{what}: drawn as the open file"));
+    }
+    if h.has("agent show changes") {
+        h.press("agent show changes");
+        h.wait(0.3);
+        if h.has("st proposed") {
+            wrong.push(format!("{what}: Show Changes drew it"));
+        }
+    }
+    let before = sim(h).proj.files.clone();
+    if h.has("agent apply") {
+        h.press("agent apply");
+        h.wait(0.3);
+    }
+    h.key(eframe::egui::Modifiers::NONE, eframe::egui::Key::Enter);
+    h.key(eframe::egui::Modifiers::COMMAND, eframe::egui::Key::Enter);
+    h.wait(0.2);
+    if sim(h).proj.files != before {
+        wrong.push(format!("{what}: Apply wrote the change"));
+    }
+    if held_instruction(h).is_none() {
+        wrong.push(format!("{what}: dropped before Discard"));
+    } else {
+        h.press("agent discard");
+        h.wait(0.2);
+        if held_instruction(h).is_some() {
+            wrong.push(format!("{what}: Discard did not drop it"));
+        }
+    }
+    wrong
+}
+
+/// Replace of the project a change is held for, with the same text and with
+/// another, with Show Changes on or off: never drawn, never written.
+#[test]
+fn replace_with_a_held_change_never_draws_or_writes_it() {
+    let mut wrong = Vec::new();
+    for text in [LAMP, TANK] {
+        for shown in [true, false] {
+            let (mut h, _) = held();
+            if shown {
+                h.press("agent show changes");
+                h.app.chrome.show_code();
+                h.wait(0.3);
+            }
+            replace_mine(&mut h, text);
+            assert_eq!(sim(&mut h).proj.open, "mine", "setup");
+            wrong.extend(sim_off_for_good(
+                &mut h,
+                &format!("replaced with {:?}, shown {shown}", text.lines().next()),
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The answer of an instruction running for `mine` comes after `mine` was
+/// replaced (or deleted and uploaded under the name, with no frame between):
+/// the run has ended, nothing is held or written, nothing asked again.
+#[test]
+fn an_instruction_running_in_a_replaced_project_ends_and_holds_nothing() {
+    let mut wrong = Vec::new();
+    for text in [LAMP, TANK] {
+        for how in ["replace", "delete and upload"] {
+            let (mut h, _) = page_of(&[("main.st", LAMP)]);
+            sim(&mut h).instruct.draft = "invert the lamp".into();
+            h.press("agent send");
+            h.frame(vec![]);
+            assert!(sim(&mut h).instruct.busy(), "setup");
+            if how == "replace" {
+                replace_mine(&mut h, text);
+            } else {
+                sim(&mut h).proj.delete("mine");
+                sim(&mut h).proj.upload("mine.zip", &zip_of(text));
+            }
+            let answer = format!(
+                "Why: as asked.\n\n```st\n{}```\n\n{}",
+                inverted(),
+                lamp_inverted()
+            );
+            reply(sim(&mut h), &answer);
+            h.wait(0.3);
+            let what = format!("{how}, {:?}", text.lines().next());
+            if sim(&mut h).instruct.busy() {
+                wrong.push(format!("{what}: still running"));
+            }
+            if sim(&mut h).instruct.pending.is_some() {
+                wrong.push(format!("{what}: held for the project that took the name"));
+            }
+            if sim(&mut h).instruct.outcome.is_none() {
+                wrong.push(format!("{what}: the page does not say the run ended"));
+            }
+            if sim(&mut h).link.sent.len() != 1 {
+                wrong.push(format!("{what}: the Agent was asked again"));
+            }
+            if sim(&mut h).proj.open == "mine" && main_st(&h) != text {
+                wrong.push(format!("{what}: written into the new project"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A first answer that fails its checks asks the Agent again; the project
+/// is replaced before the second answer comes: the run ends, and the second
+/// answer is not held.
+#[test]
+fn a_retry_running_when_the_project_is_replaced_ends_and_holds_nothing() {
+    let (mut h, _) = page_of(&[("main.st", LAMP)]);
+    sim(&mut h).instruct.draft = "invert the lamp".into();
+    h.press("agent send");
+    h.frame(vec![]);
+    let broken = "Why: x.\n\n```st\nPROGRAM lamp\nlamp := ;\nEND_PROGRAM\n```\n";
+    reply(sim(&mut h), broken);
+    h.wait(0.2);
+    assert!(sim(&mut h).instruct.busy(), "setup: the Agent was asked again");
+    let asked = sim(&mut h).link.sent.len();
+    replace_mine(&mut h, LAMP);
+    let answer = format!(
+        "Why: as asked.\n\n```st\n{}```\n\n{}",
+        inverted(),
+        lamp_inverted()
+    );
+    reply(sim(&mut h), &answer);
+    h.wait(0.3);
+    assert!(!sim(&mut h).instruct.busy(), "the run ended");
+    assert!(sim(&mut h).instruct.pending.is_none(), "nothing held");
+    assert_eq!(main_st(&h), LAMP, "nothing written");
+    assert_eq!(sim(&mut h).link.sent.len(), asked, "nothing asked again");
+}
+
+/// `mine` renamed and another project renamed to `mine`, each with the page
+/// drawn between, before the answer comes: nothing is held or written.
+#[test]
+fn a_rename_and_another_project_renamed_to_the_name_end_the_running_instruction() {
+    let (mut h, _) = page_of(&[("main.st", LAMP)]);
+    sim(&mut h).instruct.draft = "invert the lamp".into();
+    h.press("agent send");
+    h.frame(vec![]);
+    sim(&mut h).proj.rename("mine", "retired");
+    h.wait(0.3);
+    sim(&mut h).proj.create("stand_in", None);
+    sim(&mut h).proj.files.insert("main.st".into(), LAMP.into());
+    sim(&mut h).proj.save();
+    sim(&mut h).proj.rename("stand_in", "mine");
+    h.wait(0.3);
+    sim(&mut h).open_project("mine");
+    sim(&mut h).proj.open_file("main.st");
+    h.wait(0.3);
+    let answer = format!(
+        "Why: as asked.\n\n```st\n{}```\n\n{}",
+        inverted(),
+        lamp_inverted()
+    );
+    reply(sim(&mut h), &answer);
+    h.wait(0.3);
+    assert!(!sim(&mut h).instruct.busy());
+    assert!(sim(&mut h).instruct.pending.is_none(), "nothing held");
+    assert_eq!(main_st(&h), LAMP, "nothing written");
+}
+
+/// After the loss: the marked change is carried into no request, Discard
+/// drops it, and a new instruction in the new project is held, shown and
+/// applied as usual.
+#[test]
+fn after_discard_a_new_instruction_in_the_replaced_project_works() {
+    let (mut h, _) = held();
+    replace_mine(&mut h, LAMP);
+    // Refused or sent, the request holds nothing of the marked change.
+    sim(&mut h).instruct.draft = "turn the horn on".into();
+    h.frame(vec![]);
+    h.press("agent send");
+    h.frame(vec![]);
+    if sim(&mut h).instruct.busy() {
+        let asked = asked_last(&mut h).to_lowercase();
+        assert!(
+            !asked.contains("invert the lamp") && !asked.contains("not applied"),
+            "the marked change is carried: {asked}"
+        );
+        h.press("agent stop");
+        h.wait(0.2);
+    }
+    h.press("agent discard");
+    h.wait(0.2);
+    assert!(sim(&mut h).instruct.pending.is_none(), "Discard clears it");
+    ask(&mut h, "invert the lamp", &inverted(), &lamp_inverted());
+    assert!(
+        sim(&mut h).instruct.pending.is_some(),
+        "{:?}",
+        sim(&mut h).instruct.outcome
+    );
+    h.app.chrome.show_code();
+    h.press("agent show changes");
+    h.wait(0.3);
+    assert!(h.has("st proposed") && h.drew("lamp := NOT start;"), "shown");
+    h.press("agent apply");
+    h.wait(0.2);
+    assert_eq!(main_st(&h), inverted(), "applied");
+}
+
+/// Acts on ANOTHER project, a file imported into the open one and going back
+/// in History leave the held change alone: it is held for the project open
+/// and Apply writes it.
+#[test]
+fn acts_on_another_project_an_import_and_history_leave_the_held_change_alone() {
+    let (mut h, _) = held();
+    open_other(&mut h, TANK);
+    sim(&mut h).proj.rename("other", "other_two");
+    sim(&mut h).proj.delete("other_two");
+    open_mine(&mut h);
+    sim(&mut h)
+        .proj
+        .upload("extra.st", b"PROGRAM extra\nEND_PROGRAM\n");
+    h.wait(0.2);
+    assert_eq!(sim(&mut h).proj.open, "mine");
+    sim(&mut h).proj.open_file("main.st");
+    let first = sim(&mut h).proj.revisions().first().map(|r| r.n);
+    if let Some(n) = first {
+        assert!(sim(&mut h).proj.restore(n), "History goes back");
+    }
+    sim(&mut h).proj.open_file("main.st");
+    h.app.chrome.show_code();
+    h.wait(0.3);
+    assert!(held_instruction(&mut h).is_some(), "still held");
+    h.press("agent apply");
+    h.wait(0.3);
+    assert_eq!(main_st(&h), inverted(), "Apply wrote it");
+}
+
+/// A rename to the name the project has, or to a name that is taken, is
+/// refused by the page before it does anything: the held change keeps
+/// working, and an instruction running keeps running and is held when it is
+/// answered.
+#[test]
+fn a_rename_the_page_refuses_changes_nothing_for_a_held_change_or_a_run() {
+    for to in ["mine", "other"] {
+        let (mut h, _) = held();
+        open_other(&mut h, TANK);
+        open_mine(&mut h);
+        sim(&mut h).proj.rename("mine", to);
+        h.wait(0.3);
+        assert_eq!(sim(&mut h).proj.open, "mine", "{to}: still mine");
+        h.app.chrome.show_code();
+        h.press("agent apply");
+        h.wait(0.3);
+        assert_eq!(main_st(&h), inverted(), "{to}: the held change still applies");
+
+        let (mut h, _) = page_of(&[("main.st", LAMP)]);
+        open_other(&mut h, TANK);
+        open_mine(&mut h);
+        sim(&mut h).instruct.draft = "invert the lamp".into();
+        h.press("agent send");
+        h.frame(vec![]);
+        assert!(sim(&mut h).instruct.busy(), "{to}: setup");
+        sim(&mut h).proj.rename("mine", to);
+        h.wait(0.2);
+        assert!(sim(&mut h).instruct.busy(), "{to}: the run is still running");
+        let answer = format!(
+            "Why: as asked.\n\n```st\n{}```\n\n{}",
+            inverted(),
+            lamp_inverted()
+        );
+        reply(sim(&mut h), &answer);
+        h.wait(0.3);
+        assert!(sim(&mut h).instruct.pending.is_some(), "{to}: its answer is held");
     }
 }

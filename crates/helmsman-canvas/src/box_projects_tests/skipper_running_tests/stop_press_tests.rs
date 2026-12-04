@@ -1195,7 +1195,7 @@ fn the_stop_question_only_ever_stops() {
             assert!(r.h.drew("Stop the machine?"), "{case}");
             assert_eq!(r.sent, [], "{case}: it asks first");
             r.set("main", State::Stopped);
-            r.go(0.5);
+            r.go(KEY_ANSWERS_AFTER);
             if r.h.drew("Stop the machine?") {
                 r.key(yes);
                 r.go(QUESTION_BY);
@@ -1206,18 +1206,34 @@ fn the_stop_question_only_ever_stops() {
     }
 }
 
+/// Space tapped 8 times at a steady pace on a running machine (a tap is
+/// three frames: down, up, one more; then `gap` empty frames). Each Space
+/// asks on its release, a key answers a question that has been on screen
+/// half a second (FEATURES.md, "Space asks, and a key answers only a
+/// question that was seen"), and an answer is a Stop. So the count of
+/// Stops is the rule's, exactly: none at a tap every 3 frames (all 8 in
+/// 0.35 s), one every 9 (the 5th tap, 35 frames after the question; the
+/// next question has 17 frames), two every 21 (taps 3 and 6), four every
+/// 39 (each second tap).
 #[test]
 fn space_again_and_again_after_a_stop_never_starts_the_machine() {
     for monitor in [false, true] {
-        for gap in [0.0, 0.1, 0.3, 0.6] {
-            let case = format!("{}: every {gap} s", place(monitor));
+        for (gap, stops) in [(0, 0), (6, 1), (18, 2), (36, 4)] {
+            let case = format!("{}: a tap every {} frames", place(monitor), 3 + gap);
             let mut r = Rig::new(State::Running).on(monitor);
             for _ in 0..8 {
                 r.key(egui::Key::Space);
                 assert!(!r.h.drew("Start the machine?"), "{case}");
-                r.go(gap);
+                for _ in 0..gap {
+                    r.tick(vec![]);
+                }
             }
-            assert_eq!(r.ops(0), ["stop"; 4], "{case}: each answer is a Stop");
+            assert_eq!(
+                r.ops(0),
+                vec!["stop"; stops],
+                "{case}: the Stops the half second allows, each a Stop: {:?}",
+                r.sent
+            );
         }
     }
 }
@@ -1232,6 +1248,7 @@ fn a_held_space_is_not_a_new_press() {
             let mut r = Rig::new(State::Running).on(monitor);
             r.key(egui::Key::Space);
             if wait > 0.0 {
+                r.go(KEY_ANSWERS_AFTER);
                 r.key(egui::Key::Enter);
                 assert_eq!(r.ops(0), ["stop"], "{case}: setup");
                 r.go(wait);
@@ -1309,6 +1326,7 @@ fn every_failed_stop_shows_at_once_in_red_on_both_screens_and_says_why() {
             if space {
                 r.key(egui::Key::Space);
                 assert!(r.h.drew("Stop the machine?"), "{case}: setup");
+                r.go(KEY_ANSWERS_AFTER);
                 r.key(egui::Key::Enter);
             } else {
                 r.click("run");
@@ -1726,6 +1744,7 @@ fn space_soon_after_a_stop_on_a_box_never_asks_to_start() {
                 assert!(h.drew("Stop the machine?"), "{case}: setup: Space asks first");
             }
             if h.drew("Stop the machine?") {
+                h.wait(KEY_ANSWERS_AFTER);
                 h.key(egui::Key::Enter);
             }
             let reqs = h.sent();
@@ -2106,7 +2125,15 @@ struct Model {
     seen: usize,
     notice: String,
     log: Vec<String>,
+    /// When the question Space asks was first drawn, while it is up.
+    asked: Option<f64>,
 }
+
+/// Card `space-confirm-seen` (2026-12-02): a key answers the question only
+/// once it has been on screen this long. Within [`BAND`] of it either is
+/// right (the frame it counts from is the page's to choose).
+const SEEN_S: f64 = 0.5;
+const BAND: (f64, f64) = (0.02, 0.06);
 
 impl Model {
     fn may_run(&self) -> bool {
@@ -2163,7 +2190,13 @@ impl Model {
     }
 
     fn tick(&mut self, events: Vec<Event>) -> Result<(), TestCaseError> {
+        let at = self.r.h.time;
         self.r.tick(events);
+        if self.r.h.drew("Stop the machine?") || self.r.h.drew("Start the machine?") {
+            self.asked.get_or_insert(at);
+        } else {
+            self.asked = None;
+        }
         self.check()
     }
 
@@ -2218,12 +2251,41 @@ impl Model {
             None
         };
         let sent = self.r.ops(0).iter().filter(|o| **o == "stop").count();
-        self.pressed(face);
+        let n = self.r.sent.len();
+        // How long the question has been up as the key goes down: too soon,
+        // long enough, or within the band either way.
+        let up = self.asked.map_or(0.0, |t| self.r.h.time - t);
+        let early = face.is_some() && up < SEEN_S - BAND.0;
+        let late = face.is_some() && up >= SEEN_S + BAND.1;
+        if face.is_none() || late || (face == Some(Face::Run) && !early) {
+            self.pressed(face);
+        } else {
+            self.log.push(format!(
+                "{:.2} {key:?} {up:.2} s into the question",
+                self.r.h.time
+            ));
+        }
+        let title = if face == Some(Face::Stop) {
+            "Stop the machine?"
+        } else {
+            "Start the machine?"
+        };
         self.tick(vec![press_key(key, true, false)])?;
         self.tick(vec![])?;
-        if face == Some(Face::Stop) {
-            let now = self.r.ops(0).iter().filter(|o| **o == "stop").count();
+        let now = self.r.ops(0).iter().filter(|o| **o == "stop").count();
+        if face == Some(Face::Stop) && late {
             prop_assert!(now > sent, "a confirmed Stop not sent: {:#?}", self.log);
+        } else if face == Some(Face::Stop) && !early && now > sent {
+            self.pressed(face);
+        }
+        if early {
+            prop_assert!(
+                self.r.sent.len() == n && self.r.h.drew(title),
+                "a key {up:.2} s into {title:?} answered it (still asking: {}, sent {:?}): {:#?}",
+                self.r.h.drew(title),
+                &self.r.sent[n..],
+                self.log
+            );
         }
         let end = self.r.h.time + secs;
         while self.r.h.time < end {
@@ -2324,6 +2386,7 @@ fn whatever_happens_stop_is_sent_run_is_pressed_and_stopped_is_told() {
             seen: 0,
             notice: String::new(),
             log: Vec::new(),
+            asked: None,
         };
         m.notice = m.r.notice();
         for s in steps {
@@ -2963,6 +3026,14 @@ fn a_press_on_something_lying_over_the_stop_control_sends_no_stop() {
         r.tick(vec![button(o, true)]);
         r.tick(vec![button(o, false)]);
         r.go(0.3);
+        // The menu's items are 22 pt rows 8 pt apart, so Stop's centre can
+        // fall in the gap between two of them (the popup's own background
+        // still lies over it): press where View itself covers Stop.
+        let at = if monitor && r.has("bar view") {
+            r.rect("bar view").intersect(r.rect(STOP)).center()
+        } else {
+            at
+        };
         assert_ne!(
             r.h.ctx.layer_id_at(at),
             bare,
@@ -3003,10 +3074,16 @@ fn a_press_on_something_lying_over_the_stop_control_sends_no_stop() {
     let b = Bench::new();
     let jar = Jar::default();
     let mut h = box_page(&b, &jar, true);
-    let at = h.rect(STOP).center();
     let o = h.rect("bar menu").center();
+    let stop = h.rect(STOP);
     h.click(o);
     h.wait(0.3);
+    // Where View itself covers Stop (not the gap between two items).
+    let at = h
+        .app
+        .chrome
+        .rect("bar view")
+        .map_or(stop.center(), |v| v.intersect(stop).center());
     assert!(
         h.app.chrome.rect("bar view").is_some_and(|v| v.contains(at)),
         "box: setup"
@@ -3816,3 +3893,6 @@ fn the_restart_tooltip_on_a_skipper_page_names_no_box_and_claims_no_audit() {
         assert!(!tip.contains("audit"), "{case}: {tip:?}");
     }
 }
+
+/// Space's question is seen before a key answers it (card `space-confirm-seen`).
+mod space_confirm_tests;

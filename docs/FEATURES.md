@@ -47,6 +47,36 @@ writes it (query included); `tab:KEY`, the key the tab saves in a layout;
 | Site view | `site` | `GET /api/site` |
 | Agent tools for your own client | `mcp` | `POST /mcp` |
 
+## A start option of the box
+
+No route or tab of its own: it is read by the Device settings row above and
+walked by its journey (`device-config`). Tests: helmsman-plc
+`tests/devconf_console_port.rs`.
+
+- **A console on this machine, on another port (for test runs).**
+  `helmsman-plc --devconf-console-port PORT` (1 to 65535) names the port of
+  a device's web console. It is for test runs with a console on this same
+  machine, such as the console simulator the parity run starts on a port the
+  OS gave, and is not for a unit on a network. It applies only when both
+  the host in the map's endpoint and the address the link found are
+  loopback (127.0.0.0/8, `::1`, or a name whose every address is
+  loopback). For any other host the box uses port 80, whatever the option
+  says, and without the option it uses port 80 for every host. A value that
+  is not a port (0, 65536, a negative number, text, nothing at all) and the
+  option given twice stop the box at start, with a message that names the
+  option and says a port is 1 to 65535. A console that cannot be reached is
+  reported with the address and port the box tried. No request, I/O map,
+  project or deploy can change the port: there is no `console=` key in
+  io.map, and a request that carries a port or a host is refused or
+  ignored, never obeyed. A restart or an import through the option is not
+  supported: the box then waits for the unit on its Modbus port, not on the
+  console's. The journey starts the simulator before the box and starts the
+  box with the option, only when the box's `--help` lists it; on a box that
+  does not (an older one), the journey is reported as not run. It deploys a
+  device whose map names no default protocol port (not 502 or 44818), reads
+  the unit's settings, sets a harmless one (`MOD_LOC`), takes a snapshot
+  and reads again with no drift. It fails when any step is skipped.
+
 ## On the page alone
 
 What follows is page state with no route, tab or profile of its own, so
@@ -84,17 +114,61 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   Apply writes it as before (the simulation runs it at once; on a box it
   is the file's PUT, deployed only from the sheet below); Discard changes
   nothing; Apply refuses when the file changed since Send. One step is at
-  most 8 blocks or 30 lines; past that Apply is off and `agent pending
-  refusal` says why. An output the instruction does not name (by its name
+  most 8 blocks or 30 lines: an instruction's checked answer over that
+  goes on in steps (next row) and is not held with Apply off. A design
+  batch's one final write over the cap is still held with Apply off,
+  `agent pending refusal` saying why; a new project is not held at any
+  size. A change whose size cannot be read is refused, `agent pending
+  refusal` saying why. An output the instruction does not name (by its name
   in any case, `_` or space, a plural or -ed/-ing form of it, the name of
   its device in the project's io.map or the Skipper's I/O list, or the
   block in focus; io.map's reserved words box, screen, sim and module,
   and a token that is no device name, name nothing) is a warning,
   `agent pending warning`, inside the panel's width, and Apply stays on. A current file that does not
-  compile is held to the line cap, with `agent pending note`. A new
+  compile is held to the line cap, with `agent pending note`; over it,
+  it goes on in steps. A new
   program from an example is not held. Tests: `ui_tests::show_changes`,
   `instruct_tests::a_held_change_*`, `box_projects_tests::on_a_box_*`,
   `box_projects_tests::on_a_skippers_page_a_device_*`.
+- **A change over one step goes on in steps** (docs/UI.md "One step is
+  small", Nick 2026-12-02). Describe tab, Send an instruction whose
+  checked answer is over 8 blocks or 30 lines, or one that runs out of
+  room, or a big ask: nothing is typed again. The page asks for a plan by
+  itself, lists the steps (`agent plan steps`) and asks for step 1 with
+  no click. Each step is checked and held with Apply on, `agent pending
+  step` ("Step {k} of {n}: ...") above the buttons and `agent pending
+  next` (the steps to come) below them. Apply writes the step as its own
+  version in History (on a box, its own save) and asks for the next step
+  with nothing typed; after the last nothing more is asked. Discard drops
+  the held step and the ones after it, keeps the steps applied and puts
+  the instruction back in the box. A step that runs out of room or is
+  over the size is split once by the Agent; a split that fails, or a step
+  that fails its checks after its retries, pauses the plan: nothing of
+  that step is written, the reason says nothing was changed by it and
+  never asks the engineer for a part, and "Try this step again" (`agent
+  run steps`) asks for the same step; Stop keeps the steps applied and
+  drops the rest, and the pause text and Stop's tooltip say the same. A
+  plan request answered with code, with prose that has no numbered
+  steps, or with a one-step plan ends there: nothing more is asked, and
+  the engineer reads that the change is bigger than one step, no plan of
+  smaller steps came back and nothing was changed, never that it "did
+  not fit". A design's batch and a new project still run every step on
+  a copy and write once: their plan's tooltip does not say to apply each
+  step, and a design batch or a new project's plan that pauses says
+  nothing has been written and promises no steps already applied, as its
+  Stop tooltip says. On a box, a step whose save is
+  refused (a version conflict) says the step was not saved and the plan
+  stopped; a project switched while a step saves ends the plan with an
+  outcome saying it stopped, that the project is no longer open, that it
+  is not known whether the box saved that step, and to look at History
+  before sending the instruction again, never that the step was saved
+  or applied; a new
+  instruction sent while a step saves drops the old plan, whose next
+  step is never asked for. Tests: `ui_tests::too_big_steps`,
+  `box_projects_tests::too_big_steps_tests`, `steps_tests`,
+  `design_page_tests::a_design_batch_*`,
+  `ui_tests::show_changes::exactly_eight_*`,
+  `ui_tests::show_changes::past_the_cap_*`.
 - **Show Changes.** `agent show changes` with a change held: the Code tab
   shows the proposed file read-only (`st proposed`, `changes code note`)
   and the canvas the proposed diagram under the banner "Proposed change,
@@ -103,8 +177,144 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   apply`, `changes discard`), and beside the banner's Apply the same
   warning as the tab's for an output the instruction does not name
   (`changes warning`), inside the banner. The simulation or the box runs
-  the current program the whole time. Tests: `ui_tests::show_changes`,
-  `box_projects_tests::on_a_box_the_banner_shows_the_warning_beside_its_apply`.
+  the current program the whole time. The diagram outlines as new, and
+  draws as gone, only the blocks of the lines the change touches: a
+  block of an unchanged line that reads the same variable is not marked.
+  With another project open than the one the change is held for (a
+  project is told by its name, and on a box no project open counts as
+  another), Show Changes does not draw it as that project's file or
+  diagram: its control is off, with a tip naming the project to open,
+  inside the panel's default width, and a click does nothing; Apply is off
+  the same way and writes nothing, by click or by key; Discard drops the
+  change and writes nothing. Back in its own project it is held as it was,
+  with the same size and cap, and works again. A change held for a project
+  that was renamed or deleted is for a name nobody has open and is off the
+  same way. A project is known by its name, which another project can
+  take (renamed to it, uploaded under it, made after a delete). The page
+  counts, for each name, the times it asked the box to rename (both names),
+  delete or replace (a Replace upload) the project, and the replies to
+  those, whatever their status. A change made for an older count, or while
+  such a request has no reply yet, is off for good: it is not drawn, not
+  applied, not written, not sent along with an instruction, and it can only
+  be discarded. The tip says what the page asked for, not that it happened.
+  An instruction running for that name ends at its answer or at the
+  request's reply, whichever comes first, with nothing held or written, its
+  retries, question card, check and fallback included; one sent while such a
+  request waits ends the same way. Once the reply is in and the new project
+  is open, a new instruction in it works as usual. While such a request has
+  no reply, Send and Build are off for that project, with a reason the
+  engineer can read, and nothing goes to the Agent; they come back with the
+  reply. A request the page can refuse for itself is refused before it
+  asks, on a box too: a rename to the name the project already has (the
+  dialog starts with it, so Enter sends it) or to a name the page already
+  knows is taken, or to a name the box cannot accept (not 1 to 48 of a-z 0-9 _ -, so a space, a capital, a leading dash, a dot or an empty name), and says why. It changes nothing: the held change keeps working and a
+  running instruction keeps running. A refusal by the box itself, which the
+  page could not know in advance, still makes the change discard-only, and
+  so does a plain upload that finds the name free on the box though the page
+  listed it (the tip then says a project with that name was uploaded, not that a
+  request was asked). A plain zip upload that gets a 409 because the name exists
+  changes nothing: the held change still works. Acts on another project, a
+  file imported into the open one and going back in History leave a held
+  change alone. A name stays blocked until the request ends or the page is
+  reloaded (a held change is lost with the reload, and the waiting text says
+  so); the page sets no time limit.
+  An answer that arrives after a Replace, or a delete and an upload, of the
+  project it was asked in is not held: that run ends (card
+  `held-summary-wrong-project`, real when a different project ends up with
+  the same name).
+  Not shown to be safe, known gaps for the card `project-ids` (no test
+  covers them): a lost reply to a request the box carried out (the page
+  reads nothing again, so a new instruction is built from the old project's
+  files); a new program whose remembered name another project took
+  (simulation); a name taken again by an upload, a copy or a new project
+  (only a plain upload that finds the name still listed raises it); an Apply
+  followed by a delete or a Replace that the box carries out in the other
+  order (the page refuses a rename while a save is on its way, not those
+  two); a late history summary written into the project that took the name
+  (simulation); an old rename offer, which acts on whichever project is
+  open; an old "Offer: instead", which can go to whichever project is open;
+  and an Apply whose main file save the box refuses while its test file is
+  still saved, into the other project, with the page saying "Applied".
+  Tests:
+  `ui_tests::show_changes`, `ui_tests::held_change`, `ask_tests::page`,
+  `box_projects_tests::on_a_box_the_banner_shows_the_warning_beside_its_apply`,
+  `box_projects_tests::on_a_box_a_*`,
+  `box_projects_tests::on_a_box_an_*`,
+  `box_projects_tests::on_a_box_show_changes_is_off_*`,
+  `box_projects_tests::on_a_box_with_no_project_open_*`,
+  `box_projects_tests::on_a_box_replace_*`,
+  `box_projects_tests::on_a_box_after_discard_*`,
+  `box_projects_tests::on_a_box_acts_*`, `box_design_tests::on_a_box_build_is_off_*`.
+  A reconnect while a request waits
+  and a request that never gets a reply are each covered by one box test
+  (`on_a_box_a_reconnect_*`, `on_a_box_a_request_that_never_*`); the
+  reconnect is simulated by failing and opening the values stream, not a
+  real dropped connection.
+- **The Agent's question stays answerable, and Enter takes the first
+  answer** (Nick, 2026-12-01). In the simulation, a small model may ask
+  one question with two or three answers while the Agent works (card
+  `agent card`: `agent question`, `agent answer 0`, `agent answer 1`,
+  `agent answer 2`; a box page has no such card). A question that has
+  been shown stays, open, until the engineer picks an answer, sends a new
+  instruction, opens another project, or Applies or Discards the held
+  change without answering, whatever the run does meanwhile:
+  it fails, is refused or used up its retries, is stopped, finishes with a
+  change held, or the question arrives after it ended. Picking an answer
+  after the run ended sends the instruction again with the answer in it,
+  and no failure is left on the page beside a run that is going again. A
+  note under the open question (`agent card note`) says so once the run
+  has ended. After a failed run the instruction is back in the field: Enter
+  answers while the field is empty or holds just that instruction, and
+  sends the text once it is edited or replaced.
+  The first answer is the one Enter takes, and wears an Enter symbol
+  (`agent answer enter`) whose tooltip says so; the others have none. An
+  Enter takes it when it is a new press (not a held or repeating key,
+  and never the press that sent the instruction), with no modifier, the
+  instruction field empty and no other field, menu or dialog holding the
+  keyboard. With text in the field Enter sends the text as it always did
+  and answers nothing. Enter answers only when the keyboard was not in
+  another field or menu at the start of the frame (also one in another
+  pane or opened later in the frame), not in the first half second after
+  the question shows (a click answers at any time), and not for a key
+  that has been down since before the question (a held or auto-repeating
+  Enter never answers, however long and with however long an initial
+  delay before the first repeat, also across a change of focus; the
+  next press after it is released does). A second key-down with no
+  release seen since the first is a held key and answers nothing, at any
+  gap; if a release was truly never delivered and the focus never
+  changed, the next press may be ignored and the one after it answers. A
+  fresh press after the window regained the focus, or the focus moved
+  between the canvas and a text field, answers the first time, when no
+  Enter key-down was seen in the 0.25 s before it (a release that is
+  seen ends the earlier press at once, so Enter, Enter, Enter answers
+  each time once the card is armed). An answer button the keyboard is on
+  (Shift+Tab onto it) obeys the same rule for Enter and Space: nothing in
+  the first half second, never on a repeat or a held key, once for a
+  fresh press after; a pointer click on it answers at once. A new program
+  named after a question is written and reported applied, never failed;
+  renaming the open project keeps its question, which stays answerable
+  and whose answer goes to the renamed project; opening another project
+  by hand, or deleting or replacing the open one, closes the question and
+  the page says why in plain words on a line of its own, whatever the
+  outcome on screen before (the Agent's own words, applied, undone or
+  failed): "The question was closed because mine was deleted." (or "was
+  replaced", or "because another project was opened"), said once when the
+  outcome already says the open project changed; a question closed by the
+  engineer's own switch with no outcome yet is not shown as a failure; and
+  a reply or a change that came in is not turned into a failure when the
+  project is lost afterwards. An answer picked while the Agent was writing, when
+  the run then ends with no change (a reply in words, a refusal, a failed
+  relay), reopens the question and sends nothing by itself.
+  A question belongs to the project it was asked in, at the generation
+  of that name: once the page replaces or deletes that project
+  (also when another project takes its name), the question goes, the page
+  says why, and no click or Enter sends anything into whatever has the
+  name now, whether its text is the same or not. A resend
+  carries the first request's chips, and chips collected since wait for
+  the next instruction. The card and its symbol stay inside the panel at
+  its default width, with answers of 80 characters, and at a phone's
+  width. Tests: `ask_tests::page::*` (the run's ends, Stop, a held
+  change, a new instruction, a project switch) and `ui_tests::ask_enter`.
 - **What changes on the machine.** On a box, the Code header's deploy
   arrow, File › Deploy, a file's right-click Deploy and Ctrl/⌘ Shift Enter
   open the sheet (`deploy sheet`) and deploy nothing. It shows each file's
@@ -235,6 +445,33 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   and its questions. Space still asks first ("Stop the machine?"); its
   answer does what it asked, whatever the list says by then. Tests:
   `stop_press_tests` (P2).
+- **Space asks, and a key answers only a question that was seen.** On a
+  page watching a box or a Skipper, signed in as whoever has Run/Stop,
+  Space on its release asks "Stop the machine?" (running) or "Start the
+  machine?" (stopped) and names the programs. Only a plain Space asks: one
+  pressed and let go with no modifier held at either, and no drag between
+  (Space with a drag pans); nothing is left over from an earlier Space for
+  a later release. Enter or Space answers the question only once it has
+  been on screen for half a second and that key has been let go since it
+  appeared. A key pressed sooner, a key held from before it (its repeats,
+  and its first press after the window loses and regains focus), and two
+  taps a slow page takes in one frame, or in the frame before the question
+  was on screen, do nothing: the question stays and nothing is sent. After
+  that, one new press sends one Stop, or one Run. Enter or Space with a
+  modifier held (Ctrl, Alt, Shift or Command) answers nothing; the plain
+  key after it does. Moving the keyboard focus onto the question's Stop
+  or Start button with Tab changes none of this, and Enter or Space on its
+  Cancel never sends. A page left alone with the question up (no input)
+  takes the first press after the half second, also one that comes just
+  after it; two taps that a slow page takes in one frame are still not an
+  answer. Its buttons (Stop or Start, and Cancel) answer at once by click;
+  Esc and a click outside cancel at once and send nothing. The question
+  says that a key answers it once it has been up half a second. The
+  page's own Stop control is never held up by it. In the simulation Space
+  runs or stops at once with no question, and in a text field Space types
+  a space. Tests:
+  `stop_press_tests::space_confirm_tests` (Q1 to Q8),
+  `box_projects_tests::space_on_a_box_*`, `ui_tests::hotkeys`.
 - **A Stop press never becomes a Run.** After one, `run` shows Stop and
   is Stop, and Space asks about Stop, until the Stop has settled (a reply
   whose own state is stopped, or a read newer than the press) and two
@@ -310,3 +547,57 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   goes when a deploy succeeds or another project opens. Describe's
   refusals offer the same button (`agent refused help`). Nothing opens by
   itself. Tests: `box_projects_tests::skipper_running_tests`.
+- **Space over a side pane snaps it.** With the pointer over the left or
+  the right pane (and not over a floating window lying on it), Space
+  (pressed and let go, no drag, no modifier, no field or question holding
+  the keyboard) sets that pane's width to the widest row in view at its
+  natural width, plus the pane's padding and scroll bar, no narrower than
+  the pane's minimum (120 pt) and no wider than leaves the diagram 40 pt
+  (the window less 40 pt). A row that ends in buttons (a device with its
+  edit and delete, an I/O card header, Describe's Send row) is shown in
+  full with its buttons, in a pane no wider than that needs. Wrapping
+  prose (Help, an answer in Describe) counts for at most a reading width
+  of 480 pt. A second Space on the same pane while it is still at that
+  width puts back the width it had, and when the snap narrowed the pane
+  that Space is the pane's even though the pointer is now over the
+  diagram, for as long as the pointer has not moved since the snap; once
+  it moves, Space over the diagram runs or stops as before. Dragging the
+  pane's edge or showing another tab first makes the next Space snap
+  again, to the new content. A Space pressed over a pane and let go on
+  another screen snaps nothing. It never runs or stops the program, never
+  asks "Stop the machine?" and sends nothing to a box. Space with the
+  pointer anywhere else (the diagram, the bottom panel, the header, a
+  collapsed pane's strip) runs or stops as before, and moves no pane. The
+  snapped width is the pane's size in a saved layout (`pane_layout`), kept
+  and restored as a dragged width is. Help > Show hotkeys and the hotkey
+  table (the keyboard page in Help) say both jobs of Space; with Show
+  hotkeys on, the right-pane toggle's chip reads its own key
+  (Alt+Shift+3) and each open pane's Space chip is an entry of its own.
+  Where a pane's widest row is a row of buttons that wraps, Space fits the
+  pane to that row either on one line or wrapped, depending on how wide
+  the pane was. Tests:
+  `ui_tests::space_snap`, `box_projects_tests::space_snap_tests`.
+- **A file Helmsman does not use stays in the project, shown and
+  shut.** A box project can hold a file Helmsman has no use for
+  (`pump-curves.json`, `main.st.bak`, `README.md`, a newer release's
+  file). Files tab, the project open: each such file is listed under the
+  project as its own row (`file NAME`) in the muted colour, and its
+  tooltip says in plain words that Helmsman does not use it, that it
+  stays with the project and is never built or run, that it cannot be
+  opened or edited here, and that a right-click deletes it. A click or a
+  double click opens nothing. A right-click offers a menu with one entry,
+  Delete (`menu delete`), which asks as deleting any file does and on Yes
+  removes that file from the box and the list, nothing else; the Delete
+  key after a click on it deletes nothing. Deleting the file on screen
+  shows `main.st` next (else another program, else a file that is not
+  kept, else none), never a kept file, and typing afterwards changes no
+  kept file. A draft an earlier page left for a kept file is not brought
+  back: no edit is pending on it, and Save and Deploy go through. The
+  programs beside it list, open, save and deploy as usual, and the kept
+  files stay on the box unchanged. A project holding only kept files
+  opens none of them. The Files pane keeps its default width with them
+  listed and with a kept row's tooltip or menu up. The playground's Files
+  tab lists an uploaded project's kept files the same way, and deleting
+  the file on screen there never shows one. Tests: `box_projects_tests`
+  (`kept`, `deleting_the_shown_file`), `ui_tests::files_tab`
+  (`playground`).

@@ -530,6 +530,59 @@ fn a_design_step_that_runs_out_of_room_pauses_and_is_never_split() {
     assert!(!v.proj.files.contains_key("test_horn.st"));
 }
 
+/// Round 3, 3 (review of PR #717): a design batch runs on a copy and is
+/// written once, at the end (docs/help/agent.md, "The steps run on a copy
+/// ... the file changes once"). When its second step runs out of room and
+/// pauses, nothing has been written, so the pause does not promise to keep
+/// steps already applied; it says nothing was written or changed.
+#[test]
+fn a_design_batch_paused_mid_way_says_nothing_was_written_and_promises_no_applied_steps() {
+    let mut v = mine();
+    v.proj.files.insert(DESIGN_FILE.into(), lamp_and_horn_design());
+    v.proj.save_as("kept the design", None);
+    let revs = v.proj.revisions().len();
+    v.build_design(&ctx());
+    reply(&mut v, &answer(&horn(), &horn_follows()));
+    assert!(
+        last_user(&v).contains("Build step 2 of 2"),
+        "step 1 passed on the copy and step 2 is asked: {}",
+        last_user(&v)
+    );
+    crate::steps_tests::cut_off(&mut v);
+    let Mode::Steps(p) = &v.instruct.run.as_ref().unwrap().mode else {
+        panic!("steps")
+    };
+    let PlanState::Paused(problems) = &p.state else {
+        panic!("paused: {:?}", p.state)
+    };
+    let said = problems.join(" ");
+    let low = said.to_lowercase();
+    for promise in [
+        "already applied",
+        "keep the steps",
+        "keep what is applied",
+        "keeps what is applied",
+        "steps applied",
+        "applied so far",
+    ] {
+        assert!(
+            !low.contains(promise),
+            "nothing of the batch is written yet, so the pause does not say {promise:?}: {said}"
+        );
+    }
+    assert!(
+        low.contains("nothing")
+            && (low.contains("written") || low.contains("changed") || low.contains("saved")),
+        "the pause says nothing was written: {said}"
+    );
+    assert_eq!(v.proj.files["main.st"], LAMP, "nothing written");
+    assert!(
+        !v.proj.files.contains_key("test_horn.st"),
+        "no step's test written"
+    );
+    assert_eq!(v.proj.revisions().len(), revs, "no version");
+}
+
 #[test]
 fn a_design_that_cannot_be_built_from_offers_no_build() {
     let mut v = mine();
@@ -965,4 +1018,39 @@ fn a_requirement_listed_twice_or_stated_by_a_scenario_is_kept_once_or_not_at_all
         "a requirement a scenario states is not listed as untested"
     );
     assert!(o.status.contains("1 requirement has no scenario"), "{}", o.status);
+}
+
+/// docs/FEATURES.md "A change over one step goes on in steps": a design
+/// batch is written once, at the end, and is not put in steps; when that
+/// one write is over the cap (35 lines here) it is held with Apply off,
+/// `agent pending refusal` saying why, and nothing more is asked.
+/// Unchanged behaviour, pinned for the row's wording.
+#[test]
+fn a_design_batch_whose_one_write_is_over_the_cap_is_held_refused_not_put_in_steps() {
+    use std::fmt::Write as _;
+    let mut v = mine();
+    v.proj.files.insert(DESIGN_FILE.into(), lamp_and_horn_design());
+    v.proj.save_as("kept the design", None);
+    let revs = v.proj.revisions().len();
+    v.build_design(&ctx());
+    reply(&mut v, &answer(&horn(), &horn_follows()));
+    let notes = (0..31).fold(String::new(), |mut s, k| {
+        let _ = writeln!(s, "(* note {k} *)");
+        s
+    });
+    let big = horn_latched().replace("END_PROGRAM\n", &format!("{notes}END_PROGRAM\n"));
+    let n = v.link.sent.len();
+    reply(&mut v, &answer(&big, &latches()));
+    assert_eq!(v.link.sent.len(), n, "nothing more asked: no plan, no steps");
+    assert!(v.instruct.pending.is_some(), "held: {:?}", v.instruct.outcome);
+    let mut p = crate::instruct_tests::OnPage::new(&mut v);
+    p.frame(vec![]);
+    assert!(
+        p.app.chrome.rect("agent pending refusal").is_some(),
+        "the held batch says why it cannot be applied"
+    );
+    assert!(p.app.chrome.rect("agent pending step").is_none(), "not a step");
+    p.done(&mut v);
+    assert_eq!(v.proj.files["main.st"], LAMP, "nothing written");
+    assert_eq!(v.proj.revisions().len(), revs);
 }

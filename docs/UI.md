@@ -57,9 +57,9 @@ The canvas must feel alive and professionally built. The theme basics stay
   clearly muted, and body text, labels and port names each have a level of
   their own. Light mode is the same in reverse; the `ink()` contrast tests
   hold.
-- **TRUE glows, FALSE is flat, everywhere.** One look for each on every
-  surface: wires, block chips, I/O cards, lamps, Signals traces, status
-  text (a lamp's FALSE is red: below). TRUE is green at full brightness with a glow (two wide faint
+- **TRUE glows, FALSE is flat.** One look for each on wires, block
+  chips, I/O cards, lamps and status text (a lamp's FALSE is red: below;
+  a Trend lane takes its own colour: "Signals pane" below). TRUE is green at full brightness with a glow (two wide faint
   under-strokes, about 5x width at 8% and 2.5x at 18%, under the core) and
   slow even dots flowing source to sink along a live TRUE wire. FALSE is a
   thin flat muted grey: no glow, no motion. A chip eases or flashes briefly
@@ -69,14 +69,16 @@ The canvas must feel alive and professionally built. The theme basics stay
   off-screen wires are culled before the glow is drawn.
 - **TRUE is green, never yellow.** Yellow is brand, selection and focus
   only (the wordmark, the active tab, Deploy, a selected item), never a
-  signal state. Green is also "running" and a lamp on. TRUE and FALSE are
+  signal state. The one exception is a Trend lane, which takes its own
+  lane colour whatever that is ("Signals pane" below). Green is also
+  "running" and a lamp on. TRUE and FALSE are
   told apart by glow, weight and motion as well as hue; a fault on a wire,
   if ever shown, is dashed as well as red.
 - **Lamps are green on, red off** (Nick, 2026-11-27): a lamp (an output's
   card in the I/O tab, a lamp on the Monitor) is green when TRUE and red
   when FALSE, whatever its name says (a lamp named `yellow` is green when
   on). Lit on a soft disc when on, dimmed when off. Everything else that is
-  FALSE stays flat grey.
+  FALSE stays flat grey, except a Trend lane.
 - **An I/O card at rest is its point** (Nick, 2026-11-27): icon, name and
   value on one line. Its three glyphs (code, diagram, Trend) show while the
   pointer is over the card or it is open, drawn over the right end of the
@@ -85,12 +87,20 @@ The canvas must feel alive and professionally built. The theme basics stay
   keeps its width as the pointer enters, and a click on a glyph goes to the
   glyph, not to the control under it. A simulated input's
   icon is lit when on and dimmed when off, as an output's is.
+- **A BOOL's glyph shows its state in its shape too** (Nick, 2026-12-02):
+  in the I/O tab, in the list and in the grid, an input drawn as a switch
+  or a selector is thrown to one side when on and to the other when off
+  or unknown; a lamp has its rays only when on and is a bare disc when off
+  or unknown. Pinned by `ui_tests::io_glyph_state`.
 - **A dot grid** on the canvas, panned and zoomed with the diagram, one or
   two levels above the ground, fading out as the zoom gets small.
 - **Signals pane.** Thin lane separators and gridlines; a gradient under
-  each trace (alpha about 0.25 to 0). A BOOL lane is the TRUE/FALSE look
-  (a green filled step when TRUE, a flat grey line when FALSE), its axis
-  TRUE/FALSE or unlabelled, not 1.0/0.0. The pane is no taller than it
+  each trace (alpha about 0.25 to 0). Every lane is its own colour, the
+  palette colour picked for it or the one its place gives (Nick,
+  2026-12-01): a BOOL lane too, not the green and grey of a wire. Its
+  name, its head and the value beside the head are that colour; TRUE is a
+  filled step in it, FALSE a flat thin line in a muted shade of it. Its axis
+  reads TRUE/FALSE or is unlabelled, not 1.0/0.0. The pane is no taller than it
   needs to be.
 - **Restraint.** Motion on live TRUE wires and value flips only: no ambient
   animation, no animated chrome.
@@ -123,7 +133,8 @@ The canvas must feel alive and professionally built. The theme basics stay
 
 ## Editor (desktop and tablet; a phone opens the Monitor)
 
-- **One header row (48 pt):** on the left the brand wordmark (the
+- **One header row (48 pt, in a card with 8 pt above and below it, so
+  the row's middle is the card's middle):** on the left the brand wordmark (the
   stencil encoder mark and "Helmsman", a link to the site; the name is in
   the canvas's own text face until the brand's face is bundled) and one
   menu, a three-line glyph (Nick, 2026-11-23): File (New project, Copy
@@ -377,7 +388,28 @@ The canvas must feel alive and professionally built. The theme basics stay
   been and took no click, and he could not find where to type). A click on
   the answer area puts the keyboard in the box. A question is a card in
   the accent colour between the buttons and the answer area, never a row
-  inside the answer. No example prompts in the empty tab (he found them
+  inside the answer. A question that has arrived stays until the engineer
+  answers it, sends a new instruction (its card replaces this one) or opens
+  another project (Nick, 2026-12-01: "the user should always have the
+  opportunity to answer a mandatory question"). Stop, a failed run, a
+  refusal or a held change do not remove it, and one that arrives after the
+  run has ended is shown. While the instruction is not under way the card
+  says the question can still be answered; the answer then sends the
+  instruction again with it, as a new run (a change held for Apply stays
+  held until the new one takes its place; Apply or Discard of that change
+  closes a question nobody answered). The first answer is the one to
+  take: it wears the Enter symbol, and a new press of Enter (no modifier,
+  not a repeat, the key up before it; a key that was already down is not) picks it while
+  the box is empty or holds only the instruction put back after a failed
+  run, untouched. Who had the keyboard when the frame began decides (another
+  field's Enter is its own; no menu open), the key must have been seen up
+  since the window gained focus and since the question opened, and Enter
+  does nothing at all for 0.5 s after the question shows. The press that
+  sent the instruction never answers a question that comes after it; with
+  text in the box Enter sends the text. A question whose instruction ended
+  with a reply or a failure is not answered by itself: a reply in words or
+  a failure leaves it open, and one more click or Enter sends the
+  instruction with the answer. No example prompts in the empty tab (he found them
   confusing). The output can be selected. The arrows restore the prompt and the output of the step
   shown and log nothing; the clock beside them turns the answer area into
   the searchable list of versions. No "Stop and reset" checkbox: a
@@ -597,10 +629,18 @@ staged and slowly implemented specs.
   name, as the Agent tab shows it. The machine (the simulation or the
   box) keeps running the current program the whole time.
 - **One step is small.** The Agent is told to make the smallest change that
-  does the one thing asked. A change can't be applied when it adds,
-  changes or removes more than 8 blocks or 30 lines: Apply is off and the
-  tab says why, "Too big for one step: 12 blocks, 48 lines (one step is at
-  most 8 blocks or 30 lines). Ask for part of it." A change of the logic
+  does the one thing asked. One step adds, changes or removes at most 8
+  blocks or 30 lines. An answer over that is not refused and nothing is
+  typed again (Nick, 2026-12-02): the Agent plans the change in steps
+  and the first step is held with Apply on, under "Step 1 of 3: ..." and
+  above "Next:" with the steps to come. Apply writes that step as a
+  version in History and the next step starts by itself, until the last
+  one. Discard drops the held step and the ones after it, keeps the
+  steps already applied and puts the instruction back in the box. A step
+  that is itself over the size is split once by the Agent; if that fails
+  the plan pauses with why and "Try this step again". Only a design's
+  batch and a new project still run every step on a copy and write once.
+  A change of the logic
   of an output the instruction does not name is shown with a warning that
   names the output, and Apply stays on (Nick, 2026-11-29). The
   instruction names an output by its name (any case, `_` or space), by a
@@ -632,6 +672,25 @@ staged and slowly implemented specs.
   pending change and a new one would replace it unseen; Discard still
   discards it and leaves the open project's box as it is (Nick's review,
   2026-11-29).
+- **A change can become discard-only.** A change is made for a project by
+  its name, and a name can be taken by another project. When this page asks
+  to rename, delete or replace a project (a Replace of an upload, or a
+  rename to or from its name), or a plain upload takes its name while the page still listed it, a change
+  held for that name can never be shown or applied again, even if the
+  request is refused, never answered, or the name is given back. Show
+  Changes and Apply go off, the change stays held, and Discard still works;
+  the tip on both says what happened and what to do: "This change is for
+  MOTOR. This page asked to rename MOTOR to OLD after it was made: it can
+  only be discarded. Discard it and describe the change again." (an
+  upload says "A project named MOTOR was uploaded after it was made"). An
+  instruction under way in that project ends the same way, with the same
+  reason in its outcome, and nothing of it is held or written. A rename the
+  page can see will fail (to the project's own name, or to a name the list
+  shows as taken) is refused before anything is sent, with a note. While
+  the box has not answered a rename, delete or Replace of the open
+  project, Send and a kept design's Build are off and say to try again when
+  it has answered. A new project of the same name afterwards works as any
+  other.
 - **Build waits for a pending change.** With a change pending, Build on a
   kept design is off on both pages, and its tip says to apply or discard
   the pending change first, so a build never drops it; with nothing
@@ -811,6 +870,24 @@ Each menu item prints its key. Reserved, not built (TODO card
   nothing. The Editor's glyph strip carries the same Stop or Run and
   Restart for what the Monitor's act on. Space asks first on a box
   (Nick, 2026-11-26); no other key does it.
+- **Space over a side pane (Nick, 2026-12-01).** "Spacebar to snap the
+  active pane to match the max width of the item inside the container."
+  With the pointer over an open left or right pane, a Space (pressed and
+  released with no modifier, no drag and no field holding the keyboard)
+  sets that pane's width to its shown tab's widest row in view on one
+  line, plus the pane's padding, never under 120 pt and never past the
+  page less 40 pt (less the other pane too, so the diagram keeps 40 pt).
+  Prose counts for at most 480 pt, and a name cut inside a fixed-width
+  grid tile does not count. It neither runs nor stops. A second Space
+  while the pane still has that width, on that tab, puts back the width
+  it had, also when the snap moved the pane's edge out from under a
+  pointer that has since moved no more than 4 pt; a drag of the edge or
+  another tab makes the next Space snap again. The width is saved like a
+  dragged one. Elsewhere Space runs or stops as before. The row's width
+  is read from the text the tab drew that frame, laid out again with no
+  width to wrap or cut at (`editor::natural_right`), so it does not
+  follow the width the pane has. With Show hotkeys on, an open pane wears
+  a Space badge.
 - **Stop (card `stop-press-page`, 2026-11-30).** Beside Run/Stop, on both
   screens, is a control that is always Stop and never moves: what the
   page knows of a machine can be old, and a person at the machine can

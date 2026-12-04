@@ -149,6 +149,7 @@ RUN_STATE = (900, 92, 190, 32)
 TAB_AGENT = (32, 118)
 TAB_CODE = (74, 118)
 TAB_IO = (114, 118)
+IO_RUN_ICON = (35, 254)  # the first input card's glyph in the I/O tab (traffic example)
 # One tab docked on the right: the first of its row.
 TAB_RIGHT_FIRST = (1218, 118)
 # The fold arrow of the Code tab's second line, in the gutter.
@@ -310,6 +311,12 @@ def playground(ctx, base, out):
     # view's key, so the page switches views; the tests cover the keys.)
     r.key("Escape"); r.wait(400)
     r.click(*TAB_IO); r.wait(600); r.shot("io-tab")
+    # An input's glyph is its switch: flipped off it is thrown to the other
+    # side and the lamps it feeds lose their rays (Nick, 2026-12-02); the
+    # shot is the "run" switch off beside the one above with it on. Flipped
+    # back so the steps after this one see the program as before.
+    r.click(*IO_RUN_ICON); r.wait(1500); r.page.mouse.move(700, 600); r.wait(400); r.shot("io-tab-input-off")
+    r.click(*IO_RUN_ICON); r.wait(1200); r.page.mouse.move(700, 600); r.wait(300)
     r.click(*TAB_CODE); r.wait(400)
     for sub, name in ((MENU_FILE, "file-menu"), (MENU_EDIT, "edit-menu"), (MENU_VIEW, "view-menu"), (MENU_HELP, "help-menu")):
         r.click(*MENU); r.wait(300); r.click(*sub); r.wait(500); r.shot(name); r.key("Escape"); r.key("Escape")
@@ -777,6 +784,152 @@ def box_sign_in_form(browser, base, out):
     ctx.close()
     return problems
 
+# ---- a found device the library does not know ---------------------------------
+
+# What a scan answers, scripted: one EtherNet/IP device at an address on the
+# bench's subnet that no library entry matches. The page's scan request is
+# answered here and never reaches the box, so nothing is sent to the LAN.
+UNKNOWN_SCAN = {
+    "found": [{
+        "address": "192.168.3.77", "mac": "00:11:22:33:44:55", "mapped": None, "library": None,
+        "identities": [{"protocol": "ethernet-ip", "address": "192.168.3.77", "vendor_id": 1234,
+                        "product_code": 42, "product_name": "Acme Rio 8", "revision": "1.2", "serial": "0xABCD"}],
+    }],
+    "protocols": [{"protocol": "ethernet-ip", "looked": True}, {"protocol": "modbus-tcp", "looked": True},
+                  {"protocol": "profinet", "looked": False}],
+}
+VENDOR_EDS = b'$ EZ-EDS\n[File]\n  DescText = "Acme Rio 8";\n'
+# The Devices tab at the panel's default width (points of the 1400 x 860
+# layout, re-measured 2026-12-02 from a run's screenshots, with the Logic
+# example open): the scan button, the blank space's right-click menu and its
+# "New device...", the form's "From the vendor's file...", then the
+# proposal's Save profile and the saved note's Done.
+DEV_SCAN = (93, 383)
+DEV_BLANK = (150, 700)
+DEV_MENU_NEW = (190, 710)
+DEV_VENDOR = (127, 719)
+DEV_SAVE_PROFILE = (76, 320)
+DEV_PROFILE_DONE = (48, 692)
+EXAMPLE_LOGIC = (60, 340)
+PANEL = (0, 100, 320, 560)
+FORM = (0, 280, 400, 330)
+
+
+class ChatRelay(http.server.BaseHTTPRequestHandler):
+    """The agent, scripted: answers one short line once `gate` is set, so
+    the "Reading ..." note can be looked at before the answer comes."""
+
+    gate = threading.Event()
+
+    def log_message(self, *_args):
+        pass
+
+    def do_GET(self):
+        body = b"{}"
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_POST(self):
+        self.rfile.read(int(self.headers.get("Content-Length", "0")))
+        self.gate.wait(30)
+        body = relay_events("I read the EDS: eight inputs and eight outputs. Check the names above before you save it.").encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.wfile.write(body)
+
+
+def unknown_device(browser, dist, out):
+    """The Devices tab's row for a found device the library lacks: the row,
+    the New device form's note while the agent reads the vendor's file, its
+    answer, then the profile it proposes, saved into the project, and Done.
+    (The found row's own Add and vendor button went in 2026-11.)"""
+    problems = []
+    work = tempfile.mkdtemp(prefix="helmsman-unknown-")
+    relay = proc = None
+    ChatRelay.gate.clear()
+    try:
+        eds = os.path.join(work, "Acme_Rio_8.eds")
+        with open(eds, "wb") as f:
+            f.write(VENDOR_EDS)
+        state = os.path.join(work, "state")
+        os.makedirs(state)
+        relay = socketserver.ThreadingTCPServer(("127.0.0.1", 0), ChatRelay)
+        relay.daemon_threads = True
+        threading.Thread(target=relay.serve_forever, daemon=True).start()
+        port = free_port()
+        proc = start_box(dist, state, port, relay.server_address[1])
+        ctx = browser.new_context(viewport={"width": W * K, "height": H * K}, device_scale_factor=S, color_scheme="dark")
+        ctx.route("**/api/devices/discover*", lambda rt: rt.fulfill(status=200, content_type="application/json", body=json.dumps(UNKNOWN_SCAN)))
+        base = f"http://127.0.0.1:{port}"
+        r = Run(open_app(ctx, base, "", layout()), out, "unknown")
+        r.wait(4000)
+        problems += dom_sign_in(r, USER, PASSWORD)
+        r.wait(1000)
+        # A project to add to (the Logic example): a device is written into
+        # a project's map, so with none open the found row cannot be added.
+        r.key("Alt+Shift+Digit0"); r.wait(1500)
+        r.click(*EXAMPLE_LOGIC); r.wait(1500)
+        r.key("Enter"); r.wait(3000)
+        r.key("Alt+Shift+Digit4"); r.wait(1500)
+        r.step("row", lambda: r.click(*DEV_SCAN), PANEL, 2500)
+        # The vendor's file is offered in the New device form (the tab's
+        # blank space, right-click, New device...), since the found row's own
+        # Add and the button beside it went in 2026-11.
+        r.step("menu", lambda: r.click(*DEV_BLANK, button="right"), PANEL, 800)
+        r.step("form", lambda: r.click(*DEV_MENU_NEW), PANEL, 1200)
+        r.page.on("filechooser", lambda fc: fc.set_files(eds))
+
+        def pick():
+            r.page.mouse.move(*DEV_VENDOR); r.wait(300)
+            r.click(*DEV_VENDOR)
+        r.step("reading-note", pick, FORM, 1800)
+        r.step("answer-note", ChatRelay.gate.set, FORM, 2500)
+        r.key("Escape"); r.wait(800)
+        # What the agent leaves on the box when it has read the file: a
+        # profile proposal, posted from the signed-in page. The Devices tab
+        # shows it with Save profile; its Done closes the note.
+        with open(os.path.join(ROOT, "docs", "devices", "moxa-iologik-e1213.device")) as f:
+            profile = f.read()
+        posted = r.page.request.post(
+            base + "/api/device-profile/proposal",
+            data=json.dumps({"name": "acme-rio-8", "text": profile, "summary": "Read from the EDS."}),
+            headers={"Content-Type": "application/json", "X-Helmsman-Request": "1", "Origin": base},
+        )
+        if posted.status != 201:
+            problems.append(f"unknown device: the proposal was refused: {posted.status} {posted.text()[:200]}")
+        r.wait(4500); r.shot("proposal")
+
+        def save():
+            r.page.mouse.move(*DEV_SAVE_PROFILE); r.wait(300)
+            r.click(*DEV_SAVE_PROFILE)
+        r.step("saved", save, PANEL, 3500)
+
+        def done():
+            r.page.mouse.move(*DEV_PROFILE_DONE); r.wait(300)
+            r.click(*DEV_PROFILE_DONE); r.wait(2500)
+            r.page.mouse.move(300, 300)
+        r.step("after-done", done, PANEL, 800)
+        problems += r.problems()
+        ctx.close()
+    finally:
+        ChatRelay.gate.set()
+        if proc:
+            proc.terminate()
+            try:
+                proc.wait(5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+        if relay:
+            relay.shutdown()
+        shutil.rmtree(work, ignore_errors=True)
+    return problems
+
+
 # ---- the marketplace install and the Agent's review --------------------------
 
 BENIGN = {
@@ -1017,15 +1170,23 @@ def wait_for(url, secs=30):
     return False
 
 
-def start_box(dist, state, port):
-    """A box on `port` with an engineer account, in a fresh state dir."""
+def start_box(dist, state, port, relay_port=None):
+    """A box on `port` with an engineer account, in a fresh state dir (and
+    an agent at the loopback relay `relay_port`, when given)."""
     plc = os.path.join(ROOT, "target", "debug", "helmsman-plc")
     if not os.path.exists(plc):
         sys.exit("needs target/debug/helmsman-plc: cargo build -p helmsman-plc")
     env = dict(os.environ, STATE_DIRECTORY=state)
     subprocess.run([plc, "account", "add", USER, "engineer"], input=PASSWORD + "\n", text=True, env=env, check=True, capture_output=True)
+    args = [plc, "--projects", "--api", f"127.0.0.1:{port}", "--https", "off", "--opcua", "off", "--ui", dist, "--bind", "127.0.0.1", "--encap-port", "0", "--io-port", "0"]
+    if relay_port:
+        token = os.path.join(state, "relay-token")
+        with open(token, "w") as f:
+            f.write("hmr1_" + "0123456789abcdef" * 4 + "\n")
+        os.chmod(token, 0o600)
+        args += ["--relay", f"http://127.0.0.1:{relay_port}", "--relay-token", token]
     proc = subprocess.Popen(
-        [plc, "--projects", "--api", f"127.0.0.1:{port}", "--https", "off", "--opcua", "off", "--ui", dist, "--bind", "127.0.0.1", "--encap-port", "0", "--io-port", "0"],
+        args,
         env=env, cwd=state, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     )
     if not wait_for(f"http://127.0.0.1:{port}/api"):
@@ -1132,6 +1293,7 @@ def run_engine(browser, base, out, a, proc, box_port):
         ctx.close()
         problems += box_sign_in_form(browser, bbase, out)
         problems += phone(browser, bbase, "", out, "box")
+        problems += unknown_device(browser, a.dist, out)
         problems += market(browser, a.dist, out)
     return problems
 

@@ -1,8 +1,8 @@
 //! A change too big for one answer, in steps (`crate::steps`, Nick
 //! 2026-11-14): split up front for a big ask and after an answer that ran
-//! out of room; a plan waits for approval; the steps run on a working
-//! copy and the file is written once, when all of them pass; a step that
-//! fails pauses the plan. Scripted Agent streams, no network, no sleeps.
+//! out of room; each step is held and Apply writes it as its own version
+//! before the next is asked for (Nick, 2026-12-02); a step that fails
+//! pauses the plan. Scripted Agent streams, no network, no sleeps.
 
 use eframe::egui;
 use serde_json::json;
@@ -158,11 +158,15 @@ fn the_requests_say_what_is_asked() {
 // ---- the flow ----
 
 /// The answer that ran out of room becomes a plan; its first step goes
-/// at once, with no approval (Nick, 2026-11-14: "just go"); each step
-/// builds on the last on a copy; the file is
-/// written once, one revision, with every step's scenario kept.
+/// at once, with no approval (Nick, 2026-11-14: "just go"). Each step is
+/// held for the engineer and Apply writes it as its own version, then the
+/// next step is asked for with nothing typed and builds on the file as
+/// applied (docs/UI.md "One step is small", Nick 2026-12-02: "the user
+/// needs to be able to advance rather than redo the entire prompt").
+/// Replaces the old contract, a plan run through on a copy and written
+/// once at the end.
 #[test]
-fn an_answer_that_ran_out_of_room_goes_in_steps_written_once_at_the_end() {
+fn an_answer_that_ran_out_of_room_goes_in_steps_each_held_and_applied() {
     let mut v = mine();
     let revs = v.proj.revisions().len();
     send(&mut v, "add a horn and latch the lamp");
@@ -176,9 +180,24 @@ fn an_answer_that_ran_out_of_room_goes_in_steps_written_once_at_the_end() {
     assert_eq!(plan_state(&v), Some(PlanState::Running));
     assert_eq!(v.link.sent.len(), sent + 1, "step 1 goes without a click");
     assert!(last_user(&v).contains("Step 1 of 2"), "{}", last_user(&v));
+
+    let sent = v.link.sent.len();
     reply(&mut v, &answer(&horn(), &horn_follows()));
-    assert_eq!(v.proj.files["main.st"], LAMP, "the file waits for the last step");
+    assert!(
+        v.instruct.pending.is_some(),
+        "step 1 is held: {:?}",
+        v.instruct.outcome
+    );
+    assert_eq!(v.proj.files["main.st"], LAMP, "held, not written");
+    assert!(!v.proj.files.contains_key("test_horn.st"));
     assert_eq!(v.proj.revisions().len(), revs);
+    assert_eq!(v.link.sent.len(), sent, "step 2 waits for Apply");
+
+    crate::instruct_tests::apply(&mut v);
+    assert_eq!(v.proj.files["main.st"], horn(), "step 1 written");
+    assert!(v.proj.files.contains_key("test_horn.st"), "with its scenario");
+    assert_eq!(v.proj.revisions().len(), revs + 1, "step 1 is a version");
+    assert_eq!(v.link.sent.len(), sent + 1, "step 2 asked with nothing typed");
     let step2 = last_user(&v);
     assert!(step2.contains("Step 2 of 2"), "{step2}");
     assert!(
@@ -187,53 +206,44 @@ fn an_answer_that_ran_out_of_room_goes_in_steps_written_once_at_the_end() {
     );
     assert!(
         step2.contains("test_horn"),
-        "with its scenario as a requirement test"
+        "with its scenario as a requirement test: {step2}"
     );
 
+    let sent = v.link.sent.len();
     reply(&mut v, &answer(&horn_latched(), &latches()));
     assert!(!v.instruct.busy());
-    assert_eq!(
-        v.proj.files["main.st"], LAMP,
-        "held: the last step waits for Apply"
-    );
-    assert_eq!(v.proj.revisions().len(), revs);
+    assert_eq!(v.proj.files["main.st"], horn(), "step 2 held, not written");
+    assert_eq!(v.proj.revisions().len(), revs + 1);
     crate::instruct_tests::apply(&mut v);
     let o = v.instruct.outcome.as_ref().unwrap();
     assert_eq!(o.kind, Kind::Applied, "{o:?}");
-    assert!(
-        o.status
-            .starts_with("Updated main.st in 2 steps: 2 scenarios passed"),
-        "{}",
-        o.status
-    );
     assert_eq!(v.proj.files["main.st"], horn_latched());
     assert!(
         v.proj.files.contains_key("test_horn.st") && v.proj.files.contains_key("test_lamp_latches.st"),
         "{:?}",
         v.proj.files.keys().collect::<Vec<_>>()
     );
-    assert_eq!(v.proj.revisions().len(), revs + 1, "one version");
-    let page = v.proj.revisions().last().unwrap().page.clone().unwrap();
-    assert!(
-        page.starts_with("Instruction: add a horn and latch the lamp\nFile: main.st\n"),
-        "{page}"
-    );
-    assert!(
-        page.contains("Done in steps, each checked:\n1. Add a horn that sounds with start. Why: step done."),
-        "{page}"
-    );
+    assert_eq!(v.proj.revisions().len(), revs + 2, "one version per step");
+    assert_eq!(v.link.sent.len(), sent, "nothing asked after the last step");
+    assert!(v.instruct.pending.is_none() && !v.instruct.busy());
 }
 
 /// A step that still fails after its retries pauses the plan with what
-/// failed; trying again asks for the same step; Stop drops the plan and
-/// the file is as it was.
+/// failed; trying again asks for the same step; Stop ends the plan and
+/// keeps the steps already applied (docs/help/agent.md: "Try this step
+/// again, or Stop to keep what is applied so far"; Nick 2026-12-02).
+/// Replaces "Stop drops the plan and the file is as it was", from when
+/// no step was written before the last.
 #[test]
-fn a_step_that_fails_pauses_the_plan_for_the_engineer() {
+fn a_step_that_fails_pauses_the_plan_and_stop_keeps_the_steps_applied() {
     let mut v = mine();
+    let revs = v.proj.revisions().len();
     send(&mut v, "add a horn and latch the lamp");
     cut_off(&mut v);
     reply(&mut v, PLAN);
     reply(&mut v, &answer(&horn(), &horn_follows()));
+    crate::instruct_tests::apply(&mut v);
+    assert!(last_user(&v).contains("Step 2 of 2"), "{}", last_user(&v));
     // Step 2 never latches: red on every try.
     let red = answer(&horn(), &latches());
     for _ in 0..=crate::verify::RETRIES {
@@ -244,24 +254,29 @@ fn a_step_that_fails_pauses_the_plan_for_the_engineer() {
         panic!("{:?}", plan_state(&v))
     };
     assert_ne!(problems, Vec::<String>::new());
+    assert!(v.instruct.pending.is_none(), "a red step is not held to apply");
+    assert_eq!(
+        v.proj.files["main.st"],
+        horn(),
+        "step 1 stays, step 2 not written"
+    );
     let sent = v.link.sent.len();
     v.run_steps(&egui::Context::default());
     assert_eq!(v.link.sent.len(), sent + 1);
     assert!(last_user(&v).contains("Step 2 of 2"), "the same step again");
     v.stop_answer();
     assert!(!v.instruct.busy());
-    assert_eq!(v.instruct.outcome.as_ref().map(|o| o.kind), Some(Kind::Failed));
-    assert_eq!(v.proj.files["main.st"], LAMP, "nothing written");
-    assert!(
-        !v.proj.files.contains_key("test_horn.st"),
-        "not even a step that passed"
-    );
+    assert_eq!(v.proj.files["main.st"], horn(), "the step applied is kept");
+    assert!(v.proj.files.contains_key("test_horn.st"), "with its scenario");
+    assert!(!v.proj.files.contains_key("test_lamp_latches.st"));
+    assert_eq!(v.proj.revisions().len(), revs + 1);
 }
 
 /// A step that runs out of room is split into smaller steps by the Agent
 /// with nobody asked, and the plan carries on from the first of them
 /// (Nick, 2026-11-14, a screenshot of it: a pause whose only way on was
-/// "Try this step again", which ran out of room the same way).
+/// "Try this step again", which ran out of room the same way). Step 1 is
+/// applied first, as each step now waits for Apply (Nick 2026-12-02).
 #[test]
 fn a_step_that_runs_out_of_room_is_split_and_the_plan_carries_on() {
     let mut v = mine();
@@ -269,6 +284,7 @@ fn a_step_that_runs_out_of_room_is_split_and_the_plan_carries_on() {
     cut_off(&mut v);
     reply(&mut v, PLAN);
     reply(&mut v, &answer(&horn(), &horn_follows()));
+    crate::instruct_tests::apply(&mut v);
     let sent = v.link.sent.len();
     cut_off(&mut v);
     assert!(
@@ -301,13 +317,17 @@ fn a_step_that_runs_out_of_room_is_split_and_the_plan_carries_on() {
             "Drop the latch at power off."
         ]
     );
-    assert_eq!(p.done, 1, "the step that passed is kept");
+    assert_eq!(p.done, 1, "the step applied is kept");
     assert!(last_user(&v).contains("Step 2 of 3"), "{}", last_user(&v));
+    assert_eq!(v.proj.files["main.st"], horn(), "and stays written");
 }
 
 /// A step the Agent cannot split (its split is one step, or runs out of
-/// room too) pauses with what to do next in plain words; trying again
-/// asks for the step once more.
+/// room too) pauses with what happened in plain words: nothing was
+/// changed by that step, and the way on is "Try this step again"; it no
+/// longer sends the engineer off to ask for a part (docs/UI.md "One step
+/// is small", Nick 2026-12-02: "rather than redo the entire prompt").
+/// Trying again asks for the step once more.
 #[test]
 fn a_step_that_cannot_be_split_pauses_with_a_way_on() {
     let mut v = mine();
@@ -319,12 +339,17 @@ fn a_step_that_cannot_be_split_pauses_with_a_way_on() {
     let Some(PlanState::Paused(problems)) = plan_state(&v) else {
         panic!("{:?}", plan_state(&v))
     };
-    assert_eq!(
-        problems,
-        [
-            "Step 1 is too big for one answer and could not be split. Try it again, or stop and ask for this part by itself in a few words."
-        ]
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    let why = &problems[0];
+    assert!(why.starts_with("Step 1 "), "names the step: {why}");
+    assert!(why.contains("could not be split"), "{why}");
+    assert!(why.contains("Nothing was changed"), "{why}");
+    assert!(why.contains("Try this step again"), "{why}");
+    assert!(
+        !why.to_lowercase().contains("ask for"),
+        "nobody is told to ask for a part: {why}"
     );
+    assert_eq!(v.proj.files["main.st"], LAMP);
     let sent = v.link.sent.len();
     v.run_steps(&egui::Context::default());
     assert_eq!(v.link.sent.len(), sent + 1);

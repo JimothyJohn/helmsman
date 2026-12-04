@@ -73,6 +73,9 @@ pub struct BoxView {
     /// The change held in the Agent tab, drawn while Show Changes is on
     /// ([`crate::change_ui`]); the box keeps running the program it runs.
     shown_change: Option<crate::change_ui::Shown>,
+    /// The file an applied step of a plan is being saved to: the next
+    /// step is asked for once the box has it ([`Self::step_after_save`]).
+    next_after_save: Option<String>,
     /// The Deploy sheet's diagram: the source it draws and its viewer.
     sheet_diagram: Option<(String, crate::st_view::Viewer)>,
     /// The Trend tab: pinned signals from the box's history.
@@ -307,7 +310,7 @@ impl BoxView {
     fn start_afresh(&mut self, name: String) {
         self.agent.stop();
         self.agent.turns.clear();
-        self.instruct = crate::instruct::Instruct::default();
+        self.instruct = crate::instruct::Instruct::with_gens(self.projects.gens.clone());
         self.agent_pending = false;
         self.projects.deploy = Deploy::Idle;
         self.history_at = None;
@@ -322,7 +325,7 @@ impl BoxView {
     fn start_over(&mut self) {
         self.agent.stop();
         self.agent.turns.clear();
-        self.instruct = crate::instruct::Instruct::default();
+        self.instruct = crate::instruct::Instruct::with_gens(self.projects.gens.clone());
         self.devices_ui.adding = None;
         self.desk_screen = None;
         self.desk_user.clear();
@@ -401,18 +404,21 @@ impl BoxView {
     /// the Trend's pins (signed out) in `pins`.
     #[must_use]
     pub fn with_stores(tweaks: Box<dyn Storage>, pins: Box<dyn Storage>) -> Self {
+        let projects = BoxProjects::new();
         Self {
+            instruct: crate::instruct::Instruct::with_gens(projects.gens.clone()),
             trend: BoxTrend::new(pins),
             log: crate::messages::Log::default(),
             seen: BoxSeen::default(),
             state: BoxState::new(),
-            projects: BoxProjects::new(),
+            projects,
             files_ui: FilesUi::default(),
             devices_ui: crate::devices::DevicesUi::default(),
             session: None,
             view: None,
             agent_change: None,
             shown_change: None,
+            next_after_save: None,
             sheet_diagram: None,
             layers: Layers::load(tweaks),
             generation: 0,
@@ -432,7 +438,6 @@ impl BoxView {
             #[cfg(not(target_arch = "wasm32"))]
             chat_sent: Vec::new(),
             agent: crate::box_agent::BoxAgent::new(),
-            instruct: crate::instruct::Instruct::default(),
             design: crate::design_step::Designer::boxed(),
             #[cfg(target_arch = "wasm32")]
             design_http: crate::web::ChatHttp::default(),
@@ -743,7 +748,9 @@ impl BoxView {
         self.step_all(ctx, msgs, answers, now);
         self.chat_inbox(ctx);
         self.agent_at = now;
+        self.sync_open();
         self.settle_agent(ctx);
+        self.step_after_save(ctx);
         self.design_settle(ctx);
         self.watch(now);
     }
@@ -807,6 +814,16 @@ impl BoxView {
             .filter(|f| is_program(f) && files.contains_key(f))
             .or_else(|| files.keys().find(|f| is_program(f)).cloned())?;
         Some((o.name.clone(), crate::scope::Scope::File(file), files))
+    }
+
+    /// Why nothing can be sent for the open project while this page waits
+    /// for the box to rename, delete or replace it, if it waits.
+    fn act_waits(&self) -> Option<String> {
+        let o = self.projects.open.as_ref()?;
+        let act = self.projects.gens.waiting_for(&o.name)?;
+        Some(format!(
+            "This page asked to {act} and the box has not answered yet. Try again when it has. If it does not answer, reload the page: a held change is lost then."
+        ))
     }
 
     /// Why an instruction cannot go to the box's agent now, if it cannot.
@@ -904,7 +921,7 @@ impl BoxView {
     /// ([`crate::instruct::BOX_RULES`]) and then the same message the page
     /// sends, in a new conversation on the box.
     pub fn send_instruction(&mut self, ctx: &egui::Context) {
-        if let Some(why) = self.agent_blocked() {
+        if let Some(why) = self.agent_blocked().or_else(|| self.act_waits()) {
             self.instruct.failed(&why);
             return;
         }
@@ -1019,6 +1036,9 @@ impl BoxView {
         if !self.instruct.busy() {
             return;
         }
+        if self.end_stale_run(false) {
+            return;
+        }
         // An instruction belongs to the project it was typed in: another
         // open before the answer is in ends the run with nothing written,
         // so no retry is built from the other project's files.
@@ -1043,6 +1063,9 @@ impl BoxView {
             return;
         };
         self.answered_seq = self.agent.seq();
+        if self.end_stale_run(true) {
+            return;
+        }
         let proposals = turn.proposals();
         match turn.end {
             Some(End::Done { stop, .. }) if stop == "end_turn" => {}
@@ -1071,8 +1094,7 @@ impl BoxView {
         let step = self.with_env(scope, |i, env| i.answered(&turn.text, env));
         match step {
             Some(Step::Ask(ask)) => self.agent_send(&ask.text, false, ctx),
-            Some(Step::Apply(apply)) => self.agent_hold(apply),
-            // A box never asks for a plan (`steps` is the page's).
+            Some(Step::Apply(apply)) => self.agent_hold(apply, ctx),
             Some(Step::Done | Step::Wait) => {
                 self.instruct.proposed(&proposals);
                 self.log_agent();
@@ -1123,7 +1145,11 @@ impl BoxView {
     /// A checked answer is held, not saved: the Agent tab shows its size
     /// and the outputs it moves, and the engineer applies it
     /// (Nick, 2026-11-27, Show Changes).
-    fn agent_hold(&mut self, apply: crate::instruct::Apply) {
+    fn agent_hold(&mut self, apply: crate::instruct::Apply, ctx: &egui::Context) {
+        if self.stale(&apply.project, self.instruct.run_era).is_some() {
+            self.end_stale_run(true);
+            return;
+        }
         let Some((_, _, files)) = self.agent_files() else {
             self.instruct
                 .answer_not_written(&apply.file, "The project is no longer open.");
@@ -1137,13 +1163,126 @@ impl BoxView {
             self.agent_sizes(),
             self.projects.node_map.as_deref(),
         );
+        // More than one step may change: it is asked for again in steps,
+        // each held alone, and nothing is refused.
+        if summary.over_cap() && summary.unknown.is_none() {
+            let size = summary.size_line();
+            let scope = self.instruct.run.as_ref().map(|r| r.scope.clone());
+            match self.with_env(scope, |i, env| i.oversize(&size, env)) {
+                Some(crate::instruct::Over::Ask(ask)) => return self.agent_send(&ask.text, false, ctx),
+                Some(crate::instruct::Over::Paused) => return self.log_agent(),
+                Some(crate::instruct::Over::Hold) | None => {}
+            }
+        }
         self.instruct.hold(apply, summary);
         self.shown_change = None;
         self.log_agent();
     }
 
-    /// Builds or drops what Show Changes draws, to match the pending change.
+    /// The applied step of a plan is on the box: its next step is asked
+    /// for, with nothing typed. A step the box did not save ends the plan.
+    fn step_after_save(&mut self, ctx: &egui::Context) {
+        let Some(file) = self.next_after_save.clone() else {
+            return;
+        };
+        let project = self.instruct.ahead.as_ref().map(|r| r.project.clone());
+        let buf = self
+            .projects
+            .open
+            .as_ref()
+            .filter(|o| Some(&o.name) == project.as_ref())
+            .and_then(|o| o.bufs.get(&file));
+        let Some(buf) = buf else {
+            self.next_after_save = None;
+            self.instruct.step_dropped();
+            return self.log_agent();
+        };
+        if buf.saving.is_some() {
+            return;
+        }
+        self.next_after_save = None;
+        if buf.dirty() {
+            self.instruct.step_not_saved(&file);
+            return self.log_agent();
+        }
+        let scope = Some(crate::scope::Scope::File(file));
+        if let Some(ask) = self.with_env(scope, crate::instruct::Instruct::advance).flatten() {
+            self.agent_send(&ask.text, false, ctx);
+        }
+    }
+
+    /// Notes which project the page has open for the held change's
+    /// controls.
+    fn sync_open(&mut self) {
+        self.instruct.here = self.projects.open.as_ref().map(|o| o.name.clone());
+        self.instruct.nothing_open = self.projects.open.is_none();
+        self.instruct.waits_for = self.act_waits();
+    }
+
+    /// Why what was made for `name` at generation `era` is no longer for
+    /// the project of that name, if it is not: this page asked to rename,
+    /// delete or replace it ([`crate::instruct::Gens`]).
+    fn stale(&self, name: &str, era: u64) -> Option<String> {
+        if self.projects.gens.alive(name, era) {
+            return None;
+        }
+        Some(format!(
+            "{} before the answer came, so the answer is not used",
+            self.projects.gens.what(name)
+        ))
+    }
+
+    /// Ends the instruction under way when its project was renamed,
+    /// deleted or replaced since it was sent: nothing more is sent for it
+    /// and nothing of it is held or written. Whether it ended.
+    /// `answer`: an answer is in hand, so an act waiting for its reply
+    /// ends it too; without, only a run sent before the act is ended (one
+    /// sent while the act waits goes on until its answer or the reply).
+    fn end_stale_run(&mut self, answer: bool) -> bool {
+        let Some(why) = self.instruct.run.as_ref().and_then(|r| {
+            let era = self.instruct.run_era;
+            if answer || !self.projects.gens.same_era(&r.project, era) {
+                self.stale(&r.project, era)
+            } else {
+                None
+            }
+        }) else {
+            return false;
+        };
+        self.agent.stop();
+        #[cfg(target_arch = "wasm32")]
+        self.chat.abort();
+        self.instruct.failed(&why);
+        self.log_agent();
+        true
+    }
+
+    /// The pending change may not be shown or applied here: it is for
+    /// another project (or none is open), or this page asked to change its
+    /// project since.
+    fn held_for_other(&self) -> bool {
+        self.instruct.pending.as_ref().is_some_and(|p| {
+            !self.instruct.pending_alive()
+                || self
+                    .projects
+                    .open
+                    .as_ref()
+                    .is_none_or(|o| o.name != p.apply.project)
+        })
+    }
+
+    /// Builds or drops what Show Changes draws, to match the pending
+    /// change. A change held for another project is not drawn: its text is
+    /// that project's file, not this one's, and Show Changes goes off.
     fn sync_shown(&mut self) {
+        self.sync_open();
+        if self.held_for_other() {
+            self.shown_change = None;
+            if let Some(p) = &mut self.instruct.pending {
+                p.showing = false;
+            }
+            return;
+        }
         let Some(p) = self.instruct.pending.as_ref().filter(|p| p.showing) else {
             self.shown_change = None;
             return;
@@ -1151,7 +1290,7 @@ impl BoxView {
         if self
             .shown_change
             .as_ref()
-            .is_some_and(|s| s.text == p.apply.text && s.file == p.apply.file)
+            .is_some_and(|s| s.text == p.apply.text && s.file == p.apply.file && s.project == p.apply.project)
         {
             return;
         }
@@ -1175,7 +1314,10 @@ impl BoxView {
     /// A click on one of the pending change's buttons.
     fn change_act(&mut self, act: crate::instruct::Act) {
         use crate::instruct::Act as A;
+        self.sync_open();
+        let other = self.held_for_other();
         match act {
+            A::ShowChanges | A::ApplyChange if other => {}
             A::ShowChanges => {
                 if let Some(p) = &mut self.instruct.pending {
                     p.showing = !p.showing;
@@ -1194,10 +1336,11 @@ impl BoxView {
                     })
                     .map(|b| b.text.clone())
                     .unwrap_or_default();
+                let era = self.instruct.pending.as_ref().map_or(0, |p| p.era);
                 match self.instruct.take_pending(&now) {
                     Ok(apply) => {
                         self.shown_change = None;
-                        self.agent_write(&apply);
+                        self.agent_write(&apply, era);
                     }
                     Err(_) => self.log_agent(),
                 }
@@ -1212,7 +1355,11 @@ impl BoxView {
 
     /// A checked answer saved into the box's project: the file with the
     /// change's History entry, then its scenarios as requirement tests.
-    fn agent_write(&mut self, apply: &crate::instruct::Apply) {
+    fn agent_write(&mut self, apply: &crate::instruct::Apply, era: u64) {
+        if let Some(why) = self.stale(&apply.project, era) {
+            self.instruct.not_written(&apply.file, &why);
+            return self.log_agent();
+        }
         if self
             .projects
             .open
@@ -1269,6 +1416,9 @@ impl BoxView {
             text: apply.text.clone(),
         });
         self.instruct.applied(apply, undo);
+        if self.instruct.ahead.is_some() {
+            self.next_after_save = Some(apply.file.clone());
+        }
         self.log_agent();
     }
 
@@ -1292,6 +1442,9 @@ impl BoxView {
                 }
                 _ => why,
             });
+        }
+        if let Some(why) = self.act_waits() {
+            return Some(why);
         }
         if !self.agent.status.can_send() {
             return Some(self.agent.status.line());
@@ -1442,7 +1595,7 @@ impl BoxView {
             .filter(|b| b.loaded)
             .map(|b| b.text.clone())?;
         let built = self.design_built.get(&o.name).copied().unwrap_or(0);
-        let blocked = self.agent_blocked().or_else(|| {
+        let blocked = self.agent_blocked().or_else(|| self.act_waits()).or_else(|| {
             if self.instruct.busy() {
                 Some("Still working on the last instruction.".to_string())
             } else {
@@ -1460,7 +1613,11 @@ impl BoxView {
     /// steps run on this box's Agent, `Design::step_brief` as each step's
     /// instruction.
     pub fn build_design(&mut self, ctx: &egui::Context) {
-        if self.agent_blocked().is_some() || self.instruct.busy() || self.instruct.pending.is_some() {
+        if self.agent_blocked().is_some()
+            || self.act_waits().is_some()
+            || self.instruct.busy()
+            || self.instruct.pending.is_some()
+        {
             return;
         }
         let Some((project, text)) = self.projects.open.as_ref().and_then(|o| {
@@ -1861,7 +2018,7 @@ impl BoxView {
             self.chat.status(ui.ctx());
         }
         let ctx = ui.ctx().clone();
-        self.instruct.here = self.projects.open.as_ref().map(|o| o.name.clone());
+        self.sync_open();
         let view = crate::instruct::View {
             target: self
                 .agent_files()
@@ -1875,6 +2032,7 @@ impl BoxView {
             // The question card is the page's for now (TODO.md
             // `agent-wait-questions`: a box after `agent-progress-box`).
             card: None,
+            menu_open: false,
             big: None,
             io: None,
             versions: self.versions(),
@@ -1915,12 +2073,18 @@ impl BoxView {
             Some(Act::Undo) => self.undo_change(),
             Some(Act::Review(id)) => self.wants_review = Some(id),
             // A box's change goes through a deploy: no arrows here.
-            // A box never plans in steps (`steps` is the page's).
             Some(Act::Offer(k)) => self.take_offer(k, &ctx),
             Some(Act::Revision(n)) => self.step_to(n),
             Some(Act::Details(n)) => self.show_revision(n),
             Some(a @ (Act::ShowChanges | Act::ApplyChange | Act::DiscardChange)) => self.change_act(a),
-            Some(Act::RunSteps | Act::Answer(_) | Act::Split | Act::OneGo) | None => {}
+            // A paused step of a plan is tried again.
+            Some(Act::RunSteps) => {
+                let scope = self.instruct.run.as_ref().map(|r| r.scope.clone());
+                if let Some(ask) = self.with_env(scope, crate::instruct::Instruct::approve).flatten() {
+                    self.agent_send(&ask.text, false, &ctx);
+                }
+            }
+            Some(Act::Answer(_) | Act::Split | Act::OneGo) | None => {}
         }
     }
 
