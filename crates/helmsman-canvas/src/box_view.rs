@@ -1174,7 +1174,10 @@ impl BoxView {
             let size = summary.size_line();
             let scope = self.instruct.run.as_ref().map(|r| r.scope.clone());
             match self.with_env(scope, |i, env| i.oversize(&size, env)) {
-                Some(crate::instruct::Over::Ask(ask)) => return self.agent_send(&ask.text, false, ctx),
+                Some(crate::instruct::Over::Ask(ask)) => {
+                    self.instruct.spare(apply);
+                    return self.agent_send(&ask.text, false, ctx);
+                }
                 Some(crate::instruct::Over::Paused) => return self.log_agent(),
                 Some(crate::instruct::Over::Whole) => summary.whole = true,
                 Some(crate::instruct::Over::Hold) | None => {}

@@ -129,25 +129,27 @@ impl Summary {
         None
     }
 
-    /// What to look at before applying, shown and never blocking: a step
-    /// held whole over the cap, and an output the instruction does not
-    /// name (a line each).
+    /// An output the instruction does not name: shown, never blocking.
     #[must_use]
     pub fn warning(&self) -> Option<String> {
-        let big = (self.whole && self.over_cap()).then(|| {
-            format!(
-                "This step is bigger than usual: {} (a step is usually at most {MAX_BLOCKS} blocks or {MAX_LINES} lines). It could not be made smaller. Look it over before you apply.",
-                self.size_line()
-            )
-        });
-        let unnamed = (!self.unnamed.is_empty()).then(|| {
+        (!self.unnamed.is_empty()).then(|| {
             format!(
                 "It changes {}, which the instruction does not name. Check it before you apply.",
                 join_names(&self.unnamed)
             )
-        });
-        let lines: Vec<String> = big.into_iter().chain(unnamed).collect();
-        (!lines.is_empty()).then(|| lines.join("\n"))
+        })
+    }
+
+    /// A step held whole over the cap ([`Self::whole`]): how big it is
+    /// and that it could not be made smaller. Shown, never blocking.
+    #[must_use]
+    pub fn whole_note(&self) -> Option<String> {
+        (self.whole && self.over_cap()).then(|| {
+            format!(
+                "This step is bigger than usual: {} (a step is usually at most {MAX_BLOCKS} blocks or {MAX_LINES} lines). It could not be made smaller. Look it over before you apply.",
+                self.size_line()
+            )
+        })
     }
 }
 

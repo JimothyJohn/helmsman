@@ -226,6 +226,11 @@ pub struct Plan {
     /// For a design's batch: how many of its steps came before this
     /// batch, and how many it has in all.
     pub of: Option<(usize, usize)>,
+    /// The step's checked answer that came back over the size cap, kept
+    /// while it is asked for as smaller steps ([`Instruct::spare`]): held
+    /// whole if the split comes to nothing, so a checked answer is never
+    /// thrown away for its size.
+    pub spare: Option<Apply>,
 }
 
 /// Where a plan is.
@@ -651,7 +656,14 @@ impl Pending {
             "(held, not applied) {}\n  A change was proposed for this instruction and is held, not applied. The page showed:",
             clean(&self.apply.instruction, MAX_INSTRUCTION)
         );
-        for t in [self.summary.refusal(), self.summary.warning()].iter().flatten() {
+        for t in [
+            self.summary.refusal(),
+            self.summary.whole_note(),
+            self.summary.warning(),
+        ]
+        .iter()
+        .flatten()
+        {
             for line in t.lines().filter(|l| !l.trim().is_empty()) {
                 out.push_str("\n  ");
                 out.push_str(line.trim());
@@ -1150,6 +1162,7 @@ impl Instruct {
             diagnostics: env.diagnostics.to_vec(),
             splits: 0,
             briefs: Vec::new(),
+            spare: None,
             untested: Vec::new(),
             of: None,
         }));
@@ -1217,6 +1230,7 @@ impl Instruct {
                 diagnostics: env.diagnostics.to_vec(),
                 splits: 0,
                 briefs,
+                spare: None,
                 untested: Vec::new(),
                 of: Some((offset, total)),
             })),
@@ -1413,6 +1427,14 @@ impl Instruct {
             Mode::Steps(plan) => {
                 // A design's step is not split: its brief names the parts
                 // and requirements, and a smaller step would lose them.
+                // The split of a checked step ran out of room: that step
+                // is held whole.
+                if plan.state == PlanState::Splitting
+                    && let Some(apply) = plan.spare.take()
+                {
+                    plan.state = PlanState::Running;
+                    return Step::Apply(apply);
+                }
                 if plan.state == PlanState::Splitting
                     || plan.splits >= crate::steps::MAX_SPLITS
                     || !plan.briefs.is_empty()
@@ -1443,6 +1465,16 @@ impl Instruct {
             unreachable!("only a plan has steps")
         };
         let parts = crate::steps::parse(answer);
+        if parts.len() < 2
+            && let Some(apply) = plan.spare.take()
+        {
+            // No smaller steps came back for a step that had passed its
+            // checks: it is held whole.
+            plan.state = PlanState::Running;
+            self.run = Some(run);
+            return Step::Apply(apply);
+        }
+        plan.spare = None;
         if parts.len() < 2 {
             plan.state = PlanState::Paused(vec![too_big(plan.done, applied_by_step(plan))]);
             self.run = Some(run);
@@ -1820,6 +1852,19 @@ impl Instruct {
         plan.splits += 1;
         let text = crate::steps::split_request_for_size(&run.instruction, &plan.steps, plan.done, size);
         Over::Ask(Self::plan_ask(run, env, text, self.edits, &self.about))
+    }
+
+    /// Keeps `apply`, the checked answer [`Self::oversize`] just asked for
+    /// again as smaller steps, in case none come back.
+    pub fn spare(&mut self, apply: Apply) {
+        if let Some(Run {
+            mode: Mode::Steps(plan),
+            ..
+        }) = &mut self.run
+            && plan.state == PlanState::Splitting
+        {
+            plan.spare = Some(apply);
+        }
     }
 
     /// The held step of a plan was applied and saved: `env` is the
@@ -4532,8 +4577,16 @@ fn pending_ui(
         )
         .tip("What the change does on the machine. Nothing is written yet.");
     chrome.hit("agent pending", r.rect);
+    let whole = p.summary.whole_note();
     let r = ui
-        .add(egui::Label::new(RichText::new(p.summary.size_line()).color(t.fg)).wrap())
+        .add(
+            egui::Label::new(RichText::new(p.summary.size_line()).color(if whole.is_some() {
+                t.ink(crate::st_view::brand::WARN)
+            } else {
+                t.fg
+            }))
+            .wrap(),
+        )
         .tip("How much it changes. One step is at most 8 blocks or 30 lines.");
     chrome.hit("agent pending size", r.rect);
     if let Some(note) = p.summary.note() {
@@ -4633,6 +4686,18 @@ fn pending_ui(
             act = Some(Act::DiscardChange);
         }
     });
+    // Why a step over the cap is held all the same, under the buttons
+    // like every long text here.
+    if let Some(note) = &whole {
+        let r = ui
+            .add(
+                egui::Label::new(RichText::new(note).color(t.ink(crate::st_view::brand::WARN)))
+                    .wrap()
+                    .selectable(true),
+            )
+            .tip("Apply stays on: look at the change with Show Changes first.");
+        chrome.hit("agent pending whole", r.rect);
+    }
     // Which checks, under the buttons: the list never pushes Apply out
     // of sight.
     if checks {

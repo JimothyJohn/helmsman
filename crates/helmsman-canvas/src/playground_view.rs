@@ -1399,6 +1399,7 @@ impl PlaygroundView {
             let size = summary.size_line();
             match self.with_env(|i, env| i.oversize(&size, env)) {
                 Some(crate::instruct::Over::Ask(ask)) => {
+                    self.instruct.spare(apply);
                     self.asked_at = ctx.input(|i| i.time);
                     return self.send_ask(&ask, ctx);
                 }
