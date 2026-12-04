@@ -63,6 +63,14 @@ deploy() {
   done
   [ -n "${zone:-}" ] || die "no Route 53 zone holds $DOMAIN; nothing deployed"
   hash=$(printf '%s' "$(auth_header)" | shasum -a 256 | cut -d' ' -f1)
+  # A first create that failed leaves an empty stack that takes no update.
+  if [ "$(aws cloudformation describe-stacks --stack-name "$STACK" \
+    --query 'Stacks[0].StackStatus' --output text 2>/dev/null)" = ROLLBACK_COMPLETE ]; then
+    echo "removing the empty stack a failed first deploy left"
+    aws cloudformation delete-stack --stack-name "$STACK" &&
+      aws cloudformation wait stack-delete-complete --stack-name "$STACK" ||
+      die "the failed stack $STACK could not be removed; nothing deployed"
+  fi
   echo "deploying $STACK for $DOMAIN (zone ${zone##*/}); a first run waits for the certificate and CloudFront, about 10 min"
   aws cloudformation deploy --stack-name "$STACK" --template-file "$ROOT/infra/staging-site.yaml" \
     --no-fail-on-empty-changeset --tags project=helmsman environment=staging \
