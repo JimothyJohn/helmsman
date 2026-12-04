@@ -167,9 +167,12 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   bigger than usual: {size} (a step is usually at most 8 blocks or 30
   lines). The request to split it into smaller steps failed: {why}. It
   is held as it came. Look it over before you apply.", {why} the
-  failure's own words (the error with its status, "timed out", "the
-  answer was cut off (budget)") with their last period trimmed, never
-  telling the engineer to ask for a part; its tip leaves out "This one
+  failure's own words (the error with its status, "timed out", and
+  for an answer that ran out of room, on either page, "the answer ran
+  out of room before it was finished", never a raw stop code; another
+  stop on a box reads "the answer stopped ({stop})" unless the box gave
+  its own why) with their last period trimmed, never telling the
+  engineer to ask for a part; its tip leaves out "This one
   could not be made smaller." The reason belongs to that step: a later
   step held whole for another cause says only that it could not be made
   smaller. An output

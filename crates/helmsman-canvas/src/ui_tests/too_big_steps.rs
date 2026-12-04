@@ -1268,7 +1268,13 @@ fn a_checked_step_whose_split_request_runs_out_of_room_is_held_whole() {
     cut_off(sim(&mut h));
     h.wait(0.3);
     assert_eq!(requests(&mut h), n, "nothing more asked: {}", screen_text(&h));
-    assert_held_whole_because(&h, 2, NAMES[1], "31 lines", Some("ran out of room"));
+    assert_held_whole_because(
+        &h,
+        2,
+        NAMES[1],
+        "31 lines",
+        Some("the answer ran out of room before it was finished"),
+    );
     h.press("agent apply");
     h.wait(0.3);
     assert_eq!(main_st(&h), noted(41), "Apply wrote the kept answer");

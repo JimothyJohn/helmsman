@@ -892,6 +892,19 @@ fn on_a_box_a_checked_step_over_the_cap_that_cannot_be_made_smaller_is_held_and_
     }
 }
 
+/// Round 6: why a split that ran out of room failed, in the page's words on
+/// both pages; never the raw stop code (reviewer, round 3: a plant engineer
+/// reads this note).
+const RAN_OUT: &str = "the answer ran out of room before it was finished";
+
+/// The note of the step held whole names no raw stop code.
+fn assert_no_stop_code(h: &Harness) {
+    let note = squash(&text_in(h, "agent pending whole"));
+    for code in ["budget", "max_tokens"] {
+        assert!(!note.contains(code), "no {code:?} in the note: {note:?}");
+    }
+}
+
 /// On a box, a step's checked answer over the cap is kept while the step
 /// is asked for as smaller steps; when that request runs out of room (the
 /// box ends the turn on its budget), the kept answer is held whole: no
@@ -908,7 +921,8 @@ fn on_a_box_a_checked_step_whose_split_request_runs_out_of_room_is_held_whole() 
     assert_eq!(more, 1, "a request to split step 2 goes out");
     let more = box_cut_off(&b, &jar, &mut h, &mut sent);
     assert_eq!(more, 0, "nothing more asked: {}", screen_text(&h));
-    assert_box_held_whole_because(&h, 2, 3, NAMES[1], Some("cut off (budget)"));
+    assert_box_held_whole_because(&h, 2, 3, NAMES[1], Some(RAN_OUT));
+    assert_no_stop_code(&h);
     h.press("agent apply");
     sent.extend(settle_box(&b, &jar, &mut h));
     h.wait(0.2);
@@ -919,8 +933,9 @@ fn on_a_box_a_checked_step_whose_split_request_runs_out_of_room_is_held_whole() 
 
 /// The box's Agent ends the turn in flight `how`: `"failed"` (the request
 /// broke, its reason ending in a period), `"status"` (the box answered 500)
-/// or `"max_tokens"` (the answer was cut off at the model's limit). The page's calls to the box carried
-/// out; how many messages the page sent after it.
+/// or `"max_tokens"` (the answer was cut off at the model's limit). The
+/// page's calls to the box carried out; how many messages the page sent
+/// after it.
 fn box_split_ends(b: &Bench, jar: &Jar, h: &mut Harness, sent: &mut Vec<PReq>, how: &str) -> usize {
     use crate::box_agent::Incoming;
     let n = asked(h);
@@ -979,9 +994,12 @@ fn on_a_box_a_checked_step_whose_split_request_fails_is_held_whole() {
         let reason = match how {
             "failed" => "connection reset by peer",
             "status" => "500",
-            _ => "cut off (max_tokens)",
+            _ => RAN_OUT,
         };
         assert_box_held_whole_because(&h, 2, 3, NAMES[1], Some(reason));
+        if how == "max_tokens" {
+            assert_no_stop_code(&h);
+        }
         let file = on_box(&b, "line", "main.st");
         assert!(
             file.contains("(* note 9 *)") && !file.contains("(* note 10 *)"),
@@ -1223,7 +1241,7 @@ fn on_a_box_a_reason_from_one_steps_failed_split_never_shows_on_a_later_step_hel
     box_step_two_asked(&b, &jar, &mut h, &mut sent);
     assert_eq!(answered(&b, &jar, &mut h, &mut sent, &answer(&noted(41))), 1);
     assert_eq!(box_cut_off(&b, &jar, &mut h, &mut sent), 0);
-    assert_box_held_whole_because(&h, 2, 3, NAMES[1], Some("cut off (budget)"));
+    assert_box_held_whole_because(&h, 2, 3, NAMES[1], Some(RAN_OUT));
     h.press("agent apply");
     sent.extend(settle_box(&b, &jar, &mut h));
     h.wait(0.2);
@@ -1236,7 +1254,7 @@ fn on_a_box_a_reason_from_one_steps_failed_split_never_shows_on_a_later_step_hel
     let more = answered(&b, &jar, &mut h, &mut sent, &plan(&STEPS[2..3]));
     assert_eq!(more, 0, "its split is the one step: held whole");
     let note = squash(&text_in(&h, "agent pending whole"));
-    for stale in ["budget", "failed", "cut off", "held as it came"] {
+    for stale in ["budget", "failed", "ran out of room", "held as it came"] {
         assert!(
             !note.contains(stale),
             "step 2's failure {stale:?} is not in step 3's note: {note:?}"
@@ -1253,4 +1271,55 @@ fn on_a_box_a_reason_from_one_steps_failed_split_never_shows_on_a_later_step_hel
         "how much it changes. a step is usually at most 8 blocks or 30 lines. this one could not be made smaller.",
         "and its tip says so"
     );
+}
+
+/// Round 6 on a box: a split turn that ends on a stop other than
+/// `end_turn`, `budget` or `max_tokens` holds the step whole with "the
+/// answer stopped (<stop>)", unless the box gave a `why` with it, which
+/// is the reason then.
+#[test]
+fn on_a_box_a_split_that_stops_any_other_way_gives_the_stop_or_the_boxs_why() {
+    use crate::box_agent::Incoming;
+    for (why, reason) in [
+        (None, "the answer stopped (refusal)"),
+        (
+            Some("the model would not write this change"),
+            "the model would not write this change",
+        ),
+    ] {
+        let b = Bench::new();
+        let jar = Jar::default();
+        let mut h = box_page(&b, &jar);
+        let mut sent = Vec::new();
+        box_step_two_asked(&b, &jar, &mut h, &mut sent);
+        assert_eq!(answered(&b, &jar, &mut h, &mut sent, &answer(&noted(41))), 1);
+        let n = asked(&mut h);
+        let seq = h.bv().chat_sent.last().expect("a message").seq;
+        let ev = |name: &str, d: Json| format!("event: {name}\ndata: {d}\n\n");
+        let body = [
+            ev("session", serde_json::json!({"id": "s1"})),
+            ev("done", serde_json::json!({"stop": "refusal", "why": why})),
+        ]
+        .concat();
+        h.bv().agent.apply(Incoming::Chunk { seq, text: body });
+        h.bv().agent.apply(Incoming::End { seq });
+        sent.extend(settle_box(&b, &jar, &mut h));
+        h.wait(0.2);
+        sent.extend(settle_box(&b, &jar, &mut h));
+        assert_eq!(
+            asked(&mut h),
+            n,
+            "{reason}: nothing more asked: {}",
+            screen_text(&h)
+        );
+        assert_box_held_whole_because(&h, 2, 3, NAMES[1], Some(reason));
+        if why.is_some() {
+            let note = squash(&text_in(&h, "agent pending whole"));
+            assert!(
+                !note.contains("(refusal)"),
+                "the box's why wins over the stop: {note:?}"
+            );
+        }
+        assert_eq!(saves(&sent), 1, "{reason}: held, not saved");
+    }
 }
