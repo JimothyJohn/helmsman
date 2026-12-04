@@ -3014,7 +3014,11 @@ pub fn clock(secs: u64, estimate: Option<(u64, u64)>) -> String {
     let took = span(secs);
     match estimate {
         Some((_, most)) => {
-            let most = if most >= 120 { most.div_ceil(60) * 60 } else { most };
+            let most = if most >= 120 {
+                most.div_ceil(60).saturating_mul(60)
+            } else {
+                most
+            };
             if secs <= most {
                 format!("{took} · up to {}", span(most))
             } else {
