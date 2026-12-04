@@ -324,13 +324,18 @@ fn a_design_is_read_kept_and_built_a_batch_at_a_time_without_the_pane_growing() 
     h.press("design build");
     h.wait(0.3);
     assert_eq!(sim(&mut h).link.sent.len(), sent + 1);
-    assert!(h.has("agent plan steps"));
+    // Nick, 2026-12-04: no list of steps while the batch runs, one line
+    // that names the design's step.
+    assert!(!h.has("agent plan steps") && !h.has("agent step 1"), "no list");
     assert!(
-        h.drew("Building steps 1 to 6 of 19 of the design"),
-        "said in the UI"
+        !h.drew("Building steps 1 to 6 of 19 of the design"),
+        "no head while it runs"
     );
-    assert!(h.drew("1. "), "the steps are listed");
-    in_panel(&h, left, &["agent plan steps"]);
+    assert!(
+        h.drew("Building step 1 of 19 of the design · "),
+        "said in the UI, with the clock"
+    );
+    in_panel(&h, left, &["agent working"]);
     let d = design::parse(&design::join([LINE_1, LINE_2]));
     let (_, req) = sim(&mut h).link.sent.last().cloned().unwrap();
     let body: Json = serde_json::from_str(&req.body).unwrap();
@@ -653,4 +658,196 @@ fn on_a_box_the_window_takes_documents_with_the_boxs_caps() {
         );
         assert!(h.small_text().is_empty(), "{w}: {:?}", h.small_text());
     }
+}
+
+// ---- the wait of a design's batch (Nick, 2026-12-04: "The user purely is
+// curious as to how long its currently expected to take. So long as you
+// can somewhat accurately have a high end pessimistic view of that focus
+// on that.") ----
+
+/// The waiting line the last frame drew (`agent working`), as one string.
+fn waiting_line(h: &Harness) -> String {
+    fn walk(s: &eframe::egui::Shape, r: Rect, out: &mut String) {
+        match s {
+            eframe::egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, r, out)),
+            eframe::egui::Shape::Text(t) if r.expand(2.0).contains(t.visual_bounding_rect().center()) => {
+                out.push_str(t.galley.text());
+                out.push(' ');
+            }
+            _ => {}
+        }
+    }
+    let r = h.rect("agent working");
+    let mut out = String::new();
+    for c in &h.shapes {
+        walk(&c.shape, r, &mut out);
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The seconds a clock text (`4 s`, `2 min`, `2 min 5 s`) reads.
+fn secs_of(span: &str) -> u64 {
+    let w: Vec<&str> = span.split_whitespace().collect();
+    match w.as_slice() {
+        [s, "s"] => s.parse().unwrap(),
+        [m, "min"] => m.parse::<u64>().unwrap() * 60,
+        [m, "min", s, "s"] => m.parse::<u64>().unwrap() * 60 + s.parse::<u64>().unwrap(),
+        _ => panic!("not a clock: {span:?}"),
+    }
+}
+
+/// The waiting line: its words, the seconds since the wait began, and
+/// the bound it shows (`None` once past it).
+fn clock_of(h: &Harness) -> (String, u64, Option<u64>) {
+    let line = waiting_line(h);
+    let parts: Vec<&str> = line.split(" · ").collect();
+    assert!(parts.len() >= 2, "a clock on the line: {line:?}");
+    let most = parts.get(2).and_then(|p| p.strip_prefix("up to ")).map(secs_of);
+    (parts[0].to_string(), secs_of(parts[1]), most)
+}
+
+/// The Agent answers the chat request in flight with `text`, taken in by
+/// the page's own frames (page time runs on).
+fn chat_answer(h: &mut Harness, text: &str) {
+    let (seq, _) = sim(h).link.sent.last().cloned().expect("a request");
+    sim(h).link.inbox.push(Incoming::Chunk {
+        seq,
+        text: crate::instruct_tests::stream(text),
+    });
+    sim(h).link.inbox.push(Incoming::End { seq });
+    h.wait(0.3);
+}
+
+/// Page time passes with the request in flight.
+fn later(h: &mut Harness, secs: f64) {
+    h.time += secs;
+    h.frame(Vec::new());
+    h.wait(0.2);
+}
+
+/// 4: a design's batch is written once, so its wait is the whole batch.
+/// The clock runs from the first step's request and does not start again
+/// at the second. The bound is the request in flight at the figure for
+/// the batch's own copy of the file and each step after it at half that,
+/// rounded up to 5 s; once step 1 is back it is the time taken plus step
+/// 2 at the figure for the copy as step 1 left it, which a fast step
+/// keeps under the first bound; past it, the line says so (Nick,
+/// 2026-12-04, review round 1).
+#[test]
+fn a_design_batchs_clock_runs_through_its_steps_and_its_bound_covers_the_rest() {
+    use crate::instruct_tests::{LAMP, horn_follows, latches, mine};
+    let row = "| lamp_on | Out | BOOL | TRUE lights the lamp |\n";
+    assert!(LAMP_DESIGN.contains(row));
+    let design = LAMP_DESIGN.replace(
+        row,
+        &format!("{row}| horn | Out | BOOL | TRUE sounds the horn |\n"),
+    );
+    let mut v = mine();
+    v.proj.files.insert(DESIGN_FILE.into(), design);
+    v.proj.save_as("kept the design", None);
+    let mut app = App::sim();
+    app.sim = Some(v);
+    let mut h = Harness::new(app);
+    h.app.chrome.dock(crate::editor::Pane::Claude, true);
+    if !h.has("agent instruction") {
+        h.press("tab claude");
+    }
+    h.wait(0.2);
+    let ctx = h.ctx.clone();
+    sim(&mut h).build_design(&ctx);
+    h.wait(0.2);
+    let (words, secs, most) = clock_of(&h);
+    assert_eq!(words, "Building step 1 of 2 of the design");
+    assert!(secs <= 1, "the clock starts with the first request: {secs}");
+    let first = most.unwrap_or_else(|| panic!("a bound: {}", waiting_line(&h)));
+    // The figure for a copy of `code`: the estimate's high end for its
+    // lines (a last line with or without its newline).
+    let figures = |code: &str| {
+        let n = code.lines().count();
+        [n, n + 1].map(|n| crate::instruct::estimate_secs(Some(n)).1)
+    };
+    let want: Vec<u64> = figures(LAMP)
+        .iter()
+        .map(|&one| one + one.div_ceil(10) * 5)
+        .collect();
+    assert!(
+        want.iter().any(|&w| (w..=w + 1).contains(&first)),
+        "step 1 at the copy's figure and step 2 at half of it, {want:?}: {}",
+        waiting_line(&h)
+    );
+    let run = sim(&mut h).instruct.run.clone().expect("a run");
+    assert_eq!(crate::instruct::requests_left(&run), 2, "{:?}", run.mode);
+    // Step 1 comes back after 12 s.
+    later(&mut h, 12.0);
+    let (_, secs, most) = clock_of(&h);
+    assert!((12..=13).contains(&secs), "page time: {secs}");
+    assert_eq!(most, Some(first), "nothing back yet, the bound holds");
+    let horn = LAMP
+        .replace("  lamp : BOOL;\n", "  lamp : BOOL;\n  horn : BOOL;\n")
+        .replace("lamp := start;\n", "lamp := start;\nhorn := start;\n");
+    let n = sim(&mut h).link.sent.len();
+    chat_answer(
+        &mut h,
+        &format!("Why: step done.\n\n```st\n{horn}```\n\n{}", horn_follows()),
+    );
+    assert_eq!(sim(&mut h).link.sent.len(), n + 1, "step 2 is asked for");
+    let run = sim(&mut h).instruct.run.clone().expect("a run");
+    assert_eq!(crate::instruct::requests_left(&run), 1, "{:?}", run.mode);
+    let (words, secs, most) = clock_of(&h);
+    assert_eq!(words, "Building step 2 of 2 of the design");
+    assert!(
+        (12..=14).contains(&secs),
+        "the clock did not start again at step 2: {}",
+        waiting_line(&h)
+    );
+    let second = most.unwrap_or_else(|| panic!("still within it: {}", waiting_line(&h)));
+    // What it has taken (12 s), and step 2 at the figure for the copy
+    // with the horn in it.
+    let each = figures(&horn);
+    assert!(
+        each.iter().any(|&e| (12 + e..=14 + e).contains(&second)),
+        "about 12 s taken and one of {each:?} s to come: {}",
+        waiting_line(&h)
+    );
+    // Step 2 runs on past the bound.
+    later(&mut h, (second - secs) as f64 + 2.0);
+    let (_, secs, most) = clock_of(&h);
+    assert!(secs > second && most.is_none(), "{}", waiting_line(&h));
+    assert!(
+        waiting_line(&h).ends_with(&format!("longer than the {second} s expected")),
+        "{}",
+        waiting_line(&h)
+    );
+    assert!(!h.has("agent plan steps"), "still no list");
+    let latched = horn.replace("lamp := start;\n", "lamp := start OR lamp;\n");
+    chat_answer(
+        &mut h,
+        &format!("Why: step done.\n\n```st\n{latched}```\n\n{}", latches()),
+    );
+    assert!(!h.has("agent working"), "the batch is back and held");
+    // Step 1 came back in 12 s, under half its figure. The bound is what
+    // is expected from the file as it now is (Nick, 2026-12-04, review
+    // round 2): from step 1 to step 2 it rises by no more than the growth
+    // of the per-request figure over the requests still to come (step 2,
+    // in flight, in full), and is exactly the time taken plus step 2 at
+    // the figure for the copy with the horn in it.
+    let figure = |code: &str| crate::instruct::estimate_secs(Some(code.lines().count())).1;
+    let (one_1, one_2) = (figure(LAMP), figure(&horn));
+    assert_eq!(
+        first,
+        crate::instruct::wait_most(one_1, 2),
+        "step 1's bound: both steps at the 9-line copy's {one_1} s"
+    );
+    let (now_1, now_2) = (
+        crate::instruct::wait_most(one_1, 1),
+        crate::instruct::wait_most(one_2, 1),
+    );
+    assert!(
+        (12 + now_2..=13 + now_2).contains(&second),
+        "step 2's bound: 12 s taken and {now_2} s for step 2 on the copy step 1 left: {second}"
+    );
+    assert!(
+        second <= first + now_2.saturating_sub(now_1),
+        "the bound rose from {first} to {second}, more than the figure grew ({one_1} s to {one_2} s)"
+    );
 }
