@@ -316,8 +316,20 @@ fn a_key_held_from_the_describe_tab_onto_the_sheets_deploy_never_deploys() {
                 break;
             }
             h.frame(vec![
-                Event::Key { key: egui::Key::Tab, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::SHIFT },
-                Event::Key { key: egui::Key::Tab, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::SHIFT },
+                Event::Key {
+                    key: egui::Key::Tab,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::SHIFT,
+                },
+                Event::Key {
+                    key: egui::Key::Tab,
+                    physical_key: None,
+                    pressed: false,
+                    repeat: false,
+                    modifiers: Modifiers::SHIFT,
+                },
             ]);
             h.frame(vec![]);
         }
@@ -331,6 +343,17 @@ fn a_key_held_from_the_describe_tab_onto_the_sheets_deploy_never_deploys() {
         sent.extend(hold(&b, &jar, &mut h, key, 1.5));
         sent.extend(settle_box(&b, &jar, &mut h));
         assert_eq!(deploys(&sent), 0, "{key:?}: a held key deployed: {sent:?}");
+        // Control: let go, then one new Enter on the sheet deploys.
+        h.frame(vec![key_ev(key, false, false)]);
+        h.wait(0.2);
+        let sent = settle_box(&b, &jar, &mut h);
+        assert_eq!(deploys(&sent), 0, "{key:?}: the release deployed: {sent:?}");
+        assert!(sheet_up(&h), "{key:?}: the sheet is still up");
+        tap(&mut h, egui::Key::Enter);
+        let sent = settle_box(&b, &jar, &mut h);
+        h.wait(0.3);
+        let sent = [sent, settle_box(&b, &jar, &mut h)].concat();
+        assert_eq!(deploys(&sent), 1, "{key:?}: a new Enter deployed: {sent:?}");
     }
 }
 
@@ -412,4 +435,3 @@ fn is_yellow(c: egui::Color32) -> bool {
     let (r, g, b) = (i32::from(c.r()), i32::from(c.g()), i32::from(c.b()));
     r >= 180 && g >= 140 && b < 110 && (r - g).abs() < 90
 }
-

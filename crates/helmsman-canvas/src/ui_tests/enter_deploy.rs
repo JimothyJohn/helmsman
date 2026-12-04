@@ -556,6 +556,22 @@ fn a_repeat_with_no_new_press_never_deploys() {
     h.frame(vec![enter(false, false)]);
     h.wait(0.2);
     assert_untouched(&mut h, "repeats alone", &before);
+    // Control: the next new press, in the same state, does deploy.
+    tap(&mut h);
+    h.wait(0.3);
+    assert_deployed(&mut h, "the new press after the repeats", before.0, &latched());
+}
+
+/// Control for a guard: in a fresh page with the latched change held past
+/// the half second, Enter in the empty box deploys it.
+fn control_enter_deploys(what: &str) {
+    let mut h = held(ARM + 0.3);
+    let before = versions(&mut h);
+    focus_field(&mut h);
+    assert!(sim(&mut h).instruct.draft.is_empty(), "{what}: the box is empty");
+    tap(&mut h);
+    h.wait(0.3);
+    assert_deployed(&mut h, what, before, &latched());
 }
 
 // ======================================================================
@@ -575,6 +591,7 @@ fn text_typed_in_the_box_is_sent_by_enter_and_nothing_is_deployed() {
     let body = sim(&mut h).link.sent.last().unwrap().1.body.clone();
     assert!(body.contains("Make the lamp blink."), "{body}");
     assert_untouched(&mut h, "Enter with text in the box", &before);
+    control_enter_deploys("control: Enter in the empty box");
 }
 
 #[test]
@@ -599,6 +616,7 @@ fn with_a_question_open_enter_answers_and_does_not_deploy_the_held_change() {
     );
     h.wait(0.3);
     assert_untouched(&mut h, "Enter on an open question", &before);
+    control_enter_deploys("control: Enter with no question open");
 }
 
 #[test]
@@ -612,6 +630,7 @@ fn with_a_menu_open_or_the_agent_working_enter_does_not_deploy() {
     tap(&mut h);
     h.wait(0.2);
     assert_untouched(&mut h, "Enter with the menu open", &before);
+    control_enter_deploys("control: Enter with no menu open");
 
     // The Agent at work, an edit by hand waiting to be deployed.
     let mut h = plain_page();
@@ -679,7 +698,10 @@ fn tab_to_deploy_then_enter_or_space_deploys_and_follows_the_new_press_rule() {
         let before = snapshot(&mut h);
         tab_onto(&mut h, "agent deploy");
         let age = h.time - arrived;
-        assert!(age < ARM - 0.06, "{key:?}: the test ran inside the half second: {age:.2} s");
+        assert!(
+            age < ARM - 0.06,
+            "{key:?}: the test ran inside the half second: {age:.2} s"
+        );
         tap_key(&mut h, key);
         assert_untouched(
             &mut h,
@@ -694,17 +716,28 @@ fn tab_to_deploy_then_enter_or_space_deploys_and_follows_the_new_press_rule() {
         let before = snapshot(&mut h);
         tab_onto(&mut h, "agent deploy");
         let age = h.time - arrived;
-        assert!(age < ARM - 0.06, "{key:?}: pressed inside the half second: {age:.2} s");
+        assert!(
+            age < ARM - 0.06,
+            "{key:?}: pressed inside the half second: {age:.2} s"
+        );
         h.frame(vec![key_ev(key, true, false, Modifiers::NONE)]);
         hold(&mut h, key, 1.5);
         assert_untouched(&mut h, &format!("{key:?} held across the half second"), &before);
         h.frame(vec![key_ev(key, false, false, Modifiers::NONE)]);
         h.wait(0.2);
         assert_untouched(&mut h, &format!("{key:?} released on the button"), &before);
-        assert!(focused_on(&h, "agent deploy"), "{key:?}: the keyboard is still on Deploy");
+        assert!(
+            focused_on(&h, "agent deploy"),
+            "{key:?}: the keyboard is still on Deploy"
+        );
         tap_key(&mut h, key);
         h.wait(0.3);
-        assert_deployed(&mut h, &format!("{key:?}: the press after the release"), before.0, &latched());
+        assert_deployed(
+            &mut h,
+            &format!("{key:?}: the press after the release"),
+            before.0,
+            &latched(),
+        );
 
         // A new press, armed: applies and deploys.
         let mut h = held(ARM + 0.3);
@@ -1074,7 +1107,10 @@ fn the_code_headers_deploy_is_green_with_an_edit_to_deploy() {
     h.wait(0.6);
     for k in ["code deploy", "agent deploy"] {
         let c = fill_of(&h.shapes, h.rect(k));
-        assert!(c.is_some_and(is_green), "{k}: green with an edit to deploy: {c:?}");
+        assert!(
+            c.is_some_and(is_green),
+            "{k}: green with an edit to deploy: {c:?}"
+        );
         assert!(!c.is_some_and(is_yellow), "{k}: not yellow: {c:?}");
     }
 }
