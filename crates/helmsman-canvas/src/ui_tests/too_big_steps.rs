@@ -1349,3 +1349,210 @@ fn a_step_held_whole_with_an_unnamed_output_has_the_warning_above_and_the_note_b
         size_ink(&h)
     );
 }
+
+/// The ways a request to the Agent can fail that the page's link can hand
+/// back, short of the engineer's Stop: the relay's error answers
+/// (docs/relay-protocol.md in the relay: 500 `relay_error`, 429
+/// `rate_limited`, and 529 overloaded as the model API sends it), the
+/// relay not reached at all or timed out, a stream cut off before its end,
+/// and a `relay_error` event in the stream.
+const FAILURES: [&str; 7] = [
+    "500",
+    "429",
+    "529",
+    "unreachable",
+    "timed out",
+    "stream dropped",
+    "relay_error in the stream",
+];
+
+/// The request in flight fails `how` (one of [`FAILURES`]); the page
+/// takes it in.
+fn request_fails(h: &mut Harness, how: &str) {
+    use crate::claude::Incoming;
+    let ev = |name: &str, d: serde_json::Value| format!("event: {name}\ndata: {d}\n\n");
+    let start = ev(
+        "message_start",
+        serde_json::json!({"type":"message_start","message":{"model":"m","id":"m","type":"message","role":"assistant","content":[],"stop_reason":null}}),
+    );
+    let v = sim(h);
+    let (seq, _) = v.link.sent.last().cloned().expect("a request");
+    let error = |kind: &str| {
+        serde_json::json!({"type": "error", "error": {"type": kind, "message": "x", "retryable": true}})
+            .to_string()
+    };
+    match how {
+        "500" => v.link.inbox.push(Incoming::Status {
+            seq,
+            status: 500,
+            body: error("relay_error"),
+        }),
+        "429" => v.link.inbox.push(Incoming::Status {
+            seq,
+            status: 429,
+            body: error("rate_limited"),
+        }),
+        "529" => v.link.inbox.push(Incoming::Status {
+            seq,
+            status: 529,
+            body: r#"{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}"#.into(),
+        }),
+        "unreachable" => v.link.inbox.push(Incoming::Unreachable {
+            seq,
+            why: "network error".into(),
+        }),
+        "timed out" => v.link.inbox.push(Incoming::Unreachable {
+            seq,
+            why: "timed out".into(),
+        }),
+        "stream dropped" => {
+            let text = [
+                start,
+                ev(
+                    "content_block_start",
+                    serde_json::json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}),
+                ),
+                ev(
+                    "content_block_delta",
+                    serde_json::json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"1. Add note 10"}}),
+                ),
+            ]
+            .concat();
+            v.link.inbox.push(Incoming::Chunk { seq, text });
+            v.link.inbox.push(Incoming::End { seq });
+        }
+        "relay_error in the stream" => {
+            let text = [
+                start,
+                format!("event: relay_error\ndata: {}\n\n", error("relay_error")),
+            ]
+            .concat();
+            v.link.inbox.push(Incoming::Chunk { seq, text });
+            v.link.inbox.push(Incoming::End { seq });
+        }
+        _ => unreachable!("{how}"),
+    }
+    v.tick(&eframe::egui::Context::default());
+}
+
+/// Round 4 (coordinator's decision, 2026-12-04): on the page, as on a box,
+/// a request to split a step whose checked answer is over the cap that
+/// fails any way but the engineer's Stop holds the kept answer whole: no
+/// "step 2 was not done", nothing asked again, nothing written until
+/// Apply, and Apply writes it as its own version and asks for step 3.
+#[test]
+fn a_checked_step_whose_split_request_fails_is_held_whole() {
+    for how in FAILURES {
+        let mut h = tall_page();
+        step_two_over_the_cap(&mut h, &noted(41));
+        let n = requests(&mut h);
+        request_fails(&mut h, how);
+        h.wait(0.3);
+        h.wait(3.0);
+        let page = screen_text(&h);
+        assert_eq!(requests(&mut h), n, "{how}: nothing more asked: {page}");
+        assert!(
+            !page.contains("was not done and changed nothing"),
+            "{how}: the plan did not stop: {page}"
+        );
+        assert_held_whole(&h, 2, NAMES[1], "31 lines");
+        assert_eq!(main_st(&h), noted(10), "{how}: held, not written");
+        let before = versions(&mut h);
+        h.press("agent apply");
+        h.wait(0.3);
+        assert_eq!(main_st(&h), noted(41), "{how}: Apply wrote the kept answer");
+        assert_eq!(versions(&mut h), before + 1, "{how}: as its own version");
+        assert_eq!(requests(&mut h), n + 1, "{how}: and asked for step 3");
+        let asked = asked_last(&mut h);
+        assert!(asked.contains(NAMES[2]), "{how}: for step 3: {asked}");
+    }
+}
+
+/// Round 4: Stop pressed on the page while a step's checked answer over the
+/// cap is asked for as smaller steps holds nothing and stops the plan as it
+/// always has: no Apply, no note, step 1 kept, nothing more asked, and the
+/// page says step 2 was not done and changed nothing. The Agent's answer
+/// to the split arriving after the Stop changes none of it.
+#[test]
+fn stop_during_the_split_holds_nothing() {
+    let mut h = tall_page();
+    step_two_over_the_cap(&mut h, &noted(41));
+    let n = requests(&mut h);
+    let before = versions(&mut h);
+    assert!(h.has("agent stop"), "Stop is offered while the split is asked");
+    h.press("agent stop");
+    h.wait(0.3);
+    let check = |h: &mut Harness, when: &str| {
+        let page = screen_text(h);
+        for key in [
+            "agent pending",
+            "agent pending whole",
+            "agent apply",
+            "agent run steps",
+        ] {
+            assert!(!h.has(key), "{when}: {key} is not there: {page}");
+        }
+        assert!(
+            !page.contains("This step is bigger than usual"),
+            "{when}: no note of a step held whole: {page}"
+        );
+        assert!(
+            page.contains("Step 1 of 3 applied; step 2 was not done and changed nothing: stopped."),
+            "{when}: the page says the plan stopped at step 2 with nothing changed: {page}"
+        );
+        assert_eq!(main_st(h), noted(10), "{when}: step 1 kept, step 2 not written");
+        assert_eq!(versions(h), before, "{when}: no version added");
+        assert_eq!(requests(h), n, "{when}: nothing more asked");
+    };
+    check(&mut h, "after Stop");
+    reply(sim(&mut h), &plan(&PARTS));
+    h.wait(0.3);
+    check(&mut h, "after a late answer");
+}
+
+/// The tip on the size line with the pointer resting on it, the page's
+/// running clock (a line such as "7.79s" that changes by itself) left out.
+fn size_tip(h: &mut Harness) -> String {
+    tip_of(h, "agent pending size")
+        .split_whitespace()
+        .filter(|w| {
+            !w.strip_suffix('s')
+                .is_some_and(|n| !n.is_empty() && n.parse::<f64>().is_ok())
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Round 4: the size line's tip on a step held whole says why it is bigger
+/// than a step: "How much it changes. A step is usually at most 8 blocks
+/// or 30 lines. This one could not be made smaller." An ordinary step's
+/// tip and a change held outside any plan keep the tip they had.
+#[test]
+fn the_size_tip_of_a_step_held_whole_says_it_could_not_be_made_smaller() {
+    let ordinary = "how much it changes. one step is at most 8 blocks or 30 lines.";
+    let mut h = tall_page();
+    step_one_held(&mut h);
+    assert_eq!(size_tip(&mut h), ordinary, "an ordinary step");
+    let mut h = tall_page();
+    whole_step_answered(&mut h);
+    assert_eq!(
+        size_tip(&mut h),
+        "how much it changes. a step is usually at most 8 blocks or 30 lines. this one could not be made smaller.",
+        "a step held whole"
+    );
+    let mut h = tall_page();
+    step_two_over_the_cap(&mut h, &noted(41));
+    request_fails(&mut h, "500");
+    h.wait(0.3);
+    assert!(h.has("agent pending whole"), "{}", screen_text(&h));
+    assert!(
+        size_tip(&mut h).ends_with("this one could not be made smaller."),
+        "a step held whole after its split failed"
+    );
+    let mut h = tall_page();
+    let inverted = LAMP.replace("lamp := start;", "lamp := NOT start;");
+    let _ = crate::instruct_tests::instruct(sim(&mut h), "invert the lamp", &[&answer(&inverted)]);
+    h.wait(0.5);
+    assert!(h.has("agent pending"), "a change outside any plan is held");
+    assert_eq!(size_tip(&mut h), ordinary, "a change outside any plan");
+}

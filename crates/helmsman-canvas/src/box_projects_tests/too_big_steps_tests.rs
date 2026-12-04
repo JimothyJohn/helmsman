@@ -1037,3 +1037,128 @@ fn on_a_box_stop_during_the_split_holds_nothing() {
     sent.extend(settle_box(&b, &jar, &mut h));
     check(&mut h, &sent, "after a late answer");
 }
+
+/// Round 4: on a box, a request to split that cannot be sent at all holds
+/// the kept answer whole. Step 2's answer over the cap arrives with the
+/// box's `status` event saying it has no relay any more, so the page
+/// cannot send the split: nothing more asked, the plan does not stop, the
+/// step is held whole with step 1 alone on the box, and once the box has
+/// its relay again Apply saves it and asks for step 3.
+#[test]
+fn on_a_box_a_checked_step_whose_split_cannot_be_sent_is_held_whole() {
+    use crate::box_agent::{Incoming, Status};
+    let b = Bench::new();
+    let jar = Jar::default();
+    let mut h = box_page(&b, &jar);
+    let mut sent = Vec::new();
+    box_step_two_asked(&b, &jar, &mut h, &mut sent);
+    let n = asked(&mut h);
+    let seq = h.bv().chat_sent.last().expect("a message").seq;
+    let ev = |name: &str, d: Json| format!("event: {name}\ndata: {d}\n\n");
+    let body = [
+        ev("session", serde_json::json!({"id": "s1"})),
+        ev("text", serde_json::json!({ "delta": answer(&noted(41)) })),
+        ev(
+            "status",
+            serde_json::json!({"state": "unconfigured", "message": "no relay on this box"}),
+        ),
+        ev("done", serde_json::json!({"stop": "end_turn", "why": null})),
+    ]
+    .concat();
+    h.bv().agent.apply(Incoming::Chunk { seq, text: body });
+    h.bv().agent.apply(Incoming::End { seq });
+    sent.extend(settle_box(&b, &jar, &mut h));
+    h.wait(0.2);
+    sent.extend(settle_box(&b, &jar, &mut h));
+    assert!(
+        h.bv().agent.refusal("split it").is_some(),
+        "the box has no relay now: the split cannot be sent"
+    );
+    let page = screen_text(&h);
+    assert_eq!(asked(&mut h), n, "nothing could be asked: {page}");
+    assert!(
+        !page.contains("was not done and changed nothing"),
+        "the plan did not stop: {page}"
+    );
+    assert_box_held_whole(&h, 2, 3, NAMES[1]);
+    let file = on_box(&b, "line", "main.st");
+    assert!(
+        file.contains("(* note 9 *)") && !file.contains("(* note 10 *)"),
+        "held, not saved: {file}"
+    );
+    assert_eq!(saves(&sent), 1);
+    h.bv().agent.status = Status::Online;
+    h.press("agent apply");
+    sent.extend(settle_box(&b, &jar, &mut h));
+    h.wait(0.2);
+    sent.extend(settle_box(&b, &jar, &mut h));
+    assert_eq!(on_box(&b, "line", "main.st"), noted(41), "saved whole");
+    assert_eq!(saves(&sent), 2, "as its own save");
+    assert_eq!(asked(&mut h), n + 1, "then step 3 is asked");
+    let msg = asked_last(&mut h);
+    assert!(msg.contains(NAMES[2]), "for step 3: {msg}");
+}
+
+/// The size line's tip on a box, in lower case, with the pointer resting
+/// on it.
+fn box_size_tip(h: &mut Harness) -> String {
+    fn lines(h: &Harness) -> Vec<String> {
+        fn walk(s: &egui::Shape, out: &mut Vec<String>) {
+            match s {
+                egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+                egui::Shape::Text(t) => out.push(squash(t.galley.text()).to_lowercase()),
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        for c in &h.shapes {
+            walk(&c.shape, &mut out);
+        }
+        out
+    }
+    h.frame(vec![egui::Event::PointerMoved(egui::pos2(2.0, 2.0))]);
+    h.wait(0.3);
+    let before = lines(h);
+    let at = h.rect("agent pending size").center();
+    h.frame(vec![egui::Event::PointerMoved(at)]);
+    h.wait(1.5);
+    let new: Vec<String> = lines(h)
+        .into_iter()
+        .filter(|l| !l.trim().is_empty() && !before.contains(l))
+        .collect();
+    // The bench is not served while the pointer rests, so the page's
+    // connection banner may come up beside the tip: read the tip alone.
+    new.iter()
+        .find(|l| l.starts_with("how much it changes"))
+        .cloned()
+        .unwrap_or_else(|| new.join(" | "))
+}
+
+/// Round 4 on a box: the size line's tip on a step held whole reads "How
+/// much it changes. A step is usually at most 8 blocks or 30 lines. This
+/// one could not be made smaller."; an ordinary step's is as it was.
+#[test]
+fn on_a_box_the_size_tip_of_a_step_held_whole_says_it_could_not_be_made_smaller() {
+    let b = Bench::new();
+    let jar = Jar::default();
+    let mut h = box_page(&b, &jar);
+    let mut sent = Vec::new();
+    box_step_one_held(&b, &jar, &mut h, &mut sent);
+    assert_eq!(
+        box_size_tip(&mut h),
+        "how much it changes. one step is at most 8 blocks or 30 lines.",
+        "an ordinary step"
+    );
+    h.press("agent apply");
+    sent.extend(settle_box(&b, &jar, &mut h));
+    h.wait(0.2);
+    sent.extend(settle_box(&b, &jar, &mut h));
+    assert_eq!(answered(&b, &jar, &mut h, &mut sent, &answer(&noted(41))), 1);
+    assert_eq!(box_cut_off(&b, &jar, &mut h, &mut sent), 0);
+    assert!(has(&h, "agent pending whole"), "{}", screen_text(&h));
+    assert_eq!(
+        box_size_tip(&mut h),
+        "how much it changes. a step is usually at most 8 blocks or 30 lines. this one could not be made smaller.",
+        "a step held whole"
+    );
+}
