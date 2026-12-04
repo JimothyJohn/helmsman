@@ -82,9 +82,15 @@ jobs:
           targets: wasm32-unknown-unknown, thumbv7em-none-eabihf
       # Dependencies' builds, kept between runs. Only dev and master save
       # (a pull request reads its base's cache), so PRs cannot evict them.
+      # prefix-key is bumped by hand: the action keys on the toolchain and
+      # Cargo.lock, not on [profile.*]. [profile.test] opt-level = 1 landed
+      # on 2026-12-03 and the old opt-level 0 cache restored as up-to-date,
+      # so every run rebuilt the dependencies. Bump it (v1-rust, v2-rust, ...)
+      # whenever [profile.*] changes. The other cargo-test jobs carry the same bump.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         if: ${{ needs.changes.outputs.help != 'false' }}
         with:
+          prefix-key: v1-rust
           save-if: ${{ github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/master' }}
       - name: Format check
         if: ${{ needs.changes.outputs.rust != 'false' }}
@@ -157,6 +163,7 @@ jobs:
           components: clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
+          prefix-key: v1-rust
           key: ${{ matrix.os }}
           save-if: ${{ github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/master' }}
       - name: Clippy (deny warnings)
@@ -192,6 +199,7 @@ jobs:
           toolchain: stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
+          prefix-key: v1-rust
           save-if: ${{ github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/master' }}
       - name: Start OpENer
         run: docker compose up -d --build opener
@@ -233,6 +241,7 @@ jobs:
           toolchain: stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
+          prefix-key: v1-rust
           save-if: ${{ github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/master' }}
       - name: Start helmsman-adapter
         run: docker compose up -d --build adapter
@@ -271,6 +280,7 @@ jobs:
           toolchain: stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
+          prefix-key: v1-rust
           save-if: ${{ github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/master' }}
       - name: Differential test against ruSTy
         run: ./scripts/test-oracle.sh
