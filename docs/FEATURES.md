@@ -134,8 +134,10 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   small", Nick 2026-12-02). Describe tab, Send an instruction whose
   checked answer is over 8 blocks or 30 lines, or one that runs out of
   room, or a big ask: nothing is typed again. The page asks for a plan by
-  itself, lists the steps (`agent plan steps`) and asks for step 1 with
-  no click. Each step is checked and held with Apply on, `agent pending
+  itself and asks for step 1 with no click; while a step is asked for or
+  split the plan's steps are not listed (next row), and a paused plan
+  lists them all (`agent plan steps`, `agent step {k}`, the done ones
+  marked passed). Each step is checked and held with Apply on, `agent pending
   step` ("Step {k} of {n}: ...") above the buttons and `agent pending
   next` (the steps to come) below them. Apply writes the step as its own
   version in History (on a box, its own save) and asks for the next step
@@ -169,6 +171,32 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   `design_page_tests::a_design_batch_*`,
   `ui_tests::show_changes::exactly_eight_*`,
   `ui_tests::show_changes::past_the_cap_*`.
+- **The wait is one line and the most it should take** (Nick,
+  2026-12-04: "The user purely is curious as to how long its currently
+  expected to take ... a high end pessimistic view"). Describe tab, Send
+  an instruction: while the Agent works the tab shows one line
+  (`agent working`), a spinner and words, never a list of steps: "Working
+  on it" in one go, "Working out the steps" while a plan is asked for,
+  "Working on step {k} of {n}" for a plan's step, "Building step {k} of
+  {t} of the design" for a design's batch, "Splitting step {k} of {n}
+  into smaller steps" for a split, and "Fixing what failed, try {k} of
+  3" for a retry. After it, the clock: the seconds since the wait began
+  and "up to" the most it should take (`4 s · up to 30 s`), or "longer
+  than the usual" that bound once past it; minutes from two minutes
+  (`2 min 5 s`), and a bound of two minutes or more in whole minutes,
+  rounded up. A new project in steps and a design's batch are written
+  once, so their wait is the whole plan: the clock does not start again
+  at the next step, and the bound covers every step still to come,
+  tightening once a step is back fast. A plan applied a step at a time
+  waits one step at a time: the clock starts again with the step Apply
+  asks for. Tests: `instruct_tests::the_clock_*`,
+  `instruct_tests::the_bound_of_a_wait_*`,
+  `instruct_tests::the_waiting_line_*`,
+  `instruct_tests::the_requests_still_to_come_*`,
+  `ui_tests::too_big_steps::a_running_plan_*`,
+  `ui_tests::too_big_steps::a_paused_plan_*`,
+  `ui_tests::too_big_steps::a_plan_applied_by_step_*`,
+  `ui_tests::design::a_design_batchs_clock_*`.
 - **Enter for the instruction, Enter for the answer, Enter for the
   deployment** (docs/UI.md, Nick 2026-12-03). Describe tab: type an
   instruction, Enter sends it; a question's card takes the next Enter as

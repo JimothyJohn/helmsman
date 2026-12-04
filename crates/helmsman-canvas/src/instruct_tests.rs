@@ -1249,10 +1249,361 @@ fn the_estimate_is_a_range_that_grows_with_the_file_and_the_clock_says_when_it_i
             "{took} s outside {least} to {most} s"
         );
     }
-    assert_eq!(clock(4, Some((5, 30))), "4 s · takes 5 to 30 s");
-    assert_eq!(clock(30, Some((5, 30))), "30 s · takes 5 to 30 s");
+    // Nick, 2026-12-04: only the high end is shown ("a high end
+    // pessimistic view"), no longer "takes 5 to 30 s".
+    assert_eq!(clock(4, Some((5, 30))), "4 s · up to 30 s");
+    assert_eq!(clock(30, Some((5, 30))), "30 s · up to 30 s");
     assert_eq!(clock(41, Some((5, 30))), "41 s · longer than the usual 30 s");
     assert_eq!(clock(3, None), "3 s");
+}
+
+// ---- the wait: one line and the most it should take (Nick, 2026-12-04:
+// "The user purely is curious as to how long its currently expected to
+// take ... a high end pessimistic view") ----
+
+/// The clock at its edges: the bound itself is still "up to", a second
+/// past it is "longer than the usual"; seconds below two minutes, minutes
+/// from two; a bound of two minutes or more is rounded up to a whole
+/// minute before it is shown and before the time is held against it. The
+/// least of the estimate is never shown.
+#[test]
+fn the_clock_shows_the_high_end_and_says_when_the_wait_is_past_it() {
+    use crate::instruct::clock;
+    // At the bound and one past it.
+    assert_eq!(clock(30, Some((5, 30))), "30 s · up to 30 s");
+    assert_eq!(clock(31, Some((5, 30))), "31 s · longer than the usual 30 s");
+    assert_eq!(clock(0, Some((5, 30))), "0 s · up to 30 s");
+    // No estimate: the time alone.
+    assert_eq!(clock(0, None), "0 s");
+    assert_eq!(clock(119, None), "119 s");
+    assert_eq!(clock(120, None), "2 min");
+    assert_eq!(clock(121, None), "2 min 1 s");
+    assert_eq!(clock(125, None), "2 min 5 s");
+    assert_eq!(clock(180, None), "3 min");
+    // A bound under two minutes reads in seconds, as it is.
+    assert_eq!(clock(10, Some((5, 119))), "10 s · up to 119 s");
+    assert_eq!(clock(119, Some((5, 119))), "119 s · up to 119 s");
+    assert_eq!(clock(120, Some((5, 119))), "2 min · longer than the usual 119 s");
+    // From two minutes, in whole minutes, rounded up.
+    assert_eq!(clock(10, Some((5, 120))), "10 s · up to 2 min");
+    assert_eq!(clock(120, Some((5, 120))), "2 min · up to 2 min");
+    assert_eq!(
+        clock(121, Some((5, 120))),
+        "2 min 1 s · longer than the usual 2 min"
+    );
+    assert_eq!(clock(10, Some((5, 121))), "10 s · up to 3 min");
+    assert_eq!(clock(10, Some((5, 130))), "10 s · up to 3 min");
+    // 150 s is past 130 s but not past the 3 min shown: still "up to".
+    assert_eq!(clock(150, Some((5, 130))), "2 min 30 s · up to 3 min");
+    assert_eq!(clock(180, Some((5, 130))), "3 min · up to 3 min");
+    assert_eq!(
+        clock(181, Some((5, 130))),
+        "3 min 1 s · longer than the usual 3 min"
+    );
+    // The least of the estimate plays no part.
+    for least in [0, 5, 29, 30, 31, 500] {
+        assert_eq!(clock(4, Some((least, 30))), "4 s · up to 30 s", "least {least}");
+    }
+    for secs in [0, 1, 59, 60, 119, 120, 3599] {
+        for most in [0, 25, 119, 120, 300, 1800] {
+            let c = clock(secs, Some((5, most)));
+            assert!(
+                !c.contains("takes") && c.matches(" to ").count() == c.matches("up to").count(),
+                "{c}"
+            );
+        }
+    }
+}
+
+/// How the clock writes `secs`, done by hand.
+fn span_naive(secs: u64) -> String {
+    if secs < 120 {
+        format!("{secs} s")
+    } else if secs.is_multiple_of(60) {
+        format!("{} min", secs / 60)
+    } else {
+        format!("{} min {} s", secs / 60, secs % 60)
+    }
+}
+
+/// The bound as the clock shows and compares it, done by hand.
+fn bound_naive(most: u64) -> u64 {
+    if most < 120 { most } else { most.div_ceil(60) * 60 }
+}
+
+/// The most one request of the wait should take, done by hand.
+fn each_naive(one: u64, slowest: Option<f64>) -> Option<u64> {
+    let Some(s) = slowest else { return Some(one) };
+    if s.is_nan() {
+        return None;
+    }
+    let x = (s * 2.0 / 5.0).ceil() * 5.0;
+    #[allow(clippy::cast_precision_loss)]
+    let top = one as f64;
+    Some(if x >= top {
+        one
+    } else if x <= 15.0 {
+        15
+    } else {
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let x = x as u64;
+        x
+    })
+}
+
+proptest::proptest! {
+    /// The clock against the same rules done by hand, over the first hour
+    /// and bounds up to two hours.
+    #[test]
+    fn the_clock_agrees_with_the_rules_done_by_hand(
+        secs in 0u64..3600,
+        least in 0u64..400,
+        most in 0u64..7200,
+    ) {
+        use crate::instruct::clock;
+        proptest::prop_assert_eq!(clock(secs, None), span_naive(secs));
+        let shown = bound_naive(most);
+        let want = if secs <= shown {
+            format!("{} · up to {}", span_naive(secs), span_naive(shown))
+        } else {
+            format!("{} · longer than the usual {}", span_naive(secs), span_naive(shown))
+        };
+        proptest::prop_assert_eq!(clock(secs, Some((least, most))), want);
+    }
+
+    /// The bound of a wait against the rule done by hand, for any time
+    /// the slowest step may be given as (negative, NaN and infinite
+    /// included): `left` requests (at least one), each at `one`, or at
+    /// twice the slowest step rounded up to 5 s, never under 15 s and
+    /// never over `one`.
+    #[test]
+    fn the_bound_of_a_wait_agrees_with_the_rule_done_by_hand(
+        one in 15u64..=300,
+        left in 0usize..12,
+        slowest in proptest::option::of(proptest::prop_oneof![
+            -1e6f64..1e6,
+            proptest::strategy::Just(f64::NAN),
+            proptest::strategy::Just(-0.0f64),
+        ]),
+    ) {
+        use crate::instruct::wait_most;
+        let n = left.max(1) as u64;
+        let got = wait_most(one, left, slowest);
+        match each_naive(one, slowest) {
+            Some(each) => proptest::prop_assert_eq!(got, each * n, "{:?}", slowest),
+            // NaN: not known, but never nothing and never past the
+            // general bound.
+            None => proptest::prop_assert!(
+                (15 * n..=one * n).contains(&got),
+                "NaN gave {got}"
+            ),
+        }
+    }
+}
+
+/// `wait_most` at its edges (Nick, 2026-12-04: "a high end pessimistic
+/// view ... somewhat accurately"): with no step back yet each request
+/// still to come is the general bound; once one is, twice the slowest,
+/// rounded up to 5 s, between 15 s and the general bound.
+#[test]
+fn the_bound_of_a_wait_is_the_general_one_until_a_step_is_back_then_twice_the_slowest() {
+    use crate::instruct::wait_most;
+    // No step back yet: `one` for each request left, at least one.
+    assert_eq!(wait_most(30, 1, None), 30);
+    assert_eq!(wait_most(30, 0, None), 30, "never less than one request");
+    assert_eq!(wait_most(30, 6, None), 180);
+    assert_eq!(wait_most(55, 2, None), 110);
+    // A step came back in 10 s: 20 s each.
+    assert_eq!(wait_most(30, 6, Some(10.0)), 120);
+    // 11 s: 22, rounded up to 25.
+    assert_eq!(wait_most(30, 2, Some(11.0)), 50);
+    assert_eq!(wait_most(30, 0, Some(11.0)), 25);
+    // 12.5 s: exactly 25.
+    assert_eq!(wait_most(30, 1, Some(12.5)), 25);
+    // Tiny and zero: never under 15 s.
+    assert_eq!(wait_most(30, 3, Some(1.0)), 45);
+    assert_eq!(wait_most(30, 3, Some(0.0)), 45);
+    assert_eq!(wait_most(30, 3, Some(0.001)), 45);
+    // Slower than the general bound: never over it.
+    assert_eq!(wait_most(30, 4, Some(100.0)), 120);
+    assert_eq!(wait_most(30, 4, Some(3600.0)), 120, "an hour: still the bound");
+    // Hostile times never panic and never give nothing.
+    assert_eq!(wait_most(30, 2, Some(-5.0)), 30, "a negative time is the floor");
+    assert_eq!(wait_most(30, 2, Some(f64::NEG_INFINITY)), 30);
+    let nan = wait_most(30, 2, Some(f64::NAN));
+    assert!((30..=60).contains(&nan), "NaN gave {nan}");
+    // Many steps, the general bound: no overflow at a plan's size.
+    assert_eq!(wait_most(300, 1000, None), 300_000);
+}
+
+/// A slowest step beyond any real wait (a clock that jumped, a time read
+/// wrong) is still "over the general bound": never a panic, never a
+/// bound past `one` a request.
+#[test]
+fn a_slowest_step_beyond_reason_stays_at_the_general_bound() {
+    use crate::instruct::wait_most;
+    assert_eq!(wait_most(300, 2, Some(1e300)), 600);
+    assert_eq!(wait_most(30, 2, Some(f64::MAX)), 60);
+    assert_eq!(wait_most(30, 2, Some(f64::INFINITY)), 60);
+}
+
+/// A run with `mode`, on `main.st`, after `retries` retries.
+fn run_in(mode: instruct::Mode, retries: u8) -> instruct::Run {
+    instruct::Run {
+        instruction: "latch the lamp".into(),
+        project: "mine".into(),
+        scope: crate::scope::Scope::File("main.st".into()),
+        earlier: Vec::new(),
+        asked: String::new(),
+        retries,
+        asked_scenarios: false,
+        mode,
+        attempts: Vec::new(),
+    }
+}
+
+/// A plan of `n` steps with `done` checked, in `state`.
+fn plan_of(n: usize, done: usize, state: instruct::PlanState) -> instruct::Plan {
+    instruct::Plan {
+        steps: (1..=n).map(|k| format!("Do part {k} of the change.")).collect(),
+        done,
+        state,
+        files: crate::scope::Files::default(),
+        scope: crate::scope::Scope::File("main.st".into()),
+        written: None,
+        tests: Vec::new(),
+        whys: Vec::new(),
+        scenarios: 0,
+        warnings: Vec::new(),
+        diagnostics: Vec::new(),
+        splits: 0,
+        untested: Vec::new(),
+        briefs: Vec::new(),
+        of: None,
+    }
+}
+
+/// What the one waiting line says, run by run (Nick, 2026-12-04: no list
+/// of steps during the wait, one line that says which step it is). The
+/// clock follows after " · ", or "…" when the page keeps none. A retry
+/// says so first, whatever the mode.
+#[test]
+fn the_waiting_line_names_the_step_and_carries_the_clock() {
+    use crate::instruct::{Mode, PlanState, waiting};
+    let steps = |p: instruct::Plan| Mode::Steps(Box::new(p));
+    let c = Some("4 s · up to 30 s");
+    let cases = [
+        (run_in(Mode::Direct, 0), "Working on it"),
+        (
+            run_in(Mode::Planning { cut_off: false }, 0),
+            "Working out the steps",
+        ),
+        (
+            run_in(Mode::Planning { cut_off: true }, 0),
+            "Working out the steps",
+        ),
+        (
+            run_in(steps(plan_of(3, 0, PlanState::Running)), 0),
+            "Working on step 1 of 3",
+        ),
+        (
+            run_in(steps(plan_of(3, 2, PlanState::Running)), 0),
+            "Working on step 3 of 3",
+        ),
+        (
+            run_in(steps(plan_of(4, 1, PlanState::Splitting)), 0),
+            "Splitting step 2 of 4 into smaller steps",
+        ),
+        (run_in(Mode::Direct, 1), "Fixing what failed, try 2 of 3"),
+        (
+            run_in(steps(plan_of(3, 1, PlanState::Running)), 2),
+            "Fixing what failed, try 3 of 3",
+        ),
+    ];
+    for (run, words) in cases {
+        assert_eq!(
+            waiting(&run, c),
+            format!("{words} · 4 s · up to 30 s"),
+            "{:?}",
+            run.mode
+        );
+        assert_eq!(waiting(&run, None), format!("{words}…"), "{:?}", run.mode);
+    }
+    // A design's batch counts in the design's own steps: steps 7 to 12 of
+    // 19, the second of the batch under way is step 8 of 19.
+    let mut batch = plan_of(6, 1, PlanState::Running);
+    batch.of = Some((6, 19));
+    batch.briefs = batch.steps.clone();
+    let run = run_in(steps(batch), 0);
+    assert_eq!(waiting(&run, None), "Building step 8 of 19 of the design…");
+    assert_eq!(
+        waiting(&run, Some("1 s")),
+        "Building step 8 of 19 of the design · 1 s"
+    );
+    // Hostile instruction text never reaches the line.
+    let mut run = run_in(Mode::Direct, 0);
+    run.instruction = "\u{1b}[31mred\nStep 9 of 9".into();
+    assert_eq!(waiting(&run, None), "Working on it…");
+}
+
+/// How many requests a wait has still to come (Nick, 2026-12-04): every
+/// step not yet done of a plan written once at the end (a new project, a
+/// design's batch) while it is not paused; one for anything else, a plan
+/// applied a step at a time included (the clock starts again with each
+/// step asked for after Apply).
+#[test]
+fn the_requests_still_to_come_are_the_steps_left_only_of_a_plan_written_once() {
+    use crate::instruct::{Mode, PlanState, requests_left};
+    let steps = |p: instruct::Plan| Mode::Steps(Box::new(p));
+    assert_eq!(requests_left(&run_in(Mode::Direct, 0)), 1);
+    assert_eq!(requests_left(&run_in(Mode::Direct, 2)), 1, "a retry");
+    assert_eq!(requests_left(&run_in(Mode::Planning { cut_off: false }, 0)), 1);
+    assert_eq!(requests_left(&run_in(Mode::Planning { cut_off: true }, 0)), 1);
+    // Applied a step at a time, on the open file: one, whatever is done.
+    for done in [0, 1, 2, 3, 5] {
+        for state in [PlanState::Running, PlanState::Splitting] {
+            assert_eq!(
+                requests_left(&run_in(steps(plan_of(5, done, state.clone())), 0)),
+                1,
+                "applied by step, {done} done, {state:?}"
+            );
+        }
+    }
+    // A new project: written once.
+    let new = |n: usize, done: usize, state: PlanState| {
+        let mut p = plan_of(n, done, state);
+        p.scope = crate::scope::Scope::NewProject;
+        let mut run = run_in(steps(p), 0);
+        run.scope = crate::scope::Scope::NewProject;
+        run
+    };
+    for (done, left) in [(0, 4), (1, 3), (3, 1), (4, 1), (9, 1)] {
+        assert_eq!(
+            requests_left(&new(4, done, PlanState::Running)),
+            left,
+            "new project, {done} of 4 done"
+        );
+    }
+    assert_eq!(
+        requests_left(&new(4, 1, PlanState::Paused(vec!["no".into()]))),
+        1,
+        "paused: nothing is on its way"
+    );
+    // A design's batch: written once.
+    let batch = |n: usize, done: usize, state: PlanState| {
+        let mut p = plan_of(n, done, state);
+        p.of = Some((6, 19));
+        p.briefs = p.steps.clone();
+        run_in(steps(p), 0)
+    };
+    for (done, left) in [(0, 6), (1, 5), (5, 1), (6, 1)] {
+        assert_eq!(
+            requests_left(&batch(6, done, PlanState::Running)),
+            left,
+            "design batch, {done} of 6 done"
+        );
+    }
+    assert_eq!(requests_left(&batch(6, 2, PlanState::Paused(Vec::new()))), 1);
 }
 
 /// The free chat is sent only what its status said it takes: an older
