@@ -274,9 +274,6 @@ pub struct PlaygroundView {
     /// When the first request of this wait went (page time, s): the Agent
     /// tab's clock. A plan written once at the end is one wait.
     wait_from: f64,
-    /// The longest a step of this wait took to come back, s
-    /// ([`crate::instruct::wait_most`]).
-    slowest_step: Option<f64>,
     /// A checked new program waiting for its project's name.
     to_name: Option<crate::instruct::Apply>,
     /// The revision on view (the History modal).
@@ -401,7 +398,6 @@ impl PlaygroundView {
             fallback: None,
             asked_at: 0.0,
             wait_from: 0.0,
-            slowest_step: None,
             to_name: None,
             revision: None,
             tests: crate::requirements::Results::default(),
@@ -1407,7 +1403,8 @@ impl PlaygroundView {
             let size = summary.size_line();
             match self.with_env(|i, env| i.oversize(&size, env)) {
                 Some(crate::instruct::Over::Ask(ask)) => {
-                    self.wait_starts(ctx.input(|i| i.time));
+                    // The same wait: the engineer was not needed.
+                    self.asked_at = ctx.input(|i| i.time);
                     return self.send_ask(&ask, ctx);
                 }
                 Some(crate::instruct::Over::Paused) => return,
@@ -2782,24 +2779,28 @@ impl PlaygroundView {
                 ..Default::default()
             });
         }
-        let lines = self
-            .instruct
-            .run
-            .as_ref()
+        let run = self.instruct.run.as_ref();
+        // A plan written once works on its own copy, which grows with
+        // each step; the open project is not what it changes.
+        let plan = run.and_then(|r| match &r.mode {
+            crate::instruct::Mode::Steps(p) => Some(p),
+            _ => None,
+        });
+        let files = plan.map_or(&self.proj.files, |p| &p.files);
+        let lines = run
             .and_then(|r| r.scope.file())
-            .and_then(|f| self.proj.files.get(f))
+            .and_then(|f| files.get(f))
             .map(|t| t.lines().count());
+        let (least, mut one) = crate::instruct::estimate_secs(lines);
+        if plan.is_some_and(|p| p.scope == crate::scope::Scope::NewProject) {
+            one = one.max(crate::instruct::estimate_secs(None).1);
+        }
         // What this wait has already taken, then the most the requests
         // still to come should.
-        let (least, one) = crate::instruct::estimate_secs(lines);
-        let left = self
-            .instruct
-            .run
-            .as_ref()
-            .map_or(1, crate::instruct::requests_left);
+        let left = run.map_or(1, crate::instruct::requests_left);
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let before = (self.asked_at - self.wait_from).max(0.0).ceil() as u64;
-        let most = before + crate::instruct::wait_most(one, left, self.slowest_step);
+        let most = before + crate::instruct::wait_most(one, left);
         Some(crate::instruct::Progress {
             estimate: Some((least, most)),
             secs: now - self.wait_from,
@@ -2812,7 +2813,6 @@ impl PlaygroundView {
     fn wait_starts(&mut self, now: f64) {
         self.asked_at = now;
         self.wait_from = now;
-        self.slowest_step = None;
     }
 
     /// The code the Agent is writing into the open file, while it streams:
@@ -2877,22 +2877,12 @@ impl PlaygroundView {
         match step {
             Step::Ask(ask) => {
                 // The clock runs through a retry and through a plan's
-                // steps; each step that came back tells how long the
-                // next may take.
+                // steps; the bound counts from where this request went.
                 let next_step = self.instruct.run.as_ref().is_some_and(|r| {
                     r.mode != crate::instruct::Mode::Direct && r.retries == 0 && !r.asked_scenarios
                 });
                 if next_step {
-                    let now = ctx.input(|i| i.time);
-                    let stepped =
-                        self.instruct.run.as_ref().is_some_and(
-                            |r| matches!(&r.mode, crate::instruct::Mode::Steps(p) if p.done > 0),
-                        );
-                    if stepped {
-                        let took = now - self.asked_at;
-                        self.slowest_step = Some(self.slowest_step.map_or(took, |s| s.max(took)));
-                    }
-                    self.asked_at = now;
+                    self.asked_at = ctx.input(|i| i.time);
                 }
                 self.send_ask(&ask, ctx);
             }

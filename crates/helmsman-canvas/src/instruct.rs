@@ -2957,36 +2957,43 @@ pub fn estimate_secs(lines: Option<usize>) -> (u64, u64) {
 }
 
 /// The most the requests still to come should take, s, on the high side:
-/// `left` of them (this one included), each at most `one`
-/// ([`estimate_secs`]'s most). Once a step of this plan has come back,
-/// `slowest` (the longest so far, s) stands in for the general figure:
-/// twice it, which holds a retry, and never more than `one`.
+/// `left` of them (this one included). The one in flight may take `one`
+/// ([`estimate_secs`]'s most, which holds a retry and a slow answer);
+/// each after it half of that, rounded up to 5 s, since every step of a
+/// plan going that badly is not what a bound is for. So the bound only
+/// rises between steps when a step took longer than that half.
 #[must_use]
-pub fn wait_most(one: u64, left: usize, slowest: Option<f64>) -> u64 {
-    // Capped as a float first: a time beyond reason must not overflow.
-    #[allow(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        clippy::cast_precision_loss
-    )]
-    let each = slowest.map_or(one, |s| {
-        let fifths = (s.max(0.0) * 2.0 / 5.0).ceil().min(one as f64);
-        (fifths as u64).saturating_mul(5).clamp(15, one.max(15))
-    });
-    each.saturating_mul(u64::try_from(left.max(1)).unwrap_or(u64::MAX))
+pub fn wait_most(one: u64, left: usize) -> u64 {
+    let later = u64::try_from(left.max(1) - 1).unwrap_or(u64::MAX);
+    one.saturating_add(one.div_ceil(10).saturating_mul(5).saturating_mul(later))
 }
 
 /// How many requests `run` still makes before the engineer is next
-/// needed, the one in flight included: the steps left of a plan written
-/// once at the end, one for anything else (a step the engineer applies,
-/// the plan itself, a change in one go).
+/// needed, the one in flight included, counted on the high side.
+/// A change in one go: one. A plan whose steps the engineer applies: the
+/// step, with the plan or the split that comes before it. A plan written
+/// once at the end (a new project, a design's batch): every step left,
+/// and as many as a plan may have while it is still being worked out.
 #[must_use]
 pub fn requests_left(run: &Run) -> usize {
     match &run.mode {
-        Mode::Steps(p) if !applied_by_step(p) && !matches!(p.state, PlanState::Paused(_)) => {
-            p.steps.len().saturating_sub(p.done).max(1)
+        Mode::Direct => 1,
+        Mode::Planning { .. } if run.scope == Scope::NewProject => 1 + crate::steps::MAX_STEPS,
+        Mode::Planning { .. } => 2,
+        Mode::Steps(p) => {
+            let steps = if applied_by_step(p) {
+                1
+            } else {
+                p.steps.len().saturating_sub(p.done).max(1)
+            };
+            match p.state {
+                PlanState::Running => steps,
+                // The split itself, and one step more than it replaces.
+                PlanState::Splitting if applied_by_step(p) => 2,
+                PlanState::Splitting => steps + 2,
+                PlanState::Paused(_) => 1,
+            }
         }
-        _ => 1,
     }
 }
 
@@ -3000,7 +3007,7 @@ fn span(secs: u64) -> String {
 }
 
 /// The clock in the status line: `4 s · up to 30 s`, and once past that
-/// `41 s · longer than the usual 30 s`; just `4 s` with no estimate. Only
+/// `41 s · longer than the 30 s expected`; just `4 s` with no estimate. Only
 /// the high end is shown, rounded up to a whole minute from two minutes.
 #[must_use]
 pub fn clock(secs: u64, estimate: Option<(u64, u64)>) -> String {
@@ -3011,7 +3018,7 @@ pub fn clock(secs: u64, estimate: Option<(u64, u64)>) -> String {
             if secs <= most {
                 format!("{took} · up to {}", span(most))
             } else {
-                format!("{took} · longer than the usual {}", span(most))
+                format!("{took} · longer than the {} expected", span(most))
             }
         }
         None => took,
@@ -3248,8 +3255,15 @@ fn progress_ui(ui: &mut egui::Ui, chrome: &mut crate::editor::Chrome, run: &Run,
 #[must_use]
 pub fn waiting(run: &Run, clock: Option<&str>) -> String {
     let words = if run.retries > 0 {
+        let step = match &run.mode {
+            Mode::Steps(p) => {
+                let (before, total) = p.of.unwrap_or((0, p.steps.len()));
+                format!(" in step {} of {total}", before + (p.done + 1).min(p.steps.len()))
+            }
+            _ => String::new(),
+        };
         format!(
-            "Fixing what failed, try {} of {}",
+            "Fixing what failed{step}, try {} of {}",
             run.retries + 1,
             verify::RETRIES + 1
         )
