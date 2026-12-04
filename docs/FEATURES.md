@@ -180,22 +180,34 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   "Working on step {k} of {n}" for a plan's step, "Building step {k} of
   {t} of the design" for a design's batch, "Splitting step {k} of {n}
   into smaller steps" for a split, and "Fixing what failed, try {k} of
-  3" for a retry. After it, the clock: the seconds since the wait began
-  and "up to" the most it should take (`4 s · up to 30 s`), or "longer
-  than the usual" that bound once past it; minutes from two minutes
-  (`2 min 5 s`), and a bound of two minutes or more in whole minutes,
-  rounded up. A new project in steps and a design's batch are written
-  once, so their wait is the whole plan: the clock does not start again
-  at the next step, and the bound covers every step still to come,
-  tightening once a step is back fast. A plan applied a step at a time
-  waits one step at a time: the clock starts again with the step Apply
-  asks for. Tests: `instruct_tests::the_clock_*`,
+  3" for a retry ("Fixing what failed in step {k} of {n}, try ..." inside
+  a plan, in the design's own numbers for a batch). After it, the clock:
+  the seconds since the wait began and "up to" the most it should take
+  (`4 s · up to 30 s`), or "longer than the {bound} expected" once past
+  it; minutes from two minutes (`2 min 5 s`), and a bound of two minutes
+  or more in whole minutes, rounded up. The bound is the time the wait
+  has taken plus the request in flight at the figure for the file's size
+  and every request still to come at half that figure, counted on the
+  high side so it does not jump up when a plan arrives (a plan asked for
+  on a file counts step 1 after it; a new project's, as many steps as a
+  plan may have); a retry does not move it. A new project in steps and a
+  design's batch are written once, so their wait is the whole plan: the
+  clock does not start again at the next step, the figure is that of the
+  plan's own copy of the file, never less than a new project's for a new
+  project. An answer over the size cap asked for again in steps keeps
+  the wait's clock, and step 1 follows the plan in the same wait. The
+  clock starts again on Send, on Apply's next step of a plan applied a
+  step at a time, on "Try this step again" and when a design's batch
+  starts. Tests: `instruct_tests::the_clock_*`,
   `instruct_tests::the_bound_of_a_wait_*`,
+  `instruct_tests::a_bound_beyond_reason_*`,
   `instruct_tests::the_waiting_line_*`,
   `instruct_tests::the_requests_still_to_come_*`,
   `ui_tests::too_big_steps::a_running_plan_*`,
   `ui_tests::too_big_steps::a_paused_plan_*`,
   `ui_tests::too_big_steps::a_plan_applied_by_step_*`,
+  `ui_tests::too_big_steps::an_answer_over_the_cap_asked_again_*`,
+  `ui_tests::too_big_steps::a_new_projects_bound_never_rises_*`,
   `ui_tests::design::a_design_batchs_clock_*`.
 - **Enter for the instruction, Enter for the answer, Enter for the
   deployment** (docs/UI.md, Nick 2026-12-03). Describe tab: type an

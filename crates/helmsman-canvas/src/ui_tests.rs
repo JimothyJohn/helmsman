@@ -1919,26 +1919,18 @@ END_PROGRAM",
             }
             out.unwrap_or_else(|| panic!("no {needle:?} drawn"))
         };
-        // The clock runs on from Send (4 s, then 2 s more), and the most it
-        // should take covers the retry still to come: it was sent at 4 s
-        // and no request is bounded under 15 s (Nick, 2026-12-04: "a high
-        // end pessimistic view").
+        // The clock runs on from Send (4 s, then 2 s more). A retry does
+        // not move the bound: it is still the 30 s of one request on a
+        // 9-line file (Nick, 2026-12-04, review round 1).
         let retry = line(&h, "Fixing what failed");
-        let most: u64 = retry
-            .split(" · up to ")
-            .nth(1)
-            .and_then(|m| m.strip_suffix(" s"))
-            .and_then(|m| m.parse().ok())
-            .unwrap_or_else(|| panic!("the clock runs on with a bound: {retry:?}"));
         assert!(
-            retry.contains(" · 6 s · up to "),
-            "the clock runs on through the retry: {retry:?}"
+            retry.ends_with(" · 6 s · up to 30 s"),
+            "the clock runs on through the retry against the same bound: {retry:?}"
         );
-        assert!(most >= 4 + 15, "the bound covers the retry: {retry:?}");
-        h.wait(most as f64 - 6.0 + 2.0);
+        h.wait(30.0);
         let past = line(&h, "Fixing what failed");
         assert!(
-            past.ends_with(&format!(" s · longer than the usual {most} s")),
+            past.ends_with(" · 36 s · longer than the 30 s expected"),
             "past the bound it says so: {past:?}"
         );
     }

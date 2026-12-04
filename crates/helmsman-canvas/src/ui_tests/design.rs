@@ -727,9 +727,12 @@ fn later(h: &mut Harness, secs: f64) {
 
 /// 4: a design's batch is written once, so its wait is the whole batch.
 /// The clock runs from the first step's request and does not start again
-/// at the second; the bound covers both steps before either is back,
-/// and tightens to the time taken plus the step left once a fast step
-/// is back; past it, the line says so.
+/// at the second. The bound is the request in flight at the figure for
+/// the batch's own copy of the file and each step after it at half that,
+/// rounded up to 5 s; once step 1 is back it is the time taken plus step
+/// 2 at the figure for the copy as step 1 left it, which a fast step
+/// keeps under the first bound; past it, the line says so (Nick,
+/// 2026-12-04, review round 1).
 #[test]
 fn a_design_batchs_clock_runs_through_its_steps_and_its_bound_covers_the_rest() {
     use crate::instruct_tests::{LAMP, horn_follows, latches, mine};
@@ -757,9 +760,19 @@ fn a_design_batchs_clock_runs_through_its_steps_and_its_bound_covers_the_rest() 
     assert_eq!(words, "Building step 1 of 2 of the design");
     assert!(secs <= 1, "the clock starts with the first request: {secs}");
     let first = most.unwrap_or_else(|| panic!("a bound: {}", waiting_line(&h)));
+    // The figure for a copy of `code`: the estimate's high end for its
+    // lines (a last line with or without its newline).
+    let figures = |code: &str| {
+        let n = code.lines().count();
+        [n, n + 1].map(|n| crate::instruct::estimate_secs(Some(n)).1)
+    };
+    let want: Vec<u64> = figures(LAMP)
+        .iter()
+        .map(|&one| one + one.div_ceil(10) * 5)
+        .collect();
     assert!(
-        first >= 2 * 15,
-        "two steps to come, each at least 15 s: {}",
+        want.iter().any(|&w| (w..=w + 1).contains(&first)),
+        "step 1 at the copy's figure and step 2 at half of it, {want:?}: {}",
         waiting_line(&h)
     );
     let run = sim(&mut h).instruct.run.clone().expect("a run");
@@ -788,16 +801,12 @@ fn a_design_batchs_clock_runs_through_its_steps_and_its_bound_covers_the_rest() 
         waiting_line(&h)
     );
     let second = most.unwrap_or_else(|| panic!("still within it: {}", waiting_line(&h)));
+    // What it has taken (12 s), and step 2 at the figure for the copy
+    // with the horn in it.
+    let each = figures(&horn);
     assert!(
-        second < first,
-        "a fast step tightens the bound: {first} then {second}"
-    );
-    // What it has taken (12 s), and the step left: twice 12 s, rounded up
-    // to 5, under the general bound of one request (half the first).
-    let each = 25.min(first / 2);
-    assert!(
-        (12 + each..=14 + each).contains(&second),
-        "about 12 s taken and {each} s to come: {}",
+        each.iter().any(|&e| (12 + e..=14 + e).contains(&second)),
+        "about 12 s taken and one of {each:?} s to come: {}",
         waiting_line(&h)
     );
     // Step 2 runs on past the bound.
@@ -805,7 +814,7 @@ fn a_design_batchs_clock_runs_through_its_steps_and_its_bound_covers_the_rest() 
     let (_, secs, most) = clock_of(&h);
     assert!(secs > second && most.is_none(), "{}", waiting_line(&h));
     assert!(
-        waiting_line(&h).ends_with(&format!("longer than the usual {second} s")),
+        waiting_line(&h).ends_with(&format!("longer than the {second} s expected")),
         "{}",
         waiting_line(&h)
     );
@@ -816,4 +825,10 @@ fn a_design_batchs_clock_runs_through_its_steps_and_its_bound_covers_the_rest() 
         &format!("Why: step done.\n\n```st\n{latched}```\n\n{}", latches()),
     );
     assert!(!h.has("agent working"), "the batch is back and held");
+    // Step 1 came back in 12 s, under half its figure: the bound shown did
+    // not rise from step 1 to step 2.
+    assert!(
+        second <= first,
+        "a step back in under half its figure never raises the bound: {first} then {second}"
+    );
 }

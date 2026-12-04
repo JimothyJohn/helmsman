@@ -568,7 +568,7 @@ fn secs_of(span: &str) -> u64 {
 }
 
 /// The waiting line's clock: the seconds since the wait began and the
-/// bound it shows, `None` past it ("longer than the usual").
+/// bound it shows, `None` past it ("longer than the ... expected").
 fn clock_of(h: &Harness) -> (u64, Option<u64>, String) {
     let line = text_of(h, "agent working");
     let parts: Vec<&str> = line.split(" · ").collect();
@@ -688,11 +688,21 @@ fn a_paused_plan_still_lists_its_steps_with_the_done_ones_passed() {
             crate::editor::RIGHT_W
         );
     }
+    // Try this step again, half a minute later: a new wait, its clock
+    // from 0.
+    later(&mut h, 30.0);
+    h.press("agent run steps");
+    h.wait(0.2);
+    let (secs, most, line) = clock_of(&h);
+    assert!(
+        line.starts_with("Working on step 2 of 3 · ") && secs <= 1 && most.is_some(),
+        "Try this step again starts the clock again: {line:?}"
+    );
 }
 
 /// 4: a plan applied a step at a time is one wait per step: the clock
-/// counts from the request, says "up to" the bound, says "longer than the
-/// usual" once past it, and starts again with the step Apply asks for.
+/// counts page time, says "up to" the bound, says "longer than the ...
+/// expected" once past it, and starts again with the step Apply asks for.
 #[test]
 fn a_plan_applied_by_step_starts_the_clock_again_with_each_step() {
     let mut h = page();
@@ -700,7 +710,7 @@ fn a_plan_applied_by_step_starts_the_clock_again_with_each_step() {
     assert_eq!(in_frames(&mut h, &answer(&noted(31))), 1, "a plan is asked for");
     assert_eq!(in_frames(&mut h, &plan(&STEPS)), 1, "then step 1");
     let (secs, most, line) = clock_of(&h);
-    assert!(secs <= 1, "step 1's clock starts at its request: {line:?}");
+    assert!(secs <= 1, "the wait's clock, no page time gone by: {line:?}");
     let most = most.unwrap_or_else(|| panic!("a bound, as \"up to\": {line:?}"));
     assert!(most >= 15, "{line:?}");
     later(&mut h, 7.0);
@@ -716,7 +726,7 @@ fn a_plan_applied_by_step_starts_the_clock_again_with_each_step() {
     assert!(secs > most && none.is_none(), "past the bound: {line:?}");
     assert!(
         line.ends_with(&format!(
-            "longer than the usual {}",
+            "longer than the {} expected",
             if most < 120 {
                 format!("{most} s")
             } else {
@@ -765,6 +775,107 @@ fn a_new_projects_plan_runs_as_one_line_and_counts_every_step_left() {
         "both steps are still to come: {:?}",
         run.mode
     );
+}
+
+/// 5 (review round 1): an answer in one go that passed its checks but is
+/// over the cap is asked for again in steps with the wait's clock kept,
+/// not back at 0 s, and the plan and step 1 after it are one wait: the
+/// clock runs on to step 1 with no click, and while every request comes
+/// back fast the bound shown never rises.
+#[test]
+fn an_answer_over_the_cap_asked_again_in_steps_keeps_the_waits_clock() {
+    let mut h = page();
+    type_and_send(&mut h, INSTRUCTION);
+    h.wait(0.2);
+    let (_, one_go, line) = clock_of(&h);
+    let one_go = one_go.unwrap_or_else(|| panic!("a bound: {line:?}"));
+    later(&mut h, 8.0);
+    assert_eq!(in_frames(&mut h, &answer(&noted(31))), 1, "a plan is asked for");
+    let (secs, planning, line) = clock_of(&h);
+    assert!(line.starts_with("Working out the steps · "), "planning: {line:?}");
+    assert!(secs >= 8, "the clock is kept, not back at 0 s: {line:?}");
+    let planning = planning.unwrap_or_else(|| panic!("a bound: {line:?}"));
+    later(&mut h, 5.0);
+    assert_eq!(in_frames(&mut h, &plan(&STEPS)), 1, "then step 1");
+    let (secs, step_one, line) = clock_of(&h);
+    assert!(line.starts_with("Working on step 1 of 3 · "), "step 1: {line:?}");
+    assert!(secs >= 13, "step 1 follows with no click: one wait: {line:?}");
+    let step_one = step_one.unwrap_or_else(|| panic!("a bound: {line:?}"));
+    assert!(
+        planning >= secs && step_one <= planning,
+        "fast answers never raise the bound: one go {one_go}, planning {planning}, step 1 {step_one}"
+    );
+}
+
+/// 4, 6 (review round 1): from Send on a big ask for a new project in
+/// steps, through the plan arriving and each step, the bound shown never
+/// rises while every request comes back in under half its figure. A
+/// two-step plan at step 1 is bounded at the time taken plus a new
+/// project's figure (55 s) and half of it (30 s).
+#[test]
+fn a_new_projects_bound_never_rises_while_its_requests_come_back_fast() {
+    use crate::instruct::Way;
+    use crate::instruct_tests::{horn_follows, latches};
+    use crate::steps_tests::PLAN;
+    let mut h = page();
+    sim(&mut h).open_project("blink");
+    h.wait(0.2);
+    assert_eq!(sim(&mut h).scope(), crate::scope::Scope::NewProject);
+    sim(&mut h).instruct.draft =
+        "Latch the lamp.\n- Start sets it\n- Stop resets it\n- A power cut resets it\n".into();
+    let ctx = h.ctx.clone();
+    sim(&mut h).send_instruction_as(&ctx, Way::Steps);
+    h.wait(0.2);
+    let mut shown: Vec<(String, u64, u64)> = Vec::new();
+    let look = |h: &Harness, shown: &mut Vec<(String, u64, u64)>| {
+        let (secs, most, line) = clock_of(h);
+        let most = most.unwrap_or_else(|| panic!("within the bound: {line:?} after {shown:?}"));
+        if let Some((_, _, before)) = shown.last() {
+            assert!(most <= *before, "the bound rose to {line:?} after {shown:?}");
+        }
+        shown.push((line, secs, most));
+    };
+    look(&h, &mut shown);
+    assert!(shown[0].0.starts_with("Working out the steps · "), "{shown:?}");
+    // The plan, after 20 s (under half of 55 s).
+    later(&mut h, 20.0);
+    look(&h, &mut shown);
+    assert_eq!(in_frames(&mut h, PLAN), 1, "step 1 goes by itself");
+    look(&h, &mut shown);
+    let (line, secs, most) = shown.last().cloned().unwrap();
+    assert!(line.starts_with("Working on step 1 of 2 · "), "{line:?}");
+    assert!((20..=21).contains(&secs), "one wait from Send: {line:?}");
+    assert!(
+        (secs + 85..=secs + 86).contains(&most),
+        "the time taken, 55 s for step 1 and 30 s for step 2: {line:?}"
+    );
+    // Step 1, after 20 s more.
+    later(&mut h, 20.0);
+    look(&h, &mut shown);
+    let horn = crate::instruct_tests::LAMP
+        .replace("  lamp : BOOL;\n", "  lamp : BOOL;\n  horn : BOOL;\n")
+        .replace("lamp := start;\n", "lamp := start;\nhorn := start;\n");
+    assert_eq!(
+        in_frames(
+            &mut h,
+            &format!("Why: step done.\n\n```st\n{horn}```\n\n{}", horn_follows())
+        ),
+        1,
+        "step 2 goes by itself: {}",
+        screen_text(&h)
+    );
+    look(&h, &mut shown);
+    let (line, secs, _) = shown.last().cloned().unwrap();
+    assert!(line.starts_with("Working on step 2 of 2 · "), "{line:?}");
+    assert!((40..=42).contains(&secs), "still one wait: {line:?}");
+    later(&mut h, 20.0);
+    look(&h, &mut shown);
+    let latched = horn.replace("lamp := start;\n", "lamp := start OR lamp;\n");
+    in_frames(
+        &mut h,
+        &format!("Why: step done.\n\n```st\n{latched}```\n\n{}", latches()),
+    );
+    assert!(!h.has("agent working"), "the plan is back: {}", screen_text(&h));
 }
 
 /// The page with [`INSTRUCTION`] sent, answered over the cap, and the plan
