@@ -231,6 +231,9 @@ pub struct Plan {
     /// whole if the split comes to nothing, so a checked answer is never
     /// thrown away for its size.
     pub spare: Option<Apply>,
+    /// Why the request to split the step failed, when its kept answer is
+    /// held because of that ([`Instruct::spared`]).
+    pub split_failed: Option<String>,
 }
 
 /// Where a plan is.
@@ -786,7 +789,8 @@ pub enum Over {
     /// A plan's step that could not be split: it is held as it is, over
     /// the cap, for the engineer to look over and apply
     /// ([`crate::change::Summary::whole`]).
-    Whole,
+    /// Why, when the request to split it failed.
+    Whole(Option<String>),
     /// Nothing to do in steps here: the change is held as it is.
     Hold,
 }
@@ -1163,6 +1167,7 @@ impl Instruct {
             splits: 0,
             briefs: Vec::new(),
             spare: None,
+            split_failed: None,
             untested: Vec::new(),
             of: None,
         }));
@@ -1231,6 +1236,7 @@ impl Instruct {
                 splits: 0,
                 briefs,
                 spare: None,
+                split_failed: None,
                 untested: Vec::new(),
                 of: Some((offset, total)),
             })),
@@ -1350,6 +1356,7 @@ impl Instruct {
         }
         plan.state = PlanState::Running;
         plan.splits = 0;
+        plan.split_failed = None;
         run.retries = 0;
         run.asked_scenarios = false;
         run.attempts.clear();
@@ -1433,6 +1440,7 @@ impl Instruct {
                     && let Some(apply) = plan.spare.take()
                 {
                     plan.state = PlanState::Running;
+                    plan.split_failed = Some(why.to_string());
                     return Step::Apply(apply);
                 }
                 if plan.state == PlanState::Splitting
@@ -1632,6 +1640,7 @@ impl Instruct {
         plan.written = Some(written.clone());
         plan.done += 1;
         plan.splits = 0;
+        plan.split_failed = None;
         run.scope = Scope::File(written.clone());
         run.retries = 0;
         run.asked_scenarios = false;
@@ -1846,7 +1855,7 @@ impl Instruct {
         // Split once already and still over: a checked step is not
         // thrown away for its size. The engineer sees it and applies it.
         if plan.splits >= crate::steps::MAX_SPLITS {
-            return Over::Whole;
+            return Over::Whole(plan.split_failed.take());
         }
         plan.state = PlanState::Splitting;
         plan.splits += 1;
@@ -1867,10 +1876,10 @@ impl Instruct {
         }
     }
 
-    /// The request for smaller steps came to nothing (it failed or was
-    /// cut off): the checked answer kept for the step ([`Self::spare`]),
-    /// to hold whole. `None` when no such answer is kept.
-    pub fn spared(&mut self) -> Option<Apply> {
+    /// The request for smaller steps failed (`why`): the checked answer
+    /// kept for the step ([`Self::spare`]), to hold whole. `None` when no
+    /// such answer is kept.
+    pub fn spared(&mut self, why: &str) -> Option<Apply> {
         let Some(Run {
             mode: Mode::Steps(plan),
             ..
@@ -1883,6 +1892,7 @@ impl Instruct {
         }
         let apply = plan.spare.take()?;
         plan.state = PlanState::Running;
+        plan.split_failed = Some(why.to_string());
         Some(apply)
     }
 
@@ -1905,6 +1915,7 @@ impl Instruct {
         };
         plan.done += 1;
         plan.splits = 0;
+        plan.split_failed = None;
         plan.state = PlanState::Running;
         plan.files.clone_from(env.files);
         plan.written = Some(written.clone());
@@ -4606,7 +4617,9 @@ fn pending_ui(
             }))
             .wrap(),
         )
-        .tip(if whole.is_some() {
+        .tip(if whole.is_some() && p.summary.whole_why.is_some() {
+            "How much it changes. A step is usually at most 8 blocks or 30 lines."
+        } else if whole.is_some() {
             "How much it changes. A step is usually at most 8 blocks or 30 lines. This one could not be made smaller."
         } else {
             "How much it changes. One step is at most 8 blocks or 30 lines."

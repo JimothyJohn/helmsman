@@ -1404,7 +1404,10 @@ impl PlaygroundView {
                     return self.send_ask(&ask, ctx);
                 }
                 Some(crate::instruct::Over::Paused) => return,
-                Some(crate::instruct::Over::Whole) => summary.whole = true,
+                Some(crate::instruct::Over::Whole(why)) => {
+                    summary.whole = true;
+                    summary.whole_why = why;
+                }
                 Some(crate::instruct::Over::Hold) | None => {}
             }
         }
@@ -2431,7 +2434,7 @@ impl PlaygroundView {
         };
         match self.chat.send_turn(&ask.message, &ask.context, turn) {
             Ok((seq, req)) => self.link.send(seq, req, ctx),
-            Err(why) => match self.instruct.spared() {
+            Err(why) => match self.instruct.spared(&why) {
                 Some(apply) => self.landed(apply, ctx),
                 None => self.instruct.failed(&why),
             },
@@ -2829,10 +2832,10 @@ impl PlaygroundView {
             Phase::Failed(why) => {
                 // A split that did not come back: the step it was for
                 // had passed its checks, and is held whole.
-                if let Some(apply) = self.instruct.spared() {
+                let why = why.clone();
+                if let Some(apply) = self.instruct.spared(&why) {
                     return self.landed(apply, ctx);
                 }
-                let why = why.clone();
                 self.instruct.failed(&why);
                 return self.log_outcome();
             }
