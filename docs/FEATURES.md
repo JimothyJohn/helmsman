@@ -709,6 +709,33 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   pane to that row either on one line or wrapped, depending on how wide
   the pane was. Tests:
   `ui_tests::space_snap`, `box_projects_tests::space_snap_tests`.
+- **Simulated is one entry in the Devices tab** (Nick, 2026-12-05: "All
+  of the simulated variables should be under their own Simulated device
+  so that they can be organized easier"; docs/UI.md). Devices tab
+  (`tab:devices`, Alt+Shift+4), in the simulation and on a box, a
+  project open: every simulated point is listed under one entry shown as
+  Simulated (`device sim`), placed after every other device. Its points
+  are the io.map signals on `box`, `screen` and `sim`, then the
+  program's inputs and outputs io.map has no line for at all (in the
+  simulation with their live value). There is no `box` or `screen`
+  entry; `module` and an id no `device` line declares stay entries of
+  their own. With nothing simulated there is no Simulated entry, and it
+  goes once its last point is assigned to a device. It has no Edit,
+  Delete, + Add I/O or device settings, and a click folds or unfolds it
+  as it does a device. A right-click on one of its points offers Assign
+  to device I/O… (`menu assign port`), the I/O tab's item and question:
+  picking a channel writes the same io.map line the I/O tab writes
+  (unsaved in the simulation; on a box into the open project's buffer,
+  sent with Save and bound with Deploy), and the point moves under its
+  device. It is off with its reason in the tooltip when no channel is
+  free, in an example, and for an operator on a box. A point with an
+  io.map line also keeps Remove…, Rename… and What is wired here…; a
+  point with no line offers only the assignment, and a double click on
+  it renames nothing. The left pane keeps its default width with the
+  entry listed and its menu up. The agent's text of the devices keeps
+  the map's own ids (`box`, `screen`) and is not grouped. Tests:
+  `ui_tests::simulated_device`,
+  `box_projects_tests::simulated_device_tests`.
 - **A file Helmsman does not use stays in the project, shown and
   shut.** A box project can hold a file Helmsman has no use for
   (`pump-curves.json`, `main.st.bak`, `README.md`, a newer release's
