@@ -783,6 +783,31 @@ pub struct Instruct {
     /// instruction and the step (from 0). Paused again there, the plan
     /// ends with what its steps did ([`Self::retry_or_end`]).
     pub(crate) auto_retried: Option<(String, usize)>,
+    /// What the engineer added while the run was under way
+    /// ([`Self::add_note`]), oldest first. Every request after a note
+    /// carries them, in [`Self::about`], and what the run leaves
+    /// ([`Self::noted`]) says so. Emptied where a run begins.
+    pub(crate) notes: Vec<String>,
+    /// The notes that came while the request in flight was out, so its
+    /// answer is held and asked again with them
+    /// ([`Self::asked_again`]) when it would end the run.
+    pub(crate) late: Vec<String>,
+}
+
+/// How many notes one run takes.
+pub const MAX_NOTES: usize = 8;
+
+/// The envelope of the engineer's notes, which goes after every request
+/// of a run that has any.
+fn notes_envelope(notes: &[String]) -> String {
+    if notes.is_empty() {
+        return String::new();
+    }
+    let mut body = String::from("\nThe engineer added, while this was under way:\n");
+    for n in notes {
+        let _ = writeln!(body, "- {n}");
+    }
+    body
 }
 
 /// What became of an answer that changes more than one step may
@@ -807,6 +832,16 @@ pub enum Over {
 /// Whether `run` is a plan whose steps are held and applied one at a
 /// time: one the Agent made, for a file that exists. A design's batch and
 /// a new project are written once, at the end.
+/// The request in flight is the one whose answer would end `run`: its
+/// only one, or its plan's last step.
+fn last_request(run: &Run) -> bool {
+    match &run.mode {
+        Mode::Direct => true,
+        Mode::Steps(p) => p.state == PlanState::Running && p.done + 1 >= p.steps.len(),
+        Mode::Planning { .. } => false,
+    }
+}
+
 fn per_step(run: &Run) -> bool {
     matches!(&run.mode, Mode::Steps(p) if applied_by_step(p))
 }
@@ -1021,6 +1056,8 @@ impl Instruct {
         let earlier: Vec<String> = fit(&all, HISTORY_TOKENS);
         // The collected chips go with an instruction; a resend carries the
         // first request's, and leaves what was collected since for the next.
+        self.notes.clear();
+        self.late.clear();
         self.about = about.unwrap_or_else(|| self.take_about());
         self.last.clone_from(&instruction);
         self.design_named.clear();
@@ -1078,8 +1115,17 @@ impl Instruct {
         let Some(run) = self.run.take() else {
             return Step::Done;
         };
+        // Notes that came while this request was out: an answer that would
+        // end the run is held and asked for again with them.
+        let late = std::mem::take(&mut self.late);
+        let kept = (!late.is_empty() && last_request(&run)).then(|| run.clone());
         let step = self.answered_run(run, answer, env);
+        let step = match (step, kept) {
+            (Step::Apply(_), Some(run)) => self.asked_again(run, answer, &late, env),
+            (step, _) => step,
+        };
         let step = self.retry_or_end(step, env);
+        let step = self.noted(step);
         // Ended with nothing written: the instruction is back in the box.
         if self.run.is_none()
             && self
@@ -1090,6 +1136,113 @@ impl Instruct {
             self.recall();
         }
         step
+    }
+
+    /// The engineer's note, typed while the run is under way (Nick,
+    /// 2026-12-05: "type up another response or an addendum that I can
+    /// send while it's working"): it goes with every request from now on,
+    /// and nothing in flight is thrown away. Says whether it was taken:
+    /// not when no run is under way, the box is empty or the run has as
+    /// many notes as it takes.
+    pub fn add_note(&mut self) -> bool {
+        let note = clean(&self.draft, MAX_INSTRUCTION);
+        if self.run.is_none() || note.is_empty() || self.notes.len() >= MAX_NOTES {
+            return false;
+        }
+        self.draft.clear();
+        let old = notes_envelope(&self.notes);
+        let base = self.about.strip_suffix(&old).unwrap_or(&self.about).len();
+        self.about.truncate(base);
+        self.late.push(note.clone());
+        self.notes.push(note);
+        self.about.push_str(&notes_envelope(&self.notes));
+        true
+    }
+
+    /// The change `run` ended on, which passed its checks, is held back:
+    /// the Agent is asked again with its own answer and the notes that
+    /// came after the request went out.
+    fn asked_again(&mut self, mut run: Run, raw: &str, late: &[String], env: &Env<'_>) -> Step {
+        let mut text = String::from("The engineer added:\n");
+        for n in late {
+            let _ = writeln!(text, "- {n}");
+        }
+        text.push_str("Answer again so the change follows it.");
+        let mut context: Vec<Exchange> = run
+            .attempts
+            .iter()
+            .map(|a| Exchange {
+                asked: a.asked.clone(),
+                answer: a.answer.clone(),
+            })
+            .collect();
+        context.push(Exchange {
+            asked: std::mem::take(&mut run.asked),
+            answer: raw.to_string(),
+        });
+        let ask = if matches!(run.mode, Mode::Steps(_)) {
+            Self::plan_ask(&mut run, env, text, self.edits, &self.about)
+        } else {
+            let env = Env {
+                scope: run.scope.clone(),
+                ..env.clone()
+            };
+            let message = env.message(&text, &run.earlier, self.edits, &self.about);
+            run.asked.clone_from(&message);
+            Ask {
+                text,
+                message,
+                context: Vec::new(),
+                retry: false,
+            }
+        };
+        self.run = Some(run);
+        Step::Ask(Ask {
+            context,
+            retry: true,
+            ..ask
+        })
+    }
+
+    /// What the run's notes add to what it leaves: a line in the record
+    /// of a change, and in the problems of an instruction that ended with
+    /// nothing written.
+    fn noted(&mut self, step: Step) -> Step {
+        if self.notes.is_empty() {
+            return step;
+        }
+        match step {
+            Step::Apply(mut apply) => {
+                let mut lines = String::new();
+                for n in &self.notes {
+                    let _ = writeln!(lines, "You added: {n}");
+                }
+                let at = apply
+                    .record
+                    .match_indices('\n')
+                    .nth(1)
+                    .map_or(apply.record.len(), |(i, _)| i + 1);
+                apply.record.insert_str(at, &lines);
+                if apply.record.len() > MAX_RECORD {
+                    let mut k = MAX_RECORD;
+                    while !apply.record.is_char_boundary(k) {
+                        k -= 1;
+                    }
+                    apply.record.truncate(k);
+                }
+                Step::Apply(apply)
+            }
+            step => {
+                if self.run.is_none()
+                    && let Some(o) = &mut self.outcome
+                    && matches!(o.kind, Kind::Refused | Kind::Failed)
+                {
+                    o.problems
+                        .extend(self.notes.iter().map(|n| format!("You added: {n}")));
+                }
+                step
+            }
+        }
     }
 
     fn answered_run(&mut self, run: Run, answer: &str, env: &Env<'_>) -> Step {
@@ -1220,6 +1373,8 @@ impl Instruct {
         );
         // What was collected with "Chat about this" goes with the batch's
         // steps, as it does with an instruction.
+        self.notes.clear();
+        self.late.clear();
         self.about = self.take_about();
         self.run_era = self.gens.now(env.project);
         let mut run = Run {
@@ -1301,7 +1456,10 @@ impl Instruct {
         if let Some(a) = self.held_elsewhere() {
             return Err(format!("A change is held for {a}."));
         }
-        let (about, draft) = (self.about.clone(), self.draft.clone());
+        // The notes of the run that ended are not this run's.
+        let old = notes_envelope(&self.notes);
+        let about = self.about.strip_suffix(&old).unwrap_or(&self.about).to_string();
+        let draft = self.draft.clone();
         self.held = None;
         let ask = self.begin(env, earlier, instruction.to_string(), text, false, Some(about));
         // The box showed the instruction again after the failure: it is
@@ -1531,8 +1689,10 @@ impl Instruct {
     /// instead. In a step: the plan pauses for the engineer. Planning:
     /// the instruction ends.
     pub fn cut_off(&mut self, env: &Env<'_>, why: &str) -> Step {
+        self.late.clear();
         let step = self.cut_off_run(env, why);
-        self.retry_or_end(step, env)
+        let step = self.retry_or_end(step, env);
+        self.noted(step)
     }
 
     fn cut_off_run(&mut self, env: &Env<'_>, why: &str) -> Step {
@@ -4361,17 +4521,31 @@ fn box_ui(
         "What should it do?"
     }
     .to_string();
-    let (field, enter) = if let Some(run) = &s.run {
-        // While it works the box shows what was sent, and takes no typing.
-        let mut sent = run.instruction.clone();
-        // A key that asked for the field while it works asks for nothing.
-        chrome.focus_describe = false;
-        ui.add_enabled_ui(false, |ui| {
-            chat_box_sized(ui, &mut sent, "agent-instruction", hint, tip, height)
-        })
-        .inner
-    } else {
-        let out = chat_box_sized(ui, &mut s.draft, "agent-instruction", hint, tip, height);
+    // While it works the box shows what was sent until something is typed
+    // in it, and what is typed is a note to steer it ([`Instruct::add_note`]).
+    let (hint, tip) = match &s.run {
+        Some(run) => (
+            run.instruction.clone(),
+            "Under way. Type a note to steer it and press Enter: the next request carries it, and nothing in flight is thrown away. \
+             Shift+Enter starts a new line."
+                .to_string(),
+        ),
+        None => (hint, tip),
+    };
+    // A question card on show has the keyboard: the box waits for it.
+    let waits = s.run.is_some() && v.card.is_some();
+    let (field, enter) = {
+        let mut sent = s.run.as_ref().map(|r| r.instruction.clone()).unwrap_or_default();
+        let out = ui
+            .add_enabled_ui(!waits, |ui| {
+                if waits {
+                    chrome.focus_describe = false;
+                    chat_box_sized(ui, &mut sent, "agent-instruction", hint, tip, height)
+                } else {
+                    chat_box_sized(ui, &mut s.draft, "agent-instruction", hint, tip, height)
+                }
+            })
+            .inner;
         ui.data_mut(|d| d.insert_temp(egui::Id::unique("agent-field-id"), out.0.id));
         if std::mem::take(&mut chrome.focus_describe) {
             out.0.request_focus();
@@ -4563,7 +4737,23 @@ fn buttons_ui(
             .filter(|a| **a == Act::ApplyDeploy || v.deploy.as_ref().is_some_and(|d| d.waiting))
             .copied();
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if s.busy() {
+            if s.busy() && !empty {
+                // Something typed while it works is a note: this button
+                // sends it, as Enter does, and Stop is back once the box
+                // is empty (Nick, 2026-12-05). Never both.
+                ui.data_mut(|m| m.remove::<egui::Id>(deploy_id_key()));
+                let full = s.notes.len() >= MAX_NOTES;
+                let r = crate::glyphs::action_wide(ui, crate::glyphs::Icon::Send, !full, true, wide).tip(if full {
+                    format!("A run takes {MAX_NOTES} notes, and this one has them.")
+                } else {
+                    "Send (Enter): adds this note. The next request carries it, and nothing in flight is thrown away. Clear the box for Stop."
+                        .to_string()
+                });
+                chrome.hit("agent send", r.rect);
+                if !full && (r.clicked() || enter) {
+                    s.add_note();
+                }
+            } else if s.busy() {
                 ui.data_mut(|m| m.remove::<egui::Id>(deploy_id_key()));
                 let r = crate::glyphs::action_wide(ui, crate::glyphs::Icon::Stop, true, false, wide)
                     .tip(stop_tip(s.run.as_ref()));
@@ -4785,6 +4975,12 @@ fn answer_area(
     let arrow = matches!(deploy_act(s, v), Ok(Act::ApplyDeploy));
     if let Some(run) = &s.run {
         progress_ui(ui, chrome, run, v.progress.as_ref());
+        for note in &s.notes {
+            let r = ui
+                .label(egui::RichText::new(format!("You added: {note}")).color(t.muted))
+                .tip("Your note: every request after it carries it.");
+            chrome.hit("agent note", r.rect);
+        }
         // A change held beside the request: Apply waits, Discard does not.
         if let Some(p) = &s.pending {
             ui.add_space(8.0);

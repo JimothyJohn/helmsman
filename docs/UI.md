@@ -623,7 +623,17 @@ staged and slowly implemented specs.
 - **Enter for the instruction, Enter for the answer, Enter for the
   deployment** (Nick, 2026-12-03: "Buttery smooth"). **One button** sits
   at the right end of the Describe tab's row (Nick, 2026-12-05: "even
-  having 2 to me is tacky"): Stop while the Agent works; the green arrow
+  having 2 to me is tacky"): Stop while the Agent works with the box
+  empty, and Send once something is typed in it, which adds a note to
+  steer the run (Nick, 2026-12-05: "type up another response or an
+  addendum that I can send while it's working"; `Instruct::add_note`):
+  Enter or the button sends it, clearing the box brings Stop back. The
+  box shows the instruction as its hint while it works. Nothing in flight
+  is thrown away: every request after the note carries it (a plan's next
+  step, a fix of what failed, a split), and an answer that would end the
+  run and arrived after the note is held and asked again with it. The tab
+  lists each note as "You added: ..." and the change's History entry
+  keeps them. Up to 8 a run. The green arrow
   (the Code header's black arrow on a solid green button at Send's
   height, `glyphs::deploy_wide`, "agent deploy") when the box is empty or
   holds only the instruction put back, and a change is held or an

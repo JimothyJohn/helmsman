@@ -58,7 +58,12 @@ On a box nothing runs until you deploy it, as with any edit of your own.
 In the simulation the changed program runs at once.
 
 One button sits at the right end of the box. While Helmsman works it is
-**Stop**. When a change is ready and nothing is typed in the box (or only
+**Stop**, and **Send** once you type something in the box: that is a note
+to steer it. <kbd>Enter</kbd> sends the note, and nothing Helmsman is
+doing is thrown away. The next thing it asks for carries your note, and
+a finished answer that came before the note is checked against it. The
+notes show as "You added" and are kept with the change in History.
+Clear the box and Stop is back. When a change is ready and nothing is typed in the box (or only
 the instruction that was put back), it is the green arrow; otherwise it
 is **Send**. The arrow applies a held change as a version in History and
 then deploys it ("runs" it in the simulation), so there is no separate
