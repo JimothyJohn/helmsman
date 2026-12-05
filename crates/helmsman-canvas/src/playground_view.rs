@@ -4377,7 +4377,9 @@ impl Body for PlaygroundView {
                     forced: false,
                 })
         };
-        let nodes = tree(&map, &live, &|_| LinkState::Simulated);
+        let ports = crate::device_form::ports_of(&self.proj.build_src());
+        let nodes =
+            crate::devices::group_simulated(tree(&map, &live, &|_| LinkState::Simulated), &ports, &live);
         let source = if text.is_empty() {
             String::new()
         } else {
@@ -4392,7 +4394,7 @@ impl Body for PlaygroundView {
         self.devices_ui.plant.devices = crate::plant::device_choices(&map);
         self.devices_ui.plant.simulated = true;
         self.devices_ui.copy_first = self.proj.is_example();
-        self.devices_ui.program = crate::device_form::ports_of(&self.proj.build_src());
+        self.devices_ui.program = ports;
         self.devices_ui.can_declare =
             crate::device_form::program_file(self.proj.files.iter().map(|(n, t)| (n.as_str(), t.as_str())))
                 .is_some();
