@@ -3078,6 +3078,43 @@ pub fn requests_left(run: &Run) -> usize {
     }
 }
 
+/// How the wait for `run` is coming along at page time `now`, on the
+/// playground page and on a box alike: the wait began at `from` and the
+/// request under way went at `asked` (the same time for its first
+/// request). `open_lines` counts a file's lines in the open project; a
+/// plan written once counts in its own copy, which grows with each step.
+#[must_use]
+pub fn progress_of(
+    run: Option<&Run>,
+    open_lines: impl Fn(&str) -> Option<usize>,
+    asked: f64,
+    from: f64,
+    now: f64,
+) -> Progress {
+    let plan = run.and_then(|r| match &r.mode {
+        Mode::Steps(p) => Some(p),
+        _ => None,
+    });
+    let lines = run.and_then(|r| r.scope.file()).and_then(|f| match plan {
+        Some(p) => p.files.get(f).map(|t| t.lines().count()),
+        None => open_lines(f),
+    });
+    let (least, mut one) = estimate_secs(lines);
+    if plan.is_some_and(|p| p.scope == Scope::NewProject) {
+        one = one.max(estimate_secs(None).1);
+    }
+    // What this wait has already taken, then the most the requests still
+    // to come should.
+    let left = run.map_or(1, requests_left);
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let before = (asked - from).max(0.0).ceil() as u64;
+    Progress {
+        estimate: Some((least, before + wait_most(one, left))),
+        secs: now - from,
+        naming: false,
+    }
+}
+
 /// A time as the clock words it: `45 s`, and from two minutes `2 min 5 s`.
 fn span(secs: u64) -> String {
     match (secs / 60, secs % 60) {
