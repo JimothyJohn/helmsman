@@ -817,7 +817,28 @@ fn a_request_that_fails_says_the_file_is_unchanged_and_what_to_do() {
                 status: 401,
                 body: err("authentication_error", "invalid x-api-key"),
             },
-            vec!["access key", "Check the key"],
+            vec!["did not accept", "access (401)", "key of its own, check it"],
+        ),
+        (
+            Incoming::Status {
+                seq: 0,
+                status: 400,
+                body: err("invalid_request_error", "messages: too long"),
+            },
+            vec![
+                "(400)",
+                "will not help",
+                "another way",
+                "(details: messages: too long)",
+            ],
+        ),
+        (
+            Incoming::Status {
+                seq: 0,
+                status: 500,
+                body: err("api_error", "Anthropic internal error"),
+            },
+            vec!["failed while answering (500)", "Try again in a moment"],
         ),
         (
             Incoming::Status {

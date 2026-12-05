@@ -1313,7 +1313,12 @@ fn stream_errors_refusals_and_cut_offs_fail_the_answer() {
     let mut a = feed(cut, &[]);
     assert!(a.running());
     a.end();
-    assert!(matches!(a.phase, Phase::Failed(_)));
+    // Says it stopped short and what to do (Nick, 2026-12-04).
+    assert!(
+        matches!(&a.phase, Phase::Failed(w) if w.contains("stopped before it was finished") && w.contains("Try again")),
+        "{:?}",
+        a.phase
+    );
 
     let junk = "data: not json\n\n";
     assert!(
@@ -1381,16 +1386,22 @@ fn http_errors_say_what_to_do() {
     };
     // (status, body, what the engineer must read in it)
     let cases: Vec<(u16, String, Vec<&str>)> = vec![
+        // Read right on the free chat too, where the engineer's computer
+        // holds no key: the page's access, and a key only if there is one.
         (
             401,
             err("authentication_error", "invalid x-api-key"),
-            vec!["turned down", "access key", "not accepted", "Check the key"],
+            vec!["did not accept", "access (401)", "key of its own, check it"],
         ),
-        (401, String::new(), vec!["access key", "Check the key"]),
+        (
+            401,
+            String::new(),
+            vec!["access (401)", "key of its own, check it"],
+        ),
         (
             403,
             err("permission_error", "nope"),
-            vec!["turned down", "access key", "may not use", "Check the key"],
+            vec!["would not let", "access", "(403)", "key of its own, check it"],
         ),
         (429, String::new(), vec!["too many requests", "Wait a minute"]),
         (
@@ -1405,21 +1416,36 @@ fn http_errors_say_what_to_do() {
             vec!["busy", "Try again"],
         ),
         (404, String::new(), vec!["address", "not found", "proxy"]),
+        // A 4xx: the same request again will not help; say it another way.
         (
             400,
             err("invalid_request_error", "max_tokens: too big"),
-            vec!["turned down (400)", "Try again", "(details: max_tokens: too big)"],
+            vec![
+                "did not accept the request (400)",
+                "will not help",
+                "another way",
+                "(details: max_tokens: too big)",
+            ],
         ),
+        // A 5xx: the service failed; try again in a moment.
         (
             500,
             "<html>\u{1b}[31mboom</html>".into(),
-            vec!["turned down (500)", "Try again"],
+            vec!["failed while answering (500)", "Try again in a moment"],
         ),
-        (500, String::new(), vec!["turned down (500)", "Try again"]),
+        (
+            500,
+            String::new(),
+            vec!["failed while answering (500)", "Try again in a moment"],
+        ),
         (
             503,
             err("upstream_unavailable", "retry later"),
-            vec!["turned down (503)", "Try again", "(details: retry later)"],
+            vec![
+                "failed while answering (503)",
+                "Try again in a moment",
+                "(details: retry later)",
+            ],
         ),
     ];
     for (status, body, wants) in cases {
@@ -1435,8 +1461,129 @@ fn http_errors_say_what_to_do() {
     let why = unreachable_text("TypeError: Failed to fetch");
     assert!(why.contains("got no answer"), "{why}");
     assert!(why.contains("network connection"), "{why}");
-    assert!(why.contains("try again"), "{why}");
+    assert!(why.contains("service may also be down"), "{why}");
+    assert!(why.contains("try again in a moment"), "{why}");
     assert!(why.contains("(details: TypeError: Failed to fetch)"), "{why}");
+}
+
+/// A status with no words of its own of the page's: a 4xx says sending
+/// the same request again will not help and to describe the change
+/// another way; a 5xx says the service failed and to try again in a
+/// moment (Nick, 2026-12-04). Neither gives the other's advice.
+#[test]
+fn a_4xx_says_the_same_request_will_not_help_and_a_5xx_says_try_again() {
+    let typed =
+        serde_json::json!({"type":"error","error":{"type":"not_found_error","message":"no such thing"}})
+            .to_string();
+    for status in (400..500).filter(|s| ![401, 403, 404, 429].contains(s)) {
+        for body in ["", "{not json", typed.as_str()] {
+            let why = refused_text(status, body);
+            assert!(
+                why.contains(&format!("did not accept the request ({status})")),
+                "{why}"
+            );
+            assert!(
+                why.contains("will not help") && why.contains("another way"),
+                "{why}"
+            );
+            assert!(!why.contains("Try again in a moment"), "{why}");
+        }
+    }
+    // A 404 that names an error kind came from the service, not a
+    // missing proxy: it is a 4xx like the others.
+    let why = refused_text(404, &typed);
+    assert!(why.contains("did not accept the request (404)"), "{why}");
+    assert!(!why.contains("proxy"), "{why}");
+    for status in (500..600).filter(|s| *s != 529) {
+        for body in ["", "{not json", typed.as_str()] {
+            let why = refused_text(status, body);
+            assert!(
+                why.contains(&format!("failed while answering ({status})")),
+                "{why}"
+            );
+            assert!(why.contains("Try again in a moment"), "{why}");
+            assert!(!why.contains("will not help"), "{why}");
+        }
+    }
+}
+
+/// What the service says goes in "(details: ...)" only when it is words
+/// of its own: never when it names the model vendor (any case), never a
+/// bare error type when there is no message (Nick, 2026-12-04).
+#[test]
+fn details_never_name_the_vendor_or_show_a_bare_error_type() {
+    let body = |kind: &str, msg: &str| {
+        serde_json::json!({"type":"error","error":{"type":kind,"message":msg}}).to_string()
+    };
+    let vendor = [
+        "Your credit balance is too low to access the Anthropic API.",
+        "ANTHROPIC upstream",
+        "anthropic-version header missing",
+        "model claude-sonnet-5-5 is not available",
+        "Claude is at capacity",
+        "see platform.CLAUDE.com",
+    ];
+    for msg in vendor {
+        for status in [400, 402, 404, 413, 500, 502, 503] {
+            let why = refused_text(status, &body("invalid_request_error", msg));
+            assert!(!why.contains("(details:"), "{status} {msg:?}: {why}");
+            assert!(why.contains(&format!("({status})")), "{why}");
+        }
+        let why = stream_error_text("api_error", msg);
+        assert!(!why.contains("(details:"), "{msg:?}: {why}");
+        assert!(why.contains("broke off") && why.contains("Try again"), "{why}");
+        let why = unreachable_text(msg);
+        assert!(!why.contains("(details:"), "{msg:?}: {why}");
+        assert!(why.contains("network connection"), "{why}");
+        for why in [
+            refused_text(500, &body("api_error", msg)),
+            stream_error_text("api_error", msg),
+            unreachable_text(msg),
+        ] {
+            assert!(!why.to_lowercase().contains("anthropic"), "{why}");
+            assert!(!why.to_lowercase().contains("claude"), "{why}");
+        }
+    }
+    // A type with no message shows no details at all, on either path.
+    for kind in ["api_error", "invalid_request_error", "some_future_error", "weird"] {
+        for msg in ["", "  "] {
+            let why = stream_error_text(kind, msg);
+            assert!(!why.contains("(details:") && !why.contains(kind), "{kind}: {why}");
+            for status in [400, 500] {
+                let why = refused_text(status, &body(kind, msg));
+                assert!(!why.contains("(details:") && !why.contains(kind), "{kind}: {why}");
+            }
+        }
+        let no_message = serde_json::json!({"type":"error","error":{"type":kind}}).to_string();
+        let why = failed_text(&feed(&format!("event: error\ndata: {no_message}\n\n"), &[]));
+        assert!(!why.contains("(details:") && !why.contains(kind), "{kind}: {why}");
+    }
+}
+
+/// Control characters in the details become spaces and runs of white
+/// space collapse to one, so words stay apart and the line stays one
+/// line (Nick, 2026-12-04).
+#[test]
+fn control_characters_in_details_become_single_spaces() {
+    let body = |msg: &str| {
+        serde_json::json!({"type":"error","error":{"type":"api_error","message":msg}}).to_string()
+    };
+    let cases = [
+        ("line\nbreak\u{7}bell", "line break bell"),
+        ("a \t\t b", "a b"),
+        ("one\r\ntwo", "one two"),
+        ("x\u{0}\u{0}\u{0}y", "x y"),
+        ("  padded  ", "padded"),
+    ];
+    for (msg, want) in cases {
+        let want = format!("(details: {want})");
+        let why = refused_text(500, &body(msg));
+        assert!(why.contains(&want), "{msg:?}: {why}");
+        let why = stream_error_text("api_error", msg);
+        assert!(why.contains(&want), "{msg:?}: {why}");
+        let why = unreachable_text(msg);
+        assert!(why.contains(&want), "{msg:?}: {why}");
+    }
 }
 
 /// The stream's own failures, mid-answer: a busy service, too many
@@ -1511,23 +1658,19 @@ fn request_failures_never_name_the_vendor_or_the_api() {
         &STREAM.replace("\"stop_reason\":\"end_turn\"", "\"stop_reason\":\"refusal\""),
         &[],
     )));
-    // None of these leads with or carries an error type.
-    for why in &texts {
-        assert!(!why.contains("_error"), "{why:?}");
-    }
-    // An error event mid-stream may name an unknown kind in its details
-    // when it sent no message; it still never leads with one.
+    // An error event mid-stream, with or without a message of its own.
     for kind in kinds {
         for msg in ["it went wrong", ""] {
-            let why = stream_error_text(kind, msg);
-            assert!(
-                !why.starts_with(kind) && !why.contains(&format!("{kind}:")),
-                "{why:?}"
-            );
-            texts.push(why);
+            texts.push(stream_error_text(kind, msg));
         }
     }
+    // A stream cut off before its end.
+    let mut cut = feed(&STREAM[..STREAM.find("event: message_delta").unwrap()], &[]);
+    cut.end();
+    texts.push(failed_text(&cut));
     for why in &texts {
+        // Never an error type, and never a type in place of a message.
+        assert!(!why.contains("_error"), "{why:?}");
         for banned in ["Claude", "Anthropic", "claude.com", "API"] {
             assert!(!why.contains(banned), "{banned:?} in {why:?}");
         }
