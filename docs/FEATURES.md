@@ -130,6 +130,34 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   program from an example is not held. Tests: `ui_tests::show_changes`,
   `instruct_tests::a_held_change_*`, `box_projects_tests::on_a_box_*`,
   `box_projects_tests::on_a_skippers_page_a_device_*`.
+- **A request that fails says why in plain words** (CLAUDE.md "Errors a
+  user meets", Nick 2026-12-04). Describe tab, Send an instruction whose
+  request fails; the tab says `<file> is unchanged: <why>.` and nothing is
+  written. The why says what happened and what to check or do next, and
+  never names the model vendor or leads with an error type or "API": a
+  key not accepted (401) or not allowed the model (403) says to check
+  this computer's access key; too many requests (429, or a rate-limit
+  error in the answer) says to wait a minute; a busy service (529, or an
+  overloaded error in the answer) says to try again in a moment; an
+  address not found (404 with no error kind) says to check the local
+  proxy; any other status says it was turned down, with the status, to
+  try again in a moment, and the service's own message as `(details:
+  ...)` when it sent one; no answer at all says to check this computer's
+  network connection, with the reason as details when there is one; an
+  answer that breaks off with another error says to try again, an answer
+  that cannot be read says it came back garbled, and one the model would
+  not give says to say it another way. A body that is not JSON, an empty,
+  blank, control-character or 10 kB message leaves one short line of
+  printable text and no empty details. The free chat's closed notice is
+  word for word "The free chat is closed for now.", and the run-out-of-
+  room texts are as before. Tests:
+  `playground_tests::http_errors_say_what_to_do`,
+  `playground_tests::a_stream_that_breaks_off_says_why_in_plain_words`,
+  `playground_tests::request_failures_never_name_the_vendor_or_the_api`,
+  `playground_tests::a_hostile_error_body_leaves_one_short_plain_line`,
+  `playground_tests::a_blank_reason_adds_no_empty_details`,
+  `playground_tests::a_closed_free_chat_still_says_so_word_for_word`,
+  `instruct_tests::a_request_that_fails_says_the_file_is_unchanged_and_what_to_do`.
 - **A change over one step goes on in steps** (docs/UI.md "One step is
   small", Nick 2026-12-02). Describe tab, Send an instruction whose
   checked answer is over 8 blocks or 30 lines, or one that runs out of

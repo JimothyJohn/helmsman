@@ -1531,7 +1531,7 @@ fn request_failures_never_name_the_vendor_or_the_api() {
         for banned in ["Claude", "Anthropic", "claude.com", "API"] {
             assert!(!why.contains(banned), "{banned:?} in {why:?}");
         }
-        assert!(!why.trim().is_empty());
+        assert!(why.chars().any(char::is_alphanumeric), "says something: {why:?}");
     }
 }
 
