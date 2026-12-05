@@ -585,7 +585,8 @@ impl Answer {
             return;
         }
         let Ok(data) = serde_json::from_str::<Json>(&e.data) else {
-            self.phase = Phase::Failed("the answer stream sent something that is not JSON".into());
+            self.phase =
+                Phase::Failed("the answer came back garbled and could not be read. Try again".into());
             return;
         };
         let kind = data["type"].as_str().unwrap_or(e.name.as_str());
@@ -620,7 +621,7 @@ impl Answer {
             "message_stop" => {
                 self.phase = match self.stop_reason.as_deref() {
                     Some("refusal") => Phase::Failed(
-                        "Claude declined to answer this one. Try rephrasing the question.".into(),
+                        "Helmsman would not answer this one. Say it another way and try again".into(),
                     ),
                     Some("max_tokens" | "model_context_window_exceeded") => Phase::Failed(
                         "the answer ran out of room before the code was finished. A smaller step fits: split the change in two, or ask for one part first".into(),
@@ -630,8 +631,8 @@ impl Answer {
             }
             "error" => {
                 let err = &data["error"];
-                self.phase = Phase::Failed(describe(
-                    err["type"].as_str().unwrap_or("error"),
+                self.phase = Phase::Failed(broke_off(
+                    err["type"].as_str().unwrap_or(""),
                     err["message"].as_str().unwrap_or(""),
                 ));
             }
@@ -673,24 +674,32 @@ impl Answer {
             .unwrap_or("");
         let why = match status {
             _ if kind == FREE_CLOSED => FREE_CLOSED_TEXT.into(),
-            401 => {
-                "The API refused the key (401). Check it, or make a new one at platform.claude.com.".into()
-            }
-            403 => "This key may not use that model (403).".into(),
-            429 => "Rate limited (429): wait a little and ask again.".into(),
-            529 => "The API is overloaded (529): ask again in a moment.".into(),
-            404 if kind.is_empty() => "No such endpoint (404): is the playground proxy still running?".into(),
-            _ => format!(
-                "{} (HTTP {status})",
-                describe(if kind.is_empty() { "error" } else { kind }, msg)
-            ),
+            401 => "the request was turned down because this computer's access key was not accepted (401). \
+                    Check the key this computer is set up with"
+                .into(),
+            403 => "the request was turned down because this computer's access key may not use the model it asked for (403). \
+                    Check the key this computer is set up with"
+                .into(),
+            429 => "too many requests were sent in a short time (429). Wait a minute and try again".into(),
+            529 => "the service that answers is busy right now. Try again in a moment".into(),
+            404 if kind.is_empty() => "the address requests go to was not found (404). \
+                                       If this page sends through a local proxy, check that it is running"
+                .into(),
+            _ => turned_down(status, msg),
         };
         self.phase = Phase::Failed(why);
     }
 
     /// The request never got an answer (offline, blocked).
     pub fn unreachable(&mut self, why: &str) {
-        self.phase = Phase::Failed(format!("Could not reach the API: {}", clip(why, 200)));
+        let why = clip(why, 200);
+        self.phase = Phase::Failed(if why.is_empty() {
+            "the request got no answer. Check this computer's network connection, then try again".into()
+        } else {
+            format!(
+                "the request got no answer. Check this computer's network connection, then try again (details: {why})"
+            )
+        });
     }
 
     /// The whole PROGRAM in the answer: see [`extract_program`].
@@ -714,13 +723,40 @@ pub fn truncate_at_boundary(s: &mut String, max: usize) {
     }
 }
 
-fn describe(kind: &str, msg: &str) -> String {
-    let kind = clip(kind, 80);
-    let msg = clip(msg, 300);
-    if msg.is_empty() {
-        kind
+/// The service's own words, kept short, after a plain sentence: the
+/// message, or its error type when it sent no message.
+fn details(kind: &str, msg: &str) -> String {
+    let said = if msg.trim().is_empty() {
+        clip(kind, 80)
     } else {
-        format!("{kind}: {msg}")
+        clip(msg, 300)
+    };
+    if said.trim().is_empty() {
+        String::new()
+    } else {
+        format!(" (details: {})", said.trim().trim_end_matches('.'))
+    }
+}
+
+/// A refusal with a status the page has no words of its own for.
+fn turned_down(status: u16, msg: &str) -> String {
+    format!(
+        "the request was turned down ({status}). Try again in a moment{}",
+        details("", msg)
+    )
+}
+
+/// An error event in the middle of an answer: the answer ends there.
+fn broke_off(kind: &str, msg: &str) -> String {
+    match kind {
+        "overloaded_error" => "the service that answers is busy right now. Try again in a moment".into(),
+        "rate_limit_error" => {
+            "too many requests were sent in a short time. Wait a minute and try again".into()
+        }
+        _ => format!(
+            "the answer broke off with an error. Try again{}",
+            details(kind, msg)
+        ),
     }
 }
 
