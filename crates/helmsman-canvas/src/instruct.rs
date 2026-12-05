@@ -779,6 +779,10 @@ pub struct Instruct {
     /// its answer in one go was over the size of a step
     /// ([`Self::oversize`]): a second such answer ends it.
     pub(crate) sized: bool,
+    /// The plan step tried again by itself after it paused: the
+    /// instruction and the step (from 0). Paused again there, the plan
+    /// ends with what its steps did ([`Self::retry_or_end`]).
+    pub(crate) auto_retried: Option<(String, usize)>,
 }
 
 /// What became of an answer that changes more than one step may
@@ -1075,6 +1079,7 @@ impl Instruct {
             return Step::Done;
         };
         let step = self.answered_run(run, answer, env);
+        let step = self.retry_or_end(step, env);
         // Ended with nothing written: the instruction is back in the box.
         if self.run.is_none()
             && self
@@ -1349,6 +1354,119 @@ impl Instruct {
         })
     }
 
+    /// A plan that paused tries its step again by itself, once (Nick,
+    /// 2026-12-05: "you should automatically try this step again and if it
+    /// fails find a way to deploy what's been done with notes"). Paused
+    /// again on the same step, the plan ends there: steps written one at a
+    /// time are already in the project; a plan worked on a copy writes
+    /// the steps it finished. Either way the outcome says which step was
+    /// not done and why, and lists the steps after it.
+    fn retry_or_end(&mut self, step: Step, env: &Env<'_>) -> Step {
+        if !matches!(step, Step::Wait) {
+            return step;
+        }
+        let Some(run) = self.run.as_ref() else {
+            return step;
+        };
+        let Mode::Steps(plan) = &run.mode else {
+            return step;
+        };
+        let PlanState::Paused(problems) = &plan.state else {
+            return step;
+        };
+        let at = (run.instruction.clone(), plan.done);
+        if self.auto_retried.as_ref() != Some(&at) {
+            self.auto_retried = Some(at);
+            return self.approve(env).map_or(Step::Wait, Step::Ask);
+        }
+        self.auto_retried = None;
+        let why = problems.join(" ");
+        self.end_plan(&why)
+    }
+
+    /// Ends the paused plan after its step failed twice ([`Self::retry_or_end`]).
+    fn end_plan(&mut self, why: &str) -> Step {
+        let Some(mut run) = self.run.take() else {
+            return Step::Done;
+        };
+        let Mode::Steps(plan) = &run.mode else {
+            self.run = Some(run);
+            self.failed(why);
+            return Step::Done;
+        };
+        let (k, n) = (plan.done, plan.steps.len());
+        let before = plan.of.map_or(0, |(offset, _)| offset);
+        let not_done: Vec<String> = plan.steps[k..]
+            .iter()
+            .enumerate()
+            .map(|(i, s)| format!("Not done: step {}: {}", before + k + i + 1, clean(s, MAX_REASON)))
+            .collect();
+        let tried = format!("tried twice: {}", why.trim_end_matches('.'));
+        if applied_by_step(plan) || k == 0 {
+            let notes = std::mem::take(&mut self.step_notes);
+            self.run = Some(run);
+            self.failed(&tried);
+            if let Some(o) = &mut self.outcome {
+                o.problems = notes.into_iter().chain(not_done).collect();
+            }
+            return Step::Done;
+        }
+        // Worked on a copy: the steps it finished are written.
+        let Some(written) = plan.written.clone() else {
+            self.run = Some(run);
+            self.failed(&tried);
+            return Step::Done;
+        };
+        let Some(text) = plan.files.get(&written).cloned() else {
+            self.run = Some(run);
+            self.failed(&tried);
+            return Step::Done;
+        };
+        let done = if k == 1 {
+            "Step 1".to_string()
+        } else {
+            format!("Steps 1 to {k}")
+        };
+        let status = format!(
+            "{done} of {n} written to {written}; step {} was not done: {}.",
+            k + 1,
+            sentence(&tried).trim_end_matches('.')
+        );
+        let why_last = plan.whys.last().filter(|w| !w.is_empty()).cloned();
+        let mut record = record(
+            &run,
+            &written,
+            why_last.as_deref(),
+            &status,
+            &Check::default(),
+            "",
+        );
+        for l in &not_done {
+            let _ = writeln!(record, "{l}");
+        }
+        let placeholders = plan.placeholders();
+        let mut warnings = plan.warnings.clone();
+        warnings.extend(not_done);
+        let apply = Apply {
+            project: run.project.clone(),
+            scope: plan.scope.clone(),
+            file: written,
+            text,
+            tests: plan.tests.iter().cloned().chain(placeholders).collect(),
+            warnings,
+            record,
+            status,
+            why: why_last,
+            instruction: run.instruction.clone(),
+        };
+        // Every step after this one is dropped: the plan ends with this write.
+        if let Mode::Steps(plan) = &mut run.mode {
+            plan.steps.truncate(k);
+        }
+        self.run = Some(run);
+        Step::Apply(apply)
+    }
+
     /// The paused plan: try its step again. `None` when no plan is
     /// paused.
     pub fn approve(&mut self, env: &Env<'_>) -> Option<Ask> {
@@ -1413,6 +1531,11 @@ impl Instruct {
     /// instead. In a step: the plan pauses for the engineer. Planning:
     /// the instruction ends.
     pub fn cut_off(&mut self, env: &Env<'_>, why: &str) -> Step {
+        let step = self.cut_off_run(env, why);
+        self.retry_or_end(step, env)
+    }
+
+    fn cut_off_run(&mut self, env: &Env<'_>, why: &str) -> Step {
         let Some(run) = self.run.as_mut() else {
             return Step::Done;
         };
@@ -1603,7 +1726,7 @@ impl Instruct {
             let (k, n) = (plan.done + 1, plan.steps.len());
             let Some(text) = landed.get(&written).cloned() else {
                 plan.state = PlanState::Paused(vec![format!(
-                    "Step {k} left no file to write. Nothing was changed by this step. Try it again, or stop."
+                    "Step {k} left no file to write. Nothing was changed by this step."
                 )]);
                 run.mode = Mode::Steps(plan);
                 self.run = Some(run);
@@ -2360,13 +2483,9 @@ pub const SPLIT_CUT_OFF: &str = "the answer ran out of room before it was finish
 /// applied one at a time, so the ones before this are in the file; else
 /// the file is written once at the end and nothing is in it yet.
 fn too_big(k: usize, applied: bool) -> String {
-    let ways = if applied {
-        "Try this step again, or stop here and keep the steps already applied."
-    } else {
-        "Try this step again, or stop: the file has not been changed."
-    };
+    let _ = applied;
     format!(
-        "Step {} is too big for one answer and could not be split. Nothing was changed by this step. {ways}",
+        "Step {} is too big for one answer and could not be split. Nothing was changed by this step.",
         k + 1
     )
 }
