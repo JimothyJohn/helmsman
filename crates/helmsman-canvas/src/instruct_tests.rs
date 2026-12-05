@@ -14,7 +14,9 @@ pub(crate) use crate::verify_tests::{FOLLOWS, LAMP};
 use crate::verify_tests::{answer_with, commented, off};
 
 use crate::claude::Incoming;
-use crate::instruct::{self, HISTORY_TOKENS, Kind, fit, history, reason, record, status, tokens};
+use crate::instruct::{
+    self, HISTORY_TOKENS, INSPIRED, INSPIRED_SECS, Kind, fit, history, inspired, reason, record, status, tokens,
+};
 use crate::playground_view::PlaygroundView;
 use crate::verify::{Check, Ran};
 
@@ -1619,7 +1621,6 @@ fn the_waiting_line_names_the_step_and_carries_the_clock() {
     let steps = |p: instruct::Plan| Mode::Steps(Box::new(p));
     let c = Some("4 s · up to 30 s");
     let cases = [
-        (run_in(Mode::Direct, 0), "Working on it"),
         (
             run_in(Mode::Planning { cut_off: false }, 0),
             "Working out the steps",
@@ -1627,14 +1628,6 @@ fn the_waiting_line_names_the_step_and_carries_the_clock() {
         (
             run_in(Mode::Planning { cut_off: true }, 0),
             "Working out the steps",
-        ),
-        (
-            run_in(steps(plan_of(3, 0, PlanState::Running)), 0),
-            "Working on step 1 of 3",
-        ),
-        (
-            run_in(steps(plan_of(3, 2, PlanState::Running)), 0),
-            "Working on step 3 of 3",
         ),
         (
             run_in(steps(plan_of(4, 1, PlanState::Splitting)), 0),
@@ -1679,10 +1672,121 @@ fn the_waiting_line_names_the_step_and_carries_the_clock() {
             run.retries
         );
     }
+    // The inspired lines (Nick, 2026-12-05): one go says a line alone, a
+    // plan's step says it with the step; the clock follows as before.
+    for (run, tail) in [
+        (run_in(Mode::Direct, 0), ""),
+        (run_in(steps(plan_of(3, 0, PlanState::Running)), 0), ", step 1 of 3"),
+        (run_in(steps(plan_of(3, 2, PlanState::Running)), 0), ", step 3 of 3"),
+    ] {
+        let with = waiting(&run, c);
+        assert!(
+            INSPIRED.iter().any(|l| with == format!("{l}{tail} · 4 s · up to 30 s")),
+            "{with:?} for {tail:?}"
+        );
+        let without = waiting(&run, None);
+        assert!(
+            INSPIRED.iter().any(|l| without == format!("{l}{tail}…")),
+            "{without:?} for {tail:?}"
+        );
+    }
     // Hostile instruction text never reaches the line.
     let mut run = run_in(Mode::Direct, 0);
     run.instruction = "\u{1b}[31mred\nStep 9 of 9".into();
-    assert_eq!(waiting(&run, None), "Working on it…");
+    let line = waiting(&run, None);
+    assert!(
+        INSPIRED.iter().any(|l| line == format!("{l}…")),
+        "only a line of the list: {line:?}"
+    );
+}
+
+/// Is `words` one of the inspired lines followed by `tail` (what the
+/// page says besides the clock)?
+pub(crate) fn is_inspired(words: &str, tail: &str) -> bool {
+    INSPIRED.iter().any(|l| words == format!("{l}{tail}"))
+}
+
+/// The inspired lines (Nick, 2026-12-05: "Give the user divine
+/// inspiration and make it seem like you're moving heaven and earth
+/// bringing machines to life"): sixteen distinct lines in plain words.
+#[test]
+fn the_inspired_lines_are_sixteen_distinct_plain_phrases() {
+    assert_eq!(INSPIRED.len(), 16);
+    let mut seen = std::collections::HashSet::new();
+    for l in INSPIRED {
+        assert!(seen.insert(l), "{l:?} twice");
+        assert!(!l.trim().is_empty() && l.trim() == l, "{l:?}");
+        assert!(!l.contains(['…', '·', '\n']) && !l.ends_with(['.', '!', ',']), "{l:?}");
+        assert!(l.len() < 60, "short enough for the panel: {l:?}");
+        let low = l.to_lowercase();
+        for banned in [
+            "agent", "claude", "anthropic", "openai", "deepseek", "gpt", "model", "rust",
+            "cargo", "crate", "ladder", "rung", "raspberry", "working on it",
+        ] {
+            assert!(!low.contains(banned), "{l:?} says {banned:?}");
+        }
+    }
+    assert_eq!(INSPIRED_SECS.to_bits(), 4.0_f64.to_bits(), "a new one every 4 s");
+}
+
+/// The line is one of the list, stands for 4 s and then moves on, and is
+/// the same for the same instruction on every run.
+#[test]
+fn the_inspired_line_moves_every_four_seconds_and_is_fixed_by_the_instruction() {
+    for ins in ["invert the lamp", "", "comment it", "\u{1b}[31m\nx", "ünï ✓"] {
+        let first = inspired(ins, 0.0);
+        assert!(INSPIRED.contains(&first), "{ins:?}: {first:?}");
+        assert_eq!(first, inspired(ins, 0.0), "deterministic: {ins:?}");
+        assert_eq!(first, inspired(ins, 3.9), "stands for 4 s: {ins:?}");
+        assert_eq!(first, inspired(ins, 0.01));
+        let second = inspired(ins, 4.0);
+        assert_ne!(first, second, "moves on at 4 s: {ins:?}");
+        assert_eq!(second, inspired(ins, 7.9), "{ins:?}");
+        // After a full lap it has used every line, each in turn.
+        let lap: std::collections::HashSet<_> =
+            (0..16).map(|k| inspired(ins, f64::from(k) * 4.0 + 1.0)).collect();
+        assert_eq!(lap.len(), 16, "every line comes round: {ins:?}");
+        // Hostile times never panic and never leave the list.
+        for secs in [-5.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 1e300, f64::MAX] {
+            assert!(INSPIRED.contains(&inspired(ins, secs)), "{ins:?} at {secs}");
+        }
+    }
+    // Two different instructions do not all start on the same line.
+    let starts: std::collections::HashSet<_> = [
+        "invert the lamp", "comment it", "start the pump", "stop the belt",
+        "add a timer", "sound the horn", "count the boxes", "open the gate",
+    ]
+    .iter()
+    .map(|i| inspired(i, 0.0))
+    .collect();
+    assert!(starts.len() > 1, "all eight started on {starts:?}");
+}
+
+/// The panel's words: the line alone for one go, the line and the step
+/// for a plan's step, moving as the wait goes on; the clock follows.
+#[test]
+fn the_waiting_line_moves_with_the_time_and_keeps_the_step() {
+    use crate::instruct::{Mode, PlanState, waiting_at};
+    let one = run_in(Mode::Direct, 0);
+    let a = waiting_at(&one, None, 0.0);
+    let b = waiting_at(&one, None, 4.0);
+    assert!(is_inspired(a.trim_end_matches('…'), ""), "{a:?}");
+    assert_ne!(a, b, "a new line after 4 s");
+    assert_eq!(a, waiting_at(&one, None, 3.0), "the same inside 4 s");
+    assert!(!a.contains("Working on"), "{a:?}");
+    let plan = run_in(Mode::Steps(Box::new(plan_of(3, 1, PlanState::Running))), 0);
+    for secs in [0.0, 4.0, 8.0, 100.0] {
+        let line = waiting_at(&plan, Some("9 s"), secs);
+        let words = line.strip_suffix(" · 9 s").unwrap_or_else(|| panic!("{line:?}"));
+        assert!(is_inspired(words, ", step 2 of 3"), "{line:?}");
+    }
+    assert_ne!(waiting_at(&plan, None, 0.0), waiting_at(&plan, None, 4.0));
+    // The factual lines do not move.
+    let fix = run_in(Mode::Direct, 1);
+    assert_eq!(waiting_at(&fix, None, 0.0), waiting_at(&fix, None, 40.0));
+    let planning = run_in(Mode::Planning { cut_off: false }, 0);
+    assert_eq!(waiting_at(&planning, None, 0.0), waiting_at(&planning, None, 40.0));
+    assert_eq!(waiting_at(&planning, None, 9.0), "Working out the steps…");
 }
 
 /// How many requests a wait has still to come, counted on the high side

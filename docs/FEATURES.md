@@ -221,9 +221,15 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   2026-12-04: "The user purely is curious as to how long its currently
   expected to take ... a high end pessimistic view"). Describe tab, Send
   an instruction: while the Agent works the tab shows one line
-  (`agent working`), a spinner and words, never a list of steps: "Working
-  on it" in one go, "Working out the steps" while a plan is asked for,
-  "Working on step {k} of {n}" for a plan's step, "Building step {k} of
+  (`agent working`), a spinner and words, never a list of steps: an
+  inspired line in one go (Nick, 2026-12-05: "The 'Working on it' text is
+  boring. Give the user divine inspiration and make it seem like you're
+  moving heaven and earth bringing machines to life"): one of 16 lines
+  ("Moving heaven and earth", "Breathing life into the machine", ...), a
+  new one every 4 s of waiting, starting at a place the instruction text
+  picks (the same instruction starts on the same line every run), no
+  "agent", vendor or ladder words; "{line}, step {k} of {n}" for a plan's
+  step; "Working out the steps" while a plan is asked for, "Building step {k} of
   {t} of the design" for a design's batch, "Splitting step {k} of {n}
   into smaller steps" for a split, and "Fixing what failed, try {k} of
   3" for a retry ("Fixing what failed in step {k} of {n}, try ..." inside

@@ -510,6 +510,13 @@ fn count(h: &Harness, key: &str) -> usize {
     h.app.chrome.hits.iter().filter(|(k, _)| k == key).count()
 }
 
+/// Does `line` start with an inspired line, `tail`, and the clock?
+fn starts_inspired(line: &str, tail: &str) -> bool {
+    crate::instruct::INSPIRED
+        .iter()
+        .any(|l| line.starts_with(&format!("{l}{tail} · ")))
+}
+
 /// The page is waiting: one `agent working` line, inside the right panel
 /// at its default width, that starts with `words` and the clock, and no
 /// list of the plan's steps (no head, no rows, no step's own words).
@@ -521,10 +528,12 @@ fn assert_one_line_no_steps(h: &Harness, words: &str, when: &str) {
         screen_text(h)
     );
     let line = text_of(h, "agent working");
-    assert!(
-        line.starts_with(&format!("{words} · ")),
-        "{when}: the line is {words:?} and the clock: {line:?}"
-    );
+    let ok = if words.starts_with(", step") || words.is_empty() {
+        crate::instruct::INSPIRED.iter().any(|l| line.starts_with(&format!("{l}{words} · ")))
+    } else {
+        line.starts_with(&format!("{words} · "))
+    };
+    assert!(ok, "{when}: the line is {words:?} and the clock: {line:?}");
     assert!(
         !h.has("agent plan steps"),
         "{when}: no list of steps while it runs: {}",
@@ -607,11 +616,11 @@ fn a_running_plan_is_one_waiting_line_and_no_list_of_steps_at_the_default_width(
     let (left, right) = (h.rect("left"), h.rect("right"));
     type_and_send(&mut h, INSTRUCTION);
     h.wait(0.2);
-    assert_one_line_no_steps(&h, "Working on it", "one go");
+    assert_one_line_no_steps(&h, "", "one go");
     assert_eq!(answered(&mut h, &answer(&noted(31))), 1);
     assert_one_line_no_steps(&h, "Working out the steps", "planning");
     assert_eq!(answered(&mut h, &plan(&STEPS)), 1);
-    assert_one_line_no_steps(&h, "Working on step 1 of 3", "step 1 in flight");
+    assert_one_line_no_steps(&h, ", step 1 of 3", "step 1 in flight");
     // Step 1 over the cap: it is split, still one line.
     assert_eq!(answered(&mut h, &answer(&noted(31))), 1);
     assert_one_line_no_steps(
@@ -624,7 +633,7 @@ fn a_running_plan_is_one_waiting_line_and_no_list_of_steps_at_the_default_width(
         "Add notes 5 to 9, note 5 to note 9, as comment lines just before the end.",
     ];
     assert_eq!(answered(&mut h, &plan(&parts)), 1);
-    assert_one_line_no_steps(&h, "Working on step 1 of 4", "the split's first part");
+    assert_one_line_no_steps(&h, ", step 1 of 4", "the split's first part");
     assert!(!h.drew("note 0 to note 4"), "nor the split's own words");
     let (l, r) = (
         h.rect("left").right() - left.right(),
@@ -646,7 +655,7 @@ fn a_paused_plan_still_lists_its_steps_with_the_done_ones_passed() {
     step_one_held(&mut h);
     h.press("agent apply");
     h.wait(0.3);
-    assert_one_line_no_steps(&h, "Working on step 2 of 3", "step 2 asked after Apply");
+    assert_one_line_no_steps(&h, ", step 2 of 3", "step 2 asked after Apply");
     assert_eq!(answered(&mut h, &answer(&noted(41))), 1, "step 2 is split");
     assert_eq!(answered(&mut h, &plan(&STEPS[1..2])), 0, "and pauses");
     assert!(h.has("agent run steps"), "paused: {}", screen_text(&h));
@@ -695,7 +704,7 @@ fn a_paused_plan_still_lists_its_steps_with_the_done_ones_passed() {
     h.wait(0.2);
     let (secs, most, line) = clock_of(&h);
     assert!(
-        line.starts_with("Working on step 2 of 3 · ") && secs <= 1 && most.is_some(),
+        starts_inspired(&line, ", step 2 of 3") && secs <= 1 && most.is_some(),
         "Try this step again starts the clock again: {line:?}"
     );
 }
@@ -742,7 +751,7 @@ fn a_plan_applied_by_step_starts_the_clock_again_with_each_step() {
     h.wait(0.2);
     let (secs, most2, line) = clock_of(&h);
     assert!(
-        line.starts_with("Working on step 2 of 3 · "),
+        starts_inspired(&line, ", step 2 of 3"),
         "step 2's line: {line:?}"
     );
     assert!(
@@ -767,7 +776,7 @@ fn a_new_projects_plan_runs_as_one_line_and_counts_every_step_left() {
     h.wait(0.3);
     reply(sim(&mut h), PLAN);
     h.wait(0.3);
-    assert_one_line_no_steps(&h, "Working on step 1 of 2", "a new project's step 1");
+    assert_one_line_no_steps(&h, ", step 1 of 2", "a new project's step 1");
     let run = sim(&mut h).instruct.run.clone().expect("a run under way");
     assert_eq!(
         crate::instruct::requests_left(&run),
@@ -798,7 +807,7 @@ fn an_answer_over_the_cap_asked_again_in_steps_keeps_the_waits_clock() {
     later(&mut h, 5.0);
     assert_eq!(in_frames(&mut h, &plan(&STEPS)), 1, "then step 1");
     let (secs, step_one, line) = clock_of(&h);
-    assert!(line.starts_with("Working on step 1 of 3 · "), "step 1: {line:?}");
+    assert!(starts_inspired(&line, ", step 1 of 3"), "step 1: {line:?}");
     assert!(secs >= 13, "step 1 follows with no click: one wait: {line:?}");
     let step_one = step_one.unwrap_or_else(|| panic!("a bound: {line:?}"));
     assert!(
@@ -843,7 +852,7 @@ fn a_new_projects_bound_never_rises_while_its_requests_come_back_fast() {
     assert_eq!(in_frames(&mut h, PLAN), 1, "step 1 goes by itself");
     look(&h, &mut shown);
     let (line, secs, most) = shown.last().cloned().unwrap();
-    assert!(line.starts_with("Working on step 1 of 2 · "), "{line:?}");
+    assert!(starts_inspired(&line, ", step 1 of 2"), "{line:?}");
     assert!((20..=21).contains(&secs), "one wait from Send: {line:?}");
     assert!(
         (secs + 85..=secs + 86).contains(&most),
@@ -866,7 +875,7 @@ fn a_new_projects_bound_never_rises_while_its_requests_come_back_fast() {
     );
     look(&h, &mut shown);
     let (line, secs, _) = shown.last().cloned().unwrap();
-    assert!(line.starts_with("Working on step 2 of 2 · "), "{line:?}");
+    assert!(starts_inspired(&line, ", step 2 of 2"), "{line:?}");
     assert!((40..=42).contains(&secs), "still one wait: {line:?}");
     later(&mut h, 20.0);
     look(&h, &mut shown);
@@ -1073,7 +1082,7 @@ fn a_new_projects_plan_does_not_say_apply_each_step() {
     // line that names the step; what is on the page still says nothing
     // about applying each step.
     assert!(
-        !h.has("agent plan steps") && h.drew("Working on step 1 of 2"),
+        !h.has("agent plan steps") && h.drew_inspired(", step 1 of 2", ""),
         "the plan runs as one waiting line: {}",
         screen_text(&h)
     );
