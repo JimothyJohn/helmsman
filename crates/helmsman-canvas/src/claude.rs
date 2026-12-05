@@ -657,7 +657,7 @@ impl Answer {
     /// The body ended: an answer without `message_stop` was cut off.
     pub fn end(&mut self) {
         if self.running() {
-            self.phase = Phase::Failed("the answer stopped before it was finished".into());
+            self.phase = Phase::Failed("the answer stopped before it was finished. Try again".into());
         }
     }
 
@@ -674,11 +674,13 @@ impl Answer {
             .unwrap_or("");
         let why = match status {
             _ if kind == FREE_CLOSED => FREE_CLOSED_TEXT.into(),
-            401 => "the request was turned down because this computer's access key was not accepted (401). \
-                    Check the key this computer is set up with"
+            // The free chat has no key on the engineer's computer; a page run
+            // with one of its own does.
+            401 => "the service did not accept this page's access (401). \
+                    If this computer is set up with a key of its own, check it"
                 .into(),
-            403 => "the request was turned down because this computer's access key may not use the model it asked for (403). \
-                    Check the key this computer is set up with"
+            403 => "the service would not let this page's access use what it asked for (403). \
+                    If this computer is set up with a key of its own, check it"
                 .into(),
             429 => "too many requests were sent in a short time (429). Wait a minute and try again".into(),
             529 => "the service that answers is busy right now. Try again in a moment".into(),
@@ -692,14 +694,11 @@ impl Answer {
 
     /// The request never got an answer (offline, blocked).
     pub fn unreachable(&mut self, why: &str) {
-        let why = clip(why, 200);
-        self.phase = Phase::Failed(if why.is_empty() {
-            "the request got no answer. Check this computer's network connection, then try again".into()
-        } else {
-            format!(
-                "the request got no answer. Check this computer's network connection, then try again (details: {why})"
-            )
-        });
+        self.phase = Phase::Failed(format!(
+            "the request got no answer. Check this computer's network connection; \
+             the service may also be down, so try again in a moment{}",
+            details(why)
+        ));
     }
 
     /// The whole PROGRAM in the answer: see [`extract_program`].
@@ -723,27 +722,37 @@ pub fn truncate_at_boundary(s: &mut String, max: usize) {
     }
 }
 
-/// The service's own words, kept short, after a plain sentence: the
-/// message, or its error type when it sent no message.
-fn details(kind: &str, msg: &str) -> String {
-    let said = if msg.trim().is_empty() {
-        clip(kind, 80)
-    } else {
-        clip(msg, 300)
-    };
-    if said.trim().is_empty() {
+/// The service's own words, kept short, after a plain sentence; nothing
+/// when it said nothing, or when its words name the model's vendor (the
+/// page never does: CLAUDE.md, Voice). A control character becomes a
+/// space, so words either side stay apart.
+fn details(msg: &str) -> String {
+    let spaced: String = msg
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let said = clip(&spaced.split_whitespace().collect::<Vec<_>>().join(" "), 300);
+    let said = said.trim_end_matches('.');
+    let lower = said.to_lowercase();
+    if said.is_empty() || ["anthropic", "claude"].iter().any(|v| lower.contains(v)) {
         String::new()
     } else {
-        format!(" (details: {})", said.trim().trim_end_matches('.'))
+        format!(" (details: {said})")
     }
 }
 
-/// A refusal with a status the page has no words of its own for.
+/// A refusal with a status the page has no words of its own for: a 4xx
+/// fails again as it was sent, a 5xx is the service's own fault.
 fn turned_down(status: u16, msg: &str) -> String {
-    format!(
-        "the request was turned down ({status}). Try again in a moment{}",
-        details("", msg)
-    )
+    let what = if (500..600).contains(&status) {
+        format!("the service failed while answering ({status}). Try again in a moment")
+    } else {
+        format!(
+            "the service did not accept the request ({status}), so sending it again as it is will not help. \
+             Describe the change another way, or report this if it keeps happening"
+        )
+    };
+    format!("{what}{}", details(msg))
 }
 
 /// An error event in the middle of an answer: the answer ends there.
@@ -753,10 +762,7 @@ fn broke_off(kind: &str, msg: &str) -> String {
         "rate_limit_error" => {
             "too many requests were sent in a short time. Wait a minute and try again".into()
         }
-        _ => format!(
-            "the answer broke off with an error. Try again{}",
-            details(kind, msg)
-        ),
+        _ => format!("the answer broke off with an error. Try again{}", details(msg)),
     }
 }
 
