@@ -481,3 +481,280 @@ fn no_split_after_a_cut_off_ends_the_instruction() {
         assert_eq!(v.proj.files["main.st"], LAMP);
     }
 }
+
+/// A plan's step that passed its checks over the cap and could not be made
+/// smaller is held whole (Nick, 2026-12-04: the pause that threw such a
+/// step away, "I hate this so much"): the cap is lifted and a note says how
+/// big it is. Only such a step: an ordinary change over the cap is still
+/// refused, and a change whose effect cannot be worked out is refused,
+/// whole or not. The unnamed-output warning is what it was.
+mod a_whole_step {
+    use proptest::prelude::*;
+
+    use crate::change::{MAX_BLOCKS, MAX_LINES, Summary};
+
+    /// The note, word for word, for a step of `size`.
+    fn bigger(size: &str) -> String {
+        format!(
+            "This step is bigger than usual: {size} (a step is usually at most {MAX_BLOCKS} blocks or {MAX_LINES} lines). It could not be made smaller. Look it over before you apply."
+        )
+    }
+
+    /// The note, word for word, for a step of `size` held because the
+    /// request to split it failed `why` (round 5, under "Errors a user
+    /// meets" in CLAUDE.md: it says what happened, not that it could not
+    /// be made smaller).
+    fn split_failed(size: &str, why: &str) -> String {
+        format!(
+            "This step is bigger than usual: {size} (a step is usually at most {MAX_BLOCKS} blocks or {MAX_LINES} lines). The request to split it into smaller steps failed: {why}. It is held as it came. Look it over before you apply."
+        )
+    }
+
+    /// Nick's step 5: 10 blocks, 4 lines.
+    fn step_five(whole: bool) -> Summary {
+        Summary {
+            blocks_changed: 10,
+            lines_added: 4,
+            whole,
+            ..Summary::default()
+        }
+    }
+
+    #[test]
+    fn nicks_step_five_held_whole_is_not_refused_and_its_note_says_so_in_these_words() {
+        let s = step_five(true);
+        assert!(s.over_cap(), "{s:?}");
+        assert_eq!(s.refusal(), None, "held whole, not refused: {s:?}");
+        assert_eq!(
+            s.whole_note().as_deref(),
+            Some(
+                "This step is bigger than usual: 10 blocks, 4 lines (a step is usually at most 8 blocks or 30 lines). It could not be made smaller. Look it over before you apply."
+            )
+        );
+        assert_eq!(s.warning(), None, "no output it does not name: no warning");
+    }
+
+    /// Round 5: step 5 held because the request to split it failed says
+    /// so, and why, in these words; it is still not refused, and not
+    /// whole it is refused as before whatever the reason.
+    #[test]
+    fn nicks_step_five_held_after_its_split_failed_says_why_in_these_words() {
+        let s = Summary {
+            whole_why: Some("the relay answered 429".into()),
+            ..step_five(true)
+        };
+        assert_eq!(s.refusal(), None, "{s:?}");
+        assert_eq!(
+            s.whole_note().as_deref(),
+            Some(
+                "This step is bigger than usual: 10 blocks, 4 lines (a step is usually at most 8 blocks or 30 lines). The request to split it into smaller steps failed: the relay answered 429. It is held as it came. Look it over before you apply."
+            )
+        );
+        let not = Summary {
+            whole: false,
+            ..s.clone()
+        };
+        assert_eq!(not.whole_note(), None, "{not:?}");
+        assert!(
+            not.refusal()
+                .is_some_and(|r| r.starts_with("Too big for one step")),
+            "{not:?}"
+        );
+    }
+
+    #[test]
+    fn the_same_change_not_whole_is_still_refused_as_too_big_and_has_no_note() {
+        let s = step_five(false);
+        let why = s.refusal().expect("refused");
+        assert!(
+            why.starts_with("Too big for one step: 10 blocks, 4 lines"),
+            "{why}"
+        );
+        assert_eq!(s.whole_note(), None);
+    }
+
+    #[test]
+    fn within_the_cap_whole_changes_nothing_and_has_no_note() {
+        for (blocks, lines) in [
+            (0, 0),
+            (1, 1),
+            (MAX_BLOCKS, MAX_LINES),
+            (MAX_BLOCKS, 0),
+            (0, MAX_LINES),
+        ] {
+            let not = Summary {
+                blocks_added: blocks,
+                lines_added: lines,
+                ..Summary::default()
+            };
+            let whole = Summary {
+                whole: true,
+                ..not.clone()
+            };
+            let at = format!("{blocks} blocks, {lines} lines");
+            assert!(!whole.over_cap(), "{at}");
+            assert_eq!(whole.refusal(), None, "{at}");
+            assert_eq!(whole.refusal(), not.refusal(), "{at}");
+            assert_eq!(whole.warning(), not.warning(), "{at}");
+            assert_eq!(whole.whole_note(), None, "{at}");
+        }
+    }
+
+    #[test]
+    fn one_past_either_cap_held_whole_has_the_note() {
+        for (blocks, lines) in [
+            (MAX_BLOCKS + 1, 0),
+            (0, MAX_LINES + 1),
+            (MAX_BLOCKS + 1, MAX_LINES + 1),
+        ] {
+            let s = Summary {
+                blocks_added: blocks,
+                lines_removed: lines,
+                whole: true,
+                ..Summary::default()
+            };
+            assert!(s.over_cap(), "{s:?}");
+            assert_eq!(s.refusal(), None, "{s:?}");
+            assert_eq!(s.whole_note(), Some(bigger(&s.size_line())), "{s:?}");
+            assert_eq!(s.warning(), None, "{s:?}");
+        }
+    }
+
+    #[test]
+    fn a_change_that_cannot_be_worked_out_is_refused_whole_or_not() {
+        for (blocks, lines) in [(0, 0), (10, 4), (0, MAX_LINES + 5)] {
+            let s = Summary {
+                blocks_changed: blocks,
+                lines_added: lines,
+                unknown: Some("the program does not build".into()),
+                whole: true,
+                ..Summary::default()
+            };
+            assert!(
+                s.refusal().is_some(),
+                "unknown is refused even held whole ({blocks} blocks, {lines} lines)"
+            );
+        }
+    }
+
+    #[test]
+    fn an_unnamed_output_still_warns_as_it_did_and_the_note_stays_apart() {
+        let s = Summary {
+            outputs: vec!["VALVE".into(), "LAMP".into()],
+            unnamed: vec!["VALVE".into()],
+            ..step_five(true)
+        };
+        let not = Summary {
+            whole: false,
+            ..s.clone()
+        };
+        assert_eq!(s.refusal(), None);
+        let w = s.warning().expect("the unnamed output warns");
+        assert!(w.contains("VALVE"), "{w}");
+        assert_eq!(Some(&w), not.warning().as_ref(), "the warning is what it was");
+        assert!(
+            !w.contains("bigger than usual"),
+            "the size is not in the warning: {w}"
+        );
+        let note = s.whole_note().expect("the note");
+        assert_eq!(note, bigger("10 blocks, 4 lines"));
+        assert!(!note.contains("VALVE"), "the warning is not in the note: {note}");
+    }
+
+    #[test]
+    fn a_file_that_did_not_compile_held_whole_over_the_line_cap_has_the_note_with_its_lines() {
+        let s = Summary {
+            lines_added: MAX_LINES + 3,
+            old_broken: true,
+            whole: true,
+            ..Summary::default()
+        };
+        assert!(s.over_cap(), "{s:?}");
+        assert_eq!(s.refusal(), None, "{s:?}");
+        assert_eq!(s.whole_note(), Some(bigger(&s.size_line())), "{s:?}");
+        let not = Summary {
+            whole: false,
+            ..s.clone()
+        };
+        assert!(
+            not.refusal()
+                .is_some_and(|r| r.starts_with("Too big for one step")),
+            "not whole, it is refused: {not:?}"
+        );
+        assert_eq!(not.whole_note(), None);
+    }
+
+    fn summary() -> impl Strategy<Value = Summary> {
+        (
+            (0usize..12, 0usize..12, 0usize..12),
+            (0usize..40, 0usize..40),
+            prop::collection::vec("[A-Z]{1,6}", 0..3),
+            any::<bool>(),
+            any::<bool>(),
+            any::<bool>(),
+            prop::option::of("[a-z0-9(]([a-z0-9 ()]{0,22}[a-z0-9)])?"),
+        )
+            .prop_map(
+                |((ba, bc, br), (la, lr), unnamed, unknown, old_broken, whole, whole_why)| Summary {
+                    lines_added: la,
+                    lines_removed: lr,
+                    blocks_added: if old_broken { 0 } else { ba },
+                    blocks_changed: if old_broken { 0 } else { bc },
+                    blocks_removed: if old_broken { 0 } else { br },
+                    outputs: unnamed.clone(),
+                    unnamed,
+                    unknown: unknown.then(|| "cannot be worked out".to_string()),
+                    old_broken,
+                    whole,
+                    whole_why,
+                },
+            )
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(512))]
+
+        /// Whatever the change: unknown is always refused; whole lifts the
+        /// cap's refusal and nothing else; the warning is the same whole or
+        /// not; the note is there exactly when whole and over the cap.
+        #[test]
+        fn whole_lifts_the_cap_and_only_adds_the_note(s in summary()) {
+            let not = Summary { whole: false, ..s.clone() };
+            let whole = Summary { whole: true, ..s.clone() };
+            if s.unknown.is_some() {
+                prop_assert!(whole.refusal().is_some(), "{whole:?}");
+                prop_assert!(not.refusal().is_some(), "{not:?}");
+            } else {
+                prop_assert_eq!(whole.refusal(), None, "{:?}", whole);
+                if s.over_cap() {
+                    prop_assert!(
+                        not.refusal().is_some_and(|r| r.starts_with("Too big for one step")),
+                        "{:?}", not
+                    );
+                } else {
+                    prop_assert_eq!(not.refusal(), None, "{:?}", not);
+                }
+                prop_assert_eq!(
+                    whole.whole_note(),
+                    s.over_cap().then(|| s.whole_why.as_deref().map_or_else(
+                        || bigger(&s.size_line()),
+                        |why| split_failed(&s.size_line(), why),
+                    )),
+                    "{:?}", whole
+                );
+            }
+            prop_assert_eq!(not.whole_note(), None, "{:?}", not);
+            prop_assert_eq!(whole.warning(), not.warning(), "{:?}", s);
+        }
+
+        /// Why the split failed changes the note and nothing else: the
+        /// refusal and the warning are what they are without it.
+        #[test]
+        fn why_the_split_failed_changes_only_the_note(s in summary()) {
+            let without = Summary { whole_why: None, ..s.clone() };
+            prop_assert_eq!(s.refusal(), without.refusal(), "{:?}", s);
+            prop_assert_eq!(s.warning(), without.warning(), "{:?}", s);
+            prop_assert_eq!(s.over_cap(), without.over_cap(), "{:?}", s);
+        }
+    }
+}

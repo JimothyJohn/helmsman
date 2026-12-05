@@ -190,7 +190,50 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   with nothing typed; after the last nothing more is asked. Discard drops
   the held step and the ones after it, keeps the steps applied and puts
   the instruction back in the box. A step that runs out of room or is
-  over the size is split once by the Agent; a split that fails, or a step
+  over the size is split once by the Agent. A step's checked answer over
+  the size is kept while the step is split (Nick, 2026-12-04): when the
+  split comes back as fewer than two steps, or the split request runs
+  out of room, cannot be sent, fails (an error answer, a dropped or
+  timed-out connection) or ends any other way than a finished answer,
+  or a part's checked answer is over the size again, the step is held
+  whole like any step, Apply on, never paused or thrown away, on the
+  playground page and on a box alike. Stop pressed while the split is
+  asked holds nothing: the plan stops as before ("Step 1 of 3 applied;
+  step 2 was not done and changed nothing: stopped."), and an answer
+  arriving after it is ignored. A step held whole shows its size
+  (`agent pending size`) in the warning ink, its tip reading "How much
+  it changes. A step is usually at most 8 blocks or 30 lines. This one
+  could not be made smaller." (any other held change keeps its tip,
+  that one step is at most 8 blocks or 30 lines), and
+  under Show Changes, Apply and Discard, above the check list and the
+  steps to come, `agent pending whole` says "This step is bigger than
+  usual: {size} (a step is usually at most 8 blocks or 30 lines). It
+  could not be made smaller. Look it over before you apply." When the
+  step is held because the request to split it failed (it ran out of
+  room, could not be sent, failed or ended unfinished), the note says
+  what happened instead (round 5, "Errors a user meets"): "This step is
+  bigger than usual: {size} (a step is usually at most 8 blocks or 30
+  lines). The request to split it into smaller steps failed: {why}. It
+  is held as it came. Look it over before you apply.", {why} the
+  failure's own words (the error with its status, "timed out", and
+  for an answer that ran out of room, on either page, "the answer ran
+  out of room before it was finished", never a raw stop code; another
+  stop on a box reads "the answer stopped ({stop})" unless the box gave
+  its own why) with their last period trimmed, never telling the
+  engineer to ask for a part; its tip leaves out "This one
+  could not be made smaller." The reason belongs to that step: a later
+  step held whole for another cause says only that it could not be made
+  smaller. An output
+  the instruction does not name still warns above the buttons (`agent
+  pending warning`). Apply and Discard stay where they are for any held
+  step, in view at the default window height and inside the panel's
+  width; Apply writes the step and asks for the next, Discard is as for
+  any step, and Deploy and Enter stay off while steps are to come. A
+  split into two or more steps drops the kept answer for good. An
+  ordinary change over the size that is not such a step is still
+  refused, and a change that cannot be worked out is refused either
+  way. A step that runs out of room (no checked answer) whose split
+  fails, or a step
   that fails its checks after its retries, pauses the plan: nothing of
   that step is written, the reason says nothing was changed by it and
   never asks the engineer for a part, and "Try this step again" (`agent

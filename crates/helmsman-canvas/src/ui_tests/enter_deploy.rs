@@ -333,7 +333,7 @@ pub(super) fn is_yellow(c: Color32) -> bool {
 
 /// Amber, the warning ink: red and green both up, green clearly below red,
 /// little blue; neither the refusal's red nor the Send's yellow.
-fn is_amber(c: Color32) -> bool {
+pub(super) fn is_amber(c: Color32) -> bool {
     let (r, g, b) = (i32::from(c.r()), i32::from(c.g()), i32::from(c.b()));
     r >= 180 && (90..=200).contains(&g) && b < 110 && r - g >= 40
 }
@@ -797,6 +797,65 @@ fn a_step_of_a_plan_with_steps_to_come_is_not_deployed_by_the_button_or_enter() 
     h.wait(0.3);
     assert_untouched(&mut h, "Enter", &before);
     assert!(sim(&mut h).instruct.pending.is_some(), "the step is still held");
+}
+
+/// A step held whole over the cap (its checked answer could not be made
+/// smaller, Nick 2026-12-04) with steps to come is a step like any other:
+/// neither the Deploy button nor Enter deploys it.
+#[test]
+fn a_step_held_whole_with_steps_to_come_is_not_deployed_by_the_button_or_enter() {
+    let mut h = plain_page();
+    let answer = |code: &str| format!("Why: as asked.\n\n```st\n{code}```\n\n{}", follows());
+    let steps = [
+        "Add the first ten notes, note 0 to note 9, as comment lines just before the end of the program.",
+        "Add the next ten notes, note 10 to note 19, as comment lines just before the end of the program.",
+        "Add the last eleven notes, note 20 to note 30, as comment lines just before the end of the program.",
+    ];
+    focus_field(&mut h);
+    h.frame(vec![Event::Text("add thirty-one notes before the end".into())]);
+    h.press("agent send");
+    h.frame(vec![]);
+    reply(sim(&mut h), &answer(&noted(31)));
+    h.wait(0.3);
+    reply(
+        sim(&mut h),
+        &format!("1. {}\n2. {}\n3. {}\n", steps[0], steps[1], steps[2]),
+    );
+    h.wait(0.3);
+    reply(sim(&mut h), &answer(&noted(10)));
+    h.wait(0.3);
+    h.press("agent apply");
+    h.wait(0.3);
+    assert_eq!(main_st(&mut h), noted(10), "step 1 applied");
+    // Step 2 over the cap (31 lines more), its split the one step again:
+    // held whole.
+    reply(sim(&mut h), &answer(&noted(41)));
+    h.wait(0.3);
+    reply(sim(&mut h), &format!("1. {}\n", steps[1]));
+    h.wait(0.3);
+    assert!(
+        h.has("agent pending whole"),
+        "step 2 is held whole: {:?}",
+        sim(&mut h).instruct.outcome
+    );
+    assert!(h.has("agent pending next"), "with step 3 to come");
+    assert!(h.has("agent apply"), "Apply writes the step");
+    h.wait(ARM + 0.3);
+    let before = snapshot(&mut h);
+    let fill = fill_of(&h.shapes, h.rect("agent deploy"));
+    assert!(
+        fill.is_none_or(|c| !is_green(c)),
+        "Deploy is off for a step with more to come: {fill:?}"
+    );
+    h.press("agent deploy");
+    h.wait(0.3);
+    assert_untouched(&mut h, "a click on Deploy", &before);
+    focus_field(&mut h);
+    tap(&mut h);
+    h.wait(0.3);
+    assert_untouched(&mut h, "Enter", &before);
+    assert!(sim(&mut h).instruct.pending.is_some(), "the step is still held");
+    assert_eq!(main_st(&mut h), noted(10), "nothing more written");
 }
 
 #[test]

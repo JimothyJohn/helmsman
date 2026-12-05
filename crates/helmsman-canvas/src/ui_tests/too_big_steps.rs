@@ -397,10 +397,12 @@ fn a_step_over_the_cap_is_split_and_its_first_part_is_held() {
     );
 }
 
-/// 5: a step that cannot be split (its split is one step) pauses the plan:
-/// the page says the step was not done and nothing was changed by it,
-/// keeps what earlier steps wrote, and "Try this step again" asks for it
-/// once more.
+/// 5: a step that ran out of room (no checked answer of it) and cannot be
+/// split (its split is one step) pauses the plan: the page says the step
+/// was not done and nothing was changed by it, keeps what earlier steps
+/// wrote, and "Try this step again" asks for it once more. (A step whose
+/// checked answer was over the cap is held whole instead, Nick 2026-12-04:
+/// `a_checked_step_whose_split_comes_back_as_one_step_or_none_is_held_whole`.)
 #[test]
 fn a_step_that_cannot_be_split_pauses_and_try_again_asks_for_it() {
     let mut h = page();
@@ -409,15 +411,24 @@ fn a_step_that_cannot_be_split_pauses_and_try_again_asks_for_it() {
     h.wait(0.3);
     assert_eq!(main_st(&h), noted(10), "step 1 applied");
     let after_one = versions(&mut h);
-    // Step 2 answered with 31 lines more: over the cap.
-    let more = answered(&mut h, &answer(&noted(41)));
-    assert_no_refusal(&h, "step 2 answered over the cap");
+    // Step 2 runs out of room: no checked answer.
+    let n = requests(&mut h);
+    crate::steps_tests::cut_off(sim(&mut h));
+    h.wait(0.3);
+    let more = requests(&mut h) - n;
+    assert_no_refusal(&h, "step 2 cut off");
     assert_eq!(more, 1, "a request to split step 2 goes out");
     // The split is the one step again: it cannot be split.
     let more = answered(&mut h, &plan(&STEPS[1..2]));
     assert_eq!(more, 0, "no loop: the plan pauses");
     assert_no_refusal(&h, "paused");
     assert!(!h.has("agent apply"), "nothing held to apply");
+    assert!(!h.has("agent pending whole"), "nothing held whole");
+    assert!(
+        screen_text(&h).contains("Step 2 is too big for one answer and could not be split"),
+        "the pause says the step was too big for one answer: {}",
+        screen_text(&h)
+    );
     assert!(
         h.has("agent run steps"),
         "Try this step again: {}",
@@ -647,7 +658,14 @@ fn a_paused_plan_still_lists_its_steps_with_the_done_ones_passed() {
     h.press("agent apply");
     h.wait(0.3);
     assert_one_line_no_steps(&h, "Working on step 2 of 3", "step 2 asked after Apply");
-    assert_eq!(answered(&mut h, &answer(&noted(41))), 1, "step 2 is split");
+    // Step 2 runs out of room (no checked answer of it), so a split that
+    // comes back as the one step pauses; a checked answer over the cap
+    // would be held whole instead (Nick, 2026-12-04; docs/FEATURES.md,
+    // the steps row).
+    let n = requests(&mut h);
+    crate::steps_tests::cut_off(sim(&mut h));
+    h.wait(0.3);
+    assert_eq!(requests(&mut h), n + 1, "step 2 is split");
     assert_eq!(answered(&mut h, &plan(&STEPS[1..2])), 0, "and pauses");
     assert!(h.has("agent run steps"), "paused: {}", screen_text(&h));
     assert!(!h.has("agent working"), "nothing is waiting");
@@ -1013,15 +1031,17 @@ fn tip_of(h: &mut Harness, key: &str) -> String {
 /// already applied and drops the rest.
 #[test]
 fn a_paused_plans_text_and_its_stop_tip_agree_stop_keeps_the_applied_steps() {
+    // Step 2 runs out of room (no checked answer of it), so a split that
+    // comes back as the one step pauses; a checked answer over the cap
+    // would be held whole instead (Nick, 2026-12-04).
     let mut h = page();
     step_one_held(&mut h);
     h.press("agent apply");
     h.wait(0.3);
-    assert_eq!(
-        answered(&mut h, &answer(&noted(41))),
-        1,
-        "step 2 over the cap is split"
-    );
+    let n = requests(&mut h);
+    crate::steps_tests::cut_off(sim(&mut h));
+    h.wait(0.3);
+    assert_eq!(requests(&mut h), n + 1, "step 2 cut off is split");
     assert_eq!(
         answered(&mut h, &plan(&STEPS[1..2])),
         0,
@@ -1163,4 +1183,872 @@ fn a_new_projects_paused_plan_promises_no_steps_already_applied() {
     );
     assert!(sim(&mut h).proj.files == before, "nothing written to a file");
     assert_eq!(versions(&mut h), revs, "no version in History");
+}
+
+// ---- a checked step over the cap that will not split is held whole
+// (Nick, 2026-12-04, on the pause "Step 5 changes more than one step may
+// ... and could not be split into smaller steps. Nothing was changed by
+// this step.": "I hate this so much and wish it was banished from this
+// earth") ----
+
+/// Step 2 split in two by the Agent: these are its parts.
+const PARTS: [&str; 2] = [
+    "Add notes 10 to 14, note 10 to note 14, as comment lines just before the end.",
+    "Add notes 15 to 19, note 15 to note 19, as comment lines just before the end.",
+];
+
+/// The words of the pause that threw a checked step away.
+const THE_OLD_PAUSE: [&str; 3] = [
+    "could not be split into smaller steps",
+    "changes more than one step may",
+    "Nothing was changed by this step",
+];
+
+/// The note a step held whole over the cap carries, after its size.
+const BIGGER_THAN_USUAL: &str = "(a step is usually at most 8 blocks or 30 lines). It could not be made smaller. Look it over before you apply.";
+
+/// Round 5: the note of a step held because the request to split it
+/// failed, after its size, up to the reason ...
+const SPLIT_FAILED: &str =
+    "(a step is usually at most 8 blocks or 30 lines). The request to split it into smaller steps failed: ";
+
+/// ... and after the reason (its own last period trimmed).
+const HELD_AS_IT_CAME: &str = ". It is held as it came. Look it over before you apply.";
+
+/// The pause of a step that ran out of room and could not be split.
+const OUT_OF_ROOM: &str = "is too big for one answer and could not be split";
+
+/// Every piece of text the last frame drew inside the control `key`, with
+/// its ink.
+fn inks_in(h: &Harness, key: &str) -> Vec<(String, eframe::egui::Color32)> {
+    use eframe::egui::{Color32, Shape};
+    fn walk(s: &Shape, r: eframe::egui::Rect, out: &mut Vec<(String, Color32)>) {
+        match s {
+            Shape::Vec(v) => v.iter().for_each(|s| walk(s, r, out)),
+            Shape::Text(t) if r.contains(t.visual_bounding_rect().center()) => {
+                let ink = t
+                    .galley
+                    .job
+                    .sections
+                    .first()
+                    .map_or(t.fallback_color, |s| s.format.color);
+                let ink = if ink == Color32::PLACEHOLDER {
+                    t.fallback_color
+                } else {
+                    ink
+                };
+                out.push((squash(t.galley.text()), ink));
+            }
+            _ => {}
+        }
+    }
+    let r = h.rect(key).expand(2.0);
+    let mut out = Vec::new();
+    for c in &h.shapes {
+        walk(&c.shape, r, &mut out);
+    }
+    out
+}
+
+/// The note drawn in `agent pending whole`: the piece of text that starts
+/// "This step", or everything drawn there when none does. (Text another
+/// panel draws under the same place, out of the answer area, is left out.)
+fn note_text(h: &Harness) -> String {
+    let inks = inks_in(h, "agent pending whole");
+    inks.iter().find(|(t, _)| t.starts_with("This step")).map_or_else(
+        || inks.iter().map(|(t, _)| t.as_str()).collect::<Vec<_>>().join(" "),
+        |(t, _)| t.clone(),
+    )
+}
+
+/// The ink of the size line ("... lines") in `agent pending size`.
+fn size_ink(h: &Harness) -> eframe::egui::Color32 {
+    let inks = inks_in(h, "agent pending size");
+    let Some((_, ink)) = inks.iter().find(|(t, _)| t.contains(" line")) else {
+        panic!("a size line is drawn: {inks:?}")
+    };
+    *ink
+}
+
+/// Step 1 held, applied, and step 2 asked.
+fn step_two_asked(h: &mut Harness) {
+    step_one_held(h);
+    h.press("agent apply");
+    h.wait(0.3);
+    assert_eq!(main_st(h), noted(10), "step 1 applied");
+    assert!(asked_last(h).contains(NAMES[1]), "step 2 asked");
+}
+
+/// [`step_two_asked`], step 2 answered with `code` (over the cap, its
+/// checks pass): the page asks for it as smaller steps.
+fn step_two_over_the_cap(h: &mut Harness, code: &str) {
+    step_two_over_the_cap_with(h, &answer(code));
+}
+
+/// [`step_two_over_the_cap`] with the whole answer `text` (code and
+/// scenarios) given.
+fn step_two_over_the_cap_with(h: &mut Harness, text: &str) {
+    step_two_asked(h);
+    let more = answered(h, text);
+    assert_no_refusal(h, "step 2 answered over the cap");
+    assert_eq!(more, 1, "step 2 over the cap is asked for as smaller steps first");
+    let asked = asked_last(h);
+    assert!(asked.contains(NAMES[1]), "the split names step 2: {asked}");
+    assert!(
+        !asked.contains("Answer again in full"),
+        "it is a request to split, not a retry of a failed check: {asked}"
+    );
+}
+
+/// Step 1 applied; step 2 answered over the cap (31 lines more, its
+/// checks pass), split in two by the Agent, and the first part answered
+/// over the cap again (31 lines more). The page has the step's checked
+/// answer and has split once already.
+fn whole_step_answered(h: &mut Harness) {
+    step_two_over_the_cap(h, &noted(41));
+    let more = answered(h, &plan(&PARTS));
+    assert_eq!(more, 1, "the split's first part is asked for at once");
+    assert!(asked_last(h).contains("note 10 to note 14"), "{}", asked_last(h));
+    let more = answered(h, &answer(&noted(41)));
+    assert_eq!(
+        more,
+        0,
+        "the part over the cap again is not split a second time: {}",
+        screen_text(h)
+    );
+}
+
+/// What a step held whole over the cap shows when it could not be made
+/// smaller: [`assert_held_whole_because`] with no failure.
+fn assert_held_whole(h: &Harness, k: usize, name: &str, size: &str) {
+    assert_held_whole_because(h, k, name, size, None);
+}
+
+/// What a step held whole over the cap shows: held like any step, Apply
+/// on, nothing paused, no refusal, the old pause nowhere; the note under
+/// Show Changes, Apply and Discard and above the check list and the steps
+/// to come; the size line in the warning ink. With `failed`, the request to
+/// split it failed: the note says so and gives a reason with `failed` in
+/// it, and never that it could not be made smaller; without, it says it
+/// could not be made smaller and names no failure.
+fn assert_held_whole_because(h: &Harness, k: usize, name: &str, size: &str, failed: Option<&str>) {
+    let page = screen_text(h);
+    for old in THE_OLD_PAUSE {
+        assert!(!page.contains(old), "the old pause {old:?} is gone: {page}");
+    }
+    assert!(
+        !page.contains(OUT_OF_ROOM),
+        "nothing says it ran out of room: {page}"
+    );
+    assert!(
+        !h.has("agent run steps"),
+        "the plan is not paused (no Try this step again): {page}"
+    );
+    assert!(h.has("agent pending"), "the step is held: {page}");
+    assert!(h.has("agent apply"), "Apply is there: {page}");
+    assert!(
+        !h.has("agent pending refusal"),
+        "not held refused: {}",
+        text_of(h, "agent pending refusal")
+    );
+    assert!(
+        !page.contains("Too big for one step") && !page.contains("Ask for part of it"),
+        "nobody is sent to ask for a part: {page}"
+    );
+    let step = text_of(h, "agent pending step");
+    assert!(
+        step.starts_with(&format!("Step {k} of ")),
+        "the head says which step this is: {step:?}"
+    );
+    assert!(step.contains(name), "and its words: {step:?}");
+    let shown = text_of(h, "agent pending size");
+    assert!(shown.contains(size), "the size held: {shown:?}");
+    assert!(
+        h.has("agent pending whole"),
+        "the step held whole carries the note: {page}"
+    );
+    // "This step is bigger than usual: {the size line as the panel shows
+    // it} (a step is usually ...). Look it over before you apply."
+    let note = note_text(h);
+    let prefix = "This step is bigger than usual: ";
+    assert!(note.starts_with(prefix), "the note: {note:?}");
+    let rest = &note[prefix.len()..];
+    let Some(end) = rest.find(" (a step is usually") else {
+        panic!("the note says how big a step usually is: {note:?}")
+    };
+    let said = &rest[..end];
+    assert!(
+        said.ends_with(size) && shown.starts_with(said),
+        "the note gives the step's size as the panel shows it ({shown:?}): {note:?}"
+    );
+    let tail = &rest[end..];
+    if let Some(failed) = failed {
+        let Some(why) = tail
+            .strip_prefix(&format!(" {SPLIT_FAILED}"))
+            .and_then(|t| t.strip_suffix(HELD_AS_IT_CAME))
+        else {
+            panic!("the note says the request to split it failed, and why: {note:?}")
+        };
+        assert!(
+            why.contains(failed),
+            "the reason is the failure's own ({failed:?}): {note:?}"
+        );
+        assert!(
+            !why.is_empty() && !why.ends_with('.'),
+            "the reason, its last period trimmed: {why:?}"
+        );
+        assert!(
+            !note.contains("could not be made smaller"),
+            "a failed split is not said to be one that could not be made smaller: {note:?}"
+        );
+        let low = note.to_lowercase();
+        for part in ["ask for one part", "ask for part", "split the change in two"] {
+            assert!(
+                !low.contains(part),
+                "the page is already working in steps: the note does not send the engineer to {part:?}: {note:?}"
+            );
+        }
+    } else {
+        assert_eq!(
+            tail,
+            format!(" {BIGGER_THAN_USUAL}"),
+            "the note says it could not be made smaller and to look it over"
+        );
+    }
+    let n = h.rect("agent pending whole");
+    for key in ["agent show changes", "agent apply", "agent discard"] {
+        if h.has(key) {
+            let b = h.rect(key);
+            assert!(n.top() >= b.bottom() - 1.0, "the note {n:?} is under {key} {b:?}");
+        }
+    }
+    for key in ["agent pending check list", "agent pending next"] {
+        if h.has(key) {
+            let b = h.rect(key);
+            assert!(n.bottom() <= b.top() + 1.0, "the note {n:?} is above {key} {b:?}");
+        }
+    }
+    let ink = size_ink(h);
+    assert!(
+        super::enter_deploy::is_amber(ink),
+        "the size line is in the warning ink: {ink:?}"
+    );
+}
+
+/// [`page`] in a window taller than the default, for the behaviour after
+/// Apply or Discard apart from the layout (which
+/// [`the_note_of_a_step_held_whole_never_pushes_apply_out_of_view`] holds
+/// at the default height).
+fn tall_page() -> Harness {
+    let mut h = page();
+    h.size.y = 1600.0;
+    h.wait(0.3);
+    h
+}
+
+/// Nick's case, 2026-12-04: a step whose checked answer is over the cap and
+/// could not be made smaller is held for the engineer like any step, Apply
+/// on, with a note that it is bigger than usual. Nothing is paused or
+/// thrown away, and nothing is written until Apply. The unnamed-output
+/// warning above the buttons is not drawn: the change names no output.
+#[test]
+fn a_checked_step_over_the_cap_that_cannot_be_made_smaller_is_held_with_a_note() {
+    let mut h = page();
+    whole_step_answered(&mut h);
+    let before = versions(&mut h);
+    assert_held_whole(&h, 2, "note 10 to note 14", "31 lines");
+    assert!(
+        !h.has("agent pending warning"),
+        "no warning above the buttons: {}",
+        screen_text(&h)
+    );
+    assert_eq!(main_st(&h), noted(10), "held, not written");
+    assert_eq!(versions(&mut h), before, "no version until Apply");
+    let n = requests(&mut h);
+    h.wait(1.0);
+    assert_eq!(requests(&mut h), n, "nothing more is asked while it is held");
+    assert!(h.has("agent pending"), "and it stays held");
+}
+
+/// An ordinary step's size line is not in the warning ink, and it has no
+/// note: the ink and the note are the step held whole's alone.
+#[test]
+fn an_ordinary_step_has_no_note_and_its_size_is_not_in_the_warning_ink() {
+    let mut h = page();
+    step_one_held(&mut h);
+    assert!(!h.has("agent pending whole"), "{}", screen_text(&h));
+    let ink = size_ink(&h);
+    assert!(
+        !super::enter_deploy::is_amber(ink),
+        "an ordinary size line is not amber: {ink:?}"
+    );
+}
+
+/// Apply on the step held whole writes it as its own version and starts
+/// the plan's next step with nothing typed, as for any step.
+#[test]
+fn apply_on_a_step_held_whole_writes_it_and_asks_for_the_next_step() {
+    let mut h = tall_page();
+    whole_step_answered(&mut h);
+    let before = versions(&mut h);
+    let n = requests(&mut h);
+    h.press("agent apply");
+    h.wait(0.3);
+    assert_eq!(main_st(&h), noted(41), "Apply wrote the step held whole");
+    assert_eq!(versions(&mut h), before + 1, "as its own version");
+    assert_eq!(
+        requests(&mut h),
+        n + 1,
+        "the next step is asked for with nothing typed: {}",
+        screen_text(&h)
+    );
+    let asked = asked_last(&mut h);
+    assert!(
+        asked.contains("note 15 to note 19"),
+        "the request is for the split's second part: {asked}"
+    );
+    assert!(
+        asked.contains("(* note 40 *)"),
+        "and works on the file with the step held whole in it: {asked}"
+    );
+    let more = answered(&mut h, &answer(&noted(42)));
+    assert_eq!(more, 0, "the next step within the cap is held");
+    assert_step_held(&h, 3, 4, "note 15 to note 19");
+    assert!(
+        !h.has("agent pending whole"),
+        "a step within the cap carries no note: {}",
+        screen_text(&h)
+    );
+}
+
+/// Discard on a step held whole is Discard on any held step: it drops the
+/// step and the rest of the plan, keeps the steps applied, asks nothing,
+/// and puts the instruction back in the box.
+#[test]
+fn discard_of_a_step_held_whole_drops_the_plan_and_keeps_the_steps_applied() {
+    let mut h = page();
+    whole_step_answered(&mut h);
+    let before = versions(&mut h);
+    let n = requests(&mut h);
+    h.press("agent discard");
+    h.wait(0.5);
+    assert_eq!(
+        main_st(&h),
+        noted(10),
+        "step 1 stays written, the step held whole is dropped"
+    );
+    assert_eq!(versions(&mut h), before);
+    assert!(!h.has("agent pending"), "nothing held");
+    assert!(!h.has("agent pending whole"), "no note left");
+    assert!(!h.has("agent run steps"), "no plan left to go on with");
+    assert_eq!(requests(&mut h), n, "the rest of the plan is not asked for");
+    let field = text_of(&h, "agent instruction");
+    assert!(
+        field.contains(INSTRUCTION),
+        "the instruction is back in the box: {field:?}"
+    );
+}
+
+/// The note of a step held whole is laid out inside the right panel at its
+/// default width, with Apply, and neither panel grows.
+#[test]
+fn the_note_of_a_step_held_whole_stays_inside_the_panels_default_width() {
+    let mut h = page();
+    let (left, right) = (h.rect("left"), h.rect("right"));
+    whole_step_answered(&mut h);
+    h.wait(0.3);
+    let (l, r) = (
+        h.rect("left").right() - left.right(),
+        right.left() - h.rect("right").left(),
+    );
+    assert!(
+        l.abs() <= 8.0 && r.abs() <= 8.0,
+        "the panels kept their width: left grew {l}, right grew {r}"
+    );
+    let edge = h.size.x - crate::editor::RIGHT_W;
+    for key in [
+        "agent pending whole",
+        "agent pending step",
+        "agent pending size",
+        "agent apply",
+        "agent discard",
+    ] {
+        let k = h.rect(key);
+        assert!(
+            k.left() >= edge - 1.0 && k.right() <= h.size.x + 1.0,
+            "{key} {k:?} stays in the panel's {} pt default width",
+            crate::editor::RIGHT_W
+        );
+    }
+}
+
+/// At the page's default height, where an ordinary step's Apply is in view
+/// in the answer area with room to spare (as a held change's is,
+/// `enter_deploy::a_long_check_list_never_pushes_apply_out_of_view`), a
+/// step held whole has Apply and Discard in view, its note under them, and
+/// Apply works from its centre. (At 900 pt an ordinary step's
+/// Apply is already below the area on this page, so that height is not
+/// held here.)
+#[test]
+fn the_note_of_a_step_held_whole_never_pushes_apply_out_of_view() {
+    let height = super::TALL_H;
+    let mut h = page();
+    h.size.y = height;
+    h.wait(0.3);
+    whole_step_answered(&mut h);
+    h.wait(0.4);
+    assert!(h.has("agent pending whole"), "{}", screen_text(&h));
+    let area = h.rect("agent answer area");
+    for key in ["agent apply", "agent discard"] {
+        let k = h.rect(key);
+        assert!(
+            area.contains_rect(k),
+            "{height} pt tall: {key} {k:?} is in view in the answer area {area:?} (the note is {:?})",
+            h.rect("agent pending whole")
+        );
+    }
+    let before = versions(&mut h);
+    h.press("agent apply");
+    h.wait(0.3);
+    assert_eq!(versions(&mut h), before + 1, "{height} pt tall: Apply applied");
+}
+
+/// A step's checked answer over the cap is kept while the step is asked
+/// for as smaller steps. A split that comes back as fewer than two steps
+/// (the one step again, or prose with none) holds the kept answer whole:
+/// no pause, Apply on, and Apply writes it and asks for the next step.
+#[test]
+fn a_checked_step_whose_split_comes_back_as_one_step_or_none_is_held_whole() {
+    for (what, split) in [
+        ("the one step again", plan(&STEPS[1..2])),
+        (
+            "prose",
+            "These notes belong together; I would not split them.".to_string(),
+        ),
+    ] {
+        let mut h = tall_page();
+        step_two_over_the_cap(&mut h, &noted(41));
+        let more = answered(&mut h, &split);
+        assert_eq!(more, 0, "{what}: nothing more asked: {}", screen_text(&h));
+        assert_held_whole(&h, 2, NAMES[1], "31 lines");
+        let step = text_of(&h, "agent pending step");
+        assert!(step.starts_with("Step 2 of 3"), "{what}: {step:?}");
+        assert_eq!(main_st(&h), noted(10), "{what}: held, not written");
+        let n = requests(&mut h);
+        h.press("agent apply");
+        h.wait(0.3);
+        assert_eq!(main_st(&h), noted(41), "{what}: Apply wrote the kept answer");
+        assert_eq!(requests(&mut h), n + 1, "{what}: and asked for step 3");
+        assert!(asked_last(&mut h).contains(NAMES[2]), "{what}");
+    }
+}
+
+/// A step's checked answer over the cap is kept while the step is asked
+/// for as smaller steps; when that request runs out of room, the kept
+/// answer is held whole, never paused.
+#[test]
+fn a_checked_step_whose_split_request_runs_out_of_room_is_held_whole() {
+    use crate::steps_tests::cut_off;
+    let mut h = tall_page();
+    step_two_over_the_cap(&mut h, &noted(41));
+    let n = requests(&mut h);
+    cut_off(sim(&mut h));
+    h.wait(0.3);
+    assert_eq!(requests(&mut h), n, "nothing more asked: {}", screen_text(&h));
+    assert_held_whole_because(
+        &h,
+        2,
+        NAMES[1],
+        "31 lines",
+        Some("the answer ran out of room before it was finished"),
+    );
+    h.press("agent apply");
+    h.wait(0.3);
+    assert_eq!(main_st(&h), noted(41), "Apply wrote the kept answer");
+    assert!(asked_last(&mut h).contains(NAMES[2]), "then step 3 is asked");
+}
+
+/// A split into two or more steps drops the kept answer: the parts are
+/// asked for and held with their own answers, and the kept answer never
+/// comes back, not even when a later step with no checked answer runs out
+/// of room and cannot be split (that one pauses, as it always has).
+#[test]
+fn a_split_into_parts_drops_the_kept_answer_for_good() {
+    use crate::steps_tests::cut_off;
+    for later_split_cut_off in [false, true] {
+        let what = if later_split_cut_off {
+            "step 3's split cut off"
+        } else {
+            "step 3's split one step"
+        };
+        let mut h = tall_page();
+        step_two_over_the_cap(&mut h, &noted(41));
+        assert_eq!(answered(&mut h, &plan(&PARTS)), 1, "{what}: part 1 asked");
+        assert_eq!(answered(&mut h, &answer(&noted(15))), 0, "{what}");
+        assert_step_held(&h, 2, 4, "note 10 to note 14");
+        assert!(
+            !h.has("agent pending whole"),
+            "{what}: part 1 is no step held whole"
+        );
+        h.press("agent apply");
+        h.wait(0.3);
+        assert_eq!(
+            main_st(&h),
+            noted(15),
+            "{what}: part 1's own answer, not the kept one"
+        );
+        assert!(asked_last(&mut h).contains("note 15 to note 19"), "{what}");
+        assert_eq!(answered(&mut h, &answer(&noted(20))), 0, "{what}");
+        assert_step_held(&h, 3, 4, "note 15 to note 19");
+        h.press("agent apply");
+        h.wait(0.3);
+        assert_eq!(main_st(&h), noted(20), "{what}");
+        assert!(asked_last(&mut h).contains(NAMES[2]), "{what}: step 3 asked");
+        // Step 3 runs out of room: no checked answer of its own.
+        let n = requests(&mut h);
+        cut_off(sim(&mut h));
+        h.wait(0.3);
+        assert_eq!(
+            requests(&mut h),
+            n + 1,
+            "{what}: step 3 is asked for as smaller steps"
+        );
+        if later_split_cut_off {
+            cut_off(sim(&mut h));
+            h.wait(0.3);
+        } else {
+            assert_eq!(answered(&mut h, &plan(&STEPS[2..3])), 0, "{what}: no loop");
+        }
+        let page = screen_text(&h);
+        assert!(h.has("agent run steps"), "{what}: the plan pauses: {page}");
+        assert!(!h.has("agent pending"), "{what}: nothing held: {page}");
+        assert!(!h.has("agent pending whole"), "{what}: nothing held whole");
+        assert!(!h.has("agent apply"), "{what}: no Apply");
+        assert!(page.contains(OUT_OF_ROOM), "{what}: {page}");
+        assert_eq!(main_st(&h), noted(20), "{what}: the kept answer never comes back");
+        let n = requests(&mut h);
+        h.wait(1.0);
+        assert_eq!(requests(&mut h), n, "{what}: nothing more asked");
+        assert_eq!(main_st(&h), noted(20), "{what}");
+    }
+}
+
+/// An answer [`noted`]`(n)` that also adds a `horn` output following start:
+/// the change moves an output the instruction does not name.
+fn noted_with_horn(n: usize) -> String {
+    noted(n)
+        .replace("  lamp : BOOL;\n", "  lamp : BOOL;\n  horn : BOOL;\n")
+        .replace("lamp := start;\n", "lamp := start;\nhorn := start;\n")
+}
+
+/// A step held whole that also moves an output the instruction does not
+/// name has both: the unnamed-output warning above the buttons, as it
+/// always was, and the size note under them; the size line is in the same
+/// ink as the warning.
+#[test]
+fn a_step_held_whole_with_an_unnamed_output_has_the_warning_above_and_the_note_below() {
+    let mut h = page();
+    step_two_over_the_cap_with(
+        &mut h,
+        &format!(
+            "Why: as asked.\n\n```st\n{}```\n\n{}",
+            noted_with_horn(41),
+            crate::instruct_tests::horn_follows()
+        ),
+    );
+    let more = answered(&mut h, &plan(&STEPS[1..2]));
+    assert_eq!(more, 0, "{}", screen_text(&h));
+    assert_held_whole(&h, 2, NAMES[1], "lines");
+    assert!(
+        h.has("agent pending warning"),
+        "the unnamed output warns: {}",
+        screen_text(&h)
+    );
+    let warning = text_of(&h, "agent pending warning");
+    assert!(warning.to_lowercase().contains("horn"), "{warning:?}");
+    assert!(
+        !warning.contains("bigger than usual"),
+        "the size is in the note, not the warning: {warning:?}"
+    );
+    let (w, apply) = (h.rect("agent pending warning"), h.rect("agent apply"));
+    assert!(
+        w.bottom() <= apply.top() + 1.0,
+        "the warning {w:?} is above Apply {apply:?}"
+    );
+    let note = note_text(&h);
+    assert!(!note.to_lowercase().contains("horn"), "{note:?}");
+    let warning_inks: Vec<_> = inks_in(&h, "agent pending warning")
+        .into_iter()
+        .filter(|(t, _)| t.to_lowercase().contains("horn"))
+        .map(|(_, c)| c)
+        .collect();
+    assert!(
+        warning_inks.contains(&size_ink(&h)),
+        "the size line is in the warning's ink: {:?} against {warning_inks:?}",
+        size_ink(&h)
+    );
+}
+
+/// The ways a request to the Agent can fail that the page's link can hand
+/// back, short of the engineer's Stop: the relay's error answers
+/// (docs/relay-protocol.md in the relay: 500 `relay_error`, 429
+/// `rate_limited`, and 529 overloaded as the model API sends it), the
+/// relay not reached at all or timed out, a stream cut off before its end,
+/// and a `relay_error` event in the stream.
+const FAILURES: [&str; 7] = [
+    "500",
+    "429",
+    "529",
+    "unreachable",
+    "timed out",
+    "stream dropped",
+    "relay_error in the stream",
+];
+
+/// What of each of [`FAILURES`] the reason in the note carries: the
+/// failure's own words as the page puts them (#736 words a 529 as the
+/// service being busy, with no status).
+fn reason_of(how: &str) -> &'static str {
+    match how {
+        "500" => "500",
+        "429" => "429",
+        "529" => "busy",
+        "unreachable" => "network error",
+        "timed out" => "timed out",
+        "stream dropped" => "stopped",
+        "relay_error in the stream" => "the relay stream failed",
+        _ => unreachable!("{how}"),
+    }
+}
+
+/// The request in flight fails `how` (one of [`FAILURES`]); the page
+/// takes it in.
+fn request_fails(h: &mut Harness, how: &str) {
+    use crate::claude::Incoming;
+    let ev = |name: &str, d: serde_json::Value| format!("event: {name}\ndata: {d}\n\n");
+    let start = ev(
+        "message_start",
+        serde_json::json!({"type":"message_start","message":{"model":"m","id":"m","type":"message","role":"assistant","content":[],"stop_reason":null}}),
+    );
+    let v = sim(h);
+    let (seq, _) = v.link.sent.last().cloned().expect("a request");
+    let error = |kind: &str| {
+        serde_json::json!({"type": "error", "error": {"type": kind, "message": "x", "retryable": true}})
+            .to_string()
+    };
+    match how {
+        "500" => v.link.inbox.push(Incoming::Status {
+            seq,
+            status: 500,
+            body: error("relay_error"),
+        }),
+        "429" => v.link.inbox.push(Incoming::Status {
+            seq,
+            status: 429,
+            body: error("rate_limited"),
+        }),
+        "529" => v.link.inbox.push(Incoming::Status {
+            seq,
+            status: 529,
+            body: r#"{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}"#.into(),
+        }),
+        "unreachable" => v.link.inbox.push(Incoming::Unreachable {
+            seq,
+            why: "network error".into(),
+        }),
+        "timed out" => v.link.inbox.push(Incoming::Unreachable {
+            seq,
+            why: "timed out".into(),
+        }),
+        "stream dropped" => {
+            let text = [
+                start,
+                ev(
+                    "content_block_start",
+                    serde_json::json!({"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}),
+                ),
+                ev(
+                    "content_block_delta",
+                    serde_json::json!({"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"1. Add note 10"}}),
+                ),
+            ]
+            .concat();
+            v.link.inbox.push(Incoming::Chunk { seq, text });
+            v.link.inbox.push(Incoming::End { seq });
+        }
+        "relay_error in the stream" => {
+            let text = [
+                start,
+                format!(
+                "event: relay_error\ndata: {}\n\n",
+                serde_json::json!({"type": "error", "error": {"type": "relay_error", "message": "the relay stream failed", "retryable": true}})
+            ),
+            ]
+            .concat();
+            v.link.inbox.push(Incoming::Chunk { seq, text });
+            v.link.inbox.push(Incoming::End { seq });
+        }
+        _ => unreachable!("{how}"),
+    }
+    v.tick(&eframe::egui::Context::default());
+}
+
+/// Round 4 (coordinator's decision, 2026-12-04): on the page, as on a box,
+/// a request to split a step whose checked answer is over the cap that
+/// fails any way but the engineer's Stop holds the kept answer whole: no
+/// "step 2 was not done", nothing asked again, nothing written until
+/// Apply, and Apply writes it as its own version and asks for step 3.
+#[test]
+fn a_checked_step_whose_split_request_fails_is_held_whole() {
+    for how in FAILURES {
+        let mut h = tall_page();
+        step_two_over_the_cap(&mut h, &noted(41));
+        let n = requests(&mut h);
+        request_fails(&mut h, how);
+        h.wait(0.3);
+        h.wait(3.0);
+        let page = screen_text(&h);
+        assert_eq!(requests(&mut h), n, "{how}: nothing more asked: {page}");
+        assert!(
+            !page.contains("was not done and changed nothing"),
+            "{how}: the plan did not stop: {page}"
+        );
+        assert_held_whole_because(&h, 2, NAMES[1], "31 lines", Some(reason_of(how)));
+        assert_eq!(main_st(&h), noted(10), "{how}: held, not written");
+        let before = versions(&mut h);
+        h.press("agent apply");
+        h.wait(0.3);
+        assert_eq!(main_st(&h), noted(41), "{how}: Apply wrote the kept answer");
+        assert_eq!(versions(&mut h), before + 1, "{how}: as its own version");
+        assert_eq!(requests(&mut h), n + 1, "{how}: and asked for step 3");
+        let asked = asked_last(&mut h);
+        assert!(asked.contains(NAMES[2]), "{how}: for step 3: {asked}");
+    }
+}
+
+/// Round 4: Stop pressed on the page while a step's checked answer over the
+/// cap is asked for as smaller steps holds nothing and stops the plan as it
+/// always has: no Apply, no note, step 1 kept, nothing more asked, and the
+/// page says step 2 was not done and changed nothing. The Agent's answer
+/// to the split arriving after the Stop changes none of it.
+#[test]
+fn stop_during_the_split_holds_nothing() {
+    let mut h = tall_page();
+    step_two_over_the_cap(&mut h, &noted(41));
+    let n = requests(&mut h);
+    let before = versions(&mut h);
+    assert!(h.has("agent stop"), "Stop is offered while the split is asked");
+    h.press("agent stop");
+    h.wait(0.3);
+    let check = |h: &mut Harness, when: &str| {
+        let page = screen_text(h);
+        for key in [
+            "agent pending",
+            "agent pending whole",
+            "agent apply",
+            "agent run steps",
+        ] {
+            assert!(!h.has(key), "{when}: {key} is not there: {page}");
+        }
+        assert!(
+            !page.contains("This step is bigger than usual"),
+            "{when}: no note of a step held whole: {page}"
+        );
+        assert!(
+            page.contains("Step 1 of 3 applied; step 2 was not done and changed nothing: stopped."),
+            "{when}: the page says the plan stopped at step 2 with nothing changed: {page}"
+        );
+        assert_eq!(main_st(h), noted(10), "{when}: step 1 kept, step 2 not written");
+        assert_eq!(versions(h), before, "{when}: no version added");
+        assert_eq!(requests(h), n, "{when}: nothing more asked");
+    };
+    check(&mut h, "after Stop");
+    reply(sim(&mut h), &plan(&PARTS));
+    h.wait(0.3);
+    check(&mut h, "after a late answer");
+}
+
+/// The tip on the size line with the pointer resting on it, the page's
+/// running clock (a line such as "7.79s" that changes by itself) left out.
+fn size_tip(h: &mut Harness) -> String {
+    tip_of(h, "agent pending size")
+        .split_whitespace()
+        .filter(|w| {
+            !w.strip_suffix('s')
+                .is_some_and(|n| !n.is_empty() && n.parse::<f64>().is_ok())
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Round 4: the size line's tip on a step held whole says why it is bigger
+/// than a step: "How much it changes. A step is usually at most 8 blocks
+/// or 30 lines. This one could not be made smaller." Round 5: held because
+/// its split failed, the tip leaves the last sentence out. An ordinary
+/// step's tip and a change held outside any plan keep the tip they had.
+#[test]
+fn the_size_tip_of_a_step_held_whole_says_it_could_not_be_made_smaller() {
+    let ordinary = "how much it changes. one step is at most 8 blocks or 30 lines.";
+    let mut h = tall_page();
+    step_one_held(&mut h);
+    assert_eq!(size_tip(&mut h), ordinary, "an ordinary step");
+    let mut h = tall_page();
+    whole_step_answered(&mut h);
+    assert_eq!(
+        size_tip(&mut h),
+        "how much it changes. a step is usually at most 8 blocks or 30 lines. this one could not be made smaller.",
+        "a step held whole"
+    );
+    let mut h = tall_page();
+    step_two_over_the_cap(&mut h, &noted(41));
+    request_fails(&mut h, "500");
+    h.wait(0.3);
+    assert!(h.has("agent pending whole"), "{}", screen_text(&h));
+    assert_eq!(
+        size_tip(&mut h),
+        "how much it changes. a step is usually at most 8 blocks or 30 lines.",
+        "a step held whole after its split failed (round 5): not said to be one that could not be made smaller"
+    );
+    let mut h = tall_page();
+    let inverted = LAMP.replace("lamp := start;", "lamp := NOT start;");
+    let _ = crate::instruct_tests::instruct(sim(&mut h), "invert the lamp", &[&answer(&inverted)]);
+    h.wait(0.5);
+    assert!(h.has("agent pending"), "a change outside any plan is held");
+    assert_eq!(size_tip(&mut h), ordinary, "a change outside any plan");
+}
+
+/// Round 5: the reason a step's split failed belongs to that step. Step 2's
+/// split fails (the relay answers 500) and step 2 is held with the reason;
+/// after Apply, step 3's checked answer is over the cap and its split comes
+/// back as the one step: step 3 is held whole as one that could not be made
+/// smaller, with no word of step 2's failure in its note or its tip.
+#[test]
+fn a_reason_from_one_steps_failed_split_never_shows_on_a_later_step_held_whole() {
+    let mut h = tall_page();
+    step_two_over_the_cap(&mut h, &noted(41));
+    request_fails(&mut h, "500");
+    h.wait(0.3);
+    assert_held_whole_because(&h, 2, NAMES[1], "31 lines", Some("500"));
+    h.press("agent apply");
+    h.wait(0.3);
+    assert_eq!(main_st(&h), noted(41), "step 2 applied");
+    assert!(asked_last(&mut h).contains(NAMES[2]), "step 3 asked");
+    // 34 lines more than step 2: over the cap.
+    let more = answered(&mut h, &answer(&noted(75)));
+    assert_eq!(more, 1, "step 3 over the cap is asked for as smaller steps");
+    let more = answered(&mut h, &plan(&STEPS[2..3]));
+    assert_eq!(more, 0, "its split is the one step: held whole");
+    assert_held_whole_because(&h, 3, NAMES[2], "34 lines", None);
+    let note = note_text(&h);
+    for stale in ["500", "failed", "relay_error", "held as it came"] {
+        assert!(
+            !note.contains(stale),
+            "step 2's failure {stale:?} is not in step 3's note: {note:?}"
+        );
+    }
+    assert_eq!(
+        size_tip(&mut h),
+        "how much it changes. a step is usually at most 8 blocks or 30 lines. this one could not be made smaller.",
+        "step 3's tip is that of a step that could not be made smaller"
+    );
 }

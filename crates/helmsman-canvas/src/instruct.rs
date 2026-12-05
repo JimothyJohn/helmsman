@@ -226,6 +226,14 @@ pub struct Plan {
     /// For a design's batch: how many of its steps came before this
     /// batch, and how many it has in all.
     pub of: Option<(usize, usize)>,
+    /// The step's checked answer that came back over the size cap, kept
+    /// while it is asked for as smaller steps ([`Instruct::spare`]): held
+    /// whole if the split comes to nothing, so a checked answer is never
+    /// thrown away for its size.
+    pub spare: Option<Apply>,
+    /// Why the request to split the step failed, when its kept answer is
+    /// held because of that ([`Instruct::spared`]).
+    pub split_failed: Option<String>,
 }
 
 /// Where a plan is.
@@ -651,7 +659,14 @@ impl Pending {
             "(held, not applied) {}\n  A change was proposed for this instruction and is held, not applied. The page showed:",
             clean(&self.apply.instruction, MAX_INSTRUCTION)
         );
-        for t in [self.summary.refusal(), self.summary.warning()].iter().flatten() {
+        for t in [
+            self.summary.refusal(),
+            self.summary.whole_note(),
+            self.summary.warning(),
+        ]
+        .iter()
+        .flatten()
+        {
             for line in t.lines().filter(|l| !l.trim().is_empty()) {
                 out.push_str("\n  ");
                 out.push_str(line.trim());
@@ -768,8 +783,14 @@ pub enum Over {
     /// Asked of the Agent instead: a plan in steps, or the step as
     /// smaller steps.
     Ask(Ask),
-    /// The step could not be split: its plan waits for the engineer.
+    /// Asked for in steps once already and one answer over the size came
+    /// back again: the instruction failed, and says so.
     Paused,
+    /// A plan's step that could not be split: it is held as it is, over
+    /// the cap, for the engineer to look over and apply
+    /// ([`crate::change::Summary::whole`]).
+    /// Why, when the request to split it failed.
+    Whole(Option<String>),
     /// Nothing to do in steps here: the change is held as it is.
     Hold,
 }
@@ -1145,6 +1166,8 @@ impl Instruct {
             diagnostics: env.diagnostics.to_vec(),
             splits: 0,
             briefs: Vec::new(),
+            spare: None,
+            split_failed: None,
             untested: Vec::new(),
             of: None,
         }));
@@ -1212,6 +1235,8 @@ impl Instruct {
                 diagnostics: env.diagnostics.to_vec(),
                 splits: 0,
                 briefs,
+                spare: None,
+                split_failed: None,
                 untested: Vec::new(),
                 of: Some((offset, total)),
             })),
@@ -1331,6 +1356,7 @@ impl Instruct {
         }
         plan.state = PlanState::Running;
         plan.splits = 0;
+        plan.split_failed = None;
         run.retries = 0;
         run.asked_scenarios = false;
         run.attempts.clear();
@@ -1408,6 +1434,17 @@ impl Instruct {
             Mode::Steps(plan) => {
                 // A design's step is not split: its brief names the parts
                 // and requirements, and a smaller step would lose them.
+                // The split of a checked step ran out of room: that step
+                // is held whole.
+                if plan.state == PlanState::Splitting
+                    && let Some(apply) = plan.spare.take()
+                {
+                    plan.state = PlanState::Running;
+                    // Not `why`: the page's words for a cut-off answer ask
+                    // the engineer for a smaller step, the page's job here.
+                    plan.split_failed = Some(SPLIT_CUT_OFF.to_string());
+                    return Step::Apply(apply);
+                }
                 if plan.state == PlanState::Splitting
                     || plan.splits >= crate::steps::MAX_SPLITS
                     || !plan.briefs.is_empty()
@@ -1438,6 +1475,16 @@ impl Instruct {
             unreachable!("only a plan has steps")
         };
         let parts = crate::steps::parse(answer);
+        if parts.len() < 2
+            && let Some(apply) = plan.spare.take()
+        {
+            // No smaller steps came back for a step that had passed its
+            // checks: it is held whole.
+            plan.state = PlanState::Running;
+            self.run = Some(run);
+            return Step::Apply(apply);
+        }
+        plan.spare = None;
         if parts.len() < 2 {
             plan.state = PlanState::Paused(vec![too_big(plan.done, applied_by_step(plan))]);
             self.run = Some(run);
@@ -1595,6 +1642,7 @@ impl Instruct {
         plan.written = Some(written.clone());
         plan.done += 1;
         plan.splits = 0;
+        plan.split_failed = None;
         run.scope = Scope::File(written.clone());
         run.retries = 0;
         run.asked_scenarios = false;
@@ -1763,7 +1811,7 @@ impl Instruct {
     /// one step may (`size`, as the page words it). Instead of a change
     /// that can only be discarded: an answer in one go is asked for as a
     /// plan in steps, and a plan's step as smaller steps; a step that
-    /// cannot be split again pauses its plan.
+    /// cannot be split again is held whole ([`Over::Whole`]).
     pub fn oversize(&mut self, size: &str, env: &Env<'_>) -> Over {
         let Some(run) = self.run.as_mut() else {
             return Over::Hold;
@@ -1806,19 +1854,48 @@ impl Instruct {
         run.retries = 0;
         run.asked_scenarios = false;
         run.attempts.clear();
+        // Split once already and still over: a checked step is not
+        // thrown away for its size. The engineer sees it and applies it.
         if plan.splits >= crate::steps::MAX_SPLITS {
-            plan.state = PlanState::Paused(vec![format!(
-                "Step {} changes more than one step may ({size}; one step is at most {} blocks or {} lines) and could not be split into smaller steps. Nothing was changed by this step. Try this step again, or stop here and keep the steps already applied.",
-                plan.done + 1,
-                crate::change::MAX_BLOCKS,
-                crate::change::MAX_LINES
-            )]);
-            return Over::Paused;
+            return Over::Whole(plan.split_failed.take());
         }
         plan.state = PlanState::Splitting;
         plan.splits += 1;
         let text = crate::steps::split_request_for_size(&run.instruction, &plan.steps, plan.done, size);
         Over::Ask(Self::plan_ask(run, env, text, self.edits, &self.about))
+    }
+
+    /// Keeps `apply`, the checked answer [`Self::oversize`] just asked for
+    /// again as smaller steps, in case none come back.
+    pub fn spare(&mut self, apply: Apply) {
+        if let Some(Run {
+            mode: Mode::Steps(plan),
+            ..
+        }) = &mut self.run
+            && plan.state == PlanState::Splitting
+        {
+            plan.spare = Some(apply);
+        }
+    }
+
+    /// The request for smaller steps failed (`why`): the checked answer
+    /// kept for the step ([`Self::spare`]), to hold whole. `None` when no
+    /// such answer is kept.
+    pub fn spared(&mut self, why: &str) -> Option<Apply> {
+        let Some(Run {
+            mode: Mode::Steps(plan),
+            ..
+        }) = &mut self.run
+        else {
+            return None;
+        };
+        if plan.state != PlanState::Splitting {
+            return None;
+        }
+        let apply = plan.spare.take()?;
+        plan.state = PlanState::Running;
+        plan.split_failed = Some(why.to_string());
+        Some(apply)
     }
 
     /// The held step of a plan was applied and saved: `env` is the
@@ -1840,6 +1917,7 @@ impl Instruct {
         };
         plan.done += 1;
         plan.splits = 0;
+        plan.split_failed = None;
         plan.state = PlanState::Running;
         plan.files.clone_from(env.files);
         plan.written = Some(written.clone());
@@ -2244,6 +2322,9 @@ const NO_PLAN_SIZED: &str = "the change is bigger than one step, and no plan of 
 
 /// The same, for an answer that ran out of room.
 const NO_PLAN_CUT_OFF: &str = "the change did not fit in one step, and no plan of smaller steps came back. Send it again, or describe one part of it first";
+
+/// Why a split request failed, when its answer ran out of room.
+pub const SPLIT_CUT_OFF: &str = "the answer ran out of room before it was finished";
 
 /// What a plan says when step `k` (from 0) ran out of room and could not
 /// be split: what happened and the two ways on. `applied`: its steps are
@@ -4646,9 +4727,23 @@ fn pending_ui(
         )
         .tip("What the change does on the machine. Nothing is written yet.");
     chrome.hit("agent pending", r.rect);
+    let whole = p.summary.whole_note();
     let r = ui
-        .add(egui::Label::new(RichText::new(p.summary.size_line()).color(t.fg)).wrap())
-        .tip("How much it changes. One step is at most 8 blocks or 30 lines.");
+        .add(
+            egui::Label::new(RichText::new(p.summary.size_line()).color(if whole.is_some() {
+                t.ink(crate::st_view::brand::WARN)
+            } else {
+                t.fg
+            }))
+            .wrap(),
+        )
+        .tip(if whole.is_some() && p.summary.whole_why.is_some() {
+            "How much it changes. A step is usually at most 8 blocks or 30 lines."
+        } else if whole.is_some() {
+            "How much it changes. A step is usually at most 8 blocks or 30 lines. This one could not be made smaller."
+        } else {
+            "How much it changes. One step is at most 8 blocks or 30 lines."
+        });
     chrome.hit("agent pending size", r.rect);
     if let Some(note) = p.summary.note() {
         let r = ui
@@ -4747,6 +4842,18 @@ fn pending_ui(
             act = Some(Act::DiscardChange);
         }
     });
+    // Why a step over the cap is held all the same, under the buttons
+    // like every long text here.
+    if let Some(note) = &whole {
+        let r = ui
+            .add(
+                egui::Label::new(RichText::new(note).color(t.ink(crate::st_view::brand::WARN)))
+                    .wrap()
+                    .selectable(true),
+            )
+            .tip("Apply stays on: look at the change with Show Changes first.");
+        chrome.hit("agent pending whole", r.rect);
+    }
     // Which checks, under the buttons: the list never pushes Apply out
     // of sight.
     if checks {

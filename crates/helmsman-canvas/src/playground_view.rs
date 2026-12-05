@@ -1396,18 +1396,23 @@ impl PlaygroundView {
             return;
         }
         let focus = self.instruct.named_text();
-        let summary = crate::change::of_apply(&self.proj.files, &apply, &focus, crate::playground::SIZES);
+        let mut summary = crate::change::of_apply(&self.proj.files, &apply, &focus, crate::playground::SIZES);
         // More than one step may change: it is asked for again in steps,
         // each held alone, and nothing is refused.
         if summary.over_cap() && summary.unknown.is_none() {
             let size = summary.size_line();
             match self.with_env(|i, env| i.oversize(&size, env)) {
                 Some(crate::instruct::Over::Ask(ask)) => {
+                    self.instruct.spare(apply);
                     // The same wait: the engineer was not needed.
                     self.asked_at = ctx.input(|i| i.time);
                     return self.send_ask(&ask, ctx);
                 }
                 Some(crate::instruct::Over::Paused) => return,
+                Some(crate::instruct::Over::Whole(why)) => {
+                    summary.whole = true;
+                    summary.whole_why = why;
+                }
                 Some(crate::instruct::Over::Hold) | None => {}
             }
         }
@@ -2434,7 +2439,10 @@ impl PlaygroundView {
         };
         match self.chat.send_turn(&ask.message, &ask.context, turn) {
             Ok((seq, req)) => self.link.send(seq, req, ctx),
-            Err(why) => self.instruct.failed(&why),
+            Err(why) => match self.instruct.spared(&why) {
+                Some(apply) => self.landed(apply, ctx),
+                None => self.instruct.failed(&why),
+            },
         }
     }
 
@@ -2829,7 +2837,12 @@ impl PlaygroundView {
             Phase::Done => Ok(a.text.clone()),
             Phase::Failed(why) if ran_out => Err(why.clone()),
             Phase::Failed(why) => {
+                // A split that did not come back: the step it was for
+                // had passed its checks, and is held whole.
                 let why = why.clone();
+                if let Some(apply) = self.instruct.spared(&why) {
+                    return self.landed(apply, ctx);
+                }
                 self.instruct.failed(&why);
                 return self.log_outcome();
             }

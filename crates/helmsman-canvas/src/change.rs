@@ -50,6 +50,15 @@ pub struct Summary {
     /// The file as it is does not compile: its blocks and outputs cannot
     /// be compared, so only the line cap holds.
     pub old_broken: bool,
+    /// A plan's step that passed its checks over the cap and could not be
+    /// split into smaller steps: it is held whole, and the cap warns
+    /// instead of refusing (Nick, 2026-12-04, on the pause that threw
+    /// such a step away: "I hate this so much").
+    pub whole: bool,
+    /// Why the request to split it failed, when it failed rather than
+    /// came back with no smaller steps: the note says so instead of
+    /// saying it could not be made smaller.
+    pub whole_why: Option<String>,
 }
 
 impl Summary {
@@ -115,7 +124,7 @@ impl Summary {
                 "What this changes cannot be worked out ({why}), so it is not applied. Ask for less."
             ));
         }
-        if self.over_cap() {
+        if self.over_cap() && !self.whole {
             return Some(format!(
                 "Too big for one step: {} (one step is at most {MAX_BLOCKS} blocks or {MAX_LINES} lines). Ask for part of it.",
                 self.size_line()
@@ -132,6 +141,26 @@ impl Summary {
                 "It changes {}, which the instruction does not name. Check it before you apply.",
                 join_names(&self.unnamed)
             )
+        })
+    }
+
+    /// A step held whole over the cap ([`Self::whole`]): how big it is,
+    /// and that it could not be made smaller or that the request to split
+    /// it failed and why. Shown, never blocking.
+    #[must_use]
+    pub fn whole_note(&self) -> Option<String> {
+        (self.whole && self.over_cap()).then(|| {
+            let size = format!(
+                "This step is bigger than usual: {} (a step is usually at most {MAX_BLOCKS} blocks or {MAX_LINES} lines).",
+                self.size_line()
+            );
+            match &self.whole_why {
+                None => format!("{size} It could not be made smaller. Look it over before you apply."),
+                Some(why) => format!(
+                    "{size} The request to split it into smaller steps failed: {}. It is held as it came. Look it over before you apply.",
+                    why.trim().trim_end_matches('.')
+                ),
+            }
         })
     }
 }
