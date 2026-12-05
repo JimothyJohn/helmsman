@@ -3063,6 +3063,7 @@ impl BoxView {
                 "opens What changes on the machine, where Enter or Deploy checks this version, replays it in the simulation if the policy asks, and runs it on {where_to}."
             ),
             busy: self.projects.deploy.stage(self.watches_node),
+            verb: "deploy".into(),
         }
     }
 

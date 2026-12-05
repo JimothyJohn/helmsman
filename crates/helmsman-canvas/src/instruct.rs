@@ -2942,8 +2942,10 @@ pub struct DeployView {
     /// A saved version is not what runs: the button pulses, and Enter
     /// with nothing typed deploys it.
     pub waiting: bool,
-    /// What a deploy does here, to end "Deploy: " in the tip.
+    /// What a deploy does here, to end the button's tip.
     pub does: String,
+    /// The word for it here: "deploy" on a box, "run" in the simulation.
+    pub verb: String,
     /// A deploy under way: what it is doing.
     pub busy: Option<&'static str>,
 }
@@ -2962,7 +2964,7 @@ fn deploy_act(s: &Instruct, v: &View) -> Result<Act, String> {
         }
         if s.ahead.is_some() {
             return Err(
-                "Deploy: this plan has steps still to come. Apply writes this step and the next one starts by itself."
+                "This plan has steps still to come: each is written as it passes, and the arrow applies once the last is in."
                     .to_string(),
             );
         }
@@ -4343,7 +4345,6 @@ fn buttons_ui(
     // an action button is: four of those do not fit the pane's default.
     let go = deploy_act(s, v);
     let count = 1
-        + usize::from(v.deploy.is_some())
         + usize::from(v.versions.is_some())
         + if v.steps.is_some() {
             3
@@ -4361,8 +4362,6 @@ fn buttons_ui(
     let wide = ((ui.available_width() - gap * (count as f32 - 1.0)) / count as f32)
         // Five of them (the arrows with their info button) are narrower
         // than a tap target to stay in the pane at its default width.
-        // Six (Deploy beside Send) are narrower still there, 26 pt: one
-        // row keeps Deploy where Send is, and they never overlap.
         .clamp(if count > 5 { 24.0 } else { 30.0 }, crate::glyphs::ACTION_W);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = gap;
@@ -4433,56 +4432,58 @@ fn buttons_ui(
                 act = Some(Act::Undo);
             }
         }
-        // Send has the right end of the row, under the box's right edge.
+        // One button at the right end of the row, under the box's right
+        // edge (Nick, 2026-12-05: "even having 2 to me is tacky"): Stop
+        // while an answer is under way; with nothing typed and a change
+        // held or a version not yet running, the green arrow, which does
+        // what Enter would; otherwise Send.
+        let blank = empty || (!s.last.is_empty() && s.draft == s.last);
+        let ready = go
+            .as_ref()
+            .ok()
+            .filter(|a| **a == Act::ApplyDeploy || v.deploy.as_ref().is_some_and(|d| d.waiting))
+            .copied();
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if let Some(d) = &v.deploy {
-                let r = crate::glyphs::deploy_wide(ui, go.is_ok(), wide).tip(match &go {
-                    Ok(Act::ApplyDeploy) => format!(
-                        "Deploy (Enter, with nothing typed): applies the held change as a version in History, then {}",
-                        d.does
-                    ),
-                    Ok(_) => format!("Deploy (Enter, with nothing typed): {}", d.does),
-                    Err(why) => why.clone(),
-                });
-                chrome.hit("agent deploy", r.rect);
-                ui.data_mut(|m| m.insert_temp(deploy_id_key(), r.id));
-                if go.is_ok() && (s.pending.is_some() || d.waiting) {
-                    // A ring that breathes about once a second, and
-                    // nothing else moves: the eye finds it without the
-                    // page flashing.
-                    let time = ui.input(|i| i.time);
-                    #[allow(clippy::cast_possible_truncation)]
-                    let phase = ((time * std::f64::consts::TAU).sin() * 0.5 + 0.5) as f32;
-                    ui.painter().rect_stroke(
-                        r.rect.expand(1.0 + 3.0 * phase),
-                        egui::CornerRadius::same(7),
-                        egui::Stroke::new(
-                            2.0,
-                            crate::st_view::brand::GREEN.gamma_multiply(1.0 - 0.7 * phase),
-                        ),
-                        egui::StrokeKind::Outside,
-                    );
-                    ui.ctx()
-                        .request_repaint_after(std::time::Duration::from_millis(33));
-                }
-                // egui clicks a focused button on Enter or Space (Tab
-                // reaches it): the button takes the pointer's click, and
-                // the keys go by [`enter_deploy`]'s rule.
-                let keyed = ui.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Space));
-                if (r.clicked_by(egui::PointerButton::Primary) || (r.clicked() && !keyed))
-                    && let Ok(a) = &go
-                {
-                    act = Some(*a);
-                }
-            }
             if s.busy() {
+                ui.data_mut(|m| m.remove::<egui::Id>(deploy_id_key()));
                 let r = crate::glyphs::action_wide(ui, crate::glyphs::Icon::Stop, true, false, wide)
                     .tip(stop_tip(s.run.as_ref()));
                 chrome.hit("agent stop", r.rect);
                 if r.clicked() {
                     act = Some(Act::Stop);
                 }
+            } else if let (Some(d), true, Some(a)) = (&v.deploy, blank, ready) {
+                let r = crate::glyphs::deploy_wide(ui, true, wide).tip(match a {
+                    Act::ApplyDeploy => format!(
+                        "Apply and {} (Enter): writes the held change as a version in History, then {}",
+                        d.verb, d.does
+                    ),
+                    _ => format!("{} (Enter): {}", capital(&d.verb), d.does),
+                });
+                chrome.hit("agent deploy", r.rect);
+                ui.data_mut(|m| m.insert_temp(deploy_id_key(), r.id));
+                // A ring that breathes about once a second, and nothing
+                // else moves: the eye finds it without the page flashing.
+                let time = ui.input(|i| i.time);
+                #[allow(clippy::cast_possible_truncation)]
+                let phase = ((time * std::f64::consts::TAU).sin() * 0.5 + 0.5) as f32;
+                ui.painter().rect_stroke(
+                    r.rect.expand(1.0 + 3.0 * phase),
+                    egui::CornerRadius::same(7),
+                    egui::Stroke::new(2.0, crate::st_view::brand::GREEN.gamma_multiply(1.0 - 0.7 * phase)),
+                    egui::StrokeKind::Outside,
+                );
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_millis(33));
+                // egui clicks a focused button on Enter or Space (Tab
+                // reaches it): the button takes the pointer's click, and
+                // the keys go by [`enter_deploy`]'s rule.
+                let keyed = ui.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Space));
+                if r.clicked_by(egui::PointerButton::Primary) || (r.clicked() && !keyed) {
+                    act = Some(a);
+                }
             } else {
+                ui.data_mut(|m| m.remove::<egui::Id>(deploy_id_key()));
                 let r = if let Some(why) = &unreachable {
                     crate::glyphs::send_off(ui, wide).tip(why)
                 } else {
@@ -4494,7 +4495,7 @@ fn buttons_ui(
                                 )
                             } else {
                                 format!(
-                                    "Send (Enter): sends the instruction with {target}. A checked change is held for you to Apply."
+                                    "Send (Enter): sends the instruction with {target}. A checked change is held: with nothing typed, this button applies it."
                                 )
                             }
                         }),
@@ -4660,6 +4661,9 @@ fn answer_area(
         // Waiting for the engineer: the plan says what to do.
         return act;
     }
+    // The green arrow beside the box applies the held change: no Apply
+    // of its own under it (Nick, 2026-12-05).
+    let arrow = matches!(deploy_act(s, v), Ok(Act::ApplyDeploy));
     if let Some(run) = &s.run {
         progress_ui(ui, chrome, run, v.progress.as_ref());
         // A change held beside the request: Apply waits, Discard does not.
@@ -4672,6 +4676,7 @@ fn answer_area(
                 s.ahead.as_deref(),
                 s.apply_off().as_deref(),
                 s.show_off().as_deref(),
+                arrow,
             )
             .or(act);
         }
@@ -4685,6 +4690,7 @@ fn answer_area(
             s.ahead.as_deref(),
             s.apply_off().as_deref(),
             s.show_off().as_deref(),
+            arrow,
         )
         .or(act);
         // The answer to a later instruction, while the change stays held.
@@ -4748,6 +4754,7 @@ fn pending_ui(
     ahead: Option<&Run>,
     off: Option<&str>,
     elsewhere: Option<&str>,
+    arrow: bool,
 ) -> Option<Act> {
     use egui::RichText;
 
@@ -4872,19 +4879,21 @@ fn pending_ui(
         if r.clicked() && elsewhere.is_none() {
             act = Some(Act::ShowChanges);
         }
-        let on = refusal.is_none() && off.is_none();
-        let r = crate::glyphs::action_wide(ui, crate::glyphs::Icon::Apply, on, true, wide).tip(
-            refusal.clone().unwrap_or_else(|| {
-                if let Some(why) = off {
-                    why.to_string()
-                } else {
-                    "Apply: writes the change into the file.".to_string()
-                }
-            }),
-        );
-        chrome.hit("agent apply", r.rect);
-        if r.clicked() && on {
-            act = Some(Act::ApplyChange);
+        if !arrow {
+            let on = refusal.is_none() && off.is_none();
+            let r = crate::glyphs::action_wide(ui, crate::glyphs::Icon::Apply, on, true, wide).tip(
+                refusal.clone().unwrap_or_else(|| {
+                    if let Some(why) = off {
+                        why.to_string()
+                    } else {
+                        "Apply: writes the change into the file.".to_string()
+                    }
+                }),
+            );
+            chrome.hit("agent apply", r.rect);
+            if r.clicked() && on {
+                act = Some(Act::ApplyChange);
+            }
         }
         let r = crate::glyphs::action_wide(ui, crate::glyphs::Icon::Clear, true, false, wide)
             .tip("Discard: drops the change. Nothing was written.");

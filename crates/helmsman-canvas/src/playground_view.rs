@@ -5115,6 +5115,7 @@ impl PlaygroundView {
                     on: undeployed,
                     waiting: undeployed,
                     does: "compiles the open project and runs it in the page.".into(),
+                    verb: "run".into(),
                     busy: None,
                 }),
             };

@@ -609,8 +609,9 @@ staged and slowly implemented specs.
   (checked by `verify::check` as before) becomes the pending change:
   nothing is written, saved, run or deployed. The Agent tab shows its
   reason, its size ("3 blocks, 12 lines") and every output whose logic it
-  changes by name ("switches MOTOR, LAMP"), then Show Changes, Apply and
-  Discard. Send stays on while a change is pending, and its tip says that
+  changes by name ("switches MOTOR, LAMP"), then Show Changes and
+  Discard (the green arrow by Send applies it; the Apply tick shows only
+  where the arrow cannot, deploy off or refused). Send stays on while a change is pending, and its tip says that
   a new change will replace it (Nick, 2026-11-29: "add on top", not
   "throwing it all away"): the new instruction goes with what the pending
   change was (its instruction, that it was proposed and not applied, and
@@ -620,26 +621,27 @@ staged and slowly implemented specs.
   answer or a reply that is only words, it is still pending and the reply
   is shown. A pending change lives in the page; a reload drops it.
 - **Enter for the instruction, Enter for the answer, Enter for the
-  deployment** (Nick, 2026-12-03: "Buttery smooth"). Deploy is in the
-  Describe tab's row, immediately right of Send: the Code header's black
-  arrow on a solid green button at Send's height (`glyphs::deploy_wide`,
-  "agent deploy"), gray when there is nothing to deploy (in the page:
-  the files are what runs, and the Code header's Deploy is gray with it;
-  a box cannot tell, so its buttons stay on).
-  It pulses while a change is held or an applied one waits for a deploy.
-  With a change held, one press applies it as a version in History and
-  goes on to deploy it (`Act::ApplyDeploy`); Apply by itself stays the
-  tick. A plan with steps still to come is not deployed this way: Apply
-  writes the step and the next one starts. Enter with the box empty (or
-  holding only the instruction put back after a failed run) is that
-  button: a new press, never a repeat, not for 0.5 s after there first
-  was something to deploy, not while a question is open (Enter is the
-  answer's), a menu is open or the Agent works. Tab to the button, then
-  Enter or Space, follows the same rule. In the page the deploy happens
-  at once. On a box the press opens "What changes on the machine", after
-  the applied change has been saved, and Enter there deploys once the
-  sheet has been up 0.5 s (a new press again; with the keyboard on
-  Cancel, Enter cancels); its Deploy button is green too.
+  deployment** (Nick, 2026-12-03: "Buttery smooth"). **One button** sits
+  at the right end of the Describe tab's row (Nick, 2026-12-05: "even
+  having 2 to me is tacky"): Stop while the Agent works; the green arrow
+  (the Code header's black arrow on a solid green button at Send's
+  height, `glyphs::deploy_wide`, "agent deploy") when the box is empty or
+  holds only the instruction put back, and a change is held or an
+  applied one waits for a deploy; Send otherwise. The arrow always
+  breathes. With a change held, one press applies it as a version in
+  History and goes on to deploy it ("run" in the page, `Act::ApplyDeploy`),
+  so the held change has no Apply tick of its own while the arrow can do
+  it. A plan with steps still to come shows no arrow: its steps write
+  themselves. Re-deploying what already runs is the Code header's Deploy,
+  not this button. Enter with the box empty is that button: a new press,
+  never a repeat, not for 0.5 s after there first was something to
+  deploy, not while a question is open (Enter is the answer's), a menu is
+  open or the Agent works. Tab to the button, then Enter or Space,
+  follows the same rule. In the page the deploy happens at once. On a
+  box the press opens "What changes on the machine", after the applied
+  change has been saved, and Enter there deploys once the sheet has been
+  up 0.5 s (a new press again; with the keyboard on Cancel, Enter
+  cancels); its Deploy button is green too.
 - **A change with checks that did not pass reads as a warning, and says
   it can be deployed** (Nick, 2026-12-03). The held change lists them
   under "Warning: N check(s) did not pass. You can still apply and deploy
