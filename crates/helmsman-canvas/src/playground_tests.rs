@@ -1467,8 +1467,8 @@ fn http_errors_say_what_to_do() {
 }
 
 /// A status with no words of its own of the page's: a 4xx says sending
-/// the same request again will not help and to describe the change
-/// another way; a 5xx says the service failed and to try again in a
+/// the same request again will not help and to say it another way (on
+/// the Describe tab and the start values alike); a 5xx says the service failed and to try again in a
 /// moment (Nick, 2026-12-04). Neither gives the other's advice.
 #[test]
 fn a_4xx_says_the_same_request_will_not_help_and_a_5xx_says_try_again() {

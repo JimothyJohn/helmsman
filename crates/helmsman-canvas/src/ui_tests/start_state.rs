@@ -406,7 +406,7 @@ fn a_failed_request_keeps_its_advice_on_the_start_line() {
                 status: 400,
                 body: serde_json::json!({"type":"error","error":{"type":"invalid_request_error","message":"bad"}}).to_string(),
             },
-            "Describe the change another way, or report this if it keeps happening",
+            "Say it another way, or report this if it keeps happening",
         ),
         (
             Incoming::Status {
@@ -431,6 +431,8 @@ fn a_failed_request_keeps_its_advice_on_the_start_line() {
         let line = h.app.sim.as_ref().unwrap().start.line.clone().expect("a line");
         assert!(line.starts_with("No answer: "), "{line}");
         assert!(line.contains(advice), "the advice is whole: {line}");
+        // The start values are not the Describe tab: no advice names it.
+        assert!(!line.contains("Describe"), "{line}");
         assert!(
             line.chars().count() <= 260,
             "one quiet line: {} chars",

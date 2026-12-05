@@ -146,8 +146,9 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   the answer) says to try again in a moment; an address not found (404
   with no error kind) says to check the local proxy. Any other 4xx says
   the service did not accept the request, with the status, that sending
-  it again as it is will not help, and to describe the change another
-  way or report it if it keeps happening; any other 5xx says the service
+  it again as it is will not help, and to say it another way or report
+  it if it keeps happening (words that fit the start values as well as
+  Describe); any other 5xx says the service
   failed while answering, with the status, and to try again in a moment.
   No answer at all says to check this computer's network connection,
   that the service may also be down, and to try again in a moment. An
