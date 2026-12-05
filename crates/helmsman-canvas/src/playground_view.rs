@@ -2779,33 +2779,13 @@ impl PlaygroundView {
                 ..Default::default()
             });
         }
-        let run = self.instruct.run.as_ref();
-        // A plan written once works on its own copy, which grows with
-        // each step; the open project is not what it changes.
-        let plan = run.and_then(|r| match &r.mode {
-            crate::instruct::Mode::Steps(p) => Some(p),
-            _ => None,
-        });
-        let files = plan.map_or(&self.proj.files, |p| &p.files);
-        let lines = run
-            .and_then(|r| r.scope.file())
-            .and_then(|f| files.get(f))
-            .map(|t| t.lines().count());
-        let (least, mut one) = crate::instruct::estimate_secs(lines);
-        if plan.is_some_and(|p| p.scope == crate::scope::Scope::NewProject) {
-            one = one.max(crate::instruct::estimate_secs(None).1);
-        }
-        // What this wait has already taken, then the most the requests
-        // still to come should.
-        let left = run.map_or(1, crate::instruct::requests_left);
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let before = (self.asked_at - self.wait_from).max(0.0).ceil() as u64;
-        let most = before + crate::instruct::wait_most(one, left);
-        Some(crate::instruct::Progress {
-            estimate: Some((least, most)),
-            secs: now - self.wait_from,
-            naming: false,
-        })
+        Some(crate::instruct::progress_of(
+            self.instruct.run.as_ref(),
+            |f| self.proj.files.get(f).map(|t| t.lines().count()),
+            self.asked_at,
+            self.wait_from,
+            now,
+        ))
     }
 
     /// A wait for the Agent starts at page time `now`: its first request
