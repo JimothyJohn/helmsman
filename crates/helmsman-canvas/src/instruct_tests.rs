@@ -803,6 +803,113 @@ fn stop_while_it_is_fixing_an_answer_writes_nothing() {
     assert_eq!(v.proj.files, before);
 }
 
+/// What the engineer reads on the Agent tab when the request itself
+/// fails (Nick, 2026-12-04, "Errors a user meets"): the file is
+/// unchanged, why in plain words, and what to check or do next; never
+/// the model vendor or an error type.
+#[test]
+fn a_request_that_fails_says_the_file_is_unchanged_and_what_to_do() {
+    let err = |kind: &str, msg: &str| json!({"type":"error","error":{"type":kind,"message":msg}}).to_string();
+    let cases: Vec<(Incoming, Vec<&str>)> = vec![
+        (
+            Incoming::Status {
+                seq: 0,
+                status: 401,
+                body: err("authentication_error", "invalid x-api-key"),
+            },
+            vec!["did not accept", "access (401)", "key of its own, check it"],
+        ),
+        (
+            Incoming::Status {
+                seq: 0,
+                status: 400,
+                body: err("invalid_request_error", "messages: too long"),
+            },
+            vec![
+                "(400)",
+                "will not help",
+                "another way",
+                "(details: messages: too long)",
+            ],
+        ),
+        (
+            Incoming::Status {
+                seq: 0,
+                status: 500,
+                body: err("api_error", "Anthropic internal error"),
+            },
+            vec!["failed while answering (500)", "Try again in a moment"],
+        ),
+        (
+            Incoming::Status {
+                seq: 0,
+                status: 429,
+                body: err("rate_limit_error", "slow down"),
+            },
+            vec!["too many requests", "Wait a minute"],
+        ),
+        (
+            Incoming::Status {
+                seq: 0,
+                status: 529,
+                body: err("overloaded_error", "Overloaded"),
+            },
+            vec!["busy", "Try again"],
+        ),
+        (
+            Incoming::Status {
+                seq: 0,
+                status: 404,
+                body: String::new(),
+            },
+            vec!["not found", "proxy"],
+        ),
+        (
+            Incoming::Unreachable {
+                seq: 0,
+                why: "TypeError: Failed to fetch".into(),
+            },
+            vec!["got no answer", "network connection"],
+        ),
+        (
+            Incoming::Chunk {
+                seq: 0,
+                text: "data: not json\n\n".into(),
+            },
+            vec!["garbled", "Try again"],
+        ),
+    ];
+    for (incoming, wants) in cases {
+        let mut v = mine();
+        let before = v.proj.files.clone();
+        v.instruct.draft = "say why the lamp is on".into();
+        v.send_instruction(&egui::Context::default());
+        let (seq, _) = v.link.sent.last().cloned().expect("a request");
+        let incoming = match incoming {
+            Incoming::Status { status, body, .. } => Incoming::Status { seq, status, body },
+            Incoming::Unreachable { why, .. } => Incoming::Unreachable { seq, why },
+            Incoming::Chunk { text, .. } => {
+                v.link.inbox.push(Incoming::Chunk { seq, text });
+                Incoming::End { seq }
+            }
+            other => other,
+        };
+        v.link.inbox.push(incoming);
+        v.tick(&egui::Context::default());
+        let o = v.instruct.outcome.clone().expect("an outcome");
+        assert_eq!(o.kind, Kind::Failed, "{o:?}");
+        assert!(o.status.starts_with("main.st is unchanged: "), "{}", o.status);
+        assert!(o.status.ends_with('.'), "{}", o.status);
+        for want in wants {
+            assert!(o.status.contains(want), "wants {want:?}: {}", o.status);
+        }
+        for banned in ["Claude", "Anthropic", "claude.com", "API", "_error", "HTTP"] {
+            assert!(!o.status.contains(banned), "{banned:?}: {}", o.status);
+        }
+        assert_eq!(v.proj.files, before, "nothing written");
+    }
+}
+
 /// Nick, 2026-11-24: "Losing it when I hit enter makes it hard to
 /// troubleshoot or tweak". An instruction that ended with nothing
 /// written is back in the box, whichever way it ended.

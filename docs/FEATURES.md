@@ -130,6 +130,52 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   program from an example is not held. Tests: `ui_tests::show_changes`,
   `instruct_tests::a_held_change_*`, `box_projects_tests::on_a_box_*`,
   `box_projects_tests::on_a_skippers_page_a_device_*`.
+- **A request that fails says why in plain words** (CLAUDE.md "Errors a
+  user meets", Nick 2026-12-04). Describe tab, Send an instruction whose
+  request fails; the tab says `<file> is unchanged: <why>.` and nothing is
+  written. In the I/O tab's start values the same why follows `No
+  answer: ` on the line under the field, whole up to 240 characters, so
+  its advice is never cut off. The why says what happened and what to
+  check or do next, and never names the model vendor, an error type or
+  "API". It reads right on the free chat, where the engineer's computer
+  holds no key: a 401 says the service did not accept this page's access,
+  a 403 that it would not let this page's access use what it asked for,
+  and both say to check this computer's key if it is set up with one of
+  its own. Too many requests (429, or a rate-limit error in the answer)
+  says to wait a minute; a busy service (529, or an overloaded error in
+  the answer) says to try again in a moment; an address not found (404
+  with no error kind) says to check the local proxy. Any other 4xx says
+  the service did not accept the request, with the status, that sending
+  it again as it is will not help, and to say it another way or report
+  it if it keeps happening (words that fit the start values as well as
+  Describe); any other 5xx says the service
+  failed while answering, with the status, and to try again in a moment.
+  No answer at all says to check this computer's network connection,
+  that the service may also be down, and to try again in a moment. An
+  answer that breaks off with another error says to try again, one cut
+  off before its end says it stopped before it was finished and to try
+  again, one that cannot be read says it came back garbled, and one the
+  model would not give says to say it another way. The service's own
+  message, or the reason there was no answer, follows as `(details:
+  ...)` only when it has words: not when it is empty or blank, not when
+  it names the vendor (any case), never a bare error kind in its place;
+  control characters in it become spaces and runs of white space one
+  space, and a long one is clipped with `…`. A body that is not JSON
+  leaves one short line of printable text. The free chat's closed notice
+  is word for word "The free chat is closed for now.", and the run-out-
+  of-room texts are as before. Tests:
+  `playground_tests::http_errors_say_what_to_do`,
+  `playground_tests::a_4xx_says_the_same_request_will_not_help_and_a_5xx_says_try_again`,
+  `playground_tests::details_never_name_the_vendor_or_show_a_bare_error_type`,
+  `playground_tests::control_characters_in_details_become_single_spaces`,
+  `playground_tests::stream_errors_refusals_and_cut_offs_fail_the_answer`,
+  `playground_tests::a_stream_that_breaks_off_says_why_in_plain_words`,
+  `playground_tests::request_failures_never_name_the_vendor_or_the_api`,
+  `playground_tests::a_hostile_error_body_leaves_one_short_plain_line`,
+  `playground_tests::a_blank_reason_adds_no_empty_details`,
+  `playground_tests::a_closed_free_chat_still_says_so_word_for_word`,
+  `instruct_tests::a_request_that_fails_says_the_file_is_unchanged_and_what_to_do`,
+  `ui_tests::start_state::a_failed_request_keeps_its_advice_on_the_start_line`.
 - **A change over one step goes on in steps** (docs/UI.md "One step is
   small", Nick 2026-12-02). Describe tab, Send an instruction whose
   checked answer is over 8 blocks or 30 lines, or one that runs out of
