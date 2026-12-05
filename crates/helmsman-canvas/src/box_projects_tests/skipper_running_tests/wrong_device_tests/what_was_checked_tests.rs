@@ -592,7 +592,7 @@ fn a_describe_apply_during_a_skipper_deploy_is_never_sent_unchecked() {
             ));
             continue;
         }
-        apply_on_box(h.bv());
+        apply_by_tick_on_box(h.bv());
         settle(&b, &jar, &mut sk, &mut h, 40);
         let buf = text_of(&h.bv().projects, "main.st");
         assert!(

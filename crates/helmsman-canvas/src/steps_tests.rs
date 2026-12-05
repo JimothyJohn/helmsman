@@ -1,8 +1,10 @@
 //! A change too big for one answer, in steps (`crate::steps`, Nick
 //! 2026-11-14): split up front for a big ask and after an answer that ran
-//! out of room; each step is held and Apply writes it as its own version
-//! before the next is asked for (Nick, 2026-12-02); a step that fails
-//! pauses the plan. Scripted Agent streams, no network, no sleeps.
+//! out of room; each step that passes its checks is written as its own
+//! version as it comes, and the next is asked for with nothing pressed
+//! (Nick, 2026-12-05: "I don't want them to have to hit enter a million
+//! times"); a step that fails pauses the plan. Scripted Agent streams, no
+//! network, no sleeps.
 
 use eframe::egui;
 use serde_json::json;
@@ -158,15 +160,15 @@ fn the_requests_say_what_is_asked() {
 // ---- the flow ----
 
 /// The answer that ran out of room becomes a plan; its first step goes
-/// at once, with no approval (Nick, 2026-11-14: "just go"). Each step is
-/// held for the engineer and Apply writes it as its own version, then the
-/// next step is asked for with nothing typed and builds on the file as
-/// applied (docs/UI.md "One step is small", Nick 2026-12-02: "the user
-/// needs to be able to advance rather than redo the entire prompt").
-/// Replaces the old contract, a plan run through on a copy and written
-/// once at the end.
+/// at once, with no approval (Nick, 2026-11-14: "just go"). Each step
+/// that passes its checks is written as its own version as it comes, and
+/// the next step is asked for with nothing typed or pressed, building on
+/// the file as written (Nick, 2026-12-05: "When it goes through the steps
+/// it should just automatically add them"). The last step's outcome says
+/// "All 2 steps applied." Replaces "each step held and applied", where
+/// Apply was pressed per step (Nick 2026-12-02).
 #[test]
-fn an_answer_that_ran_out_of_room_goes_in_steps_each_held_and_applied() {
+fn an_answer_that_ran_out_of_room_goes_in_steps_each_written_as_it_comes() {
     let mut v = mine();
     let revs = v.proj.revisions().len();
     send(&mut v, "add a horn and latch the lamp");
@@ -184,20 +186,16 @@ fn an_answer_that_ran_out_of_room_goes_in_steps_each_held_and_applied() {
     let sent = v.link.sent.len();
     reply(&mut v, &answer(&horn(), &horn_follows()));
     assert!(
-        v.instruct.pending.is_some(),
-        "step 1 is held: {:?}",
+        v.instruct.pending.is_none(),
+        "step 1 is not held: {:?}",
         v.instruct.outcome
     );
-    assert_eq!(v.proj.files["main.st"], LAMP, "held, not written");
-    assert!(!v.proj.files.contains_key("test_horn.st"));
-    assert_eq!(v.proj.revisions().len(), revs);
-    assert_eq!(v.link.sent.len(), sent, "step 2 waits for Apply");
-
-    crate::instruct_tests::apply(&mut v);
     assert_eq!(v.proj.files["main.st"], horn(), "step 1 written");
     assert!(v.proj.files.contains_key("test_horn.st"), "with its scenario");
     assert_eq!(v.proj.revisions().len(), revs + 1, "step 1 is a version");
-    assert_eq!(v.link.sent.len(), sent + 1, "step 2 asked with nothing typed");
+    assert_eq!(v.link.sent.len(), sent + 1, "step 2 asked with nothing pressed");
+    let o = v.instruct.outcome.as_ref().expect("step 1's outcome");
+    assert!(o.status.starts_with("Step 1 of 2: Updated main.st"), "{o:?}");
     let step2 = last_user(&v);
     assert!(step2.contains("Step 2 of 2"), "{step2}");
     assert!(
@@ -212,12 +210,14 @@ fn an_answer_that_ran_out_of_room_goes_in_steps_each_held_and_applied() {
     let sent = v.link.sent.len();
     reply(&mut v, &answer(&horn_latched(), &latches()));
     assert!(!v.instruct.busy());
-    assert_eq!(v.proj.files["main.st"], horn(), "step 2 held, not written");
-    assert_eq!(v.proj.revisions().len(), revs + 1);
-    crate::instruct_tests::apply(&mut v);
     let o = v.instruct.outcome.as_ref().unwrap();
     assert_eq!(o.kind, Kind::Applied, "{o:?}");
-    assert_eq!(v.proj.files["main.st"], horn_latched());
+    assert!(
+        o.status
+            .starts_with("All 2 steps applied. Step 2 of 2: Updated main.st"),
+        "{o:?}"
+    );
+    assert_eq!(v.proj.files["main.st"], horn_latched(), "step 2 written");
     assert!(
         v.proj.files.contains_key("test_horn.st") && v.proj.files.contains_key("test_lamp_latches.st"),
         "{:?}",
@@ -242,7 +242,7 @@ fn a_step_that_fails_pauses_the_plan_and_stop_keeps_the_steps_applied() {
     cut_off(&mut v);
     reply(&mut v, PLAN);
     reply(&mut v, &answer(&horn(), &horn_follows()));
-    crate::instruct_tests::apply(&mut v);
+    assert_eq!(v.proj.files["main.st"], horn(), "step 1 written as it came");
     assert!(last_user(&v).contains("Step 2 of 2"), "{}", last_user(&v));
     // Step 2 never latches: red on every try.
     let red = answer(&horn(), &latches());
@@ -276,7 +276,7 @@ fn a_step_that_fails_pauses_the_plan_and_stop_keeps_the_steps_applied() {
 /// with nobody asked, and the plan carries on from the first of them
 /// (Nick, 2026-11-14, a screenshot of it: a pause whose only way on was
 /// "Try this step again", which ran out of room the same way). Step 1 is
-/// applied first, as each step now waits for Apply (Nick 2026-12-02).
+/// written as it comes (Nick 2026-12-05).
 #[test]
 fn a_step_that_runs_out_of_room_is_split_and_the_plan_carries_on() {
     let mut v = mine();
@@ -284,7 +284,7 @@ fn a_step_that_runs_out_of_room_is_split_and_the_plan_carries_on() {
     cut_off(&mut v);
     reply(&mut v, PLAN);
     reply(&mut v, &answer(&horn(), &horn_follows()));
-    crate::instruct_tests::apply(&mut v);
+    assert_eq!(v.proj.files["main.st"], horn(), "step 1 written as it came");
     let sent = v.link.sent.len();
     cut_off(&mut v);
     assert!(
