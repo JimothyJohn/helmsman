@@ -270,9 +270,19 @@ fn on_a_box_the_clock_starts_again_on_send_on_the_next_step_and_on_try_again() {
     assert_eq!(words, "Working on step 2 of 3");
     assert!(secs <= 1, "the clock starts again with step 2: {secs}");
     assert!(most.is_some());
-    // Step 2 over the cap, its split the one step again: paused.
-    assert_eq!(answered(&b, &jar, &mut h, &answer(&noted(41))), 1);
-    assert_eq!(answered(&b, &jar, &mut h, &plan(&STEPS[1..2])), 0);
+    // Step 2 fails its checks on every try: paused. (A checked answer over
+    // the cap whose split is the one step is held whole, not paused (Nick,
+    // 2026-12-04), and on a box a step that runs out of room is not split:
+    // docs/FEATURES.md, the steps row.)
+    // (Its error names an unknown variable: a compiler's "expected ..."
+    // would read as a clock left on the page.)
+    let broken = format!(
+        "Why: a comment.\n\n```st\nPROGRAM lamp_p\nlamp := ghost;\nEND_PROGRAM\n```\n\n{}",
+        follows()
+    );
+    assert_eq!(answered(&b, &jar, &mut h, &broken), 1, "try 2");
+    assert_eq!(answered(&b, &jar, &mut h, &broken), 1, "try 3");
+    assert_eq!(answered(&b, &jar, &mut h, &broken), 0, "no more tries");
     assert!(has(&h, "agent run steps"), "paused: {}", screen_text(&h));
     assert_nothing_waits(&h, "paused");
     later(&mut h, 30.0);

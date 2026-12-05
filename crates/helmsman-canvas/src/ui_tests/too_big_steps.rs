@@ -1805,12 +1805,14 @@ const FAILURES: [&str; 7] = [
     "relay_error in the stream",
 ];
 
-/// What of each of [`FAILURES`] the reason in the note carries.
+/// What of each of [`FAILURES`] the reason in the note carries: the
+/// failure's own words as the page puts them (#736 words a 529 as the
+/// service being busy, with no status).
 fn reason_of(how: &str) -> &'static str {
     match how {
         "500" => "500",
         "429" => "429",
-        "529" => "529",
+        "529" => "busy",
         "unreachable" => "network error",
         "timed out" => "timed out",
         "stream dropped" => "stopped",
