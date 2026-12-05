@@ -3270,6 +3270,7 @@ fn progress_ui(ui: &mut egui::Ui, chrome: &mut crate::editor::Chrome, run: &Run,
         let secs = p.secs.max(0.0) as u64;
         clock(secs, p.estimate)
     });
+    let secs = p.map_or(0.0, |p| p.secs);
     let tip = if run.retries == 0 {
         match &run.mode {
             Mode::Steps(p) => plan_tip(p),
@@ -3285,16 +3286,66 @@ fn progress_ui(ui: &mut egui::Ui, chrome: &mut crate::editor::Chrome, run: &Run,
     ui.horizontal_wrapped(|ui| {
         ui.spinner();
         let r = ui
-            .label(RichText::new(waiting(run, clock.as_deref())).color(t.muted))
+            .label(RichText::new(waiting_at(run, clock.as_deref(), secs)).color(t.muted))
             .tip(tip);
         chrome.hit("agent working", r.rect);
     });
 }
 
+/// What the waiting line says while the machine's program is being
+/// written (Nick, 2026-12-05: "The 'Working on it' text is boring. Give
+/// the user divine inspiration and make it seem like you're moving heaven
+/// and earth bringing machines to life"). One at a time, a new one every
+/// [`INSPIRED_SECS`] s, from a place the instruction picks.
+pub const INSPIRED: [&str; 16] = [
+    "Moving heaven and earth",
+    "Breathing life into the machine",
+    "Waking the motors from their sleep",
+    "Forging the logic in fire",
+    "Teaching steel to think",
+    "Bending the current to your will",
+    "Calling the outputs to attention",
+    "Lighting the lamps of creation",
+    "Setting the gears of fate turning",
+    "Giving the line its heartbeat",
+    "Raising the machine from the dust",
+    "Turning your word into motion",
+    "Striking the first spark",
+    "Charging the coils with purpose",
+    "Aligning the sensors and the stars",
+    "Summoning order from the wiring",
+];
+
+/// How long each line of [`INSPIRED`] stands, in seconds.
+pub const INSPIRED_SECS: f64 = 4.0;
+
+/// The line of [`INSPIRED`] for `instruction` after `secs` of waiting.
+#[must_use]
+pub fn inspired(instruction: &str, secs: f64) -> &'static str {
+    // FNV-1a: the same instruction starts on the same line on every
+    // build and every machine.
+    let seed = instruction.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    });
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let tick = (secs.max(0.0) / INSPIRED_SECS) as u64;
+    #[allow(clippy::cast_possible_truncation)]
+    let k = (seed.wrapping_add(tick) % INSPIRED.len() as u64) as usize;
+    INSPIRED[k]
+}
+
 /// The waiting line's words: what is under way, then the clock when the
-/// owner keeps one.
+/// owner keeps one. [`waiting_at`] at the start of the wait; the tests'
+/// way in, the panel passes the time.
+#[cfg(test)]
 #[must_use]
 pub fn waiting(run: &Run, clock: Option<&str>) -> String {
+    waiting_at(run, clock, 0.0)
+}
+
+/// [`waiting`] after `secs` of waiting: the inspired words move on.
+#[must_use]
+pub fn waiting_at(run: &Run, clock: Option<&str>, secs: f64) -> String {
     let words = if run.retries > 0 {
         let step = match &run.mode {
             Mode::Steps(p) => {
@@ -3319,10 +3370,10 @@ pub fn waiting(run: &Run, clock: Option<&str>) -> String {
                     (_, Some((before, total))) => {
                         format!("Building step {} of {total} of the design", before + k)
                     }
-                    (_, None) => format!("Working on step {k} of {n}"),
+                    (_, None) => format!("{}, step {k} of {n}", inspired(&run.instruction, secs)),
                 }
             }
-            Mode::Direct => "Working on it".to_string(),
+            Mode::Direct => inspired(&run.instruction, secs).to_string(),
         }
     };
     clock.map_or_else(|| format!("{words}…"), |c| format!("{words} · {c}"))
