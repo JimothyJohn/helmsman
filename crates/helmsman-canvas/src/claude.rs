@@ -749,7 +749,7 @@ fn turned_down(status: u16, msg: &str) -> String {
     } else {
         format!(
             "the service did not accept the request ({status}), so sending it again as it is will not help. \
-             Describe the change another way, or report this if it keeps happening"
+             Say it another way, or report this if it keeps happening"
         )
     };
     format!("{what}{}", details(msg))
