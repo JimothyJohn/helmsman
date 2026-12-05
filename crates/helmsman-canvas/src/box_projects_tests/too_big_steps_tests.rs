@@ -141,6 +141,8 @@ fn assert_next(h: &Harness, coming: &[&str], done: &[&str]) {
 /// answered with [`STEPS`] and step 1 answered within the cap: held.
 fn box_step_one_held(b: &Bench, jar: &Jar, h: &mut Harness, sent: &mut Vec<PReq>) {
     h.bv().instruct.draft = INSTRUCTION.into();
+    // Typed: the row's one button is Send again.
+    h.frame(vec![]);
     h.press("agent send");
     sent.extend(settle_box(b, jar, h));
     assert_eq!(asked(h), 1, "Send asked the box's Agent once");
@@ -630,6 +632,8 @@ fn on_a_box_a_new_instruction_answered_before_the_steps_save_lands_drops_the_old
     let held = apply_and_hold_the_save(&mut h);
     let n = asked(&mut h);
     h.bv().instruct.draft = "comment it".into();
+    // Typed: the row's one button is Send again.
+    h.frame(vec![]);
     h.press("agent send");
     h.frame(vec![]);
     assert_eq!(asked(&mut h), n + 1, "the new instruction is sent");

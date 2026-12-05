@@ -1170,6 +1170,8 @@ fn new_program_with_question() -> Harness {
     h.wait(0.2);
     assert_eq!(sim(&mut h).scope(), crate::scope::Scope::NewProject);
     sim(&mut h).instruct.draft = "make a lamp that follows start".into();
+    // Typed: the row's one button is Send again.
+    h.frame(vec![]);
     h.press("agent send");
     h.frame(vec![]);
     assert_eq!(

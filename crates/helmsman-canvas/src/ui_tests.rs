@@ -192,6 +192,7 @@ impl Harness {
     }
 
     /// Where the app drew control `key` last frame.
+    #[track_caller]
     fn rect(&self, key: &str) -> Rect {
         self.app.chrome.rect(key).unwrap_or_else(|| {
             let keys: Vec<&String> = self.app.chrome.hits.iter().map(|(k, _)| k).collect();
@@ -281,6 +282,27 @@ impl Harness {
         self.app.chrome.rect(key).is_some()
     }
 
+    /// Applies the held change the one way the Describe row offers while
+    /// a deploy can follow: the green arrow at the row's right end. It
+    /// applies the change as a version in History and goes on to deploy
+    /// it (runs it in the page; on a box, opens "What changes on the
+    /// machine" once the save lands). The held change has no Apply tick
+    /// beside it then, and Send is not drawn with the arrow (docs/UI.md,
+    /// Nick 2026-12-05: "even having 2 to me is tacky").
+    #[track_caller]
+    fn apply_by_arrow(&mut self) {
+        assert!(
+            self.app.chrome.rect("agent apply").is_none(),
+            "no Apply tick while the arrow can apply"
+        );
+        assert!(
+            self.app.chrome.rect("agent send").is_none(),
+            "one button at the row's end: the arrow, not Send"
+        );
+        self.press("agent deploy");
+    }
+
+    #[track_caller]
     fn press(&mut self, key: &str) {
         // File, Edit, View and Help are the submenus of the one menu: with
         // it shut, the way to one is the menu button first.
@@ -1790,7 +1812,7 @@ END_PROGRAM",
             LAMP,
             "held until Apply"
         );
-        h.press("agent apply");
+        h.apply_by_arrow();
         h.wait(0.3);
         assert_eq!(
             h.app.sim.as_ref().unwrap().proj.files["main.st"],
@@ -2083,7 +2105,7 @@ END_PROGRAM",
             assert_eq!(v.proj.files["main.st"], LAMP, "held until Apply");
             assert!(v.session.running, "the current program runs on");
         }
-        h.press("agent apply");
+        h.apply_by_arrow();
         h.wait(0.2);
         {
             let v = h.app.sim.as_ref().unwrap();
@@ -2104,40 +2126,32 @@ END_PROGRAM",
         // Nick, 2026-11-23: the clock on the left, the arrows between, all
         // inside the box's width. Nick, 2026-12-03 (docs/UI.md "Enter for
         // the instruction, Enter for the answer, Enter for the deployment"):
-        // Deploy immediately right of Send, so Deploy, not Send, is at the
-        // right end of the row.
+        // Deploy went right of Send. Nick, 2026-12-05 ("even having
+        // 2 to me is tacky"): one button at the row's right end; with the
+        // change applied and running, nothing waits, so it is Send.
         {
-            let [clock, back, forward, send, deploy, field] = [
+            assert!(!h.has("agent deploy"), "the change runs: no arrow beside Send");
+            let [clock, back, forward, send, field] = [
                 "agent versions",
                 "agent back",
                 "agent forward",
                 "agent send",
-                "agent deploy",
                 "agent instruction",
             ]
             .map(|k| h.rect(k));
             assert!(
                 clock.right() <= back.left() + 1.0
                     && back.right() <= forward.left() + 1.0
-                    && forward.right() <= send.left() + 1.0
-                    && send.right() <= deploy.left() + 1.0,
-                "clock, back, forward, send, deploy: {clock:?} {back:?} {forward:?} {send:?} {deploy:?}"
+                    && forward.right() <= send.left() + 1.0,
+                "clock, back, forward, send: {clock:?} {back:?} {forward:?} {send:?}"
             );
             assert!(
-                deploy.left() - send.right() <= 12.0,
-                "Deploy immediately right of Send: {send:?} {deploy:?}"
+                clock.left() >= field.left() - 1.0 && send.right() <= field.right() + 1.0,
+                "inside the box's width: {clock:?} {send:?} in {field:?}"
             );
             assert!(
-                clock.left() >= field.left() - 1.0 && deploy.right() <= field.right() + 1.0,
-                "inside the box's width: {clock:?} {deploy:?} in {field:?}"
-            );
-            assert!(
-                (deploy.right() - field.right()).abs() <= 4.0,
-                "Deploy at the right end: {deploy:?} under {field:?}"
-            );
-            assert!(
-                (deploy.height() - send.height()).abs() <= 1.0,
-                "Deploy at Send's height: {send:?} {deploy:?}"
+                (send.right() - field.right()).abs() <= 4.0,
+                "Send at the right end: {send:?} under {field:?}"
             );
             // Every control drawn in the row, none on another.
             let row: Vec<(String, egui::Rect)> = h
@@ -2153,7 +2167,7 @@ END_PROGRAM",
                 })
                 .cloned()
                 .collect();
-            assert!(row.len() >= 6, "six buttons share the row: {row:?}");
+            assert!(row.len() >= 5, "five buttons share the row: {row:?}");
             for (i, (a, ra)) in row.iter().enumerate() {
                 for (b, rb) in &row[i + 1..] {
                     assert!(ra.intersect(*rb).width() <= 1.0, "{a} {ra:?} overlaps {b} {rb:?}");
@@ -2180,7 +2194,7 @@ END_PROGRAM",
         h.wait(0.2);
         let main = |h: &Harness| h.app.sim.as_ref().unwrap().proj.files["main.st"].clone();
         assert_eq!(main(&h), new, "held until Apply");
-        h.press("agent apply");
+        h.apply_by_arrow();
         h.wait(0.2);
         assert_eq!(main(&h), newer);
         assert!(
@@ -6387,8 +6401,9 @@ mod boxed {
 
     /// Nick, 2026-11-26: on a box the Agent (Describe) tab has no heading
     /// at all: no mode toggle, no title, and no status dot row (whether
-    /// the answer service can be reached shows on Send). The instruction,
-    /// Send and Deploy come first, on the page.
+    /// the answer service can be reached shows on Send). The instruction
+    /// and the row's one button (Send, with nothing described) come
+    /// first, on the page.
     #[test]
     fn on_a_box_the_agent_tab_has_no_heading_and_the_field_comes_first() {
         for docked_right in [false, true] {
@@ -6404,7 +6419,10 @@ mod boxed {
             }
             assert!(!h.drew("Change the program") && !h.drew("Get help"), "no title");
             let tab = h.rect("agent tab");
-            for k in ["agent instruction", "agent send", "agent deploy"] {
+            // Nothing described: the row's one button is Send (Nick
+            // 2026-12-05: "even having 2 to me is tacky").
+            assert!(!h.has("agent deploy"), "docked right={docked_right}: no arrow beside Send");
+            for k in ["agent instruction", "agent send"] {
                 let r = h.rect(k);
                 assert!(
                     r.bottom() <= h.size.y && tab.contains_rect(r),

@@ -84,6 +84,8 @@ fn box_page(b: &Bench, jar: &Jar) -> Harness {
 
 fn send(b: &Bench, jar: &Jar, h: &mut Harness, instruction: &str) {
     h.bv().instruct.draft = instruction.into();
+    // Typed: the row's one button is Send again.
+    h.frame(vec![]);
     h.press("agent send");
     settle_box(b, jar, h);
 }
@@ -262,7 +264,7 @@ fn on_a_box_the_clock_starts_again_on_send_on_the_next_step_and_on_try_again() {
     assert_nothing_waits(&h, "step 1 held");
     // Apply, half a minute later: the step is saved, then step 2 asked.
     later(&mut h, 30.0);
-    h.press("agent apply");
+    h.apply_by_arrow();
     settle_box(&b, &jar, &mut h);
     h.wait(0.2);
     settle_box(&b, &jar, &mut h);

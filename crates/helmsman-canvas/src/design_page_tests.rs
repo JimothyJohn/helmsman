@@ -408,7 +408,8 @@ fn a_held_design_batch_is_counted_only_once_applied_and_apply_checks_the_file() 
     let edited = format!("{LAMP}(* mine *)\n");
     v.proj.current_text_mut().unwrap().clone_from(&edited);
     v.proj.save();
-    crate::instruct_tests::press_on_page(&mut v, "agent apply");
+    // The green arrow is the apply path (docs/UI.md, Nick 2026-12-05).
+    crate::instruct_tests::press_on_page(&mut v, "agent deploy");
     assert_eq!(v.proj.files["main.st"], edited, "the edit stands");
     assert_eq!(built(&mut v), before, "nothing counted");
 }
@@ -457,7 +458,7 @@ fn a_design_build_after_a_stopped_follow_up_applies() {
         crate::instruct_tests::press_on_page(
             &mut v,
             if apply_first {
-                "agent apply"
+                "agent deploy"
             } else {
                 "agent discard"
             },
@@ -471,7 +472,10 @@ fn a_design_build_after_a_stopped_follow_up_applies() {
             "{way}: the batch is held: {:?}",
             v.instruct.outcome
         );
-        crate::instruct_tests::press_on_page(&mut v, "agent apply");
+        // What Stop or Discard gave back is still in the box; the engineer
+        // clears it, so the row's button is the arrow again.
+        v.instruct.draft.clear();
+        crate::instruct_tests::apply(&mut v);
         assert_eq!(
             v.proj.files["main.st"],
             horn_latched(),

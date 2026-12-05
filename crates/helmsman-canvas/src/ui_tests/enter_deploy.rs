@@ -636,6 +636,8 @@ fn with_a_menu_open_or_the_agent_working_enter_does_not_deploy() {
     let mut h = plain_page();
     let mark = type_in_editor(&mut h);
     sim(&mut h).instruct.draft = "comment it".into();
+    // Typed: the row's one button is Send again.
+    h.frame(vec![]);
     h.press("agent send");
     h.frame(vec![]);
     assert!(sim(&mut h).instruct.busy(), "the Agent works");
@@ -657,36 +659,37 @@ fn with_a_menu_open_or_the_agent_working_enter_does_not_deploy() {
 fn a_click_on_deploy_with_a_change_held_applies_it_as_a_version_and_runs_it() {
     let mut h = held(ARM + 0.2);
     let before = versions(&mut h);
-    assert!(h.has("agent apply"), "Apply by itself stays");
+    // One button at the row's end, and no Apply tick while the arrow can
+    // apply (docs/UI.md, Nick 2026-12-05: "even having 2 to me is tacky";
+    // it replaced "Apply by itself stays the tick").
+    assert!(!h.has("agent apply"), "no Apply tick beside the arrow");
+    assert!(!h.has("agent send"), "no Send beside the arrow");
     h.press("agent deploy");
     h.wait(0.3);
     assert_deployed(&mut h, "the click", before, &latched());
 }
 
+/// With nothing to deploy (what is open runs, nothing held), the row's one
+/// button is Send: no gray arrow beside it any more (docs/UI.md, Nick
+/// 2026-12-05: "even having 2 to me is tacky"). Send with the box empty
+/// and Enter in it change nothing.
 #[test]
-fn with_nothing_to_deploy_the_button_is_gray_a_click_does_nothing_and_its_tip_says_why() {
+fn with_nothing_to_deploy_the_row_shows_send_alone_and_nothing_is_deployed() {
     let mut h = plain_page();
     h.wait(0.5);
-    assert!(h.has("agent deploy"), "the button is there");
+    assert!(h.has("agent send"), "Send is there");
+    assert!(!h.has("agent deploy"), "no arrow with nothing to deploy");
+    assert!(!h.has("agent stop"), "nor Stop");
     let before = snapshot(&mut h);
-    let outcome = sim(&mut h).instruct.outcome.clone();
-    let fill = fill_of(&h.shapes, h.rect("agent deploy"));
-    assert!(
-        fill.is_none_or(|c| !is_green(c)),
-        "gray with nothing to deploy: {fill:?}"
-    );
-    h.press("agent deploy");
+    let sent = sim(&mut h).link.sent.len();
+    h.press("agent send");
     h.wait(0.3);
-    assert_untouched(&mut h, "a click on the gray button", &before);
-    assert_eq!(sim(&mut h).instruct.outcome, outcome, "nothing said");
-    let tip = tip_of(&mut h, "agent deploy").to_lowercase();
-    assert!(
-        tip.contains("already runs")
-            || tip.contains("nothing to deploy")
-            || tip.contains("nothing new to deploy")
-            || tip.contains("is the one that runs"),
-        "the tip says why there is nothing to deploy: {tip:?}"
-    );
+    focus_field(&mut h);
+    tap(&mut h);
+    h.wait(0.3);
+    assert_untouched(&mut h, "Send and Enter with the box empty", &before);
+    assert_eq!(sim(&mut h).link.sent.len(), sent, "nothing was sent");
+    assert!(!h.has("agent deploy"), "still no arrow");
 }
 
 #[test]
@@ -936,25 +939,30 @@ fn a_change_whose_checks_did_not_pass_reads_as_a_warning_that_says_it_can_be_app
         !inks.is_empty() && inks.iter().all(|c| is_amber(*c)),
         "amber: {inks:?}"
     );
-    // The warning sits above the Apply row, the checks under the buttons.
-    let (warn, apply) = (h.rect("agent pending checks"), h.rect("agent apply"));
-    assert!(warn.bottom() <= apply.top() + 1.0, "{warn:?} above {apply:?}");
+    // The warning sits above the held change's buttons (Show Changes and
+    // Discard; the green arrow applies, so no Apply tick: Nick
+    // 2026-12-05), the checks under them.
+    assert!(!h.has("agent apply"), "no Apply tick while the arrow can apply");
+    let (warn, buttons) = (h.rect("agent pending checks"), h.rect("agent discard"));
+    assert!(warn.bottom() <= buttons.top() + 1.0, "{warn:?} above {buttons:?}");
     assert!(h.has("agent pending check list"), "the checks are listed");
     let list = h.rect("agent pending check list");
     assert!(
-        list.top() >= apply.bottom() - 1.0,
-        "the list {list:?} under {apply:?}"
+        list.top() >= buttons.bottom() - 1.0,
+        "the list {list:?} under {buttons:?}"
     );
     // Deploy is on, and green.
     let fill = fill_of(&h.shapes, h.rect("agent deploy"));
     assert!(fill.is_some_and(is_green), "Deploy is on for it: {fill:?}");
 }
 
+/// At window heights where a held change that passed shows its buttons
+/// inside the answer area, one whose checks did not pass does too, at the
+/// right pane's default width and in the left pane, and the green arrow
+/// that applies it (no Apply tick since Nick 2026-12-05) is in the window
+/// and works.
 #[test]
-fn a_long_check_list_never_pushes_apply_out_of_view() {
-    // At window heights where a held change that passed shows its Apply
-    // inside the answer area, one whose checks did not pass does too, at
-    // the right pane's default width and in the left pane.
+fn a_long_check_list_never_pushes_the_held_changes_buttons_or_the_arrow_out_of_view() {
     for agent_right in [true, false] {
         for height in [super::TALL_H, 900.0] {
             for fails in [1, 6] {
@@ -962,24 +970,28 @@ fn a_long_check_list_never_pushes_apply_out_of_view() {
                 let mut h = held_red_at(fails, agent_right);
                 h.size.y = height;
                 h.wait(0.4);
-                assert!(h.has("agent apply"), "{what}: Apply is drawn");
-                let (apply, area) = (h.rect("agent apply"), h.rect("agent answer area"));
+                assert!(!h.has("agent apply"), "{what}: no Apply tick");
+                assert!(h.has("agent discard"), "{what}: Discard is drawn");
+                let (discard, area) = (h.rect("agent discard"), h.rect("agent answer area"));
                 assert!(
-                    area.contains_rect(apply),
-                    "{what}: Apply {apply:?} is in view in the answer area {area:?}"
+                    area.contains_rect(discard),
+                    "{what}: Discard {discard:?} is in view in the answer area {area:?}"
                 );
                 if h.has("agent pending check list") {
                     let list = h.rect("agent pending check list");
                     assert!(
-                        list.top() >= apply.bottom() - 1.0,
-                        "{what}: the list {list:?} is under Apply {apply:?}"
+                        list.top() >= discard.bottom() - 1.0,
+                        "{what}: the list {list:?} is under Discard {discard:?}"
                     );
                 }
+                let window = Rect::from_min_size(egui::Pos2::ZERO, h.size);
+                let arrow = h.rect("agent deploy");
+                assert!(window.contains_rect(arrow), "{what}: the arrow {arrow:?} is in the window");
                 // And it works from there.
                 let before = versions(&mut h);
-                h.press("agent apply");
+                h.apply_by_arrow();
                 h.wait(0.3);
-                assert_eq!(versions(&mut h), before + 1, "{what}: Apply applied");
+                assert_eq!(versions(&mut h), before + 1, "{what}: the arrow applied");
             }
         }
     }
@@ -1009,7 +1021,7 @@ fn a_change_whose_checks_did_not_pass_is_deployed_by_enter_or_the_button() {
 #[test]
 fn after_apply_of_a_change_whose_checks_did_not_pass_the_status_is_a_warning_it_can_be_deployed() {
     let mut h = held_red(1);
-    h.press("agent apply");
+    h.apply_by_arrow();
     h.wait(0.3);
     let needle = "Warning: the change is in the program and can be deployed";
     let found: Vec<(String, Color32)> = texts(&h)
@@ -1032,14 +1044,26 @@ fn after_apply_of_a_change_whose_checks_did_not_pass_the_status_is_a_warning_it_
 // Layout and colour
 // ======================================================================
 
-/// The controls drawn in the Describe row (the band of Send), but the box.
+/// The one button at the Describe row's right end: Stop while the Agent
+/// works, the green arrow, or Send; never two of them (docs/UI.md, Nick
+/// 2026-12-05: "even having 2 to me is tacky"). Its key and place.
+fn end_button(h: &Harness, what: &str) -> (&'static str, Rect) {
+    let drawn: Vec<(&'static str, Rect)> = ["agent stop", "agent deploy", "agent send"]
+        .into_iter()
+        .filter_map(|k| h.app.chrome.rect(k).map(|r| (k, r)))
+        .collect();
+    assert_eq!(
+        drawn.len(),
+        1,
+        "{what}: exactly one of Stop, the arrow and Send: {drawn:?}"
+    );
+    drawn[0]
+}
+
+/// The controls drawn in the Describe row (the band of its end button),
+/// but the box.
 fn row(h: &Harness) -> Vec<(String, Rect)> {
-    let send = h
-        .app
-        .chrome
-        .rect("agent send")
-        .or_else(|| h.app.chrome.rect("agent stop"))
-        .expect("Send, or Stop while the Agent works");
+    let (_, end) = end_button(h, "the row");
     h.app
         .chrome
         .hits
@@ -1047,8 +1071,8 @@ fn row(h: &Harness) -> Vec<(String, Rect)> {
         .filter(|(k, r)| {
             k.starts_with("agent ")
                 && k != "agent instruction"
-                && r.center().y > send.top()
-                && r.center().y < send.bottom()
+                && r.center().y > end.top()
+                && r.center().y < end.bottom()
         })
         .cloned()
         .collect()
@@ -1069,25 +1093,15 @@ fn assert_row_fits(h: &Harness, what: &str) {
             );
         }
     }
-    let send = h
-        .app
-        .chrome
-        .rect("agent send")
-        .or_else(|| h.app.chrome.rect("agent stop"))
-        .expect("Send, or Stop while the Agent works");
-    let deploy = h.rect("agent deploy");
+    let (key, end) = end_button(h, what);
     assert!(
-        send.right() <= deploy.left() + 1.0 && deploy.left() - send.right() <= 12.0,
-        "{what}: Deploy immediately right of Send: {send:?} {deploy:?}"
-    );
-    assert!(
-        (deploy.right() - field.right()).abs() <= 4.0,
-        "{what}: Deploy at the right end: {deploy:?} {field:?}"
+        (end.right() - field.right()).abs() <= 4.0,
+        "{what}: {key} at the right end: {end:?} {field:?}"
     );
 }
 
 #[test]
-fn the_describe_row_with_six_buttons_fits_either_pane_at_its_default_width() {
+fn the_describe_row_fits_either_pane_at_its_default_width() {
     for agent_right in [true, false] {
         let side = if agent_right { "right" } else { "left" };
         let mut h = plain_page_at(agent_right);
@@ -1116,13 +1130,15 @@ fn the_describe_row_with_six_buttons_fits_either_pane_at_its_default_width() {
         change_arrives(&mut h, &latched_answer(), vec![]);
         h.wait(0.2);
         fits(&h, "a change held");
-        h.press("agent apply");
+        h.apply_by_arrow();
         h.wait(0.3);
         let names: Vec<String> = row(&h).into_iter().map(|(k, _)| k).collect();
-        assert!(names.len() >= 6, "{side}: six buttons share the row: {names:?}");
-        fits(&h, "after Apply");
+        assert!(names.len() >= 5, "{side}: five buttons share the row: {names:?}");
+        fits(&h, "after the arrow");
         focus_field(&mut h);
         h.frame(vec![Event::Text("reword it".into())]);
+        h.frame(vec![]);
+        fits(&h, "typed");
         h.press("agent send");
         h.frame(vec![]);
         fits(&h, "while the Agent works");
@@ -1147,23 +1163,45 @@ fn deploy_is_green_when_there_is_something_to_deploy_and_send_stays_yellow() {
         assert!(!fill.is_some_and(is_yellow), "not yellow: {fill:?}");
         h.wait(0.1);
     }
+    let d = h.rect("agent deploy");
+    assert_eq!(end_button(&h, "held").0, "agent deploy", "the arrow alone");
+    // Typing turns the arrow back into Send, yellow and at the arrow's
+    // height and place (docs/UI.md, Nick 2026-12-05).
+    focus_field(&mut h);
+    h.frame(vec![Event::Text("x".into())]);
+    h.frame(vec![]);
+    assert_eq!(end_button(&h, "typed").0, "agent send", "Send alone once typed");
     let send = fill_of(&h.shapes, h.rect("agent send"));
     assert!(send.is_some_and(is_yellow), "Send stays yellow: {send:?}");
-    let (s, d) = (h.rect("agent send"), h.rect("agent deploy"));
+    let s = h.rect("agent send");
     assert!(
         (s.height() - d.height()).abs() <= 1.0,
         "at Send's height: {s:?} {d:?}"
     );
+    assert!(
+        (s.right() - d.right()).abs() <= 1.0,
+        "in the arrow's place at the row's end: {s:?} {d:?}"
+    );
+    // Emptied again: the arrow is back.
+    h.frame(vec![key_ev(Key::Backspace, true, false, Modifiers::NONE)]);
+    h.frame(vec![key_ev(Key::Backspace, false, false, Modifiers::NONE)]);
+    h.frame(vec![]);
+    assert!(sim(&mut h).instruct.draft.is_empty(), "the box is empty");
+    assert_eq!(end_button(&h, "emptied").0, "agent deploy", "the arrow is back");
 }
 
+/// The Code header's Deploy is green with an edit to deploy, and so is
+/// the row's arrow, which then stands alone at the row's end.
 #[test]
 fn the_code_headers_deploy_is_green_with_an_edit_to_deploy() {
     let mut h = plain_page();
     h.app.chrome.show(crate::editor::Pane::Code);
     h.wait(0.5);
-    assert!(h.has("code deploy") && h.has("agent deploy"));
+    assert!(h.has("code deploy"));
+    assert_eq!(end_button(&h, "at rest").0, "agent send", "nothing to deploy: Send");
     type_in_editor(&mut h);
     h.wait(0.6);
+    assert_eq!(end_button(&h, "an edit").0, "agent deploy", "an edit waits: the arrow");
     for k in ["code deploy", "agent deploy"] {
         let c = fill_of(&h.shapes, h.rect(k));
         assert!(
@@ -1240,8 +1278,8 @@ fn after_an_edit_by_hand_since_send_deploy_or_enter_applies_nothing_and_deploys_
 
 /// A new program from the Agent asks for its project's name before it is
 /// anywhere (docs/UI.md, "a new project ... written once"). While that
-/// is asked, Deploy deploys nothing: what is open is not run again and
-/// the name is still asked.
+/// is asked, nothing deploys it: what is open is not run again and the
+/// name is still asked.
 #[test]
 fn a_new_program_waiting_for_its_name_is_not_deployed_and_what_is_open_is_not_redeployed() {
     let mut h = plain_page();
@@ -1262,7 +1300,12 @@ fn a_new_program_waiting_for_its_name_is_not_deployed_and_what_is_open_is_not_re
     assert!(sim(&mut h).program_name.is_some(), "the name is asked");
     h.wait(ARM + 0.3);
     let (ran, logs) = (running(&mut h), sim(&mut h).log.len());
-    h.press("agent deploy");
+    // While the name is asked the row's one button is Stop: no arrow to
+    // press (docs/UI.md, Nick 2026-12-05), and Enter in the box deploys
+    // nothing.
+    assert_eq!(end_button(&h, "naming").0, "agent stop", "Stop, no arrow");
+    focus_field(&mut h);
+    tap(&mut h);
     h.wait(0.4);
     let said = logged_since(&mut h, logs);
     assert!(
