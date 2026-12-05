@@ -660,14 +660,19 @@ staged and slowly implemented specs.
   does the one thing asked. One step adds, changes or removes at most 8
   blocks or 30 lines. An answer over that is not refused and nothing is
   typed again (Nick, 2026-12-02): the Agent plans the change in steps
-  and the first step is held with Apply on, under "Step 1 of 3: ..." and
-  above "Next:" with the steps to come. Apply writes that step as a
-  version in History and the next step starts by itself, until the last
-  one. Discard drops the held step and the ones after it, keeps the
-  steps already applied and puts the instruction back in the box. A step
-  that is itself over the size is split once by the Agent; if no smaller
-  steps come back (Stop aside) it is held as it is, with a note of its
-  size under the buttons, and Apply stays on. A step whose answer ran
+  and each step that passes its checks is written by itself as a
+  version in History and the next step asked for (Nick, 2026-12-05: "I
+  don't want them to have to hit enter a million times"), until the
+  last, whose outcome reads "All 3 steps applied. Step 3 of 3: ...". The
+  marks (`agent_marks::PlanFrom`) compare every step with the file and
+  diagram before step 1, so they grow as the steps come and end on the
+  whole plan. A step Apply would refuse (a change that cannot be worked
+  out, Apply off on a box) stays held, saying why. A step that is itself
+  over the size is split once by the Agent; if no smaller steps come
+  back (Stop aside) it is written as it is, and the outcome keeps "Step
+  k: This step is bigger than usual: ... applied as it came. Look it
+  over." to the end, as it keeps a step's warning for an output the
+  instruction does not name. A step whose answer ran
   out of room and cannot be split pauses the plan with why and "Try
   this step again". Only a design's batch and a new project still run
   every step on a copy and write once.

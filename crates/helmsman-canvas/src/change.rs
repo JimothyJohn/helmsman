@@ -149,15 +149,32 @@ impl Summary {
     /// it failed and why. Shown, never blocking.
     #[must_use]
     pub fn whole_note(&self) -> Option<String> {
+        self.whole_note_as(false)
+    }
+
+    /// [`Self::whole_note`] for a step written without being held (a plan's
+    /// steps are written as they come, Nick 2026-12-05).
+    #[must_use]
+    pub fn whole_note_applied(&self) -> Option<String> {
+        self.whole_note_as(true)
+    }
+
+    fn whole_note_as(&self, applied: bool) -> Option<String> {
         (self.whole && self.over_cap()).then(|| {
             let size = format!(
                 "This step is bigger than usual: {} (a step is usually at most {MAX_BLOCKS} blocks or {MAX_LINES} lines).",
                 self.size_line()
             );
+            let (kept, look) = if applied {
+                ("It was applied as it came", "Look it over.")
+            } else {
+                ("It is held as it came", "Look it over before you apply.")
+            };
             match &self.whole_why {
-                None => format!("{size} It could not be made smaller. Look it over before you apply."),
+                None if applied => format!("{size} It could not be made smaller and was applied as it came. {look}"),
+                None => format!("{size} It could not be made smaller. {look}"),
                 Some(why) => format!(
-                    "{size} The request to split it into smaller steps failed: {}. It is held as it came. Look it over before you apply.",
+                    "{size} The request to split it into smaller steps failed: {}. {kept}. {look}",
                     why.trim().trim_end_matches('.')
                 ),
             }

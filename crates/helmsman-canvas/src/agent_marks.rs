@@ -68,6 +68,50 @@ impl AgentChange {
     }
 }
 
+/// Where a plan's marks start: its file and diagram before its first step.
+/// The steps are written as they come (Nick, 2026-12-05), and each one's
+/// marks compare with this, so the marks grow step by step and at the end
+/// show everything the plan changed.
+#[derive(Debug, Clone)]
+pub struct PlanFrom {
+    project: String,
+    file: String,
+    before: String,
+    baseline: Option<Rc<Module>>,
+}
+
+impl PlanFrom {
+    /// What the change to `project`'s `file` is marked against: its own
+    /// `was` and `baseline`, or, for a plan's later step (`step` from 0)
+    /// on the same file, the plan's start. Step 0 makes the start; a
+    /// change that is no plan's step forgets it.
+    pub fn marks_from(
+        from: &mut Option<Self>,
+        step: Option<usize>,
+        (project, file): (&str, &str),
+        was: &str,
+        baseline: Option<Rc<Module>>,
+    ) -> (String, Option<Rc<Module>>) {
+        match step {
+            Some(k) if k > 0 => {
+                if let Some(p) = from.as_ref().filter(|p| p.project == project && p.file == file) {
+                    return (p.before.clone(), p.baseline.clone());
+                }
+            }
+            Some(_) => {
+                *from = Some(Self {
+                    project: project.to_string(),
+                    file: file.to_string(),
+                    before: was.to_string(),
+                    baseline: baseline.clone(),
+                });
+            }
+            None => *from = None,
+        }
+        (was.to_string(), baseline)
+    }
+}
+
 /// The Structured Text's marks: shown only while the editor's text is
 /// `after`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

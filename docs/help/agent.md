@@ -20,14 +20,16 @@ fails, leaves it as it was.
 A change too big for one answer goes in steps. A long instruction, one
 in several parts or one on a long file is planned first, and so is any
 change whose answer ran out of room. The first step starts at once, and the line says which step is under
-way. Each step is checked like any
-answer and then waits for you: the tab shows which step it is and what
-comes next. Apply writes the step as a version in History and the next
-step starts by itself. Discard drops that step and the ones after it and
-keeps the steps you applied. An answer that changes more than one step
-may (8 blocks or 30 lines) is planned the same way, with nothing to type
-again. A step that fails its checks pauses the plan with what went
-wrong: Try this step again, or Stop to keep what is applied so far. A
+way. Each step is checked like any answer and then written by itself,
+as a version in History, and the next step starts: there is nothing to
+press between steps. The editor and the diagram mark what the plan has
+changed so far, and when the last step is in, the marks show everything
+the plan changed. On a box nothing runs until you deploy, once, at the
+end. An answer that changes more than one step may (8 blocks or 30
+lines) is planned the same way, with nothing to type again. A step that
+fails its checks pauses the plan with what went wrong: Try this step
+again, or Stop to keep what is applied so far. The arrows and History
+take you back to the version before any step. A
 new project is built in steps on a copy and written once, when every
 step has passed.
 

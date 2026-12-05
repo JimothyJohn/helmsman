@@ -160,6 +160,8 @@ pub struct PlaygroundView {
     /// The Agent's last change, marked on the diagram and in the code
     /// until the file is edited ([`crate::agent_marks`]).
     pub agent_change: Option<crate::agent_marks::AgentChange>,
+    /// Where the marks of the plan being written start.
+    plan_from: Option<crate::agent_marks::PlanFrom>,
     /// The change held in the Agent tab, drawn while Show Changes is on
     /// ([`crate::change_ui`]): the program running is not touched.
     shown_change: Option<crate::change_ui::Shown>,
@@ -344,6 +346,7 @@ impl PlaygroundView {
             session: Session::new(&proj.build_src()),
             viewer: None,
             agent_change: None,
+            plan_from: None,
             shown_change: None,
             history_at: None,
             exchange_at: None,
@@ -1418,6 +1421,9 @@ impl PlaygroundView {
         }
         self.instruct.hold(apply, summary);
         self.shown_change = None;
+        if crate::instruct::writes_itself(&self.instruct) {
+            self.change_act(crate::instruct::Act::ApplyChange, ctx);
+        }
     }
 
     /// The held step of a plan was just written: its next step is asked
@@ -3083,10 +3089,17 @@ impl PlaygroundView {
         let before = self.proj.revisions().last().map(|r| r.n);
         let was = self.proj.files.get(&apply.file).cloned().unwrap_or_default();
         let baseline = self.viewer.as_ref().map(|v| std::rc::Rc::new(v.module.clone()));
+        let (from, baseline) = crate::agent_marks::PlanFrom::marks_from(
+            &mut self.plan_from,
+            crate::instruct::plan_step(&self.instruct),
+            (&apply.project, &apply.file),
+            &was,
+            baseline,
+        );
         self.agent_change = Some(crate::agent_marks::AgentChange::new(
             &apply.project,
             &apply.file,
-            &was,
+            &from,
             apply.text.clone(),
             baseline,
         ));

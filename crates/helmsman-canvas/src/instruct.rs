@@ -770,6 +770,11 @@ pub struct Instruct {
     /// The plan whose step is the change held ([`Self::hold`]): its next
     /// step is asked for when that one is applied ([`Self::advance`]).
     pub(crate) ahead: Option<Box<Run>>,
+    /// What the engineer should know about the steps of the plan under
+    /// way, each "Step k: ...": a step bigger than usual, an output the
+    /// instruction does not name. The steps are written as they come
+    /// (Nick, 2026-12-05), so these stay on the outcome to the end.
+    pub(crate) step_notes: Vec<String>,
     /// The instruction in flight was already asked for as a plan because
     /// its answer in one go was over the size of a step
     /// ([`Self::oversize`]): a second such answer ends it.
@@ -1953,6 +1958,18 @@ impl Instruct {
     /// run is over and nothing is written.
     pub fn hold(&mut self, apply: Apply, summary: crate::change::Summary) {
         self.ahead = self.run.take().filter(per_step).map(Box::new);
+        if let Some(Mode::Steps(plan)) = self.ahead.as_deref().map(|r| &r.mode) {
+            let k = plan.done + 1;
+            if plan.done == 0 {
+                self.step_notes.clear();
+            }
+            if let Some(note) = summary.whole_note_applied() {
+                self.step_notes.push(format!("Step {k}: {note}"));
+            }
+            for w in &apply.warnings {
+                self.step_notes.push(format!("Step {k}: {w}"));
+            }
+        }
         self.outcome = None;
         if let Some(h) = self.run_sent.take() {
             self.sent = h;
@@ -2030,9 +2047,21 @@ impl Instruct {
     pub fn applied(&mut self, apply: &Apply, undo: Option<Undo>) {
         // The talk led to this change, whose History page stands for it.
         self.talk.clear();
-        let mut o = Outcome::new(Kind::Applied, apply.status.clone());
+        let last = match self.ahead.as_deref().filter(|r| per_step(r)).map(|r| &r.mode) {
+            Some(Mode::Steps(p)) if p.steps.len() > 1 && p.done + 1 == p.steps.len() => Some(p.steps.len()),
+            _ => None,
+        };
+        let status = last.map_or_else(
+            || apply.status.clone(),
+            |n| format!("All {n} steps applied. {}", apply.status),
+        );
+        let mut o = Outcome::new(Kind::Applied, status);
         o.why.clone_from(&apply.why);
-        o.problems.clone_from(&apply.warnings);
+        if self.ahead.as_deref().is_some_and(per_step) {
+            o.problems.clone_from(&self.step_notes);
+        } else {
+            o.problems.clone_from(&apply.warnings);
+        }
         o.undo = undo;
         self.outcome = Some(o);
     }
@@ -3605,6 +3634,28 @@ fn stop_tip(run: Option<&Run>) -> &'static str {
 /// Whether `p`'s steps are applied one at a time ([`per_step`]).
 fn applied_by_step(p: &Plan) -> bool {
     p.briefs.is_empty() && p.scope != Scope::NewProject
+}
+
+/// The held change is a step of a plan applied a step at a time: it is
+/// written at once, as Apply would, and the next step asked for (Nick,
+/// 2026-12-05: "I don't want them to have to hit enter a million
+/// times"). A change Apply would refuse stays held, saying why.
+#[must_use]
+pub fn writes_itself(i: &Instruct) -> bool {
+    i.pending.is_some() && i.ahead.as_deref().is_some_and(per_step)
+}
+
+/// Which step of its plan the change being written is, from 0, while a
+/// plan applied a step at a time runs; `None` otherwise.
+#[must_use]
+pub fn plan_step(i: &Instruct) -> Option<usize> {
+    match i.ahead.as_deref() {
+        Some(r) if per_step(r) => match &r.mode {
+            Mode::Steps(p) => Some(p.done),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 /// What "Try this step again" says on hover, with what Stop does.
