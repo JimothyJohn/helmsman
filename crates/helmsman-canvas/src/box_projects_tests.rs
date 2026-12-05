@@ -9265,3 +9265,8 @@ mod too_big_steps_tests;
 // ---- Enter for the deployment, on a box (Nick, 2026-12-03) ----
 
 mod enter_deploy_tests;
+
+// ---- The wait is one line and the most it should take, on a box (Nick,
+// 2026-12-04) ----
+
+mod wait_line_tests;

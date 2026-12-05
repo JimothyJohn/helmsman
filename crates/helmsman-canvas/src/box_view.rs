@@ -110,6 +110,11 @@ pub struct BoxView {
     pub help_sent: Vec<crate::box_agent::Request>,
     /// The agent turn [`Self::settle_agent`] last took.
     answered_seq: u64,
+    /// Page time the request under way went, s (the Describe clock).
+    asked_at: f64,
+    /// Page time this wait for the Agent began, s: through a retry and
+    /// a plan's steps until the engineer is needed.
+    wait_from: f64,
     /// Page time of the last frame, s (for Messages).
     agent_at: f64,
     /// A proposal the Agent tab asked to open under Proposals; the app
@@ -457,6 +462,8 @@ impl BoxView {
             #[cfg(not(target_arch = "wasm32"))]
             help_sent: Vec::new(),
             answered_seq: 0,
+            asked_at: 0.0,
+            wait_from: 0.0,
             agent_at: 0.0,
             wants_review: None,
             decided: std::collections::BTreeMap::new(),
@@ -945,6 +952,7 @@ impl BoxView {
             Some(Ok(ask)) => {
                 self.history_at = None;
                 let message = format!("{}\n\n{}", crate::instruct::BOX_RULES, ask.message);
+                self.wait_starts(ctx.input(|i| i.time));
                 self.agent_send(&message, true, ctx);
             }
             Some(Err(why)) => self.instruct.failed(&why),
@@ -1098,7 +1106,17 @@ impl BoxView {
         let scope = self.instruct.run.as_ref().map(|r| r.scope.clone());
         let step = self.with_env(scope, |i, env| i.answered(&turn.text, env));
         match step {
-            Some(Step::Ask(ask)) => self.agent_send(&ask.text, false, ctx),
+            Some(Step::Ask(ask)) => {
+                // The clock runs through a retry and through a plan's
+                // steps; the bound counts from where this request went.
+                let next_step = self.instruct.run.as_ref().is_some_and(|r| {
+                    r.mode != crate::instruct::Mode::Direct && r.retries == 0 && !r.asked_scenarios
+                });
+                if next_step {
+                    self.asked_at = ctx.input(|i| i.time);
+                }
+                self.agent_send(&ask.text, false, ctx);
+            }
             Some(Step::Apply(apply)) => self.agent_hold(apply, ctx),
             Some(Step::Done | Step::Wait) => {
                 self.instruct.proposed(&proposals);
@@ -1106,6 +1124,35 @@ impl BoxView {
             }
             None => self.instruct.failed("the project is no longer open"),
         }
+    }
+
+    /// How the answer to the instruction under way is coming along, at
+    /// page time `now`; `None` while no instruction is under way.
+    fn progress(&self, now: f64) -> Option<crate::instruct::Progress> {
+        if !self.instruct.busy() {
+            return None;
+        }
+        let open = self.projects.open.as_ref();
+        Some(crate::instruct::progress_of(
+            self.instruct.run.as_ref(),
+            |f| {
+                open?
+                    .bufs
+                    .get(f)
+                    .filter(|b| b.loaded)
+                    .map(|b| b.text.lines().count())
+            },
+            self.asked_at,
+            self.wait_from,
+            now,
+        ))
+    }
+
+    /// A wait for the Agent starts at page time `now`: its first request
+    /// goes.
+    fn wait_starts(&mut self, now: f64) {
+        self.asked_at = now;
+        self.wait_from = now;
     }
 
     /// The Agent's last change, marked while its file is what the Agent
@@ -1174,7 +1221,11 @@ impl BoxView {
             let size = summary.size_line();
             let scope = self.instruct.run.as_ref().map(|r| r.scope.clone());
             match self.with_env(scope, |i, env| i.oversize(&size, env)) {
-                Some(crate::instruct::Over::Ask(ask)) => return self.agent_send(&ask.text, false, ctx),
+                Some(crate::instruct::Over::Ask(ask)) => {
+                    // The same wait: the engineer was not needed.
+                    self.asked_at = ctx.input(|i| i.time);
+                    return self.agent_send(&ask.text, false, ctx);
+                }
                 Some(crate::instruct::Over::Paused) => return self.log_agent(),
                 Some(crate::instruct::Over::Hold) | None => {}
             }
@@ -1242,6 +1293,7 @@ impl BoxView {
         }
         let scope = Some(crate::scope::Scope::File(file));
         if let Some(ask) = self.with_env(scope, crate::instruct::Instruct::advance).flatten() {
+            self.wait_starts(ctx.input(|i| i.time));
             self.agent_send(&ask.text, false, ctx);
         }
     }
@@ -1689,6 +1741,7 @@ impl BoxView {
                 self.instruct.name_design(&text, &briefs);
                 self.design_building = Some((project, n));
                 let message = format!("{}\n\n{}", crate::instruct::BOX_RULES, ask.message);
+                self.wait_starts(ctx.input(|i| i.time));
                 self.agent_send(&message, true, ctx);
             }
             Some(Err(why)) => self.instruct.failed(&why),
@@ -2063,7 +2116,7 @@ impl BoxView {
             decided: self.decided.clone(),
             steps: self.exchange_steps(),
             room_below: None,
-            progress: None,
+            progress: self.progress(ui.ctx().input(|i| i.time)),
             // The question card is the page's for now (TODO.md
             // `agent-wait-questions`: a box after `agent-progress-box`).
             card: None,
@@ -2125,6 +2178,7 @@ impl BoxView {
             Some(Act::RunSteps) => {
                 let scope = self.instruct.run.as_ref().map(|r| r.scope.clone());
                 if let Some(ask) = self.with_env(scope, crate::instruct::Instruct::approve).flatten() {
+                    self.wait_starts(ctx.input(|i| i.time));
                     self.agent_send(&ask.text, false, &ctx);
                 }
             }
