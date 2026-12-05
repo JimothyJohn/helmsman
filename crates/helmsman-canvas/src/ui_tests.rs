@@ -6421,7 +6421,10 @@ mod boxed {
             let tab = h.rect("agent tab");
             // Nothing described: the row's one button is Send (Nick
             // 2026-12-05: "even having 2 to me is tacky").
-            assert!(!h.has("agent deploy"), "docked right={docked_right}: no arrow beside Send");
+            assert!(
+                !h.has("agent deploy"),
+                "docked right={docked_right}: no arrow beside Send"
+            );
             for k in ["agent instruction", "agent send"] {
                 let r = h.rect(k);
                 assert!(

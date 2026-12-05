@@ -408,7 +408,10 @@ fn the_box_pages_deploy_buttons_are_green_and_send_stays_yellow() {
     assert!(!h.has("agent deploy"), "typing hides the arrow");
     let s = fill_of(&h.shapes, h.rect("agent send"));
     assert!(s.is_some_and(is_yellow), "Send stays yellow: {s:?}");
-    h.frame(vec![key_ev(egui::Key::Backspace, true, false), key_ev(egui::Key::Backspace, false, false)]);
+    h.frame(vec![
+        key_ev(egui::Key::Backspace, true, false),
+        key_ev(egui::Key::Backspace, false, false),
+    ]);
     h.frame(vec![]);
     assert!(h.bv().instruct.draft.is_empty(), "the box is empty again");
     assert!(h.has("agent deploy") && !h.has("agent send"), "the arrow is back");
@@ -692,7 +695,11 @@ fn with_nothing_described_the_row_shows_send_and_the_code_headers_deploy_opens_t
             !(up || later),
             "{key:?}: a held key's repeats opened the sheet: {sent:?}"
         );
-        assert_eq!(puts_of_main(&sent), 0, "{key:?}: repeats saved the change: {sent:?}");
+        assert_eq!(
+            puts_of_main(&sent),
+            0,
+            "{key:?}: repeats saved the change: {sent:?}"
+        );
         assert!(h.bv().instruct.pending.is_some(), "{key:?}: still held");
         assert!(
             focused_on(&h, "agent deploy"),

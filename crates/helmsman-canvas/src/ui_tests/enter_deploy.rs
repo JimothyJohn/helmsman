@@ -766,8 +766,15 @@ fn noted(n: usize) -> String {
     LAMP.replace("END_PROGRAM\n", &format!("{notes}END_PROGRAM\n"))
 }
 
+/// Steps write themselves (Nick, 2026-12-05), each a version that runs at
+/// once, as Apply does in the simulation (docs/UI.md, "Apply writes it as
+/// before: in the simulation one revision that runs at once"). While
+/// steps are still to come the row's one button is Stop, never the green
+/// arrow, and Enter in the empty box adds nothing. After the last step
+/// the result already runs: nothing waits for a run, so the row shows
+/// Send alone and Enter in the empty box runs nothing new.
 #[test]
-fn a_step_of_a_plan_with_steps_to_come_is_not_deployed_by_the_button_or_enter() {
+fn a_plan_with_steps_to_come_shows_no_arrow_and_each_step_runs_as_it_is_written() {
     let mut h = plain_page();
     let answer = |code: &str| format!("Why: as asked.\n\n```st\n{code}```\n\n{}", follows());
     focus_field(&mut h);
@@ -781,32 +788,45 @@ fn a_step_of_a_plan_with_steps_to_come_is_not_deployed_by_the_button_or_enter() 
         "1. Add the first ten notes, note 0 to note 9, as comment lines just before the end of the program.\n2. Add the next ten notes, note 10 to note 19, as comment lines just before the end of the program.\n3. Add the last eleven notes, note 20 to note 30, as comment lines just before the end of the program.\n",
     );
     h.wait(0.3);
-    reply(sim(&mut h), &answer(&noted(10)));
-    h.wait(0.3);
-    assert!(h.has("agent pending step"), "step 1 of 3 is held");
-    assert!(h.has("agent apply"), "Apply writes the step");
+    let before = versions(&mut h);
+    for (k, n) in [(1, 10), (2, 20)] {
+        reply(sim(&mut h), &answer(&noted(n)));
+        h.wait(ARM + 0.3);
+        assert_eq!(main_st(&mut h), noted(n), "step {k} written with no press");
+        assert_eq!(versions(&mut h), before + k, "step {k} is a version");
+        assert_eq!(running(&mut h), noted(n), "step {k} runs at once, as Apply");
+        assert!(sim(&mut h).instruct.pending.is_none(), "step {k}: nothing held");
+        let (end, _) = end_button(&h, &format!("step {k} written"));
+        assert_eq!(
+            end, "agent stop",
+            "step {k} written, more to come: Stop, no arrow"
+        );
+        focus_field(&mut h);
+        tap(&mut h);
+        h.wait(0.3);
+        assert_eq!(versions(&mut h), before + k, "step {k}: Enter adds no version");
+        assert_eq!(main_st(&mut h), noted(n), "step {k}: Enter changes nothing");
+    }
+    reply(sim(&mut h), &answer(&noted(31)));
     h.wait(ARM + 0.3);
-    let before = snapshot(&mut h);
-    let fill = fill_of(&h.shapes, h.rect("agent deploy"));
-    assert!(
-        fill.is_none_or(|c| !is_green(c)),
-        "Deploy is off for a step with more to come: {fill:?}"
-    );
-    h.press("agent deploy");
-    h.wait(0.3);
-    assert_untouched(&mut h, "a click on Deploy", &before);
+    assert_eq!(main_st(&mut h), noted(31), "the last step written");
+    assert_eq!(versions(&mut h), before + 3);
+    assert_eq!(running(&mut h), noted(31), "and running");
+    let (end, _) = end_button(&h, "after the last step");
+    assert_eq!(end, "agent send", "nothing waits for a run: Send alone");
+    let snap = snapshot(&mut h);
     focus_field(&mut h);
     tap(&mut h);
     h.wait(0.3);
-    assert_untouched(&mut h, "Enter", &before);
-    assert!(sim(&mut h).instruct.pending.is_some(), "the step is still held");
+    assert_untouched(&mut h, "Enter after the last step", &snap);
 }
 
-/// A step held whole over the cap (its checked answer could not be made
+/// A step written whole over the cap (its checked answer could not be made
 /// smaller, Nick 2026-12-04) with steps to come is a step like any other:
-/// neither the Deploy button nor Enter deploys it.
+/// written as it came, no arrow while step 3 is asked, and Enter in the
+/// empty box adds nothing.
 #[test]
-fn a_step_held_whole_with_steps_to_come_is_not_deployed_by_the_button_or_enter() {
+fn a_step_written_whole_with_steps_to_come_shows_no_arrow_and_enter_adds_nothing() {
     let mut h = plain_page();
     let answer = |code: &str| format!("Why: as asked.\n\n```st\n{code}```\n\n{}", follows());
     let steps = [
@@ -827,38 +847,27 @@ fn a_step_held_whole_with_steps_to_come_is_not_deployed_by_the_button_or_enter()
     h.wait(0.3);
     reply(sim(&mut h), &answer(&noted(10)));
     h.wait(0.3);
-    h.press("agent apply");
-    h.wait(0.3);
-    assert_eq!(main_st(&mut h), noted(10), "step 1 applied");
+    assert_eq!(main_st(&mut h), noted(10), "step 1 written");
     // Step 2 over the cap (31 lines more), its split the one step again:
-    // held whole.
+    // written whole.
     reply(sim(&mut h), &answer(&noted(41)));
     h.wait(0.3);
     reply(sim(&mut h), &format!("1. {}\n", steps[1]));
-    h.wait(0.3);
-    assert!(
-        h.has("agent pending whole"),
-        "step 2 is held whole: {:?}",
-        sim(&mut h).instruct.outcome
-    );
-    assert!(h.has("agent pending next"), "with step 3 to come");
-    assert!(h.has("agent apply"), "Apply writes the step");
     h.wait(ARM + 0.3);
-    let before = snapshot(&mut h);
-    let fill = fill_of(&h.shapes, h.rect("agent deploy"));
-    assert!(
-        fill.is_none_or(|c| !is_green(c)),
-        "Deploy is off for a step with more to come: {fill:?}"
-    );
-    h.press("agent deploy");
-    h.wait(0.3);
-    assert_untouched(&mut h, "a click on Deploy", &before);
+    assert_eq!(main_st(&mut h), noted(41), "step 2 written whole");
+    assert!(sim(&mut h).instruct.pending.is_none(), "nothing held");
+    let (end, _) = end_button(&h, "step 3 asked");
+    assert_eq!(end, "agent stop", "Stop while step 3 is asked, no arrow");
+    let v = versions(&mut h);
     focus_field(&mut h);
     tap(&mut h);
     h.wait(0.3);
-    assert_untouched(&mut h, "Enter", &before);
-    assert!(sim(&mut h).instruct.pending.is_some(), "the step is still held");
-    assert_eq!(main_st(&mut h), noted(10), "nothing more written");
+    assert_eq!(
+        versions(&mut h),
+        v,
+        "Enter adds no version while steps are to come"
+    );
+    assert_eq!(main_st(&mut h), noted(41), "nothing more written");
 }
 
 #[test]
@@ -986,7 +995,10 @@ fn a_long_check_list_never_pushes_the_held_changes_buttons_or_the_arrow_out_of_v
                 }
                 let window = Rect::from_min_size(egui::Pos2::ZERO, h.size);
                 let arrow = h.rect("agent deploy");
-                assert!(window.contains_rect(arrow), "{what}: the arrow {arrow:?} is in the window");
+                assert!(
+                    window.contains_rect(arrow),
+                    "{what}: the arrow {arrow:?} is in the window"
+                );
                 // And it works from there.
                 let before = versions(&mut h);
                 h.apply_by_arrow();
@@ -1198,10 +1210,18 @@ fn the_code_headers_deploy_is_green_with_an_edit_to_deploy() {
     h.app.chrome.show(crate::editor::Pane::Code);
     h.wait(0.5);
     assert!(h.has("code deploy"));
-    assert_eq!(end_button(&h, "at rest").0, "agent send", "nothing to deploy: Send");
+    assert_eq!(
+        end_button(&h, "at rest").0,
+        "agent send",
+        "nothing to deploy: Send"
+    );
     type_in_editor(&mut h);
     h.wait(0.6);
-    assert_eq!(end_button(&h, "an edit").0, "agent deploy", "an edit waits: the arrow");
+    assert_eq!(
+        end_button(&h, "an edit").0,
+        "agent deploy",
+        "an edit waits: the arrow"
+    );
     for k in ["code deploy", "agent deploy"] {
         let c = fill_of(&h.shapes, h.rect(k));
         assert!(
@@ -1316,14 +1336,13 @@ fn a_new_program_waiting_for_its_name_is_not_deployed_and_what_is_open_is_not_re
     assert!(sim(&mut h).program_name.is_some(), "the name is still asked");
 }
 
-/// docs/UI.md: "A plan with steps still to come is not deployed this
-/// way", and the warning "says it can be deployed" only where the button
-/// deploys it. A held step with steps to come whose checks did not all
-/// pass says it can be applied, not deployed. (The single held change's
-/// "apply and deploy" is
-/// `a_change_whose_checks_did_not_pass_reads_as_a_warning_that_says_it_can_be_applied_and_deployed`.)
+/// docs/help/agent.md: "A step that fails its checks pauses the plan with
+/// what went wrong: Try this step again, or Stop to keep what is applied
+/// so far." A step whose own scenario fails every try is not written and
+/// not held: the plan pauses, the row shows no green arrow, and nothing
+/// on the page promises a deploy.
 #[test]
-fn a_held_step_with_more_to_come_whose_checks_did_not_pass_does_not_promise_a_deploy() {
+fn a_step_whose_checks_do_not_pass_pauses_the_plan_and_promises_no_deploy() {
     let mut h = plain_page();
     let answer = |code: &str| format!("Why: as asked.\n\n```st\n{code}```\n\n{}", follows());
     focus_field(&mut h);
@@ -1337,35 +1356,36 @@ fn a_held_step_with_more_to_come_whose_checks_did_not_pass_does_not_promise_a_de
         "1. Add the first ten notes, note 0 to note 9, as comment lines just before the end of the program.\n2. Add the next ten notes, note 10 to note 19, as comment lines just before the end of the program.\n3. Add the last eleven notes, note 20 to note 30, as comment lines just before the end of the program.\n",
     );
     h.wait(0.3);
+    let before = snapshot(&mut h);
     // Step 1, with a scenario of its own that fails.
     let red = answer_with(&noted(10), &[off("off_0", false)]);
-    for _ in 0..4 {
-        if !sim(&mut h).instruct.busy() {
-            break;
-        }
+    for _ in 0..=crate::verify::RETRIES {
         reply(sim(&mut h), &red);
         h.wait(0.2);
     }
     h.wait(ARM + 0.3);
-    assert!(h.has("agent pending step"), "step 1 of 3 is held");
     assert!(
-        h.has("agent pending checks"),
-        "its checks that did not pass are said: {:?}",
+        h.has("agent run steps"),
+        "the plan pauses with Try this step again: {:?}",
         sim(&mut h).instruct.outcome
     );
-    let line = text_in(&h, "agent pending checks");
-    let low = line.to_lowercase();
-    assert!(line.starts_with("Warning:"), "a warning: {line:?}");
+    assert!(sim(&mut h).instruct.pending.is_none(), "nothing is held");
+    assert_untouched(&mut h, "a step whose checks did not pass", &before);
+    assert!(!h.has("agent deploy"), "no green arrow on a paused plan");
+    let page: String = texts(&h)
+        .into_iter()
+        .map(|t| t.0)
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase();
     assert!(
-        !low.contains("deploy"),
-        "a step with more to come promises no deploy: {line:?}"
+        !page.contains("can be deployed"),
+        "nothing promises a deploy: {page}"
     );
-    assert!(low.contains("apply"), "it says it can still be applied: {line:?}");
-    let fill = fill_of(&h.shapes, h.rect("agent deploy"));
-    assert!(
-        fill.is_none_or(|c| !is_green(c)),
-        "and Deploy is off for it: {fill:?}"
-    );
+    focus_field(&mut h);
+    tap(&mut h);
+    h.wait(0.3);
+    assert_untouched(&mut h, "Enter on a paused plan", &before);
 }
 
 /// docs/UI.md: Deploy is "gray when there is nothing to deploy (in the
