@@ -198,7 +198,12 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   the wait's clock, and step 1 follows the plan in the same wait. The
   clock starts again on Send, on Apply's next step of a plan applied a
   step at a time, on "Try this step again" and when a design's batch
-  starts. Tests: `instruct_tests::the_clock_*`,
+  starts. The same holds on a box's Describe tab (Nick, 2026-12-04):
+  open a project on a box, Send, and the one line carries the clock and
+  the bound as above; a retry and the requests a plan makes by itself
+  keep its clock, Send, Apply's next step and "Try this step again" start
+  it again, and nothing of it shows once no instruction runs. Tests:
+  `instruct_tests::the_clock_*`,
   `instruct_tests::the_bound_of_a_wait_*`,
   `instruct_tests::a_bound_beyond_reason_*`,
   `instruct_tests::the_waiting_line_*`,
@@ -208,7 +213,8 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   `ui_tests::too_big_steps::a_plan_applied_by_step_*`,
   `ui_tests::too_big_steps::an_answer_over_the_cap_asked_again_*`,
   `ui_tests::too_big_steps::a_new_projects_bound_never_rises_*`,
-  `ui_tests::design::a_design_batchs_clock_*`.
+  `ui_tests::design::a_design_batchs_clock_*`,
+  `box_projects_tests::wait_line_tests::on_a_box_*`.
 - **Enter for the instruction, Enter for the answer, Enter for the
   deployment** (docs/UI.md, Nick 2026-12-03). Describe tab: type an
   instruction, Enter sends it; a question's card takes the next Enter as
