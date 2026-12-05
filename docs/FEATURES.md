@@ -183,52 +183,58 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   itself and asks for step 1 with no click; while a step is asked for or
   split the plan's steps are not listed (next row), and a paused plan
   lists them all (`agent plan steps`, `agent step {k}`, the done ones
-  marked passed). Each step is checked and held with Apply on, `agent pending
-  step` ("Step {k} of {n}: ...") above the buttons and `agent pending
-  next` (the steps to come) below them. Apply writes the step as its own
-  version in History (on a box, its own save) and asks for the next step
-  with nothing typed; after the last nothing more is asked. Discard drops
-  the held step and the ones after it, keeps the steps applied and puts
-  the instruction back in the box. A step that runs out of room or is
+  marked passed). Each step is checked, and a step that passes is
+  written at once as Apply would write it, with nothing pressed (Nick,
+  2026-12-05: "When it goes through the steps it should just
+  automatically add them and show them to the user with highlights as
+  they come and at the end all of the new ones should be highlighted. I
+  don't want them to have to hit enter a million times."): its own
+  version in History that runs at once on the playground, its own save
+  (a PUT, nothing deployed) on a box, and only once that save lands is
+  the next step asked for. Nothing is held between steps: no Apply, no
+  Discard, and the row's one button is Stop while steps are to come,
+  never the green arrow. The outcome reads "Step {k} of {n}: Updated
+  ...", and after the last "All {n} steps applied. Step {n} of {n}:
+  Updated ..."; nothing more is asked. The code's line marks and the
+  diagram's marks are against the file and diagram as they were before
+  step 1, so they grow step by step and after the last step show
+  everything the plan added; a change that is no plan's step marks
+  against its own before. Stop while a step is asked keeps the steps
+  written and drops the rest ("Step 1 of 3 applied; step 2 was not done
+  and changed nothing: stopped."), and a late answer changes nothing.
+  A change that is no plan's step (one go) is still held for the
+  engineer. A step that runs out of room or is
   over the size is split once by the Agent. A step's checked answer over
   the size is kept while the step is split (Nick, 2026-12-04): when the
   split comes back as fewer than two steps, or the split request runs
   out of room, cannot be sent, fails (an error answer, a dropped or
   timed-out connection) or ends any other way than a finished answer,
-  or a part's checked answer is over the size again, the step is held
-  whole like any step, Apply on, never paused or thrown away, on the
-  playground page and on a box alike. Stop pressed while the split is
-  asked holds nothing: the plan stops as before ("Step 1 of 3 applied;
-  step 2 was not done and changed nothing: stopped."), and an answer
-  arriving after it is ignored. A step held whole shows its size
-  (`agent pending size`) in the warning ink, its tip reading "How much
-  it changes. A step is usually at most 8 blocks or 30 lines. This one
-  could not be made smaller." (any other held change keeps its tip,
-  that one step is at most 8 blocks or 30 lines), and
-  under Show Changes, Apply and Discard, above the check list and the
-  steps to come, `agent pending whole` says "This step is bigger than
-  usual: {size} (a step is usually at most 8 blocks or 30 lines). It
-  could not be made smaller. Look it over before you apply." When the
-  step is held because the request to split it failed (it ran out of
+  or a part's checked answer is over the size again, the step is written
+  whole like any step, never paused or thrown away, on the
+  playground page and on a box alike, and the next step is asked. Stop
+  pressed while the split is asked writes nothing: the plan stops as
+  before ("Step 1 of 3 applied; step 2 was not done and changed nothing:
+  stopped."), and an answer arriving after it is ignored. The plan's
+  outcome carries a note for each step written whole, "Step {k}: This
+  step is bigger than usual: {size} (a step is usually at most 8 blocks
+  or 30 lines). It could not be made smaller and was applied as it came.
+  Look it over." When the request to split it failed (it ran out of
   room, could not be sent, failed or ended unfinished), the note says
-  what happened instead (round 5, "Errors a user meets"): "This step is
-  bigger than usual: {size} (a step is usually at most 8 blocks or 30
-  lines). The request to split it into smaller steps failed: {why}. It
-  is held as it came. Look it over before you apply.", {why} the
+  what happened instead (round 5, "Errors a user meets"): "Step {k}:
+  This step is bigger than usual: {size} (a step is usually at most 8
+  blocks or 30 lines). The request to split it into smaller steps
+  failed: {why}. It was applied as it came. Look it over.", {why} the
   failure's own words (the error with its status, "timed out", and
   for an answer that ran out of room, on either page, "the answer ran
   out of room before it was finished", never a raw stop code; another
   stop on a box reads "the answer stopped ({stop})" unless the box gave
   its own why) with their last period trimmed, never telling the
-  engineer to ask for a part; its tip leaves out "This one
-  could not be made smaller." The reason belongs to that step: a later
-  step held whole for another cause says only that it could not be made
-  smaller. An output
-  the instruction does not name still warns above the buttons (`agent
-  pending warning`). Apply and Discard stay where they are for any held
-  step, in view at the default window height and inside the panel's
-  width; Apply writes the step and asks for the next, Discard is as for
-  any step, and Deploy and Enter stay off while steps are to come. A
+  engineer to ask for a part. The reason belongs to that step: a later
+  step written whole for another cause says only that it could not be
+  made smaller. An output the instruction does not name warns as
+  "Step {k}: {warning}" on the outcome. The notes of every step stay on
+  the outcome together to the end of the plan, however it ends, laid
+  out inside the right panel at its default width. A
   split into two or more steps drops the kept answer for good. An
   ordinary change over the size that is not such a step is still
   refused, and a change that cannot be worked out is refused either
@@ -299,7 +305,7 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   `instruct_tests::the_requests_still_to_come_*`,
   `ui_tests::too_big_steps::a_running_plan_*`,
   `ui_tests::too_big_steps::a_paused_plan_*`,
-  `ui_tests::too_big_steps::a_plan_applied_by_step_*`,
+  `ui_tests::too_big_steps::a_plan_written_by_step_*`,
   `ui_tests::too_big_steps::an_answer_over_the_cap_asked_again_*`,
   `ui_tests::too_big_steps::a_new_projects_bound_never_rises_*`,
   `ui_tests::design::a_design_batchs_clock_*`,
@@ -308,34 +314,48 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   deployment** (docs/UI.md, Nick 2026-12-03). Describe tab: type an
   instruction, Enter sends it; a question's card takes the next Enter as
   its answer; with the checked change held, the next Enter in the empty
-  box applies it as a version in History and deploys it. Deploy (`agent
-  deploy`) is a solid green button at Send's height immediately right of
-  Send, at the right end of the Describe row; Send stays yellow; the
-  six buttons of the row never overlap or widen the pane at its default
-  width. Gray, and a press does nothing, when what is open already runs
-  (the tip says so). A click or a tap on it does the same as that Enter;
-  Apply by itself stays. The deploying Enter is a new press only: never a
+  box applies it as a version in History and deploys it. The green
+  arrow (`agent deploy`) is a solid green button at Send's height in
+  Send's place, at the right end of the Describe row; the buttons of
+  the row never overlap or widen the pane at its default width. With
+  nothing to deploy the row shows Send alone. A click or a tap on the
+  arrow does the same as that Enter. The deploying Enter is a new press only: never a
   repeat or a key held from the Send or the answer, not within 0.5 s of
   the change arriving, not with text typed in the box (that is sent), a
   question open, a menu open or the Agent at work; Tab onto `agent
   deploy` then Enter or Space follows the same rule. With the file edited
   by hand since Send, the press applies nothing and deploys nothing (the
-  tab says nothing was applied, the hand edit stays and is not run). A
-  step of a plan with steps to come is not deployed this way, and its
-  warning says only that it can still be applied. A held change whose
+  tab says nothing was applied, the hand edit stays and is not run).
+  One button, not two (Nick, 2026-12-05: "The verify button at the
+  bottom should also be rolled into the green arrow by the chat bar, and
+  even having 2 to me is tacky"): the row's right end holds exactly one
+  of Stop (`agent stop`, while the Agent works), the arrow (`agent
+  deploy`) or Send (`agent send`). The arrow shows with the box empty
+  and either a checked change held that it can apply and deploy (its tip
+  starts "Apply and run (Enter)" on the page, "Apply and deploy (Enter)"
+  on a box) or a version waiting to run or deploy ("Run (Enter)",
+  "Deploy (Enter)"); typing anything turns it back into Send, and
+  clearing the box brings it back. Under a held change the arrow can
+  apply there are Show Changes and Discard only, no Apply tick; the tick
+  (`agent apply`) shows, with its why in the tip, only where the arrow
+  cannot apply the change (another project open, the project renamed,
+  a deploy under way, Apply off). A plan with steps to come shows no
+  arrow (its steps write themselves, previous row), and a paused plan
+  shows none. A held change whose
   checks did not pass shows `agent pending checks` ("Warning: N check(s)
   did not pass. You can still apply and deploy this change.", in the
   warning ink, never red) with the checks under the buttons (`agent
-  pending check list`), Apply still in view, and deploys by the button or
-  Enter; after Apply the status starts "Warning: the change is in the
-  program and can be deployed". A refused change stays red and is not
-  deployable. On a box the press saves the change once and opens "What
-  changes on the machine" once that file is saved, whatever other file
-  has unsaved edits; a project opened before the save answers gets no
-  sheet, and a save the box refuses opens none and says the save failed.
-  With nothing described the box's Deploy stays on: a click, or Tab onto
-  it then a new Enter or Space, opens the sheet (repeats do not; Enter in
-  the empty box does not). The sheet's Deploy (`deploy sheet deploy`,
+  pending check list`), the arrow still in view, and deploys by the
+  arrow or Enter; after Apply the status starts "Warning: the change is
+  in the program and can be deployed". A refused change stays red and is
+  not deployable. On a box the press saves the change once and opens
+  "What changes on the machine" once that file is saved, whatever other
+  file has unsaved edits; a project opened before the save answers gets
+  no sheet, and a save the box refuses opens none and says the save
+  failed. On a box a version that already runs, with nothing waiting,
+  shows Send, not the arrow; re-deploying it is the Code header's
+  Deploy, which opens the sheet (a click, or Tab onto it then a new
+  Enter or Space; repeats do not). The sheet's Deploy (`deploy sheet deploy`,
   green) is pressed by a click at once, by a new Enter only once the
   sheet has been up 0.5 s; Enter with the keyboard on Cancel (`deploy
   sheet cancel`) or Esc cancels and sends nothing. The Code header's

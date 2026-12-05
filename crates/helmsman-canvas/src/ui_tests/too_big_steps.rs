@@ -262,7 +262,11 @@ fn step_one_written(h: &mut Harness) {
     assert_eq!(main_st(h), noted(10), "step 1 is written");
     assert_eq!(versions(h), before + 1, "as its own version");
     assert_nothing_held(h, "step 1 written");
-    assert!(asked_last(h).contains(NAMES[1]), "step 2 is asked: {}", asked_last(h));
+    assert!(
+        asked_last(h).contains(NAMES[1]),
+        "step 2 is asked: {}",
+        asked_last(h)
+    );
 }
 
 /// 1 to 4: an answer over the cap is not held refused and nobody is told
@@ -297,7 +301,11 @@ fn a_plan_writes_each_step_as_it_comes_with_no_press_until_it_is_done() {
         assert_eq!(more, 1, "step {} is asked for with nothing pressed", k + 2);
         assert_eq!(requests(&mut h), n + 1);
         let asked = asked_last(&mut h);
-        assert!(asked.contains(NAMES[k + 1]), "the request is for step {}: {asked}", k + 2);
+        assert!(
+            asked.contains(NAMES[k + 1]),
+            "the request is for step {}: {asked}",
+            k + 2
+        );
         assert!(
             asked.contains(&format!("(* note {} *)", (k + 1) * 10 - 1)),
             "and works on the file with step {} in it: {asked}",
@@ -324,11 +332,16 @@ fn a_plan_writes_each_step_as_it_comes_with_no_press_until_it_is_done() {
     let o = sim(&mut h).instruct.outcome.clone().expect("an outcome");
     assert_eq!(o.kind, crate::instruct::Kind::Applied, "{o:?}");
     assert!(
-        o.status.starts_with("All 3 steps applied. Step 3 of 3: Updated main.st"),
+        o.status
+            .starts_with("All 3 steps applied. Step 3 of 3: Updated main.st"),
         "the last step's status: {:?}",
         o.status
     );
-    assert!(o.problems.is_empty(), "an ordinary plan carries no note: {:?}", o.problems);
+    assert!(
+        o.problems.is_empty(),
+        "an ordinary plan carries no note: {:?}",
+        o.problems
+    );
 }
 
 /// 5: a step whose own answer is over the cap is split by a further
@@ -607,7 +620,11 @@ fn a_paused_plan_still_lists_its_steps_with_the_done_ones_passed() {
     let mut h = page();
     let (left, right) = (h.rect("left"), h.rect("right"));
     step_one_written(&mut h);
-    assert_one_line_no_steps(&h, "Working on step 2 of 3", "step 2 asked once step 1 was written");
+    assert_one_line_no_steps(
+        &h,
+        "Working on step 2 of 3",
+        "step 2 asked once step 1 was written",
+    );
     // Step 2 runs out of room (no checked answer of it), so a split that
     // comes back as the one step pauses; a checked answer over the cap
     // would be held whole instead (Nick, 2026-12-04; docs/FEATURES.md,
@@ -1251,10 +1268,7 @@ fn assert_written_whole_because(h: &mut Harness, k: usize, size: &str, failed: O
         "the plan is not paused (no Try this step again): {page}"
     );
     assert_nothing_held(h, &format!("step {k} written whole"));
-    assert!(
-        !h.has("agent pending refusal"),
-        "not held refused: {page}"
-    );
+    assert!(!h.has("agent pending refusal"), "not held refused: {page}");
     assert!(
         !page.contains("Too big for one step") && !page.contains("Ask for part of it"),
         "nobody is sent to ask for a part: {page}"
@@ -1269,7 +1283,10 @@ fn assert_written_whole_because(h: &mut Harness, k: usize, size: &str, failed: O
         panic!("the note says how big a step usually is: {note:?}")
     };
     let said = &rest[..end];
-    assert!(said.ends_with(size), "the note gives the step's size ({size}): {note:?}");
+    assert!(
+        said.ends_with(size),
+        "the note gives the step's size ({size}): {note:?}"
+    );
     let tail = &rest[end..];
     if let Some(failed) = failed {
         let Some(why) = tail
@@ -1330,7 +1347,12 @@ fn a_checked_step_over_the_cap_that_cannot_be_made_smaller_is_written_with_a_not
     step_two_over_the_cap_tail(&mut h);
     assert_eq!(versions(&mut h), before + 2, "steps 1 and 2, a version each");
     assert_written_whole(&mut h, 2, "31 lines");
-    let problems = sim(&mut h).instruct.outcome.clone().map(|o| o.problems).unwrap_or_default();
+    let problems = sim(&mut h)
+        .instruct
+        .outcome
+        .clone()
+        .map(|o| o.problems)
+        .unwrap_or_default();
     assert_eq!(problems.len(), 1, "the size note alone: {problems:?}");
     let asked = asked_last(&mut h);
     assert!(
@@ -1341,16 +1363,31 @@ fn a_checked_step_over_the_cap_that_cannot_be_made_smaller_is_written_with_a_not
         asked.contains("(* note 40 *)"),
         "and works on the file with the step written whole in it: {asked}"
     );
-    assert_eq!(answered(&mut h, &answer(&noted(42))), 1, "part 2 written, step 4 asked");
-    assert!(whole_note(&mut h, 3).is_none(), "a step within the cap carries no note");
-    assert!(whole_note(&mut h, 2).is_some(), "step 2's note stays on the outcome");
+    assert_eq!(
+        answered(&mut h, &answer(&noted(42))),
+        1,
+        "part 2 written, step 4 asked"
+    );
+    assert!(
+        whole_note(&mut h, 3).is_none(),
+        "a step within the cap carries no note"
+    );
+    assert!(
+        whole_note(&mut h, 2).is_some(),
+        "step 2's note stays on the outcome"
+    );
     assert!(asked_last(&mut h).contains(NAMES[2]), "{}", asked_last(&mut h));
-    assert_eq!(answered(&mut h, &answer(&noted(53))), 0, "the last step: nothing more asked");
+    assert_eq!(
+        answered(&mut h, &answer(&noted(53))),
+        0,
+        "the last step: nothing more asked"
+    );
     assert_eq!(main_st(&h), noted(53));
     assert_eq!(versions(&mut h), before + 4, "four steps, four versions");
     let o = sim(&mut h).instruct.outcome.clone().expect("an outcome");
     assert!(
-        o.status.starts_with("All 4 steps applied. Step 4 of 4: Updated main.st"),
+        o.status
+            .starts_with("All 4 steps applied. Step 4 of 4: Updated main.st"),
         "{:?}",
         o.status
     );
@@ -1363,7 +1400,11 @@ fn step_two_over_the_cap_tail(h: &mut Harness) {
     let more = answered(h, &answer(&noted(41)));
     assert_eq!(more, 1, "step 2 over the cap is asked for as smaller steps first");
     assert_eq!(answered(h, &plan(&PARTS)), 1, "part 1 asked");
-    assert_eq!(answered(h, &answer(&noted(41))), 1, "part 1 over the cap: written whole, part 2 asked");
+    assert_eq!(
+        answered(h, &answer(&noted(41))),
+        1,
+        "part 1 over the cap: written whole, part 2 asked"
+    );
     assert_eq!(main_st(h), noted(41));
 }
 
@@ -1432,7 +1473,12 @@ fn a_checked_step_whose_split_comes_back_as_one_step_or_none_is_written_whole() 
         assert_eq!(main_st(&h), noted(41), "{what}: the kept answer is written");
         assert_eq!(versions(&mut h), before + 1, "{what}: as its own version");
         assert_written_whole(&mut h, 2, "31 lines");
-        let status = sim(&mut h).instruct.outcome.clone().map(|o| o.status).unwrap_or_default();
+        let status = sim(&mut h)
+            .instruct
+            .outcome
+            .clone()
+            .map(|o| o.status)
+            .unwrap_or_default();
         assert!(status.starts_with("Step 2 of 3"), "{what}: {status:?}");
         assert!(asked_last(&mut h).contains(NAMES[2]), "{what}");
     }
@@ -1456,7 +1502,12 @@ fn a_checked_step_whose_split_request_runs_out_of_room_is_written_whole() {
         "31 lines",
         Some("the answer ran out of room before it was finished"),
     );
-    assert_eq!(requests(&mut h), n + 1, "then step 3 is asked: {}", screen_text(&h));
+    assert_eq!(
+        requests(&mut h),
+        n + 1,
+        "then step 3 is asked: {}",
+        screen_text(&h)
+    );
     assert!(asked_last(&mut h).contains(NAMES[2]));
 }
 
@@ -1477,13 +1528,20 @@ fn a_split_into_parts_drops_the_kept_answer_for_good() {
         let mut h = tall_page();
         step_two_over_the_cap(&mut h, &noted(41));
         assert_eq!(answered(&mut h, &plan(&PARTS)), 1, "{what}: part 1 asked");
-        assert_eq!(answered(&mut h, &answer(&noted(15))), 1, "{what}: part 1 written, part 2 asked");
+        assert_eq!(
+            answered(&mut h, &answer(&noted(15))),
+            1,
+            "{what}: part 1 written, part 2 asked"
+        );
         assert_eq!(
             main_st(&h),
             noted(15),
             "{what}: part 1's own answer, not the kept one"
         );
-        assert!(whole_note(&mut h, 2).is_none(), "{what}: part 1 is no step written whole");
+        assert!(
+            whole_note(&mut h, 2).is_none(),
+            "{what}: part 1 is no step written whole"
+        );
         assert!(asked_last(&mut h).contains("note 15 to note 19"), "{what}");
         assert_eq!(answered(&mut h, &answer(&noted(20))), 1, "{what}: part 2 written");
         assert_eq!(main_st(&h), noted(20), "{what}");
@@ -1560,7 +1618,8 @@ fn a_step_written_whole_with_an_unnamed_output_carries_the_warning_and_the_note(
     let w = warnings(&mut h);
     assert!(
         w.len() == 1 && w[0].to_lowercase().contains("horn"),
-        "the unnamed output warns, as step 2's: {w:?} in {:?}", sim(&mut h).instruct.outcome
+        "the unnamed output warns, as step 2's: {w:?} in {:?}",
+        sim(&mut h).instruct.outcome
     );
     assert!(!whole_note(&mut h, 2).unwrap().to_lowercase().contains("horn"));
     // The last step: both notes are still there.
@@ -1575,8 +1634,17 @@ fn a_step_written_whole_with_an_unnamed_output_carries_the_warning_and_the_note(
     assert_eq!(more, 0, "the plan is done: {}", screen_text(&h));
     let o = sim(&mut h).instruct.outcome.clone().expect("an outcome");
     assert!(o.status.starts_with("All 3 steps applied."), "{:?}", o.status);
-    assert_eq!(warnings(&mut h), w, "step 2's warning to the end: {:?}", o.problems);
-    assert!(whole_note(&mut h, 2).is_some(), "and its size note: {:?}", o.problems);
+    assert_eq!(
+        warnings(&mut h),
+        w,
+        "step 2's warning to the end: {:?}",
+        o.problems
+    );
+    assert!(
+        whole_note(&mut h, 2).is_some(),
+        "and its size note: {:?}",
+        o.problems
+    );
 }
 
 /// The ways a request to the Agent can fail that the page's link can hand
@@ -1799,10 +1867,17 @@ fn a_reason_from_one_steps_failed_split_never_shows_on_a_later_step_written_whol
         );
     }
     assert_written_whole_because(&mut h, 2, "31 lines", Some("500"));
-    let status = sim(&mut h).instruct.outcome.clone().map(|o| o.status).unwrap_or_default();
-    assert!(status.starts_with("All 3 steps applied. Step 3 of 3:"), "{status:?}");
+    let status = sim(&mut h)
+        .instruct
+        .outcome
+        .clone()
+        .map(|o| o.status)
+        .unwrap_or_default();
+    assert!(
+        status.starts_with("All 3 steps applied. Step 3 of 3:"),
+        "{status:?}"
+    );
 }
-
 
 /// A step within the cap that moves an output the instruction does not
 /// name is written like any step, and its warning is on the plan's
@@ -1856,5 +1931,145 @@ fn a_steps_unnamed_output_warning_stays_on_the_outcome_to_the_end_of_the_plan() 
     assert_eq!(main_st(&h), noted_with_horn(31), "{}", screen_text(&h));
     let o = sim(&mut h).instruct.outcome.clone().expect("an outcome");
     assert!(o.status.starts_with("All 3 steps applied."), "{:?}", o.status);
-    assert_eq!(step_one(&mut h), w, "step 1's warning to the end: {:?}", o.problems);
+    assert_eq!(
+        step_one(&mut h),
+        w,
+        "step 1's warning to the end: {:?}",
+        o.problems
+    );
+}
+
+/// A plan Stopped after a step was written whole ends with that step's
+/// note still on the outcome: the step stays written (Stop keeps the
+/// steps already written), so the engineer is still told to look it over
+/// (the notes stay on the outcome to the end of the plan, 2026-12-05).
+#[test]
+fn stop_after_a_step_written_whole_keeps_its_note_on_the_outcome() {
+    let mut h = tall_page();
+    step_two_over_the_cap(&mut h, &noted(41));
+    assert_eq!(
+        answered(&mut h, &plan(&STEPS[1..2])),
+        1,
+        "written whole, step 3 asked"
+    );
+    assert!(whole_note(&mut h, 2).is_some(), "the note is on the outcome");
+    h.press("agent stop");
+    h.wait(0.5);
+    assert_eq!(main_st(&h), noted(41), "Stop keeps the steps written");
+    let page = screen_text(&h);
+    assert!(
+        page.contains("step 3 was not done and changed nothing"),
+        "the plan stopped at step 3: {page}"
+    );
+    let outcome = sim(&mut h).instruct.outcome.clone();
+    assert!(
+        whole_note(&mut h, 2).is_some(),
+        "step 2's note is still on the outcome the plan ended with: {outcome:?}"
+    );
+}
+
+// ---- marks (Nick, 2026-12-05: "show them to the user with highlights as
+// they come and at the end all of the new ones should be highlighted") ----
+
+/// After each step the code's marks are every line the plan has added so
+/// far, marked against main.st as it was before step 1: they grow step by
+/// step, and after the last they show everything the plan added.
+#[test]
+fn the_marks_grow_with_each_step_and_end_on_everything_the_plan_added() {
+    let mut h = page();
+    to_step_one_asked(&mut h, &STEPS);
+    for (n, more) in [(10_u32, 1), (20, 1), (31, 0)] {
+        assert_eq!(
+            answered(&mut h, &answer(&noted(n as usize))),
+            more,
+            "{}",
+            screen_text(&h)
+        );
+        h.wait(0.2);
+        let Some(m) = h.app.chrome.st_marks.clone() else {
+            panic!("after the step up to note {}: the plan's lines are marked", n - 1)
+        };
+        assert!(m.applies(&main_st(&h)), "the marks are of the file shown: {m:?}");
+        assert_eq!(
+            m.added,
+            (9..9 + n).collect::<Vec<_>>(),
+            "after the step up to note {}: every line the plan added so far",
+            n - 1
+        );
+        assert!(m.removed.is_empty(), "nothing removed: {m:?}");
+    }
+}
+
+/// The diagram's marks grow the same way: step 1 adds the horn, step 2
+/// and step 3 only notes; after each step the horn's blocks are still
+/// marked new, against the diagram as it was before step 1.
+#[test]
+fn the_diagram_marks_what_the_whole_plan_added_after_each_step() {
+    let mut h = page();
+    to_step_one_asked(&mut h, &STEPS);
+    let horn = |n: usize, scenario: String| {
+        format!("Why: as asked.\n\n```st\n{}```\n\n{scenario}", noted_with_horn(n))
+    };
+    let marked = |h: &mut Harness| -> (Vec<String>, usize) {
+        let v = sim(h).viewer.as_mut().expect("a diagram");
+        let (added, removed) = v.agent_change();
+        let labels = added
+            .iter()
+            .map(|id| v.module.pous[0].diagram.node(*id).label.to_ascii_lowercase())
+            .collect();
+        (labels, removed.len())
+    };
+    assert_eq!(
+        answered(&mut h, &horn(10, crate::instruct_tests::horn_follows())),
+        1,
+        "{}",
+        screen_text(&h)
+    );
+    h.wait(0.2);
+    let (first, gone) = marked(&mut h);
+    assert!(
+        first.iter().any(|l| l.contains("horn")),
+        "step 1's horn is marked: {first:?}"
+    );
+    assert_eq!(gone, 0, "nothing left the diagram");
+    for (n, more) in [(20, 1), (31, 0)] {
+        assert_eq!(answered(&mut h, &horn(n, follows())), more, "{}", screen_text(&h));
+        h.wait(0.2);
+        let (now, gone) = marked(&mut h);
+        assert_eq!(
+            now,
+            first,
+            "after the step up to note {}: the horn added by step 1 is still marked",
+            n - 1
+        );
+        assert_eq!(gone, 0);
+    }
+    assert_eq!(main_st(&h), noted_with_horn(31));
+}
+
+/// A change that is no plan's step marks against its own before, as it
+/// always has: after a plan, a one-go change applied by the arrow marks
+/// only its own line.
+#[test]
+fn a_change_after_a_plan_marks_against_its_own_before() {
+    let mut h = page();
+    to_step_one_asked(&mut h, &STEPS);
+    for n in [10, 20, 31] {
+        let _ = answered(&mut h, &answer(&noted(n)));
+    }
+    assert_eq!(main_st(&h), noted(31));
+    type_and_send(&mut h, "add one more note");
+    let more = answered(&mut h, &answer(&noted(32)));
+    assert_eq!(more, 0);
+    assert!(
+        h.has("agent pending"),
+        "a one-go change waits for Apply: {}",
+        screen_text(&h)
+    );
+    assert_eq!(main_st(&h), noted(31), "not written before the engineer says so");
+    h.apply_by_arrow();
+    h.wait(0.3);
+    assert_eq!(main_st(&h), noted(32));
+    let m = h.app.chrome.st_marks.clone().expect("the change is marked");
+    assert_eq!(m.added, vec![40], "only the note it added: {m:?}");
 }

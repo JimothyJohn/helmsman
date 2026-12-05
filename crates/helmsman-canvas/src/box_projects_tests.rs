@@ -879,6 +879,18 @@ pub(crate) fn apply_on_box(v: &mut BoxView) {
     );
 }
 
+/// Apply by its tick, where the green arrow cannot apply and deploy the
+/// held change (a deploy under way): the tick shows with its why.
+#[track_caller]
+pub(crate) fn apply_by_tick_on_box(v: &mut BoxView) {
+    assert!(
+        v.instruct.pending.is_some(),
+        "a change is held: {:?}",
+        v.instruct.outcome
+    );
+    press_on_box(v, "agent apply");
+}
+
 // ---- the tests ----
 
 /// Nick 2026-11-01 (project-history): the page lists the box's revisions
@@ -2413,7 +2425,10 @@ fn the_agent_on_a_box_saves_a_checked_answer_with_its_history_and_undo_restores_
     run(&b, &jar, &mut v, &ctx);
     // The arrow saved the change and opened "What changes on the
     // machine"; the engineer cancels it: saved, nothing deployed.
-    assert!(drawn_on_box(&mut v, "deploy sheet"), "the sheet is up after the save");
+    assert!(
+        drawn_on_box(&mut v, "deploy sheet"),
+        "the sheet is up after the save"
+    );
     press_on_box(&mut v, "deploy sheet cancel");
     assert!(!drawn_on_box(&mut v, "deploy sheet"), "Cancel shut the sheet");
     let o = v.instruct.outcome.clone().unwrap();
@@ -7014,10 +7029,7 @@ fn an_agent_answer_on_a_skipper_gets_its_placeholders_saved_with_it() {
     // first" (docs/UI.md, the Code header's Deploy; the arrow replaced
     // Apply here, Nick 2026-12-05): the other edit may be saved then, but
     // only after the change's own files.
-    let put = |f: &str| {
-        sent.iter()
-            .position(|q| q.method == "PUT" && q.url.ends_with(f))
-    };
+    let put = |f: &str| sent.iter().position(|q| q.method == "PUT" && q.url.ends_with(f));
     let (main, map) = (put("/files/main.st"), put("/files/io.map"));
     if let Some(notes) = put("/files/notes.st") {
         assert!(
@@ -7960,7 +7972,7 @@ fn on_a_box_show_changes_is_off_in_another_project_and_its_tip_names_the_project
             !h.drew("lamp := NOT start;"),
             "{name}: proposed line drawn in second"
         );
-        h.apply_by_arrow();
+        h.press("agent apply");
         settle_box(&b, &jar, &mut h);
         h.key(egui::Key::Enter);
         h.chord(Modifiers::COMMAND, egui::Key::Enter);
@@ -8052,7 +8064,7 @@ fn on_a_box_with_no_project_open_a_held_change_is_off_and_names_its_project() {
             ));
         }
     }
-    h.apply_by_arrow();
+    h.press("agent apply");
     h.press("agent show changes");
     settle_box(&b, &jar, &mut h);
     assert!(h.bv().instruct.pending.is_some(), "the clicks left it held");
@@ -8081,7 +8093,7 @@ fn on_a_box_a_change_held_for_a_renamed_project_writes_nothing() {
         h.bv().projects.open.as_ref().map(|o| o.name.as_str()),
         Some("line2")
     );
-    h.apply_by_arrow();
+    h.press("agent apply");
     settle_box(&b, &jar, &mut h);
     assert_eq!(lamp_line(&b, "line2").as_deref(), Some("lamp := start;"));
     assert!(h.bv().instruct.pending.is_some(), "still held");
@@ -8153,7 +8165,7 @@ fn on_a_box_a_change_is_not_written_or_drawn_into_a_project_that_took_its_name()
             ));
         }
         if drawn_on_page(&h, "agent apply") {
-            h.apply_by_arrow();
+            h.press("agent apply");
             settle_box(&b, &jar, &mut h);
             h.wait(0.3);
         }
@@ -8264,7 +8276,7 @@ fn off_for_good(b: &Bench, jar: &Jar, h: &mut Harness, name: &str, what: &str) -
         }
     }
     if drawn_on_page(h, "agent apply") {
-        h.apply_by_arrow();
+        h.press("agent apply");
         settle_box(b, jar, h);
         h.wait(0.2);
     }
@@ -9074,7 +9086,7 @@ fn on_a_box_a_raised_name_does_not_blame_an_earlier_request() {
         "it says the change can only be discarded: {tip:?}"
     );
     let before = on_box(&b, LOSING, "main.st");
-    h.apply_by_arrow();
+    h.press("agent apply");
     settle_box(&b, &jar, &mut h);
     assert_eq!(on_box(&b, LOSING, "main.st"), before, "nothing written");
 }

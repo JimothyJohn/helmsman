@@ -144,6 +144,18 @@ impl Summary {
         })
     }
 
+    /// [`Self::warning`] for a step written without being held (a plan's
+    /// steps are written as they come, Nick 2026-12-05).
+    #[must_use]
+    pub fn warning_applied(&self) -> Option<String> {
+        (!self.unnamed.is_empty()).then(|| {
+            format!(
+                "It changes {}, which the instruction does not name. Check it.",
+                join_names(&self.unnamed)
+            )
+        })
+    }
+
     /// A step held whole over the cap ([`Self::whole`]): how big it is,
     /// and that it could not be made smaller or that the request to split
     /// it failed and why. Shown, never blocking.

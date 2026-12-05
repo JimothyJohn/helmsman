@@ -1881,6 +1881,15 @@ impl Instruct {
         };
         let written = run.scope.file().unwrap_or(helmsman_project::MAIN).to_string();
         if plan.briefs.is_empty() && plan.scope != Scope::NewProject {
+            // Written by itself at once ([`writes_itself`]), so only a step
+            // that passes its checks: one that does not pauses the plan
+            // before the next step is built on it.
+            if check.red() {
+                plan.state = PlanState::Paused(check.problems());
+                run.mode = Mode::Steps(plan);
+                self.run = Some(run);
+                return Step::Wait;
+            }
             // Held for the engineer by itself; the plan moves on when it
             // is applied ([`Self::advance`]), so it is left as it is.
             let (k, n) = (plan.done + 1, plan.steps.len());
@@ -2249,6 +2258,9 @@ impl Instruct {
             if let Some(note) = summary.whole_note_applied() {
                 self.step_notes.push(format!("Step {k}: {note}"));
             }
+            if let Some(w) = summary.warning_applied() {
+                self.step_notes.push(format!("Step {k}: {w}"));
+            }
             for w in &apply.warnings {
                 self.step_notes.push(format!("Step {k}: {w}"));
             }
@@ -2393,6 +2405,7 @@ impl Instruct {
             "{} is no longer open on this page, so it is not known whether the box saved that step. Open it, look at History, then send the instruction again for the rest.",
             capital(&run.project)
         )];
+        o.problems.extend(self.step_notes.iter().cloned());
         self.outcome = Some(o);
         self.recall_held(&run.instruction, &run.project);
     }
@@ -2413,6 +2426,7 @@ impl Instruct {
         o.problems = vec![format!(
             "The step is in {file} on this page, unsaved. Save it, then send the instruction again for the rest."
         )];
+        o.problems.extend(self.step_notes.iter().cloned());
         self.outcome = Some(o);
         self.recall_held(&run.instruction, &run.project);
     }
@@ -2422,6 +2436,11 @@ impl Instruct {
     pub fn failed(&mut self, why: &str) {
         let run = self.run.take();
         let back = run.is_some();
+        // The steps it wrote are in the file, unreviewed: their notes stay
+        // on the outcome however the plan ends.
+        let wrote_steps = run
+            .as_ref()
+            .is_some_and(|r| per_step(r) && matches!(&r.mode, Mode::Steps(p) if p.done > 0));
         let status = run.map_or_else(
             || {
                 let w = sentence(why);
@@ -2448,6 +2467,9 @@ impl Instruct {
         let mut o = Outcome::new(Kind::Failed, status);
         if let Some(r) = &self.outcome {
             o.review.clone_from(&r.review);
+        }
+        if wrote_steps {
+            o.problems.clone_from(&self.step_notes);
         }
         self.outcome = Some(o);
         if back {
