@@ -315,7 +315,12 @@ fn voice_violations(what: &str, strings: &[String]) -> Vec<String> {
 #[test]
 fn what_a_visitor_reads_follows_the_voice_rules() {
     let mut bad = voice_violations("index.html", &visible_html(&page()));
-    bad.extend(voice_violations("account.js", &literals(&script())));
+    // a string that is an API path ("/domains/confirm/preview") is not read by anyone
+    let read_by_a_visitor: Vec<String> = literals(&script())
+        .into_iter()
+        .filter(|l| !l.starts_with('/') || l.contains(' '))
+        .collect();
+    bad.extend(voice_violations("account.js", &read_by_a_visitor));
     assert!(bad.is_empty(), "Voice (CLAUDE.md):\n{}", bad.join("\n"));
 }
 
@@ -628,6 +633,14 @@ fn the_markup_check_catches_what_it_is_for() {
 // ---- scripts/account-page.sh
 
 const SH: &str = "scripts/account-page.sh";
+
+/// The committed page as a deployed copy has it: the development loopback
+/// hosts are not in its connect-src.
+fn deployed(committed: &str) -> String {
+    committed
+        .replace(" http://127.0.0.1:*", "")
+        .replace(" http://localhost:*", "")
+}
 const PROD: &str = "https://api.helmsman.advin.io";
 
 /// A copy of the committed page in a docs directory of its own.
@@ -666,9 +679,17 @@ fn the_script_rewrites_both_places_and_nothing_else() {
     assert_eq!(api_host(&after), "https://api.staging.example.com");
     assert!(directive(&csp(&after), "connect-src").contains(&"https://api.staging.example.com"));
     assert!(!after.contains(PROD), "the old host is left somewhere");
+    // a deployed copy has no loopback host to connect to, and nothing else changed
+    assert_eq!(
+        directive(&csp(&after), "connect-src"),
+        ["'self'", "https://api.staging.example.com"],
+        "{}",
+        csp(&after)
+    );
+    assert!(!after.contains("127.0.0.1") && !after.contains("localhost"));
     assert_eq!(
         after.replace("https://api.staging.example.com", PROD),
-        before,
+        deployed(&before),
         "something else changed"
     );
     // the rewritten page still passes the rules above
@@ -677,7 +698,7 @@ fn the_script_rewrites_both_places_and_nothing_else() {
 }
 
 #[test]
-fn the_script_is_idempotent_and_round_trips_to_the_committed_page() {
+fn the_script_is_idempotent_and_every_run_ends_at_the_committed_page_without_loopback() {
     let (dir, file) = staged("round");
     let committed = std::fs::read(docs().join("account/index.html")).unwrap();
     let d = dir.to_str().unwrap();
@@ -698,11 +719,17 @@ fn the_script_is_idempotent_and_round_trips_to_the_committed_page() {
         "a trailing slash is the same host"
     );
     assert!(run_sh(&[d, PROD]).0);
+    // the loopback hosts are not put back, so the way home is the committed
+    // page without them, byte for byte
     assert_eq!(
-        std::fs::read(&file).unwrap(),
-        committed,
-        "back at the first host, the file is not the committed one"
+        read(&file),
+        deployed(&String::from_utf8(committed).unwrap()),
+        "back at the first host, the file is not the committed page less its loopback hosts"
     );
+    // a run on a copy that has been through it already still works
+    let again = std::fs::read(&file).unwrap();
+    assert!(run_sh(&[d, PROD]).0);
+    assert_eq!(std::fs::read(&file).unwrap(), again);
     let _ = std::fs::remove_dir_all(dir);
 }
 

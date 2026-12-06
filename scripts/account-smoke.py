@@ -194,7 +194,8 @@ class Env:
 
 
 def app_text(pg):
-    return pg.evaluate("document.querySelector('#banner').innerText + '\\n' + document.querySelector('#app').innerText")
+    # the section that holds the confirmation card, the banner and the app
+    return pg.evaluate("document.querySelector('#app').parentNode.innerText")
 
 
 def say(pg, pattern, secs=DEADLINE):
@@ -345,29 +346,6 @@ def t_rate_limited(r):
     assert len(env.mails("greedy@journey.test", "signin-code")) == 5, "a sixth code was sent"
 
 
-def t_email_link_and_fragment(r):
-    env = r.env
-    c = r.ctx()
-    pg = c.newpage()
-    pg.goto(env.url)
-    request_code(env, pg, "linker@journey.test")
-    mail = env.mails("linker@journey.test", "signin-code")[-1]
-    link = mail_link(mail, "email")
-    assert "code=" in link
-    pg2 = r.ctx().newpage()
-    pg2.goto(link + f"&accounts={env.api}")  # the override must come before the fragment
-    pg2.goto(env.page + "?accounts=" + env.api + link[link.index("#"):])
-    say(pg2, r"Signed in as linker@journey\.test")
-    h = pg2.evaluate("location.hash")
-    assert h == "", f"the fragment is still in the address: {h!r} ({pg2.url})"
-    assert "code=" not in pg2.url and "email=" not in pg2.url, pg2.url
-    hist = pg2.evaluate("history.length")
-    pg2.reload()
-    say(pg2, r"Signed in as linker@journey\.test")
-    assert pg2.evaluate("location.hash") == ""
-    del hist
-
-
 def t_name_persists(r):
     env = r.env
     pg = r.ctx().newpage()
@@ -492,12 +470,14 @@ def t_team_journey(r):
     # anyone holding the link, in a browser that is signed in as nobody
     anon = r.ctx().newpage()
     anon.goto(env.page + "?accounts=" + env.api + c_link[c_link.index("#"):])
+    say(anon, r"Confirm acme\.test")
+    anon.get_by_role("button", name=re.compile(r"^Confirm acme", re.I)).click()
     say(anon, r"acme\.test now belongs to Acme Works")
     assert anon.evaluate("location.hash") == "", "the confirmation token stays in the address"
     # the same link again is refused, in words
     again = r.ctx().newpage()
     again.goto(env.page + "?accounts=" + env.api + c_link[c_link.index("#"):])
-    until("the reused link to be answered", lambda: "Loading" not in app_text(again) and re.search(r"\w", app_text(again)))
+    say(again, r"used|no longer|expired|not found")
     not_say(again, r"now belongs to")
     t = app_text(again).split("SIGN IN")[0]
     r.expect(not re.search(r"\b(410|404|invalid_|expired_|token|not_found)\b", t), f"the refusal shows a code, not words:\n{t}")
@@ -742,6 +722,8 @@ def t_narrow_long_address(r):
 
 
 def t_unreachable(r):
+    """A read that cannot be answered says nothing was changed (it changed nothing); a write that
+    cannot be answered must not say so (it may have gone through), and keeps what was typed."""
     env = r.env
     c = r.ctx()
     pg = c.newpage()
@@ -749,18 +731,441 @@ def t_unreachable(r):
     env.stop_relay()
     pg.get_by_label("Name", exact=True).fill("Never Saved")
     pg.get_by_role("button", name="Save name").click()
-    say(pg, r"could not reach")
-    say(pg, r"nothing was changed|nothing has changed|not changed|nothing changed")
+    say(pg, r"did not answer|could not reach|may or may not")
+    t = app_text(pg)
+    r.expect(not re.search(r"nothing (was |has )?(been )?changed|not changed|no change", t, re.I),
+             f"a write that got no answer claims nothing changed:\n{t}")
+    assert pg.get_by_label("Name", exact=True).input_value() == "Never Saved", "the typed name was dropped"
     pg.reload()
     say(pg, r"could not reach")
     not_say(pg, r"Signed in as")
-    # the sign-in screen too
+
+
+def t_unreachable_keeps_the_code(r):
+    env = r.env
+    pg = r.ctx().newpage()
+    pg.goto(env.url)
+    code = request_code(env, pg, "slowcode@journey.test")
+    env.stop_relay()
+    pg.get_by_label("Six-digit code").fill(code)
+    pg.get_by_role("button", name="Sign in", exact=True).click()
+    say(pg, r"did not answer|could not reach|may or may not")
+    t = app_text(pg)
+    r.expect(not re.search(r"nothing (was |has )?(been )?changed|not changed|no change", t, re.I),
+             f"a sign-in that got no answer claims nothing changed:\n{t}")
+    assert pg.get_by_label("Six-digit code").input_value() == code, "the typed code was dropped"
+    not_say(pg, r"Signed in as")
+
+
+# ---- helpers for the round-two journeys: the setup goes through the API with a
+# browser context's own cookies, the thing under test through the page
+
+
+def track(env, pg):
+    """Every request the page makes to the service, as (METHOD, /path)."""
+    log = []
+    pg.on("request", lambda q: log.append((q.method, q.url[len(env.api):])) if q.url.startswith(env.api) else None)
+    return log
+
+
+def writes(log, since=0):
+    return [x for x in log[since:] if x[0] not in ("GET", "OPTIONS")]
+
+
+def at(env, frag, **q):
+    base = env.page + "?accounts=" + env.api
+    return base + frag
+
+
+def api_login(env, ctx, email):
+    """Sign a browser context in through the API (the marker cookie is the context's own)."""
+    before = len(env.mails(email, "signin-code"))
+    st, body = env.api_call(ctx, "POST", "/accounts/v1/signin/start", {"email": email})
+    assert st == 202, (st, body)
+    mail = env.next_mail(email, "signin-code", before)
+    code = re.search(r"\n\s+(\d{6})\n", mail).group(1)
+    st, body = env.api_call(ctx, "POST", "/accounts/v1/signin/verify", {"email": email, "code": code})
+    assert st == 200, (st, body)
+    return body
+
+
+def api_org(env, ctx, name):
+    st, body = env.api_call(ctx, "POST", "/accounts/v1/orgs", {"name": name})
+    assert st == 201, (st, body)
+    return body["id"]
+
+
+def api_join(env, r, owner_ctx, org, email, role):
+    """Invite an address, and have it accept in a context of its own, signed in."""
+    before = len(env.mails(email, "invitation"))
+    st, body = env.api_call(owner_ctx, "POST", f"/accounts/v1/orgs/{org}/invitations", {"email": email, "role": role})
+    assert st == 201, (st, body)
+    inv = body["id"]
+    c = r.ctx()
+    api_login(env, c, email)
+    st, body = env.api_call(c, "POST", f"/accounts/v1/invitations/{inv}/accept", {})
+    assert st == 200, (st, body)
+    return c
+
+
+def api_person(env, ctx, org, email):
+    st, body = env.api_call(ctx, "GET", f"/accounts/v1/orgs/{org}/members")
+    assert st == 200, (st, body)
+    return next(m["person_id"] for m in body["members"] if m["email"] == email)
+
+
+def api_verify_domain(env, ctx, org, domain):
+    before = len(env.mails(f"admin@{domain}", "domain-confirmation"))
+    st, body = env.api_call(ctx, "POST", f"/accounts/v1/orgs/{org}/domains", {"domain": domain, "method": "mailbox", "mailbox": "admin"})
+    assert st == 201, (st, body)
+    tok = mail_link(env.next_mail(f"admin@{domain}", "domain-confirmation", before), "confirm").split("=", 1)[1]
+    st, body = env.api_call(ctx, "POST", "/accounts/v1/domains/confirm", {"token": tok})
+    assert st == 200, (st, body)
+
+
+def press_then_yes(pg, first, yes=r"^Yes"):
+    """A button that asks first: press it, then answer the question."""
+    first.click()
+    b = pg.get_by_role("button", name=re.compile(yes, re.I))
+    until("the question's Yes button", lambda: b.count() >= 1)
+    b.first.click()
+
+
+# ---- round two: the links, and what asks twice
+
+
+def t_link_same_browser(r):
+    env = r.env
+    c = r.ctx()
+    pg = c.newpage()
+    pg.goto(env.url)
+    code = request_code(env, pg, "linker@journey.test")
+    link = mail_link(env.mails("linker@journey.test", "signin-code")[-1], "email")
+    pg2 = c.newpage()
+    log = track(env, pg2)
+    done = []
+    pg2.on("requestfinished", lambda q: done.append(q.url) if q.url.endswith("/accounts/v1/me") else None)
+    pg2.goto(at(env, link[link.index("#"):]))
+    until("the page to have asked who is signed in", lambda: done)
+    say(pg2, r"Press Sign in")
+    assert pg2.get_by_label("Six-digit code").input_value() == code, "the link did not fill the code"
+    assert "linker@journey.test" in app_text(pg2), "the link did not fill the address"
+    assert not [x for x in log if "signin" in x[1]], f"the page sent a sign-in request by itself: {log}"
+    not_say(pg2, r"Signed in as")
+    pg2.get_by_role("button", name="Sign in", exact=True).click()
+    say(pg2, r"Signed in as linker@journey\.test")
+    assert [x for x in log if x[1].endswith("/signin/verify")], log
+    assert pg2.evaluate("location.hash") == "", f"the fragment is still in the address: {pg2.url}"
+    assert "code=" not in pg2.url and "email=" not in pg2.url, pg2.url
+    pg2.reload()
+    say(pg2, r"Signed in as linker@journey\.test")
+
+
+def t_link_from_another_browser(r):
+    """Login CSRF: someone else's address and code, in a link, in a browser that did not ask for it."""
+    env = r.env
+    attacker = r.ctx()
+    ap = attacker.newpage()
+    ap.goto(env.url)
+    code = request_code(env, ap, "attacker@evil.test")
+    link = mail_link(env.mails("attacker@evil.test", "signin-code")[-1], "email")
+    victim = r.ctx()
+    vp = victim.newpage()
+    log = track(env, vp)
+    done = []
+    vp.on("requestfinished", lambda q: done.append(q.url) if q.url.endswith("/accounts/v1/me") else None)
+    vp.goto(at(env, link[link.index("#"):]))
+    until("the page to have asked who is signed in", lambda: done)
+    say(vp, r"Press Sign in")
+    assert not [x for x in log if "signin" in x[1]], f"the page sent the stranger's code by itself: {log}"
+    vp.get_by_role("button", name="Sign in", exact=True).click()
+    say(vp, r"different browser|another browser|other browser")
+    t = app_text(vp)
+    assert "Signed in as" not in t, t
+    r.expect(re.search(r"new code|Send a new code", t, re.I), f"it does not say what to do:\n{t}")
+    r.expect(not re.search(r"other_browser|403", t), f"it shows a code, not words:\n{t}")
+    st, body = env.api_call(victim, "GET", "/accounts/v1/me")
+    assert st == 401, f"the victim's browser holds a session: {st} {body}"
+    # no try was spent: the real owner of the code can still use it
+    ap.get_by_label("Six-digit code").fill(code)
+    ap.get_by_role("button", name="Sign in", exact=True).click()
+    say(ap, r"Signed in as attacker@evil\.test")
+
+
+def t_hostile_link(r):
+    env = r.env
+    c = r.ctx()
+    pg = c.newpage()
+    pg.add_init_script("window.__probe = 1")
+    cases = [
+        "#email=%3Cimg%20src%3Dx%20onerror%3Dwindow.__xss%3D1%3E%0A%1B%5B31mred&code=12%0A3456",
+        "#email=a%3Cimg%20src%3Dx%20onerror%3Dwindow.__xss%3D1%3E%40x.test&code=%3Cscript%3Ewindow.__xss%3D1%3C%2Fscript%3E",
+        "#email=%22%3E%3Cscript%3Ewindow.__xss%3D1%3C%2Fscript%3E%40x.test&code=123456",
+        "#email=bob%00%40x.test%0D%0Abcc%3Aevil%40x.test&code=1234%00",
+        "#invitation=%3Cimg%20src%3Dx%20onerror%3Dwindow.__xss%3D1%3E",
+        "#confirm=%3Cimg%20src%3Dx%20onerror%3Dwindow.__xss%3D1%3E%0A%1B%5B31m",
+        "#email=" + "a" * 5000 + "%40x.test&code=" + "9" * 5000,
+    ]
+    for frag in cases:
+        pg.goto(at(env, frag))
+        until("the page to settle", lambda: pg.evaluate("document.querySelector('#app').children.length") > 0)
+        # let the answer to anything it asked for arrive
+        pg.wait_for_function("!document.body.innerText.includes('Loading')")
+        t = app_text(pg)
+        assert pg.evaluate("window.__xss") is None, f"{frag[:40]}: a link ran as script"
+        assert pg.locator("main img, main script, main svg, main iframe").count() == 0 or pg.locator("main img[src='x']").count() == 0, "markup became elements"
+        assert pg.locator("img[src='x']").count() == 0, "markup became elements"
+        for bad in ("<img", "onerror", "<script", "evil@x.test", "\x1b", "\x00", "\r"):
+            assert bad not in t, f"{frag[:40]}: {bad!r} is rendered:\n{t[:600]}"
+        vals = pg.evaluate("[...document.querySelectorAll('#app input')].map(i => i.value)")
+        for v in vals:
+            assert not re.search(r"[\x00-\x1f\x7f<>]", v), f"{frag[:40]}: a field holds {v!r}"
+            assert len(v) <= 254, f"{frag[:40]}: a field holds {len(v)} characters"
+        assert pg.evaluate("document.documentElement.scrollWidth <= document.documentElement.clientWidth"), f"{frag[:40]}: scrolls sideways"
+
+
+def t_confirm_link(r):
+    env = r.env
+    oc = r.ctx()
+    owner = oc.newpage()
+    sign_in(env, owner, "boss@confirm.test")
+    owner.get_by_label("Organization name").fill("Confirm Works")
+    owner.get_by_role("button", name="Create organization").click()
+    say(owner, r"Your role: owner")
+    owner.get_by_label("Domain", exact=True).fill("confirm.test")
+    owner.get_by_label("Confirm from a mailbox at the domain").check()
+    before = len(env.mails("admin@confirm.test", "domain-confirmation"))
+    owner.get_by_role("button", name="Start the claim").click()
+    link = mail_link(env.next_mail("admin@confirm.test", "domain-confirmation", before), "confirm")
+    org = oc.pages and env.api_call(oc, "GET", "/accounts/v1/me")[1]["memberships"][0]["org"]["id"]
+
+    def status():
+        return env.api_call(oc, "GET", f"/accounts/v1/orgs/{org}/domains")[1]["domains"][0]["status"]
+    assert status() == "pending"
+
+    anon = r.ctx().newpage()
+    log = track(env, anon)
+    anon.goto(at(env, link[link.index("#"):]))
+    say(anon, r"Confirm confirm\.test")
+    t = app_text(anon)
+    assert "Confirm Works" in t and "confirm.test" in t, f"the preview shows neither organization nor domain:\n{t}"
+    assert any(x[1].endswith("/domains/confirm/preview") for x in log), log
+    assert not [x for x in log if x[1].endswith("/domains/confirm")], f"opening the link confirmed it: {log}"
+    assert not writes([x for x in log if not x[1].endswith("/preview")]), f"opening the link wrote: {log}"
+    assert status() == "pending", "opening the link changed the claim"
+    # Do not confirm changes nothing
+    n = len(log)
+    anon.get_by_role("button", name=re.compile("Do not confirm", re.I)).click()
+    until("the card to go", lambda: "Do not confirm" not in app_text(anon))
+    assert not writes(log, n), f"Do not confirm sent something: {log[n:]}"
+    assert status() == "pending", "Do not confirm changed the claim"
+    assert not [x for x in log if x[1].endswith("/domains/confirm")]
+    # open it again, and confirm on the press
+    anon.goto(at(env, link[link.index("#"):]))
+    say(anon, r"Confirm confirm\.test")
+    n = len(log)
+    anon.get_by_role("button", name=re.compile(r"^Confirm confirm", re.I)).click()
+    say(anon, r"confirm\.test now belongs to Confirm Works")
+    assert [x for x in log[n:] if x[1].endswith("/domains/confirm")], log[n:]
+    assert status() == "verified"
+    assert anon.evaluate("location.hash") == ""
+    # a second open says it is used
+    again = r.ctx().newpage()
+    again.goto(at(env, link[link.index("#"):]))
+    say(again, r"used|no longer|expired")
+    t = app_text(again)
+    assert "Confirm confirm.test" not in t
+    r.expect(re.search(r"used", t, re.I), f"a used link does not say it was used:\n{t}")
+    r.expect(not re.search(r"\b(404|410|not_found|invalid_)\b", t), f"a code, not words:\n{t}")
+
+
+def t_leave_and_sole_owner(r):
+    env = r.env
+    oc = r.ctx()
+    api_login(env, oc, "owner@leave.test")
+    org = api_org(env, oc, "Leave Team")
+    mc = api_join(env, r, oc, org, "mem@leave.test", "member")
+    # a member leaves: ends on "You left Leave Team" with no error
+    mp = mc.newpage()
+    mp.goto(env.url)
+    say(mp, r"Signed in as mem@leave\.test")
+    go_to_org(mp, "Leave Team")
+    press_then_yes(mp, mp.get_by_role("button", name=re.compile(r"^Leave Leave Team")))
+    say(mp, r"You left Leave Team")
+    assert mp.locator("[role=alert], .banner.bad").count() == 0, f"an error is shown after leaving:\n{app_text(mp)}"
+    st, body = env.api_call(oc, "GET", f"/accounts/v1/orgs/{org}/members")
+    assert "mem@leave.test" not in [m["email"] for m in body["members"]], body
+    # the only owner with someone else there cannot leave
+    mc2 = api_join(env, r, oc, org, "mem2@leave.test", "member")
+    op = oc.newpage()
+    op.goto(env.url)
+    say(op, r"Signed in as owner@leave\.test")
+    go_to_org(op, "Leave Team")
+    n = 0
+    first = op.get_by_role("button", name=re.compile(r"^Leave Leave Team"))
+    first.click()
+    yes = op.get_by_role("button", name=re.compile(r"^Yes", re.I))
+    if yes.count():
+        yes.first.click()
+    say(op, r"only owner|last owner|sole owner|another owner|make someone else")
+    st, body = env.api_call(oc, "GET", f"/accounts/v1/orgs/{org}")
+    assert st == 200, "the only owner left"
+    # the only owner alone cannot leave and is told to delete the organization
+    oc2 = r.ctx()
+    api_login(env, oc2, "solo@leave.test")
+    org2 = api_org(env, oc2, "Solo Team")
+    sp = oc2.newpage()
+    sp.goto(env.url)
+    say(sp, r"Signed in as solo@leave\.test")
+    go_to_org(sp, "Solo Team")
+    sp.get_by_role("button", name=re.compile(r"^Leave Solo Team")).click()
+    yes = sp.get_by_role("button", name=re.compile(r"^Yes", re.I))
+    if yes.count():
+        yes.first.click()
+    say(sp, r"delete")
+    t = app_text(sp)
+    assert re.search(r"delete (the|this|your) organization|delete it", t, re.I), f"it does not tell the owner to delete the organization:\n{t}"
+    assert "You left" not in t
+    st, body = env.api_call(oc2, "GET", f"/accounts/v1/orgs/{org2}")
+    assert st == 200, "the only owner left"
+
+
+def t_asks_twice(r):
+    """Self-demotion and merge: the first press sends nothing."""
+    env = r.env
+    oc = r.ctx()
+    api_login(env, oc, "boss@twice.test")
+    org = api_org(env, oc, "Twice Works")
+    co = api_join(env, r, oc, org, "co@outside.test", "member")
+    me = env.api_call(oc, "GET", "/accounts/v1/me")[1]["person"]["id"]
+    co_id = api_person(env, oc, org, "co@outside.test")
+    st, body = env.api_call(oc, "PATCH", f"/accounts/v1/orgs/{org}/members/{co_id}", {"role": "owner"})
+    assert st == 200, (st, body)
+    pg = oc.newpage()
+    log = track(env, pg)
+    pg.goto(env.url)
+    say(pg, r"Signed in as boss@twice\.test")
+    go_to_org(pg, "Twice Works")
+    row = pg.locator("tr", has_text="boss@twice.test")
+    row.get_by_role("combobox").select_option(label="Admin")
+    n = len(log)
+    row.get_by_role("button", name=re.compile("Change the role")).click()
+    until("a question", lambda: pg.get_by_role("button", name=re.compile(r"^Yes", re.I)).count() >= 1)
+    assert not writes(log, n), f"the first press of a self-demotion sent: {log[n:]}"
+    st, body = env.api_call(oc, "GET", f"/accounts/v1/orgs/{org}/members")
+    assert next(m["role"] for m in body["members"] if m["person_id"] == me) == "owner", "demoted on the first press"
+    pg.get_by_role("button", name=re.compile(r"^Yes", re.I)).first.click()
+    until("the demotion to be sent", lambda: [x for x in log[n:] if x[0] == "PATCH"])
+    until("the role to change", lambda: next(m["role"] for m in env.api_call(oc, "GET", f"/accounts/v1/orgs/{org}/members")[1]["members"] if m["person_id"] == me) == "admin")
+
+    # merge: a domain organization and a team whose people are all at the domain
+    dc = r.ctx()
+    api_login(env, dc, "boss@merge.test")
+    dom = api_org(env, dc, "Merge Home")
+    api_verify_domain(env, dc, dom, "merge.test")
+    # the boss is a member by domain now; make a team with only domain addresses (the boss, owner of both)
+    team = api_org(env, dc, "Merge Team")
+    pg2 = dc.newpage()
+    log2 = track(env, pg2)
+    pg2.goto(env.url)
+    say(pg2, r"Signed in as boss@merge\.test")
+    go_to_org(pg2, "Merge Home")
+    say(pg2, r"An organization you own")
+    pg2.get_by_label("An organization you own").select_option(label="Merge Team")
+    n = len(log2)
+    pg2.get_by_role("button", name=re.compile(r"^Merge into Merge Home")).click()
+    until("the question", lambda: pg2.get_by_role("button", name=re.compile(r"^Yes, merge", re.I)).count() == 1)
+    assert not writes(log2, n), f"the first press of Merge sent: {log2[n:]}"
+    assert env.api_call(dc, "GET", f"/accounts/v1/orgs/{team}")[0] == 200, "the team was merged on the first press"
+    pg2.get_by_role("button", name=re.compile(r"^Yes, merge", re.I)).click()
+    until("the merge to be sent", lambda: [x for x in log2[n:] if x[1].endswith("/merge")])
+    until("the team to be gone", lambda: env.api_call(dc, "GET", f"/accounts/v1/orgs/{team}")[0] == 404)
+
+
+def t_remove_buttons(r):
+    env = r.env
+    oc = r.ctx()
+    api_login(env, oc, "own1@roles.test")
+    org = api_org(env, oc, "Roles Works")
+    o2 = api_join(env, r, oc, org, "own2@roles.test", "member")
+    st, _ = env.api_call(oc, "PATCH", f"/accounts/v1/orgs/{org}/members/{api_person(env, oc, org, 'own2@roles.test')}", {"role": "owner"})
+    assert st == 200
+    a1 = api_join(env, r, oc, org, "adm1@roles.test", "admin")
+    api_join(env, r, oc, org, "adm2@roles.test", "admin")
+    api_join(env, r, oc, org, "mem@roles.test", "member")
+
+    def remove_buttons(pg):
+        go_to_org(pg, "Roles Works")
+        say(pg, r"Joined")
+        return {e: pg.locator("tr", has_text=e).get_by_role("button", name=re.compile("^Remove")).count()
+                for e in ("own1@roles.test", "own2@roles.test", "adm1@roles.test", "adm2@roles.test", "mem@roles.test")}
+    ap = a1.newpage()
+    ap.goto(env.url)
+    say(ap, r"Signed in as adm1@roles\.test")
+    got = remove_buttons(ap)
+    assert got["own1@roles.test"] == 0 and got["own2@roles.test"] == 0, f"an admin is offered Remove on an owner: {got}"
+    assert got["adm2@roles.test"] == 1 and got["mem@roles.test"] == 1, f"an admin is not offered Remove on an admin or a member: {got}"
+    assert got["adm1@roles.test"] == 0, f"an admin is offered Remove on themselves: {got}"
+    # an owner is offered it on the other owner
+    op = oc.newpage()
+    op.goto(env.url)
+    say(op, r"Signed in as own1@roles\.test")
+    got = remove_buttons(op)
+    assert got["own2@roles.test"] == 1 and got["adm1@roles.test"] == 1, f"an owner is not offered Remove on an owner and an admin: {got}"
+
+
+def t_delete_org_release_and_require(r):
+    env = r.env
+    oc = r.ctx()
+    api_login(env, oc, "boss@settings.test")
+    org = api_org(env, oc, "Settings Works")
+    api_verify_domain(env, oc, org, "settings.test")
+    pg = oc.newpage()
+    log = track(env, pg)
+    pg.goto(env.url)
+    say(pg, r"Signed in as boss@settings\.test")
+    go_to_org(pg, "Settings Works")
+    say(pg, r"settings\.test\s*VERIFIED|VERIFIED")
+    # require organization sign-in
+    sw = pg.get_by_role("switch", name=re.compile("Require organization sign-in", re.I))
+    until("the switch to be on offer", sw.is_enabled)
+    sw.check()
+    until("the setting to be kept", lambda: env.api_call(oc, "GET", f"/accounts/v1/orgs/{org}")[1]["require_org_sign_in"] is True)
+    pg.reload()
+    say(pg, r"Signed in as")
+    go_to_org(pg, "Settings Works")
+    assert pg.get_by_role("switch", name=re.compile("Require organization sign-in", re.I)).is_checked(), "the switch is off after a reload"
+    pg.get_by_role("switch", name=re.compile("Require organization sign-in", re.I)).uncheck()
+    until("the setting to be cleared", lambda: env.api_call(oc, "GET", f"/accounts/v1/orgs/{org}")[1]["require_org_sign_in"] is False)
+    # release the domain
+    n = len(log)
+    press_then_yes(pg, pg.get_by_role("button", name=re.compile(r"^Release")))
+    until("the claim to be released", lambda: env.api_call(oc, "GET", f"/accounts/v1/orgs/{org}/domains")[1]["domains"] == [])
+    assert [x for x in log[n:] if x[0] == "DELETE" and "/domains/" in x[1]], log[n:]
+    # delete the organization
+    n = len(log)
+    first = pg.get_by_role("button", name=re.compile(r"^Delete organization"))
+    first.click()
+    until("the question", lambda: pg.get_by_role("button", name=re.compile(r"^Yes", re.I)).count() >= 1)
+    assert env.api_call(oc, "GET", f"/accounts/v1/orgs/{org}")[0] == 200, "deleted on the first press"
+    assert not writes(log, n), f"the first press sent: {log[n:]}"
+    pg.get_by_role("button", name=re.compile(r"^Yes", re.I)).first.click()
+    until("the organization to be gone", lambda: env.api_call(oc, "GET", f"/accounts/v1/orgs/{org}")[0] == 404)
+    say(pg, r"deleted|Settings Works")
+    assert pg.locator("[role=alert], .banner.bad").count() == 0, f"an error after deleting:\n{app_text(pg)}"
 
 
 CHECKS = [
     ("sign in by code: wrong code shows the tries left", t_sign_in_code),
     ("a sixth code in an hour is refused in plain words", t_rate_limited),
-    ("the emailed link signs in and leaves no fragment", t_email_link_and_fragment),
+    ("a link opened in the same browser fills the code and waits for Sign in", t_link_same_browser),
+    ("a stranger's link in another browser does not sign in, and says why", t_link_from_another_browser),
+    ("a hostile link is never rendered", t_hostile_link),
+    ("a domain link previews, changes nothing until Confirm, and is used once", t_confirm_link),
+    ("leaving an organization, and the only owner", t_leave_and_sole_owner),
+    ("self-demotion and merge need a second press", t_asks_twice),
+    ("Remove is offered to an admin on admins and members, never on an owner", t_remove_buttons),
+    ("require organization sign-in, release a domain, delete an organization", t_delete_org_release_and_require),
     ("a name is kept over a reload", t_name_persists),
     ("the keyboard alone signs in", t_keyboard_only),
     ("a team: invitations, roles, the wrong person, a guest, a domain, removal and restoring", t_team_journey),
@@ -772,7 +1177,8 @@ CHECKS = [
     ("the ?accounts= override is ignored off localhost", t_override_ignored),
     ("360 px wide: no sideways scroll on any screen", t_narrow_screen),
     ("360 px wide: long addresses and long names do not scroll sideways", t_narrow_long_address),
-    ("the service not answering is said in plain words", t_unreachable),
+    ("a write the service does not answer does not claim nothing changed", t_unreachable),
+    ("a sign-in the service does not answer keeps the typed code", t_unreachable_keeps_the_code),
 ]
 
 

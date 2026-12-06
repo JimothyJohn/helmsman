@@ -748,24 +748,44 @@ scripts/account-page.sh.
 
 - **Sign in.** Account in the menu, type an address, Send code (or Enter),
   type the six-digit code from the email, Sign in. A wrong code says how many
-  tries are left. The emailed link (`#email=&code=`) signs in and leaves
-  nothing of it in the address bar. Tab and Enter alone do all of it.
+  tries are left. A code works only in the browser that asked for it: the
+  emailed link (`#email=&code=`) fills the two fields and waits, sending
+  nothing until Sign in is pressed, and leaves nothing of itself in the
+  address bar. Opened in another browser, with someone else's address and
+  code, it does not sign anyone in and says the code was asked for in a
+  different browser, with Send a new code as the way on. An address or
+  code in a link that is not one (markup, control characters, thousands of
+  characters) is left out and never shown. Tab and Enter alone do all of it.
 - **Your name and what is kept.** Name, Save name: kept over a reload. The
   habits Helmsman has noted are listed, each can be cleared, or all.
 - **An organization.** Create an organization (you are its owner); invite by
-  address as Guest or Member; the invitee opens the emailed link
+  address as Guest, Member or Admin; the invitee opens the emailed link
   (`#invitation=`), signs in and Accepts; opened by another address it says
-  the invitation is meant for another address. Owners and admins change a
-  role and Remove a member; a person removed from a claimed domain is listed
-  under Removed addresses and Restore brings them back.
-- **A domain.** Claim a domain by DNS record or from a mailbox at it; the
-  mailbox link (`#confirm=`) confirms it, once. Everyone with an address
-  there is then a member at their next sign-in. A guest sees only the
-  organization's name and their role.
+  the invitation is meant for another address. Owners change a role; an
+  owner or admin Removes a member. An admin is offered Remove on admins,
+  members and guests and never on an owner; only an owner removes an
+  owner. Changing your own role away from owner, and Merge, ask a second
+  time (Yes, change my role / Yes, merge) and send nothing on the first
+  press. A person removed from a claimed domain is listed under Removed
+  addresses and Restore brings them back.
+- **Leave, delete, release.** Leave asks once and ends on "You left ..."
+  (the sign-in screen, no error: leaving ends the person's sign-ins). The
+  only owner cannot leave, with others there or alone, and is told to hand
+  ownership on or to delete the organization. Delete organization asks
+  once. Release (a verified domain) asks once.
+- **A domain.** Claim a domain by DNS record or from a mailbox at it. The
+  mailbox link (`#confirm=`) writes nothing when opened: it shows which
+  organization would take which domain and what that means, and confirms
+  only on Confirm. Do not confirm changes nothing. The link works once; a
+  second opening says it was used. Everyone with an address there is then a
+  member at their next sign-in. "Require organization sign-in" can be
+  switched on once a domain is verified, and off again. A guest sees only
+  the organization's name and their role.
 - **Sign out, here or everywhere, and delete the account** (the button stays
   off until the address is typed).
-- **Failures read as words.** A service that does not answer says it could
-  not be reached and that nothing was changed; a sixth code in an hour says
-  to wait. Names are shown as text, never as markup. The `?accounts=`
-  address is honoured only on a localhost page. At 360 px no screen scrolls
-  sideways.
+- **Failures read as words.** A read the service does not answer says it
+  could not be reached and that nothing was changed; a write it does not
+  answer says it may or may not have gone through, and keeps what was typed
+  (a name, a six-digit code). A sixth code in an hour says to wait. Names
+  are shown as text, never as markup. The `?accounts=` address is honoured
+  only on a localhost page. At 360 px no screen scrolls sideways.
