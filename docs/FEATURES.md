@@ -733,3 +733,71 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   the file on screen there never shows one. Tests: `box_projects_tests`
   (`kept`, `deleting_the_shown_file`), `ui_tests::files_tab`
   (`playground`).
+- **The playground's account** (docs/decisions/accounts-and-orgs.md; the
+  service is the relay's accounts function, its contract agent-relay's
+  docs/accounts-protocol.md). A playground built with
+  `HELMSMAN_ACCOUNTS_URL` (scripts/build-playground.sh; `make staging`
+  and `make ship` pass the relay stack's `AccountsUrl`) asks the service
+  who is signed in; a build without it is the page as before.
+  - *Signed out.* The header's right group shows Sign in (`account sign
+    in`); it opens the site's `/account/` page in the same tab. The
+    simulation, editing and the browser's projects are all there. The
+    Describe tab says Describe needs sign-in (`describe sign in text`)
+    with its own Sign in (`describe sign in`, the same page) and sends no
+    turn. On the visitor's own key Describe works signed out, the turn
+    sent with no ticket (decisions: "Describe and the Agent need an
+    account (or the visitor's own key)"). With the service not
+    answering it says the account service cannot be reached and what to
+    check, sends nothing, and the simulation and the
+    browser's projects are as they were.
+  - *Signed in.* The badge (`account menu`) shows the person's name, or
+    the address while they have none, cut short so the header and the
+    panes keep their widths whatever the name holds (markup is drawn as
+    text). Its menu has Account (`account page`, the `/account/` page)
+    and Sign out (`account sign out`: the service ends the session, the
+    badge is Sign in again). Each Describe turn carries the person's
+    chat ticket (`x-account-ticket`); a turn refused `ticket_expired`
+    gets a new ticket and goes once more, and refused again says in
+    plain words that nothing was changed. `allowance_spent` says today's
+    turns are used up and when they come back, and is not retried. Every
+    control here is reached with Tab and pressed with Enter or Space.
+  - *Programs.* The person's home space holds the true copy and the
+    browser is a cache. A project saved while signed in is a program
+    there (its `.zip`), each save naming the version it started from. A
+    change made in another browser replaces the copy here when this one
+    has none of its own; a new browser signed in as the same person gets
+    the programs. Changed on both sides, both are kept: the account's
+    copy under its name and this browser's beside it as `<name>
+    (conflict, <date>, <who>)`, here and in the account, and the page
+    says so. Saves made with the service out of reach stay here marked
+    "not saved to your account yet" and go up when it answers. A program
+    deleted elsewhere keeps the copy here, and the page says it is no
+    longer in the account. At the first sign-in in a browser its
+    projects are offered once (`account offer`): Bring them in (`account
+    offer bring`) puts each in the account and removes nothing here;
+    Keep them in this browser only (`account offer keep`) sends none, and
+    projects made later go up. In an organization's space a program's
+    author may tick Only me (`account only me`), and untick it; the
+    account then holds it as private, which the organization's admins
+    still see (decisions: "Admins still see it, and sign-in says so"),
+    so the control says so too. A program in the account the page cannot
+    open is named in plain words, without file-format terms, and nothing
+    here changes. Program names from the
+    account (up to 120 characters, any markup) arrive as projects whose
+    rows stay inside the Files pane, and a name never becomes a path.
+  - *Sign-out and an ended session.* Signing out keeps the person's own
+    projects here and stops syncing: a save afterwards sends nothing to
+    the account. A session ended elsewhere (signed out everywhere) turns
+    the badge back to Sign in at the page's next look, with every saved
+    project and the open edit still here.
+  - *Settings* (light mode, word wrap and the rest of the typed record)
+    follow the person: a change goes to the account, another browser
+    takes the account's newer copy, an older one never replaces it, and
+    nobody else sees them. A kind of slip the Agent calls a habit (said
+    three times) is written to the account, where only the person sees
+    it and clears it (the site's `/account/` page); a habit the account
+    already holds counts on the next page. No test reaches this yet:
+    which slips have a kind is not written down here.
+  Tests: `ui_tests::accounts` (each starts its own `agent-relay-local`
+  from `HELMSMAN_ACCOUNTS_RELAY_BIN` and is skipped without it); in the
+  browser, `scripts/playground-accounts-smoke.py`.

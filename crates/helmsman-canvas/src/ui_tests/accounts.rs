@@ -11,6 +11,7 @@
 //! Without the variable each test prints why and asserts nothing.
 
 use std::cell::RefCell;
+use std::fmt::Write as _;
 use std::io::{Read as _, Write as _};
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
@@ -187,8 +188,8 @@ impl Relay {
                 let subject = text.lines().find(|l| l.starts_with("Subject:")).unwrap();
                 return subject
                     .split_whitespace()
-                    .find(|w| w.len() == 6 && w.bytes().all(|b| b.is_ascii_digit()))
-                    .expect("a six-digit code")
+                    .find(|w| w.len() >= 6 && w.bytes().all(|b| b.is_ascii_digit()))
+                    .expect("a sign-in code")
                     .to_string();
             }
         }
@@ -290,12 +291,12 @@ fn http(method: &str, url: &str, headers: &[(&str, &str)], body: Option<&[u8]>) 
     let mut head = format!("{method} {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n");
     for (k, v) in headers {
         if !v.is_empty() {
-            head.push_str(&format!("{k}: {v}\r\n"));
+            let _ = write!(head, "{k}: {v}\r\n");
         }
     }
     let body = body.unwrap_or_default();
     if !body.is_empty() || !matches!(method, "GET" | "DELETE") {
-        head.push_str(&format!("Content-Length: {}\r\n", body.len()));
+        let _ = write!(head, "Content-Length: {}\r\n", body.len());
     }
     head.push_str("\r\n");
     s.write_all(head.as_bytes()).unwrap();
@@ -511,13 +512,12 @@ fn tab_to(h: &mut Harness, target: Rect) -> bool {
     for _ in 0..200 {
         h.frame(vec![tab_key()]);
         h.frame(vec![]);
-        let focused = h.ctx.memory(|m| m.focused());
-        if let Some(id) = focused {
-            if let Some(r) = h.ctx.read_response(id) {
-                if r.rect.intersects(target) && (r.rect.center() - target.center()).length() < 4.0 {
-                    return true;
-                }
-            }
+        let focused = h.ctx.memory(eframe::egui::Memory::focused);
+        if let Some(r) = focused.and_then(|id| h.ctx.read_response(id))
+            && r.rect.intersects(target)
+            && (r.rect.center() - target.center()).length() < 4.0
+        {
+            return true;
         }
     }
     false
@@ -553,7 +553,6 @@ fn save_project(h: &mut Harness, name: &str, text: &str) {
     v.proj.save();
 }
 
-
 /// Types `text` into the Describe tab's box and presses Send.
 fn describe(h: &mut Harness, text: &str) {
     show_describe(h);
@@ -571,7 +570,12 @@ fn answer_turn(h: &mut Harness, n: usize, chat: &str) -> Reply {
     let path = &req.url[req.url.find("/demo/").expect("a free-chat turn")..];
     let mut headers: Vec<(&str, &str)> = req.headers().iter().map(|(k, v)| (*k, v.as_str())).collect();
     headers.push(("origin", ORIGIN));
-    let r = http("POST", &format!("{chat}{path}"), &headers, Some(req.body.as_bytes()));
+    let r = http(
+        "POST",
+        &format!("{chat}{path}"),
+        &headers,
+        Some(req.body.as_bytes()),
+    );
     let body = String::from_utf8_lossy(&r.body).to_string();
     let inbox = &mut sim(h).link.inbox;
     if r.status == 200 {
@@ -638,7 +642,12 @@ fn signed_out_the_header_offers_sign_in_and_describe_sends_nothing() {
         sim(&mut h).link.sent.len(),
         before,
         "no turn goes to the chat signed out: {:?}",
-        sim(&mut h).link.sent.iter().map(|(_, r)| (r.url.clone(), r.header("x-account-ticket").map(str::to_string))).collect::<Vec<_>>()
+        sim(&mut h)
+            .link
+            .sent
+            .iter()
+            .map(|(_, r)| (r.url.clone(), r.header("x-account-ticket").map(str::to_string)))
+            .collect::<Vec<_>>()
     );
     h.wait(0.3);
     let text = all_text(&mut h);
@@ -700,13 +709,23 @@ fn the_badge_shows_the_person_and_its_menu_opens_the_account_page_and_signs_out(
     h2.wait(0.2);
     assert!(h2.has("account page") && h2.has("account sign out"));
     h2.press("account page");
-    assert!(h2.opened.last().is_some_and(|u| u.ends_with("account/")), "{:?}", h2.opened);
+    assert!(
+        h2.opened.last().is_some_and(|u| u.ends_with("account/")),
+        "{:?}",
+        h2.opened
+    );
     h2.press("account menu");
     h2.wait(0.2);
     h2.press("account sign out");
     let sent = settle(&mut h2, Net::Up);
-    assert!(sent.iter().any(|r| r.url.ends_with("/signout")), "the service is told");
-    assert!(h2.has("account sign in") && !signed_in(&h2), "the badge is back to Sign in");
+    assert!(
+        sent.iter().any(|r| r.url.ends_with("/signout")),
+        "the service is told"
+    );
+    assert!(
+        h2.has("account sign in") && !signed_in(&h2),
+        "the badge is back to Sign in"
+    );
     let me = relay.call(&cookie, "GET", "/me", None);
     assert_eq!(me.status, 401, "the session is over at the service");
     // The first page, still open, finds out at its next look.
@@ -746,10 +765,16 @@ fn a_hostile_or_long_name_is_text_and_moves_nothing() {
         assert!(signed_in(&h), "{name}");
         assert_eq!(widths(&h), (left, right), "{name}: the panes keep their widths");
         let badge = h.rect("account menu");
-        assert!(badge.right() <= h.size.x && badge.left() >= 0.0, "{name}: the badge is on the page: {badge:?}");
+        assert!(
+            badge.right() <= h.size.x && badge.left() >= 0.0,
+            "{name}: the badge is on the page: {badge:?}"
+        );
         for k in ["editor", "monitor", "help", "title", "mark", "bar menu"] {
             if let Some(r) = h.app.chrome.rect(k) {
-                assert!(!r.intersects(badge.shrink(1.0)), "{name}: the badge covers {k}: {badge:?} {r:?}");
+                assert!(
+                    !r.intersects(badge.shrink(1.0)),
+                    "{name}: the badge covers {k}: {badge:?} {r:?}"
+                );
             }
         }
         assert!(h.small_text().is_empty(), "{name}: {:?}", h.small_text());
@@ -776,14 +801,22 @@ fn signed_in_a_turn_carries_a_ticket_the_chat_accepts() {
     settle(&mut h, Net::Up);
     let n = sim(&mut h).link.sent.len();
     assert!(n >= 1, "the turn went");
-    let ticket = sim(&mut h).link.sent[n - 1].1.header("x-account-ticket").map(str::to_string);
+    let ticket = sim(&mut h).link.sent[n - 1]
+        .1
+        .header("x-account-ticket")
+        .map(str::to_string);
     assert!(
-        ticket.as_deref().is_some_and(|t| t.len() == 64 && t.bytes().all(|b| b.is_ascii_hexdigit())),
+        ticket
+            .as_deref()
+            .is_some_and(|t| t.len() == 64 && t.bytes().all(|b| b.is_ascii_hexdigit())),
         "with the ticket: {ticket:?}"
     );
     let r = answer_turn(&mut h, n - 1, &relay.chat);
     assert!(
-        !matches!(error_type(&r).as_str(), "sign_in_required" | "ticket_expired" | "invalid_request"),
+        !matches!(
+            error_type(&r).as_str(),
+            "sign_in_required" | "ticket_expired" | "invalid_request"
+        ),
         "the chat took the ticket: {} {}",
         r.status,
         String::from_utf8_lossy(&r.body)
@@ -811,7 +844,10 @@ fn an_expired_ticket_is_renewed_and_the_turn_sent_again_once() {
     describe(&mut h, "keep the lamp on");
     settle(&mut h, Net::Up);
     let n = sim(&mut h).link.sent.len();
-    let first = sim(&mut h).link.sent[n - 1].1.header("x-account-ticket").map(str::to_string);
+    let first = sim(&mut h).link.sent[n - 1]
+        .1
+        .header("x-account-ticket")
+        .map(str::to_string);
     let r = answer_turn(&mut h, n - 1, &stranger.chat);
     assert_eq!((r.status, error_type(&r).as_str()), (401, "ticket_expired"));
     let asked = settle(&mut h, Net::Up);
@@ -821,7 +857,10 @@ fn an_expired_ticket_is_renewed_and_the_turn_sent_again_once() {
     );
     let m = sim(&mut h).link.sent.len();
     assert_eq!(m, n + 1, "the turn is sent again, once");
-    let second = sim(&mut h).link.sent[m - 1].1.header("x-account-ticket").map(str::to_string);
+    let second = sim(&mut h).link.sent[m - 1]
+        .1
+        .header("x-account-ticket")
+        .map(str::to_string);
     assert!(second.is_some() && second != first, "with the new ticket");
     let r = answer_turn(&mut h, m - 1, &stranger.chat);
     assert_eq!(error_type(&r), "ticket_expired");
@@ -830,8 +869,14 @@ fn an_expired_ticket_is_renewed_and_the_turn_sent_again_once() {
     assert_eq!(sim(&mut h).link.sent.len(), m, "no third try");
     let said = outcome(&mut h);
     assert!(!said.is_empty(), "the tab says why");
-    assert!(!said.contains("ticket_expired") && !said.contains("401"), "in plain words: {said}");
-    assert!(said.contains("Nothing was changed") || said.contains("unchanged"), "{said}");
+    assert!(
+        !said.contains("ticket_expired") && !said.contains("401"),
+        "in plain words: {said}"
+    );
+    assert!(
+        said.contains("Nothing was changed") || said.contains("unchanged"),
+        "{said}"
+    );
     assert_eq!(sim(&mut h).proj.files, file, "nothing was changed");
 }
 
@@ -840,7 +885,9 @@ fn an_expired_ticket_is_renewed_and_the_turn_sent_again_once() {
 /// tried again, and nothing was changed.
 #[test]
 fn a_spent_allowance_says_when_turns_come_back_and_changes_nothing() {
-    let Some(relay) = Relay::start(&[("RELAY_DEMO_COMPANY_TURNS_PER_DAY", "1")]) else { return };
+    let Some(relay) = Relay::start(&[("RELAY_DEMO_COMPANY_TURNS_PER_DAY", "1")]) else {
+        return;
+    };
     let cookie = relay.sign_in("alice@acme.com");
     let mut h = load(
         &relay,
@@ -876,7 +923,10 @@ fn a_spent_allowance_says_when_turns_come_back_and_changes_nothing() {
         said.contains("tomorrow") || said.contains("come back"),
         "and when they come back: {said}"
     );
-    assert!(!said.contains("allowance_spent") && !said.contains("429"), "{said}");
+    assert!(
+        !said.contains("allowance_spent") && !said.contains("429"),
+        "{said}"
+    );
     assert_eq!(sim(&mut h).proj.files, file);
 }
 
@@ -900,19 +950,38 @@ fn a_project_made_signed_in_is_kept_in_the_account_and_each_save_moves_its_versi
     save_project(&mut h, "line_two", LAMP);
     settle(&mut h, Net::Up);
     let list = relay.programs(&cookie, &home);
-    let p = named(&list, "line_two").unwrap_or_else(|| panic!("in the account: {list:?}")).clone();
+    let p = named(&list, "line_two")
+        .unwrap_or_else(|| panic!("in the account: {list:?}"))
+        .clone();
     assert_eq!(p["version"], 1);
     let id = p["id"].as_str().unwrap();
-    assert_eq!(main_st(&relay.bytes(&cookie, &home, id).body).as_deref(), Some(LAMP));
+    assert_eq!(
+        main_st(&relay.bytes(&cookie, &home, id).body).as_deref(),
+        Some(LAMP)
+    );
     let edited = LAMP.replace("TRUE", "FALSE");
     save_project(&mut h, "line_two", &edited);
     let sent = settle(&mut h, Net::Up);
-    let put = sent.iter().find(|r| r.method == "PUT" && r.url.contains(id)).expect("a save");
-    assert_eq!(put.header("if-match"), Some("\"1\""), "names the version it started from");
+    let put = sent
+        .iter()
+        .find(|r| r.method == "PUT" && r.url.contains(id))
+        .expect("a save");
+    assert_eq!(
+        put.header("if-match"),
+        Some("\"1\""),
+        "names the version it started from"
+    );
     let list = relay.programs(&cookie, &home);
-    assert_eq!(list.iter().filter(|p| p["name"] == "line_two").count(), 1, "one program, not two");
+    assert_eq!(
+        list.iter().filter(|p| p["name"] == "line_two").count(),
+        1,
+        "one program, not two"
+    );
     assert_eq!(named(&list, "line_two").unwrap()["version"], 2);
-    assert_eq!(main_st(&relay.bytes(&cookie, &home, id).body).as_deref(), Some(edited.as_str()));
+    assert_eq!(
+        main_st(&relay.bytes(&cookie, &home, id).body).as_deref(),
+        Some(edited.as_str())
+    );
 }
 
 /// The account is the true copy: a program changed in another browser
@@ -930,13 +999,19 @@ fn a_change_made_elsewhere_reaches_this_browser_and_a_fresh_browser_gets_the_pro
     let mut h = load(&relay, &b);
     save_project(&mut h, "line_two", LAMP);
     settle(&mut h, Net::Up);
-    let p = named(&relay.programs(&cookie, &home), "line_two").cloned().expect("uploaded");
+    let p = named(&relay.programs(&cookie, &home), "line_two")
+        .cloned()
+        .expect("uploaded");
     let id = p["id"].as_str().unwrap();
     let theirs = LAMP.replace("lamp := TRUE", "lamp := NOT lamp");
     assert_eq!(relay.put(&cookie, &home, id, 1, &zip_with(&theirs)).status, 200);
     later(&mut h, 2 * 60_000);
     settle(&mut h, Net::Up);
-    let local = sim(&mut h).proj.saved.get("line_two").and_then(|f| f.get("main.st").map(str::to_string));
+    let local = sim(&mut h)
+        .proj
+        .saved
+        .get("line_two")
+        .and_then(|f| f.get("main.st").map(str::to_string));
     assert_eq!(local.as_deref(), Some(theirs.as_str()), "the newer copy is here");
     // Another browser, signed in as the same person, with nothing kept.
     let mut fresh = load(
@@ -948,8 +1023,16 @@ fn a_change_made_elsewhere_reaches_this_browser_and_a_fresh_browser_gets_the_pro
     );
     later(&mut fresh, 2 * 60_000);
     settle(&mut fresh, Net::Up);
-    let got = sim(&mut fresh).proj.saved.get("line_two").and_then(|f| f.get("main.st").map(str::to_string));
-    assert_eq!(got.as_deref(), Some(theirs.as_str()), "the program comes from the account");
+    let got = sim(&mut fresh)
+        .proj
+        .saved
+        .get("line_two")
+        .and_then(|f| f.get("main.st").map(str::to_string));
+    assert_eq!(
+        got.as_deref(),
+        Some(theirs.as_str()),
+        "the program comes from the account"
+    );
 }
 
 /// Both copies changed (`412 version_mismatch`: "nothing is saved, and the
@@ -979,6 +1062,16 @@ fn changed_here_and_elsewhere_both_copies_are_kept() {
     assert_eq!(relay.put(&cookie, &home, &id, 1, &zip_with(&theirs)).status, 200);
     save_project(&mut h, "line_two", &mine);
     settle(&mut h, Net::Up);
+    // The refusal itself makes the client keep its copy: no list is due yet.
+    let early: Vec<String> = relay
+        .programs(&cookie, &home)
+        .iter()
+        .filter_map(|p| p["name"].as_str().map(str::to_string))
+        .collect();
+    assert!(
+        early.iter().any(|n| n.starts_with("line_two (conflict, ")),
+        "kept as a new program on the refused save, before any list: {early:?}"
+    );
     later(&mut h, 2 * 60_000);
     settle(&mut h, Net::Up);
     let list = relay.programs(&cookie, &home);
@@ -992,9 +1085,9 @@ fn changed_here_and_elsewhere_both_copies_are_kept() {
     let conflict = list
         .iter()
         .find(|p| {
-            p["name"]
-                .as_str()
-                .is_some_and(|n| n.starts_with("line_two (conflict, ") && n.ends_with(')') && n.matches(", ").count() >= 2)
+            p["name"].as_str().is_some_and(|n| {
+                n.starts_with("line_two (conflict, ") && n.ends_with(')') && n.matches(", ").count() >= 2
+            })
         })
         .unwrap_or_else(|| panic!("this browser's copy kept as a conflict: {names:?}"));
     assert_eq!(
@@ -1015,7 +1108,10 @@ fn changed_here_and_elsewhere_both_copies_are_kept() {
         .values()
         .filter(|f| f.get("main.st") == Some(theirs.as_str()))
         .count();
-    assert!(with_mine >= 1 && with_theirs >= 1, "both copies are in this browser: {here:?}");
+    assert!(
+        with_mine >= 1 && with_theirs >= 1,
+        "both copies are in this browser: {here:?}"
+    );
     let told = all_text(&mut h);
     assert!(
         told.contains("Both are kept") || told.contains("conflict"),
@@ -1044,7 +1140,11 @@ fn saves_made_offline_go_up_on_reconnect() {
     settle(&mut h, Net::Down);
     save_project(&mut h, "made_offline", LAMP);
     settle(&mut h, Net::Down);
-    let local = sim(&mut h).proj.saved.get("line_two").and_then(|f| f.get("main.st").map(str::to_string));
+    let local = sim(&mut h)
+        .proj
+        .saved
+        .get("line_two")
+        .and_then(|f| f.get("main.st").map(str::to_string));
     assert_eq!(local.as_deref(), Some(offline.as_str()), "kept here");
     h.press("pane files");
     h.wait(0.3);
@@ -1061,7 +1161,10 @@ fn saves_made_offline_go_up_on_reconnect() {
         Some(offline.as_str()),
         "the offline save went up"
     );
-    assert!(named(&list, "made_offline").is_some(), "and the project made offline");
+    assert!(
+        named(&list, "made_offline").is_some(),
+        "and the project made offline"
+    );
     h.wait(0.3);
     assert!(!h.drew("not saved to your account"), "no longer marked");
 }
@@ -1090,11 +1193,18 @@ fn a_program_deleted_in_the_account_keeps_this_browsers_copy() {
     assert_eq!(del.status, 204);
     later(&mut h, 2 * 60_000);
     settle(&mut h, Net::Up);
-    let local = sim(&mut h).proj.saved.get("line_two").and_then(|f| f.get("main.st").map(str::to_string));
+    let local = sim(&mut h)
+        .proj
+        .saved
+        .get("line_two")
+        .and_then(|f| f.get("main.st").map(str::to_string));
     assert_eq!(local.as_deref(), Some(LAMP), "the copy here is kept");
     h.press("pane files");
     let told = all_text(&mut h);
-    assert!(told.contains("no longer in your account"), "and the person is told: {told}");
+    assert!(
+        told.contains("no longer in your account"),
+        "and the person is told: {told}"
+    );
 }
 
 /// The first sign-in in a browser offers the projects already in it, once:
@@ -1115,11 +1225,17 @@ fn the_first_sign_in_offers_this_browsers_projects_once() {
     h.press("pane files");
     h.wait(0.3);
     assert!(h.has("account offer"), "the projects here are offered");
-    assert!(relay.programs(&cookie, &home).is_empty(), "nothing goes up before the answer");
+    assert!(
+        relay.programs(&cookie, &home).is_empty(),
+        "nothing goes up before the answer"
+    );
     h.press("account offer bring");
     settle(&mut h, Net::Up);
     let list = relay.programs(&cookie, &home);
-    for (name, text) in [("conveyor", LAMP.to_string()), ("press", LAMP.replace("TRUE", "FALSE"))] {
+    for (name, text) in [
+        ("conveyor", LAMP.to_string()),
+        ("press", LAMP.replace("TRUE", "FALSE")),
+    ] {
         let p = named(&list, name).unwrap_or_else(|| panic!("{name} brought in: {list:?}"));
         assert_eq!(
             main_st(&relay.bytes(&cookie, &home, p["id"].as_str().unwrap()).body).as_deref(),
@@ -1152,11 +1268,17 @@ fn keeping_this_browsers_projects_sends_none_of_them() {
     settle(&mut h, Net::Up);
     later(&mut h, 2 * 60_000);
     settle(&mut h, Net::Up);
-    assert!(named(&relay.programs(&cookie, &home), "conveyor").is_none(), "kept here only");
+    assert!(
+        named(&relay.programs(&cookie, &home), "conveyor").is_none(),
+        "kept here only"
+    );
     assert!(sim(&mut h).proj.saved.contains_key("conveyor"));
     save_project(&mut h, "after", LAMP);
     settle(&mut h, Net::Up);
-    assert!(named(&relay.programs(&cookie, &home), "after").is_some(), "new projects go up");
+    assert!(
+        named(&relay.programs(&cookie, &home), "after").is_some(),
+        "new projects go up"
+    );
     let mut again = load(&relay, &b);
     again.press("pane files");
     again.wait(0.3);
@@ -1184,7 +1306,11 @@ fn signing_out_keeps_your_projects_here_and_stops_syncing() {
     h.press("account sign out");
     settle(&mut h, Net::Up);
     assert!(h.has("account sign in"));
-    let local = sim(&mut h).proj.saved.get("line_two").and_then(|f| f.get("main.st").map(str::to_string));
+    let local = sim(&mut h)
+        .proj
+        .saved
+        .get("line_two")
+        .and_then(|f| f.get("main.st").map(str::to_string));
     assert_eq!(local.as_deref(), Some(LAMP), "the project stays here");
     save_project(&mut h, "line_two", &LAMP.replace("TRUE", "FALSE"));
     save_project(&mut h, "signed_out_new", LAMP);
@@ -1226,14 +1352,25 @@ fn a_session_ended_elsewhere_signs_the_page_out_and_loses_no_work() {
     sim(&mut h).proj.files.insert("main.st".into(), unsaved.clone());
     later(&mut h, 6 * 60_000);
     settle(&mut h, Net::Up);
-    assert!(h.has("account sign in") && !signed_in(&h), "the badge says signed out");
+    assert!(
+        h.has("account sign in") && !signed_in(&h),
+        "the badge says signed out"
+    );
     assert_eq!(
         sim(&mut h).proj.files.get("main.st").map(String::as_str),
         Some(unsaved.as_str()),
         "the open edit is still there"
     );
-    let saved = sim(&mut h).proj.saved.get("line_two").and_then(|f| f.get("main.st").map(str::to_string));
-    assert_eq!(saved.as_deref(), Some(LAMP.replace("TRUE", "FALSE").as_str()), "and the save");
+    let saved = sim(&mut h)
+        .proj
+        .saved
+        .get("line_two")
+        .and_then(|f| f.get("main.st").map(str::to_string));
+    assert_eq!(
+        saved.as_deref(),
+        Some(LAMP.replace("TRUE", "FALSE").as_str()),
+        "and the save"
+    );
 }
 
 /// Program names the account holds (up to 120 characters, markup and
@@ -1266,8 +1403,6 @@ fn hostile_program_names_from_the_account_move_no_pane() {
         let r = relay.create(&cookie, &home, n, &zip_with(LAMP));
         assert_eq!(r.status, 201, "{n}: {}", String::from_utf8_lossy(&r.body));
     }
-    let garbage = relay.create(&cookie, &home, "not a zip", b"this is not a zip file");
-    assert_eq!(garbage.status, 201);
     later(&mut h, 2 * 60_000);
     settle(&mut h, Net::Up);
     h.wait(0.5);
@@ -1275,7 +1410,10 @@ fn hostile_program_names_from_the_account_move_no_pane() {
     let pane = h.rect("left");
     for (k, r) in &h.app.chrome.hits {
         if k.starts_with("project ") {
-            assert!(r.right() <= pane.right() + 0.5, "{k:?} overflows the pane: {r:?} {pane:?}");
+            assert!(
+                r.right() <= pane.right() + 0.5,
+                "{k:?} overflows the pane: {r:?} {pane:?}"
+            );
         }
     }
     let saved: Vec<String> = sim(&mut h).proj.saved.keys().cloned().collect();
@@ -1285,6 +1423,40 @@ fn hostile_program_names_from_the_account_move_no_pane() {
         "no path in a local name: {saved:?}"
     );
     assert!(h.small_text().is_empty(), "{:?}", h.small_text());
+}
+
+/// A program in the account this page cannot open is named in plain
+/// words: what was not done, that nothing here changed, and what to do.
+/// No file-format internals (Errors a user meets).
+#[test]
+fn a_program_the_page_cannot_open_is_told_in_plain_words() {
+    let Some(relay) = Relay::start(&[]) else { return };
+    let cookie = relay.sign_in("alice@acme.com");
+    let home = relay.home(&cookie);
+    let mut h = load(
+        &relay,
+        &Browser {
+            cookie: Some(cookie.clone()),
+            ..Browser::default()
+        },
+    );
+    let before: Vec<String> = sim(&mut h).proj.saved.keys().cloned().collect();
+    let garbage = relay.create(&cookie, &home, "line_three", b"this is not a zip file");
+    assert_eq!(garbage.status, 201);
+    later(&mut h, 2 * 60_000);
+    settle(&mut h, Net::Up);
+    h.wait(0.5);
+    let after: Vec<String> = sim(&mut h).proj.saved.keys().cloned().collect();
+    assert_eq!(before, after, "nothing in this browser changed");
+    assert!(signed_in(&h), "still signed in");
+    let text = all_text(&mut h);
+    let line = text
+        .lines()
+        .find(|l| l.contains("line_three"))
+        .unwrap_or_else(|| panic!("the person is told about line_three: {text}"));
+    for jargon in ["ZIP", "zip", "central directory", "archive", "record"] {
+        assert!(!line.contains(jargon), "plain words, no {jargon:?}: {line}");
+    }
 }
 
 /// Settings follow the person, newer wins: one browser's change reaches
@@ -1306,7 +1478,10 @@ fn settings_follow_the_person_and_the_newer_copy_wins() {
     later(&mut h, 5_000);
     settle(&mut h, Net::Up);
     let stored = relay.call(&cookie, "GET", "/me/settings", None).json();
-    assert!(stored["saved_at_ms"].as_u64().unwrap_or(0) > 0, "saved to the account: {stored}");
+    assert!(
+        stored["saved_at_ms"].as_u64().unwrap_or(0) > 0,
+        "saved to the account: {stored}"
+    );
     let mut other = load(
         &relay,
         &Browser {
@@ -1315,7 +1490,10 @@ fn settings_follow_the_person_and_the_newer_copy_wins() {
         },
     );
     other.wait(0.3);
-    assert!(other.app.chrome.light, "the other browser takes the account's settings");
+    assert!(
+        other.app.chrome.light,
+        "the other browser takes the account's settings"
+    );
     assert_eq!(other.app.chrome.wrap, wrap);
     // An older record sent by anyone does not replace a newer one.
     let old = json!({"settings": stored["settings"].clone(), "saved_at_ms": 1});
@@ -1339,7 +1517,10 @@ fn the_account_controls_work_from_the_keyboard() {
     assert!(tab_to(&mut h, at), "Tab reaches Sign in");
     h.frame(key(Key::Enter));
     h.wait(0.1);
-    assert!(h.opened.iter().any(|u| u.ends_with("account/")), "Enter opens the account page");
+    assert!(
+        h.opened.iter().any(|u| u.ends_with("account/")),
+        "Enter opens the account page"
+    );
     let cookie = relay.sign_in("alice@acme.com");
     let mut h = load(
         &relay,
@@ -1359,7 +1540,6 @@ fn the_account_controls_work_from_the_keyboard() {
     settle(&mut h, Net::Up);
     assert!(h.has("account sign in"), "Enter signs out");
 }
-
 
 /// The accounts service does not answer: Describe says so in plain words
 /// and sends nothing; the simulation and the browser's projects are as
@@ -1389,8 +1569,84 @@ fn an_unreachable_account_service_closes_describe_and_nothing_else() {
         text.contains("cannot be reached") || text.contains("did not answer"),
         "Describe says the account service cannot be reached: {text}"
     );
-    assert!(!text.contains("status 0") && !text.contains("Failed to fetch"), "{text}");
+    assert!(
+        !text.contains("status 0") && !text.contains("Failed to fetch"),
+        "{text}"
+    );
     assert!(sim(&mut h).session.running, "the simulation runs");
     save_project(&mut h, "offline_only", LAMP);
-    assert!(sim(&mut h).proj.saved.contains_key("offline_only"), "projects still save here");
+    assert!(
+        sim(&mut h).proj.saved.contains_key("offline_only"),
+        "projects still save here"
+    );
+}
+
+/// An organization holding acme.com (claimed through a role mailbox), with
+/// `email` signed in as its owner: the session cookie and the org's id.
+fn acme(relay: &Relay, email: &str) -> (String, String) {
+    let cookie = relay.sign_in(email);
+    let org = relay.call(&cookie, "POST", "/orgs", Some(&json!({"name": "Acme"})));
+    assert_eq!(org.status, 201, "{}", String::from_utf8_lossy(&org.body));
+    let org = org.json()["id"].as_str().unwrap().to_string();
+    let claim = relay.call(
+        &cookie,
+        "POST",
+        &format!("/orgs/{org}/domains"),
+        Some(&json!({"domain": "acme.com", "method": "mailbox", "mailbox": "admin"})),
+    );
+    assert_eq!(claim.status, 201, "{}", String::from_utf8_lossy(&claim.body));
+    let mail = std::fs::read_dir(&relay.mail)
+        .unwrap()
+        .map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap())
+        .find(|t| t.starts_with("To: admin@acme.com") && t.contains("#confirm="))
+        .expect("the confirmation mail");
+    let token: String = mail[mail.find("#confirm=").unwrap() + 9..]
+        .chars()
+        .take_while(char::is_ascii_alphanumeric)
+        .collect();
+    let ok = relay.call("", "POST", "/domains/confirm", Some(&json!({ "token": token })));
+    assert_eq!(ok.status, 200, "{}", String::from_utf8_lossy(&ok.body));
+    assert_eq!(relay.home(&cookie), org, "the organization is home now");
+    (cookie, org)
+}
+
+/// In an organization's space the author may mark a program "only me"
+/// (decisions: "Org-visible is the default; the author may mark one
+/// program 'only me'"): ticked, the account holds it `private`; unticked,
+/// `org` again; by click or by the keyboard; the Files pane keeps its width.
+#[test]
+fn only_me_makes_an_organizations_program_private_and_back() {
+    let Some(relay) = Relay::start(&[]) else { return };
+    let (cookie, org) = acme(&relay, "alice@acme.com");
+    let mut h = load(
+        &relay,
+        &Browser {
+            cookie: Some(cookie.clone()),
+            ..Browser::default()
+        },
+    );
+    h.press("pane files");
+    h.wait(0.3);
+    let (left, right) = widths(&h);
+    save_project(&mut h, "line_two", LAMP);
+    settle(&mut h, Net::Up);
+    let visibility = |relay: &Relay| {
+        named(&relay.programs(&cookie, &org), "line_two").expect("in the organization")["visibility"].clone()
+    };
+    assert_eq!(
+        visibility(&relay),
+        "org",
+        "everyone in the organization by default"
+    );
+    h.wait(0.3);
+    assert!(h.has("account only me"), "the author is offered Only me");
+    h.press("account only me");
+    settle(&mut h, Net::Up);
+    assert_eq!(visibility(&relay), "private");
+    assert_eq!(widths(&h), (left, right), "the pane keeps its width");
+    let at = h.rect("account only me");
+    assert!(tab_to(&mut h, at), "Tab reaches Only me");
+    h.frame(key(Key::Space));
+    settle(&mut h, Net::Up);
+    assert_eq!(visibility(&relay), "org", "Space unticks it");
 }
