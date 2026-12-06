@@ -64,3 +64,6 @@
 .acct input,.acct select{max-width:100%}
 .acct .val,.acct code{word-break:break-all}
 .acct .tag{overflow-wrap:normal}
+.acct .sr{position:absolute;left:-9999px;width:1px;height:1px;overflow:hidden}
+.acct .banner p+p{margin-top:10px}
+.acct .banner .row{margin-bottom:0}
