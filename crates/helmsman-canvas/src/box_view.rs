@@ -70,6 +70,8 @@ pub struct BoxView {
     /// edited, and on the diagram once the box runs it
     /// ([`crate::agent_marks`]).
     pub agent_change: Option<crate::agent_marks::AgentChange>,
+    /// Where the marks of the plan being written start.
+    plan_from: Option<crate::agent_marks::PlanFrom>,
     /// The change held in the Agent tab, drawn while Show Changes is on
     /// ([`crate::change_ui`]); the box keeps running the program it runs.
     shown_change: Option<crate::change_ui::Shown>,
@@ -425,6 +427,7 @@ impl BoxView {
             session: None,
             view: None,
             agent_change: None,
+            plan_from: None,
             shown_change: None,
             next_after_save: None,
             deploy_when_saved: None,
@@ -964,7 +967,10 @@ impl BoxView {
     /// a new conversation there.
     fn agent_send(&mut self, message: &str, fresh: bool, ctx: &egui::Context) {
         if let Err(why) = self.agent_send_with(message, &[], fresh, ctx) {
-            self.instruct.failed(&why);
+            match self.instruct.spared(&why) {
+                Some(apply) => self.agent_hold(apply, ctx),
+                None => self.instruct.failed(&why),
+            }
         }
     }
 
@@ -1089,11 +1095,26 @@ impl BoxView {
                     "budget" | "max_tokens" => format!("the answer was cut off ({stop})"),
                     _ => format!("the answer stopped ({stop})"),
                 };
-                self.instruct.failed(&why.unwrap_or(said));
+                let why = why.unwrap_or(said);
+                // A split that did not come back: the step it was for had
+                // passed its checks, and is held whole. One that ran out
+                // of room says so as the page does, not by its stop code.
+                let split_why = if matches!(stop.as_str(), "budget" | "max_tokens") {
+                    crate::instruct::SPLIT_CUT_OFF
+                } else {
+                    why.as_str()
+                };
+                if let Some(apply) = self.instruct.spared(split_why) {
+                    return self.agent_hold(apply, ctx);
+                }
+                self.instruct.failed(&why);
                 self.instruct.proposed(&proposals);
                 return;
             }
             Some(End::Failed(why)) => {
+                if let Some(apply) = self.instruct.spared(&why) {
+                    return self.agent_hold(apply, ctx);
+                }
                 self.instruct.failed(&why);
                 self.instruct.proposed(&proposals);
                 return;
@@ -1208,7 +1229,7 @@ impl BoxView {
             return self.log_agent();
         };
         let focus = self.instruct.named_text();
-        let summary = crate::change::of_apply_with(
+        let mut summary = crate::change::of_apply_with(
             &files,
             &apply,
             &focus,
@@ -1222,16 +1243,24 @@ impl BoxView {
             let scope = self.instruct.run.as_ref().map(|r| r.scope.clone());
             match self.with_env(scope, |i, env| i.oversize(&size, env)) {
                 Some(crate::instruct::Over::Ask(ask)) => {
+                    self.instruct.spare(apply);
                     // The same wait: the engineer was not needed.
                     self.asked_at = ctx.input(|i| i.time);
                     return self.agent_send(&ask.text, false, ctx);
                 }
                 Some(crate::instruct::Over::Paused) => return self.log_agent(),
+                Some(crate::instruct::Over::Whole(why)) => {
+                    summary.whole = true;
+                    summary.whole_why = why;
+                }
                 Some(crate::instruct::Over::Hold) | None => {}
             }
         }
         self.instruct.hold(apply, summary);
         self.shown_change = None;
+        if crate::instruct::writes_itself(&self.instruct) {
+            self.change_act(crate::instruct::Act::ApplyChange);
+        }
         self.log_agent();
     }
 
@@ -1466,10 +1495,17 @@ impl BoxView {
             .map(|b| b.text.clone())
             .unwrap_or_default();
         let baseline = self.view.as_ref().map(|v| std::rc::Rc::new(v.module.clone()));
+        let (from, baseline) = crate::agent_marks::PlanFrom::marks_from(
+            &mut self.plan_from,
+            crate::instruct::plan_step(&self.instruct),
+            (&apply.project, &apply.file),
+            &was,
+            baseline,
+        );
         self.agent_change = Some(crate::agent_marks::AgentChange::new(
             &apply.project,
             &apply.file,
-            &was,
+            &from,
             apply.text.clone(),
             baseline,
         ));
@@ -1511,6 +1547,13 @@ impl BoxView {
 
     /// Stop: the answer under way is dropped and nothing is written.
     pub fn stop_run(&mut self) {
+        if self.instruct.between_steps() {
+            // A step is written and its save not yet answered: the next
+            // step is not asked for once it is.
+            self.next_after_save = None;
+            self.instruct.stop_between_steps();
+            return self.log_agent();
+        }
         self.agent.stop();
         #[cfg(target_arch = "wasm32")]
         self.chat.abort();
@@ -3027,6 +3070,7 @@ impl BoxView {
                 "opens What changes on the machine, where Enter or Deploy checks this version, replays it in the simulation if the policy asks, and runs it on {where_to}."
             ),
             busy: self.projects.deploy.stage(self.watches_node),
+            verb: "deploy".into(),
         }
     }
 

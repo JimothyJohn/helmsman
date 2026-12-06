@@ -84,6 +84,8 @@ fn box_page(b: &Bench, jar: &Jar) -> Harness {
 
 fn send(b: &Bench, jar: &Jar, h: &mut Harness, instruction: &str) {
     h.bv().instruct.draft = instruction.into();
+    // Typed: the row's one button is Send again.
+    h.frame(vec![]);
     h.press("agent send");
     settle_box(b, jar, h);
 }
@@ -247,8 +249,9 @@ fn on_a_box_the_clock_runs_on_through_the_requests_a_plan_makes_by_itself() {
     assert!(!has(&h, "agent plan steps"), "no list while it runs");
 }
 
-/// The clock starts again on Send (a new instruction while a change is
-/// held), on the step Apply asks for, and on "Try this step again".
+/// The clock starts again on Send (a new instruction after a plan), on
+/// each step asked once the one before is saved, and on "Try this step
+/// again".
 #[test]
 fn on_a_box_the_clock_starts_again_on_send_on_the_next_step_and_on_try_again() {
     let b = Bench::new();
@@ -258,21 +261,29 @@ fn on_a_box_the_clock_starts_again_on_send_on_the_next_step_and_on_try_again() {
     assert_eq!(answered(&b, &jar, &mut h, &answer(&noted(31))), 1);
     assert_eq!(answered(&b, &jar, &mut h, &plan(&STEPS)), 1);
     later(&mut h, 9.0);
-    assert_eq!(answered(&b, &jar, &mut h, &answer(&noted(10))), 0, "step 1 held");
-    assert_nothing_waits(&h, "step 1 held");
-    // Apply, half a minute later: the step is saved, then step 2 asked.
-    later(&mut h, 30.0);
-    h.press("agent apply");
-    settle_box(&b, &jar, &mut h);
-    h.wait(0.2);
-    settle_box(&b, &jar, &mut h);
+    // Step 1 saved as it comes (Nick, 2026-12-05), then step 2 asked.
+    assert_eq!(
+        answered(&b, &jar, &mut h, &answer(&noted(10))),
+        1,
+        "step 1 saved, step 2 asked"
+    );
     let (words, secs, most) = clock_of(&h);
     assert_eq!(words, "Working on step 2 of 3");
     assert!(secs <= 1, "the clock starts again with step 2: {secs}");
     assert!(most.is_some());
-    // Step 2 over the cap, its split the one step again: paused.
-    assert_eq!(answered(&b, &jar, &mut h, &answer(&noted(41))), 1);
-    assert_eq!(answered(&b, &jar, &mut h, &plan(&STEPS[1..2])), 0);
+    // Step 2 fails its checks on every try: paused. (A checked answer over
+    // the cap whose split is the one step is held whole, not paused (Nick,
+    // 2026-12-04), and on a box a step that runs out of room is not split:
+    // docs/FEATURES.md, the steps row.)
+    // (Its error names an unknown variable: a compiler's "expected ..."
+    // would read as a clock left on the page.)
+    let broken = format!(
+        "Why: a comment.\n\n```st\nPROGRAM lamp_p\nlamp := ghost;\nEND_PROGRAM\n```\n\n{}",
+        follows()
+    );
+    assert_eq!(answered(&b, &jar, &mut h, &broken), 1, "try 2");
+    assert_eq!(answered(&b, &jar, &mut h, &broken), 1, "try 3");
+    assert_eq!(answered(&b, &jar, &mut h, &broken), 0, "no more tries");
     assert!(has(&h, "agent run steps"), "paused: {}", screen_text(&h));
     assert_nothing_waits(&h, "paused");
     later(&mut h, 30.0);
@@ -283,9 +294,15 @@ fn on_a_box_the_clock_starts_again_on_send_on_the_next_step_and_on_try_again() {
     assert_eq!(words, "Working on step 2 of 3");
     assert!(secs <= 1, "Try this step again starts the clock again: {secs}");
     assert!(most.is_some());
-    // Step 2 held; a new instruction on Send, a minute later: from 0.
-    assert_eq!(answered(&b, &jar, &mut h, &answer(&noted(20))), 0);
-    assert_nothing_waits(&h, "step 2 held");
+    // Step 2 saved, step 3 asked: the clock starts again with it.
+    later(&mut h, 20.0);
+    assert_eq!(answered(&b, &jar, &mut h, &answer(&noted(20))), 1);
+    let (words, secs, _) = clock_of(&h);
+    assert_eq!(words, "Working on step 3 of 3");
+    assert!(secs <= 1, "the clock starts again with step 3: {secs}");
+    // The plan done; a new instruction on Send, a minute later: from 0.
+    assert_eq!(answered(&b, &jar, &mut h, &answer(&noted(31))), 0);
+    assert_nothing_waits(&h, "the plan done");
     later(&mut h, 60.0);
     send(&b, &jar, &mut h, "invert the lamp");
     let (words, secs, most) = clock_of(&h);

@@ -197,6 +197,8 @@ fn two_changes(tab: &str) -> (Harness, String, String) {
     let second = first.replace("(* follows start *)", "(* on with start *)");
     for (ask, text) in [("comment it", &first), ("reword it", &second)] {
         h.app.sim.as_mut().unwrap().instruct.draft = ask.into();
+        // Typed: the row's one button is Send again.
+        h.frame(vec![]);
         h.press("agent send");
         h.frame(vec![]);
         let answer = format!(
@@ -207,7 +209,7 @@ fn two_changes(tab: &str) -> (Harness, String, String) {
         h.wait(0.3);
         // Held until Apply (docs/UI.md "Show Changes").
         assert_ne!(&main_st(&h), text, "held, not written");
-        h.press("agent apply");
+        h.apply_by_arrow();
         h.wait(0.3);
         let _ = Event::Text(String::new());
     }

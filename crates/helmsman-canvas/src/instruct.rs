@@ -226,6 +226,14 @@ pub struct Plan {
     /// For a design's batch: how many of its steps came before this
     /// batch, and how many it has in all.
     pub of: Option<(usize, usize)>,
+    /// The step's checked answer that came back over the size cap, kept
+    /// while it is asked for as smaller steps ([`Instruct::spare`]): held
+    /// whole if the split comes to nothing, so a checked answer is never
+    /// thrown away for its size.
+    pub spare: Option<Apply>,
+    /// Why the request to split the step failed, when its kept answer is
+    /// held because of that ([`Instruct::spared`]).
+    pub split_failed: Option<String>,
 }
 
 /// Where a plan is.
@@ -651,7 +659,14 @@ impl Pending {
             "(held, not applied) {}\n  A change was proposed for this instruction and is held, not applied. The page showed:",
             clean(&self.apply.instruction, MAX_INSTRUCTION)
         );
-        for t in [self.summary.refusal(), self.summary.warning()].iter().flatten() {
+        for t in [
+            self.summary.refusal(),
+            self.summary.whole_note(),
+            self.summary.warning(),
+        ]
+        .iter()
+        .flatten()
+        {
             for line in t.lines().filter(|l| !l.trim().is_empty()) {
                 out.push_str("\n  ");
                 out.push_str(line.trim());
@@ -755,6 +770,11 @@ pub struct Instruct {
     /// The plan whose step is the change held ([`Self::hold`]): its next
     /// step is asked for when that one is applied ([`Self::advance`]).
     pub(crate) ahead: Option<Box<Run>>,
+    /// What the engineer should know about the steps of the plan under
+    /// way, each "Step k: ...": a step bigger than usual, an output the
+    /// instruction does not name. The steps are written as they come
+    /// (Nick, 2026-12-05), so these stay on the outcome to the end.
+    pub(crate) step_notes: Vec<String>,
     /// The instruction in flight was already asked for as a plan because
     /// its answer in one go was over the size of a step
     /// ([`Self::oversize`]): a second such answer ends it.
@@ -768,8 +788,14 @@ pub enum Over {
     /// Asked of the Agent instead: a plan in steps, or the step as
     /// smaller steps.
     Ask(Ask),
-    /// The step could not be split: its plan waits for the engineer.
+    /// Asked for in steps once already and one answer over the size came
+    /// back again: the instruction failed, and says so.
     Paused,
+    /// A plan's step that could not be split: it is held as it is, over
+    /// the cap, for the engineer to look over and apply
+    /// ([`crate::change::Summary::whole`]).
+    /// Why, when the request to split it failed.
+    Whole(Option<String>),
     /// Nothing to do in steps here: the change is held as it is.
     Hold,
 }
@@ -806,6 +832,48 @@ impl Instruct {
     #[must_use]
     pub const fn busy(&self) -> bool {
         self.run.is_some()
+    }
+
+    /// A plan's step was written and its save has not been answered, so
+    /// the next step is not yet asked for: nothing runs, nothing is held,
+    /// and the plan is still going.
+    #[must_use]
+    pub fn between_steps(&self) -> bool {
+        self.run.is_none() && self.pending.is_none() && self.ahead.as_deref().is_some_and(per_step)
+    }
+
+    /// The row's one button is Stop: from the first step until the plan
+    /// ends, pauses or is stopped, saves included. Between two steps a
+    /// new instruction typed in the box makes it Send (it takes the
+    /// plan's place).
+    #[must_use]
+    pub fn stoppable(&self) -> bool {
+        self.busy() || (self.between_steps() && self.box_blank())
+    }
+
+    /// The box is empty, or holds only the instruction put back: the green
+    /// arrow may take the button.
+    #[must_use]
+    pub fn box_blank(&self) -> bool {
+        self.draft.trim().is_empty() || (!self.last.is_empty() && self.draft == self.last)
+    }
+
+    /// Stop between two steps: the steps after the written one are not
+    /// asked for. Says so, and that the step is in the file.
+    pub fn stop_between_steps(&mut self) {
+        let Some(run) = self.ahead.take() else { return };
+        let Mode::Steps(plan) = &run.mode else { return };
+        let mut o = Outcome::new(
+            Kind::Failed,
+            format!(
+                "Stopped after step {} of {}: it was applied and sent to the box to save, and the steps after it were not asked for.",
+                plan.done + 1,
+                plan.steps.len()
+            ),
+        );
+        o.problems.clone_from(&self.step_notes);
+        self.outcome = Some(o);
+        self.recall_held(&run.instruction, &run.project);
     }
 
     /// Puts the instruction last sent back in the box, to change and send
@@ -1145,6 +1213,8 @@ impl Instruct {
             diagnostics: env.diagnostics.to_vec(),
             splits: 0,
             briefs: Vec::new(),
+            spare: None,
+            split_failed: None,
             untested: Vec::new(),
             of: None,
         }));
@@ -1212,6 +1282,8 @@ impl Instruct {
                 diagnostics: env.diagnostics.to_vec(),
                 splits: 0,
                 briefs,
+                spare: None,
+                split_failed: None,
                 untested: Vec::new(),
                 of: Some((offset, total)),
             })),
@@ -1331,6 +1403,7 @@ impl Instruct {
         }
         plan.state = PlanState::Running;
         plan.splits = 0;
+        plan.split_failed = None;
         run.retries = 0;
         run.asked_scenarios = false;
         run.attempts.clear();
@@ -1408,6 +1481,17 @@ impl Instruct {
             Mode::Steps(plan) => {
                 // A design's step is not split: its brief names the parts
                 // and requirements, and a smaller step would lose them.
+                // The split of a checked step ran out of room: that step
+                // is held whole.
+                if plan.state == PlanState::Splitting
+                    && let Some(apply) = plan.spare.take()
+                {
+                    plan.state = PlanState::Running;
+                    // Not `why`: the page's words for a cut-off answer ask
+                    // the engineer for a smaller step, the page's job here.
+                    plan.split_failed = Some(SPLIT_CUT_OFF.to_string());
+                    return Step::Apply(apply);
+                }
                 if plan.state == PlanState::Splitting
                     || plan.splits >= crate::steps::MAX_SPLITS
                     || !plan.briefs.is_empty()
@@ -1438,6 +1522,16 @@ impl Instruct {
             unreachable!("only a plan has steps")
         };
         let parts = crate::steps::parse(answer);
+        if parts.len() < 2
+            && let Some(apply) = plan.spare.take()
+        {
+            // No smaller steps came back for a step that had passed its
+            // checks: it is held whole.
+            plan.state = PlanState::Running;
+            self.run = Some(run);
+            return Step::Apply(apply);
+        }
+        plan.spare = None;
         if parts.len() < 2 {
             plan.state = PlanState::Paused(vec![too_big(plan.done, applied_by_step(plan))]);
             self.run = Some(run);
@@ -1546,6 +1640,15 @@ impl Instruct {
         };
         let written = run.scope.file().unwrap_or(helmsman_project::MAIN).to_string();
         if plan.briefs.is_empty() && plan.scope != Scope::NewProject {
+            // Written by itself at once ([`writes_itself`]), so only a step
+            // that passes its checks: one that does not pauses the plan
+            // before the next step is built on it.
+            if check.red() {
+                plan.state = PlanState::Paused(check.problems());
+                run.mode = Mode::Steps(plan);
+                self.run = Some(run);
+                return Step::Wait;
+            }
             // Held for the engineer by itself; the plan moves on when it
             // is applied ([`Self::advance`]), so it is left as it is.
             let (k, n) = (plan.done + 1, plan.steps.len());
@@ -1595,6 +1698,7 @@ impl Instruct {
         plan.written = Some(written.clone());
         plan.done += 1;
         plan.splits = 0;
+        plan.split_failed = None;
         run.scope = Scope::File(written.clone());
         run.retries = 0;
         run.asked_scenarios = false;
@@ -1763,7 +1867,7 @@ impl Instruct {
     /// one step may (`size`, as the page words it). Instead of a change
     /// that can only be discarded: an answer in one go is asked for as a
     /// plan in steps, and a plan's step as smaller steps; a step that
-    /// cannot be split again pauses its plan.
+    /// cannot be split again is held whole ([`Over::Whole`]).
     pub fn oversize(&mut self, size: &str, env: &Env<'_>) -> Over {
         let Some(run) = self.run.as_mut() else {
             return Over::Hold;
@@ -1806,19 +1910,48 @@ impl Instruct {
         run.retries = 0;
         run.asked_scenarios = false;
         run.attempts.clear();
+        // Split once already and still over: a checked step is not
+        // thrown away for its size. The engineer sees it and applies it.
         if plan.splits >= crate::steps::MAX_SPLITS {
-            plan.state = PlanState::Paused(vec![format!(
-                "Step {} changes more than one step may ({size}; one step is at most {} blocks or {} lines) and could not be split into smaller steps. Nothing was changed by this step. Try this step again, or stop here and keep the steps already applied.",
-                plan.done + 1,
-                crate::change::MAX_BLOCKS,
-                crate::change::MAX_LINES
-            )]);
-            return Over::Paused;
+            return Over::Whole(plan.split_failed.take());
         }
         plan.state = PlanState::Splitting;
         plan.splits += 1;
         let text = crate::steps::split_request_for_size(&run.instruction, &plan.steps, plan.done, size);
         Over::Ask(Self::plan_ask(run, env, text, self.edits, &self.about))
+    }
+
+    /// Keeps `apply`, the checked answer [`Self::oversize`] just asked for
+    /// again as smaller steps, in case none come back.
+    pub fn spare(&mut self, apply: Apply) {
+        if let Some(Run {
+            mode: Mode::Steps(plan),
+            ..
+        }) = &mut self.run
+            && plan.state == PlanState::Splitting
+        {
+            plan.spare = Some(apply);
+        }
+    }
+
+    /// The request for smaller steps failed (`why`): the checked answer
+    /// kept for the step ([`Self::spare`]), to hold whole. `None` when no
+    /// such answer is kept.
+    pub fn spared(&mut self, why: &str) -> Option<Apply> {
+        let Some(Run {
+            mode: Mode::Steps(plan),
+            ..
+        }) = &mut self.run
+        else {
+            return None;
+        };
+        if plan.state != PlanState::Splitting {
+            return None;
+        }
+        let apply = plan.spare.take()?;
+        plan.state = PlanState::Running;
+        plan.split_failed = Some(why.to_string());
+        Some(apply)
     }
 
     /// The held step of a plan was applied and saved: `env` is the
@@ -1840,6 +1973,7 @@ impl Instruct {
         };
         plan.done += 1;
         plan.splits = 0;
+        plan.split_failed = None;
         plan.state = PlanState::Running;
         plan.files.clone_from(env.files);
         plan.written = Some(written.clone());
@@ -1875,6 +2009,21 @@ impl Instruct {
     /// run is over and nothing is written.
     pub fn hold(&mut self, apply: Apply, summary: crate::change::Summary) {
         self.ahead = self.run.take().filter(per_step).map(Box::new);
+        if let Some(Mode::Steps(plan)) = self.ahead.as_deref().map(|r| &r.mode) {
+            let k = plan.done + 1;
+            if plan.done == 0 {
+                self.step_notes.clear();
+            }
+            if let Some(note) = summary.whole_note_applied() {
+                self.step_notes.push(format!("Step {k}: {note}"));
+            }
+            if let Some(w) = summary.warning_applied() {
+                self.step_notes.push(format!("Step {k}: {w}"));
+            }
+            for w in &apply.warnings {
+                self.step_notes.push(format!("Step {k}: {w}"));
+            }
+        }
         self.outcome = None;
         if let Some(h) = self.run_sent.take() {
             self.sent = h;
@@ -1952,9 +2101,21 @@ impl Instruct {
     pub fn applied(&mut self, apply: &Apply, undo: Option<Undo>) {
         // The talk led to this change, whose History page stands for it.
         self.talk.clear();
-        let mut o = Outcome::new(Kind::Applied, apply.status.clone());
+        let last = match self.ahead.as_deref().filter(|r| per_step(r)).map(|r| &r.mode) {
+            Some(Mode::Steps(p)) if p.steps.len() > 1 && p.done + 1 == p.steps.len() => Some(p.steps.len()),
+            _ => None,
+        };
+        let status = last.map_or_else(
+            || apply.status.clone(),
+            |n| format!("All {n} steps applied. {}", apply.status),
+        );
+        let mut o = Outcome::new(Kind::Applied, status);
         o.why.clone_from(&apply.why);
-        o.problems.clone_from(&apply.warnings);
+        if self.ahead.as_deref().is_some_and(per_step) {
+            o.problems.clone_from(&self.step_notes);
+        } else {
+            o.problems.clone_from(&apply.warnings);
+        }
         o.undo = undo;
         self.outcome = Some(o);
     }
@@ -2003,6 +2164,7 @@ impl Instruct {
             "{} is no longer open on this page, so it is not known whether the box saved that step. Open it, look at History, then send the instruction again for the rest.",
             capital(&run.project)
         )];
+        o.problems.extend(self.step_notes.iter().cloned());
         self.outcome = Some(o);
         self.recall_held(&run.instruction, &run.project);
     }
@@ -2023,6 +2185,7 @@ impl Instruct {
         o.problems = vec![format!(
             "The step is in {file} on this page, unsaved. Save it, then send the instruction again for the rest."
         )];
+        o.problems.extend(self.step_notes.iter().cloned());
         self.outcome = Some(o);
         self.recall_held(&run.instruction, &run.project);
     }
@@ -2032,6 +2195,11 @@ impl Instruct {
     pub fn failed(&mut self, why: &str) {
         let run = self.run.take();
         let back = run.is_some();
+        // The steps it wrote are in the file, unreviewed: their notes stay
+        // on the outcome however the plan ends.
+        let wrote_steps = run
+            .as_ref()
+            .is_some_and(|r| per_step(r) && matches!(&r.mode, Mode::Steps(p) if p.done > 0));
         let status = run.map_or_else(
             || {
                 let w = sentence(why);
@@ -2058,6 +2226,9 @@ impl Instruct {
         let mut o = Outcome::new(Kind::Failed, status);
         if let Some(r) = &self.outcome {
             o.review.clone_from(&r.review);
+        }
+        if wrote_steps {
+            o.problems.clone_from(&self.step_notes);
         }
         self.outcome = Some(o);
         if back {
@@ -2244,6 +2415,9 @@ const NO_PLAN_SIZED: &str = "the change is bigger than one step, and no plan of 
 
 /// The same, for an answer that ran out of room.
 const NO_PLAN_CUT_OFF: &str = "the change did not fit in one step, and no plan of smaller steps came back. Send it again, or describe one part of it first";
+
+/// Why a split request failed, when its answer ran out of room.
+pub const SPLIT_CUT_OFF: &str = "the answer ran out of room before it was finished";
 
 /// What a plan says when step `k` (from 0) ran out of room and could not
 /// be split: what happened and the two ways on. `applied`: its steps are
@@ -2832,8 +3006,10 @@ pub struct DeployView {
     /// A saved version is not what runs: the button pulses, and Enter
     /// with nothing typed deploys it.
     pub waiting: bool,
-    /// What a deploy does here, to end "Deploy: " in the tip.
+    /// What a deploy does here, to end the button's tip.
     pub does: String,
+    /// The word for it here: "deploy" on a box, "run" in the simulation.
+    pub verb: String,
     /// A deploy under way: what it is doing.
     pub busy: Option<&'static str>,
 }
@@ -2852,7 +3028,7 @@ fn deploy_act(s: &Instruct, v: &View) -> Result<Act, String> {
         }
         if s.ahead.is_some() {
             return Err(
-                "Deploy: this plan has steps still to come. Apply writes this step and the next one starts by itself."
+                "This plan has steps still to come: each is written as it passes, and the arrow applies once the last is in."
                     .to_string(),
             );
         }
@@ -3526,6 +3702,28 @@ fn applied_by_step(p: &Plan) -> bool {
     p.briefs.is_empty() && p.scope != Scope::NewProject
 }
 
+/// The held change is a step of a plan applied a step at a time: it is
+/// written at once, as Apply would, and the next step asked for (Nick,
+/// 2026-12-05: "I don't want them to have to hit enter a million
+/// times"). A change Apply would refuse stays held, saying why.
+#[must_use]
+pub fn writes_itself(i: &Instruct) -> bool {
+    i.pending.is_some() && i.ahead.as_deref().is_some_and(per_step)
+}
+
+/// Which step of its plan the change being written is, from 0, while a
+/// plan applied a step at a time runs; `None` otherwise.
+#[must_use]
+pub fn plan_step(i: &Instruct) -> Option<usize> {
+    match i.ahead.as_deref() {
+        Some(r) if per_step(r) => match &r.mode {
+            Mode::Steps(p) => Some(p.done),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 /// What "Try this step again" says on hover, with what Stop does.
 fn paused_tip(p: &Plan) -> &'static str {
     if applied_by_step(p) {
@@ -3910,7 +4108,7 @@ fn enter_pick(ui: &egui::Ui, s: &Instruct, v: &View) -> Option<usize> {
     // The box holds nothing, or only the instruction put back after a run
     // that ended, untouched: that Enter is the answer's. Any other text is
     // the engineer's, and Enter in the box sends it.
-    let text_ok = s.draft.trim().is_empty() || (!s.last.is_empty() && s.draft == s.last);
+    let text_ok = s.box_blank();
     let ours = match watch.focus {
         None => text_ok,
         Some(f) => Some(f) == field && text_ok,
@@ -3960,7 +4158,7 @@ fn enter_deploy(ui: &egui::Ui, s: &Instruct, v: &View) -> Option<Act> {
         .as_ref()
         .is_some_and(|c| c.state == crate::ask::State::Open && c.picked.is_none() && c.shown().is_some());
     let act = deploy_act(s, v).ok().filter(|a| {
-        !asked && !s.busy() && (*a == Act::ApplyDeploy || v.deploy.as_ref().is_some_and(|d| d.waiting))
+        !asked && !s.stoppable() && (*a == Act::ApplyDeploy || v.deploy.as_ref().is_some_and(|d| d.waiting))
     });
     let button = ctx.data(|d| d.get_temp::<egui::Id>(deploy_id_key()));
     let on_button = watch.focus.is_some() && watch.focus == button && !watch.covered && !v.menu_open;
@@ -3970,7 +4168,7 @@ fn enter_deploy(ui: &egui::Ui, s: &Instruct, v: &View) -> Option<Act> {
         // the button is on (a box's always is): a new press is its click.
         return deploy_act(s, v)
             .ok()
-            .filter(|_| on_button && !asked && !s.busy() && (watch.press || watch.space));
+            .filter(|_| on_button && !asked && !s.stoppable() && (watch.press || watch.space));
     };
     let time = ui.input(|i| i.time);
     if watch.ready.is_none_or(|at| at > time) {
@@ -3995,7 +4193,7 @@ fn enter_deploy(ui: &egui::Ui, s: &Instruct, v: &View) -> Option<Act> {
         return None;
     }
     let field = ctx.data(|d| d.get_temp::<egui::Id>(egui::Id::unique("agent-field-id")));
-    let text_ok = s.draft.trim().is_empty() || (!s.last.is_empty() && s.draft == s.last);
+    let text_ok = s.box_blank();
     let ours = match watch.focus {
         None => text_ok,
         Some(f) => Some(f) == field && text_ok,
@@ -4211,7 +4409,6 @@ fn buttons_ui(
     // an action button is: four of those do not fit the pane's default.
     let go = deploy_act(s, v);
     let count = 1
-        + usize::from(v.deploy.is_some())
         + usize::from(v.versions.is_some())
         + if v.steps.is_some() {
             3
@@ -4229,8 +4426,6 @@ fn buttons_ui(
     let wide = ((ui.available_width() - gap * (count as f32 - 1.0)) / count as f32)
         // Five of them (the arrows with their info button) are narrower
         // than a tap target to stay in the pane at its default width.
-        // Six (Deploy beside Send) are narrower still there, 26 pt: one
-        // row keeps Deploy where Send is, and they never overlap.
         .clamp(if count > 5 { 24.0 } else { 30.0 }, crate::glyphs::ACTION_W);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = gap;
@@ -4301,56 +4496,58 @@ fn buttons_ui(
                 act = Some(Act::Undo);
             }
         }
-        // Send has the right end of the row, under the box's right edge.
+        // One button at the right end of the row, under the box's right
+        // edge (Nick, 2026-12-05: "even having 2 to me is tacky"): Stop
+        // while an answer is under way; with nothing typed and a change
+        // held or a version not yet running, the green arrow, which does
+        // what Enter would; otherwise Send.
+        let blank = s.box_blank();
+        let ready = go
+            .as_ref()
+            .ok()
+            .filter(|a| **a == Act::ApplyDeploy || v.deploy.as_ref().is_some_and(|d| d.waiting))
+            .copied();
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if let Some(d) = &v.deploy {
-                let r = crate::glyphs::deploy_wide(ui, go.is_ok(), wide).tip(match &go {
-                    Ok(Act::ApplyDeploy) => format!(
-                        "Deploy (Enter, with nothing typed): applies the held change as a version in History, then {}",
-                        d.does
-                    ),
-                    Ok(_) => format!("Deploy (Enter, with nothing typed): {}", d.does),
-                    Err(why) => why.clone(),
-                });
-                chrome.hit("agent deploy", r.rect);
-                ui.data_mut(|m| m.insert_temp(deploy_id_key(), r.id));
-                if go.is_ok() && (s.pending.is_some() || d.waiting) {
-                    // A ring that breathes about once a second, and
-                    // nothing else moves: the eye finds it without the
-                    // page flashing.
-                    let time = ui.input(|i| i.time);
-                    #[allow(clippy::cast_possible_truncation)]
-                    let phase = ((time * std::f64::consts::TAU).sin() * 0.5 + 0.5) as f32;
-                    ui.painter().rect_stroke(
-                        r.rect.expand(1.0 + 3.0 * phase),
-                        egui::CornerRadius::same(7),
-                        egui::Stroke::new(
-                            2.0,
-                            crate::st_view::brand::GREEN.gamma_multiply(1.0 - 0.7 * phase),
-                        ),
-                        egui::StrokeKind::Outside,
-                    );
-                    ui.ctx()
-                        .request_repaint_after(std::time::Duration::from_millis(33));
-                }
-                // egui clicks a focused button on Enter or Space (Tab
-                // reaches it): the button takes the pointer's click, and
-                // the keys go by [`enter_deploy`]'s rule.
-                let keyed = ui.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Space));
-                if (r.clicked_by(egui::PointerButton::Primary) || (r.clicked() && !keyed))
-                    && let Ok(a) = &go
-                {
-                    act = Some(*a);
-                }
-            }
-            if s.busy() {
+            if s.stoppable() {
+                ui.data_mut(|m| m.remove::<egui::Id>(deploy_id_key()));
                 let r = crate::glyphs::action_wide(ui, crate::glyphs::Icon::Stop, true, false, wide)
                     .tip(stop_tip(s.run.as_ref()));
                 chrome.hit("agent stop", r.rect);
                 if r.clicked() {
                     act = Some(Act::Stop);
                 }
+            } else if let (Some(d), true, Some(a)) = (&v.deploy, blank, ready) {
+                let r = crate::glyphs::deploy_wide(ui, true, wide).tip(match a {
+                    Act::ApplyDeploy => format!(
+                        "Apply and {} (Enter): writes the held change as a version in History, then {}",
+                        d.verb, d.does
+                    ),
+                    _ => format!("{} (Enter): {}", capital(&d.verb), d.does),
+                });
+                chrome.hit("agent deploy", r.rect);
+                ui.data_mut(|m| m.insert_temp(deploy_id_key(), r.id));
+                // A ring that breathes about once a second, and nothing
+                // else moves: the eye finds it without the page flashing.
+                let time = ui.input(|i| i.time);
+                #[allow(clippy::cast_possible_truncation)]
+                let phase = ((time * std::f64::consts::TAU).sin() * 0.5 + 0.5) as f32;
+                ui.painter().rect_stroke(
+                    r.rect.expand(1.0 + 3.0 * phase),
+                    egui::CornerRadius::same(7),
+                    egui::Stroke::new(2.0, crate::st_view::brand::GREEN.gamma_multiply(1.0 - 0.7 * phase)),
+                    egui::StrokeKind::Outside,
+                );
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_millis(33));
+                // egui clicks a focused button on Enter or Space (Tab
+                // reaches it): the button takes the pointer's click, and
+                // the keys go by [`enter_deploy`]'s rule.
+                let keyed = ui.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Space));
+                if r.clicked_by(egui::PointerButton::Primary) || (r.clicked() && !keyed) {
+                    act = Some(a);
+                }
             } else {
+                ui.data_mut(|m| m.remove::<egui::Id>(deploy_id_key()));
                 let r = if let Some(why) = &unreachable {
                     crate::glyphs::send_off(ui, wide).tip(why)
                 } else {
@@ -4362,7 +4559,7 @@ fn buttons_ui(
                                 )
                             } else {
                                 format!(
-                                    "Send (Enter): sends the instruction with {target}. A checked change is held for you to Apply."
+                                    "Send (Enter): sends the instruction with {target}. A checked change is held: with nothing typed, this button applies it."
                                 )
                             }
                         }),
@@ -4528,6 +4725,11 @@ fn answer_area(
         // Waiting for the engineer: the plan says what to do.
         return act;
     }
+    // The green arrow beside the box applies the held change: no Apply
+    // of its own under it (Nick, 2026-12-05).
+    // Only while it shows: with other text typed the button is Send, and
+    // the tick is the way to apply.
+    let arrow = s.box_blank() && matches!(deploy_act(s, v), Ok(Act::ApplyDeploy));
     if let Some(run) = &s.run {
         progress_ui(ui, chrome, run, v.progress.as_ref());
         // A change held beside the request: Apply waits, Discard does not.
@@ -4540,6 +4742,7 @@ fn answer_area(
                 s.ahead.as_deref(),
                 s.apply_off().as_deref(),
                 s.show_off().as_deref(),
+                arrow,
             )
             .or(act);
         }
@@ -4553,6 +4756,7 @@ fn answer_area(
             s.ahead.as_deref(),
             s.apply_off().as_deref(),
             s.show_off().as_deref(),
+            arrow,
         )
         .or(act);
         // The answer to a later instruction, while the change stays held.
@@ -4616,6 +4820,7 @@ fn pending_ui(
     ahead: Option<&Run>,
     off: Option<&str>,
     elsewhere: Option<&str>,
+    arrow: bool,
 ) -> Option<Act> {
     use egui::RichText;
 
@@ -4646,9 +4851,23 @@ fn pending_ui(
         )
         .tip("What the change does on the machine. Nothing is written yet.");
     chrome.hit("agent pending", r.rect);
+    let whole = p.summary.whole_note();
     let r = ui
-        .add(egui::Label::new(RichText::new(p.summary.size_line()).color(t.fg)).wrap())
-        .tip("How much it changes. One step is at most 8 blocks or 30 lines.");
+        .add(
+            egui::Label::new(RichText::new(p.summary.size_line()).color(if whole.is_some() {
+                t.ink(crate::st_view::brand::WARN)
+            } else {
+                t.fg
+            }))
+            .wrap(),
+        )
+        .tip(if whole.is_some() && p.summary.whole_why.is_some() {
+            "How much it changes. A step is usually at most 8 blocks or 30 lines."
+        } else if whole.is_some() {
+            "How much it changes. A step is usually at most 8 blocks or 30 lines. This one could not be made smaller."
+        } else {
+            "How much it changes. One step is at most 8 blocks or 30 lines."
+        });
     chrome.hit("agent pending size", r.rect);
     if let Some(note) = p.summary.note() {
         let r = ui
@@ -4726,19 +4945,21 @@ fn pending_ui(
         if r.clicked() && elsewhere.is_none() {
             act = Some(Act::ShowChanges);
         }
-        let on = refusal.is_none() && off.is_none();
-        let r = crate::glyphs::action_wide(ui, crate::glyphs::Icon::Apply, on, true, wide).tip(
-            refusal.clone().unwrap_or_else(|| {
-                if let Some(why) = off {
-                    why.to_string()
-                } else {
-                    "Apply: writes the change into the file.".to_string()
-                }
-            }),
-        );
-        chrome.hit("agent apply", r.rect);
-        if r.clicked() && on {
-            act = Some(Act::ApplyChange);
+        if !arrow {
+            let on = refusal.is_none() && off.is_none();
+            let r = crate::glyphs::action_wide(ui, crate::glyphs::Icon::Apply, on, true, wide).tip(
+                refusal.clone().unwrap_or_else(|| {
+                    if let Some(why) = off {
+                        why.to_string()
+                    } else {
+                        "Apply: writes the change into the file.".to_string()
+                    }
+                }),
+            );
+            chrome.hit("agent apply", r.rect);
+            if r.clicked() && on {
+                act = Some(Act::ApplyChange);
+            }
         }
         let r = crate::glyphs::action_wide(ui, crate::glyphs::Icon::Clear, true, false, wide)
             .tip("Discard: drops the change. Nothing was written.");
@@ -4747,6 +4968,18 @@ fn pending_ui(
             act = Some(Act::DiscardChange);
         }
     });
+    // Why a step over the cap is held all the same, under the buttons
+    // like every long text here.
+    if let Some(note) = &whole {
+        let r = ui
+            .add(
+                egui::Label::new(RichText::new(note).color(t.ink(crate::st_view::brand::WARN)))
+                    .wrap()
+                    .selectable(true),
+            )
+            .tip("Apply stays on: look at the change with Show Changes first.");
+        chrome.hit("agent pending whole", r.rect);
+    }
     // Which checks, under the buttons: the list never pushes Apply out
     // of sight.
     if checks {

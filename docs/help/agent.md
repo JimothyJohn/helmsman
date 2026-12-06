@@ -20,14 +20,16 @@ fails, leaves it as it was.
 A change too big for one answer goes in steps. A long instruction, one
 in several parts or one on a long file is planned first, and so is any
 change whose answer ran out of room. The first step starts at once, and the line says which step is under
-way. Each step is checked like any
-answer and then waits for you: the tab shows which step it is and what
-comes next. Apply writes the step as a version in History and the next
-step starts by itself. Discard drops that step and the ones after it and
-keeps the steps you applied. An answer that changes more than one step
-may (8 blocks or 30 lines) is planned the same way, with nothing to type
-again. A step that fails its checks pauses the plan with what went
-wrong: Try this step again, or Stop to keep what is applied so far. A
+way. Each step is checked like any answer and then written by itself,
+as a version in History, and the next step starts: there is nothing to
+press between steps. The editor and the diagram mark what the plan has
+changed so far, and when the last step is in, the marks show everything
+the plan changed. On a box nothing runs until you deploy, once, at the
+end. An answer that changes more than one step may (8 blocks or 30
+lines) is planned the same way, with nothing to type again. A step that
+fails its checks pauses the plan with what went wrong: Try this step
+again, or Stop to keep what is applied so far. The arrows and History
+take you back to the version before any step. A
 new project is built in steps on a copy and written once, when every
 step has passed.
 
@@ -54,14 +56,15 @@ in. None of this is sent anywhere.
 On a box nothing runs until you deploy it, as with any edit of your own.
 In the simulation the changed program runs at once.
 
-**Deploy** is the green button to the right of Send. In the simulation
-it is green when there is something to deploy and gray when what is open
-already runs; on a box it stays green. Once a described change is there
-to deploy, <kbd>Enter</kbd> with nothing typed in the box does what the
-green button does, so a change takes three presses of one key: <kbd>Enter</kbd>
+One button sits at the right end of the box. While Helmsman works it is
+**Stop**. When a change is ready and nothing is typed in the box (or only
+the instruction that was put back), it is the green arrow; otherwise it
+is **Send**. The arrow applies a held change as a version in History and
+then deploys it ("runs" it in the simulation), so there is no separate
+Apply under the change. <kbd>Enter</kbd> with nothing typed does what the
+arrow does, so a change takes three presses of one key: <kbd>Enter</kbd>
 sends the instruction, <kbd>Enter</kbd> takes the first answer when
-Helmsman asks a question, and <kbd>Enter</kbd> deploys. While a change is
-held, that press applies it as a version in History and then deploys it.
+Helmsman asks a question, and <kbd>Enter</kbd> applies and deploys.
 In the simulation the program runs at once. On a box the press opens
 **What changes on the machine**, and one more <kbd>Enter</kbd> there, or
 its Deploy button, sends it; <kbd>Esc</kbd> cancels and sends nothing.
@@ -85,8 +88,8 @@ wears the Enter symbol, and pressing <kbd>Enter</kbd> picks it while the
 box is empty or holds only the instruction that was put back (a moment after
 the question appears, so the Enter that sent your instruction does not answer
 it). The question
-stays until you answer it, send a new instruction, Apply or Discard the held change, or open another project,
-even if the change fails, is stopped, or is held for Apply. Answering after
+stays until you answer it, send a new instruction, apply or discard the held change, or open another project,
+even if the change fails, is stopped, or is held. Answering after
 that sends your instruction again with the answer.
 
 What the change did is marked until your next edit. In the code, lines

@@ -397,8 +397,24 @@ fn the_box_pages_deploy_buttons_are_green_and_send_stays_yellow() {
         d.is_some_and(is_green),
         "the Describe tab's Deploy is green: {d:?}"
     );
+    // One button at the row's end (docs/UI.md, Nick 2026-12-05: "even
+    // having 2 to me is tacky"): typing turns the arrow into Send, which
+    // stays yellow; emptying the box brings the arrow back.
+    assert!(!h.has("agent send"), "no Send beside the arrow");
+    let at = h.rect("agent instruction").center();
+    h.click(at);
+    h.frame(vec![Event::Text("x".into())]);
+    h.frame(vec![]);
+    assert!(!h.has("agent deploy"), "typing hides the arrow");
     let s = fill_of(&h.shapes, h.rect("agent send"));
     assert!(s.is_some_and(is_yellow), "Send stays yellow: {s:?}");
+    h.frame(vec![
+        key_ev(egui::Key::Backspace, true, false),
+        key_ev(egui::Key::Backspace, false, false),
+    ]);
+    h.frame(vec![]);
+    assert!(h.bv().instruct.draft.is_empty(), "the box is empty again");
+    assert!(h.has("agent deploy") && !h.has("agent send"), "the arrow is back");
     let _ = ask_deploy(&b, &jar, &mut h, false);
     h.wait(0.3);
     assert!(sheet_up(&h));
@@ -596,12 +612,16 @@ fn when_the_box_refuses_the_changes_save_no_sheet_opens_and_the_page_says_so() {
     }
 }
 
-/// On a box the Describe tab's Deploy stays on with nothing described
-/// (docs/UI.md "a box cannot tell, so its buttons stay on"); "Tab to the
-/// button, then Enter or Space, follows the same rule" as a click: a new
-/// press opens the sheet, a key held down (its repeats) does not.
+/// On a box with nothing described, no Agent change held or applied, the
+/// Describe row's one button is Send: the arrow is for a described change
+/// (docs/UI.md, Nick 2026-12-05: "even having 2 to me is tacky"; it
+/// replaced "a box cannot tell, so its buttons stay on"), and a deploy of
+/// what is open is the Code header's Deploy, whose click opens the sheet.
+/// With a change held, the arrow: "Tab to the button, then Enter or
+/// Space, follows the same rule" as a click: a new press saves the change
+/// and opens the sheet, a key held down (its repeats) does neither.
 #[test]
-fn with_nothing_described_tab_to_the_box_deploy_then_enter_or_space_opens_the_sheet() {
+fn with_nothing_described_the_row_shows_send_and_the_code_headers_deploy_opens_the_sheet() {
     use crate::instruct_tests::LAMP;
     // Control: a click.
     let b = Bench::new();
@@ -614,7 +634,11 @@ fn with_nothing_described_tab_to_the_box_deploy_then_enter_or_space_opens_the_sh
     }
     h.wait(ARM + 0.3);
     assert!(h.bv().instruct.pending.is_none(), "nothing described");
-    h.press("agent deploy");
+    assert!(
+        h.has("agent send") && !h.has("agent deploy"),
+        "nothing described: Send, no arrow"
+    );
+    h.press("code deploy");
     let (up, _) = watch_for_sheet(&b, &jar, &mut h, 0.5);
     assert!(up, "a click opens the sheet");
 
@@ -622,13 +646,7 @@ fn with_nothing_described_tab_to_the_box_deploy_then_enter_or_space_opens_the_sh
         let b = Bench::new();
         let jar = Jar::default();
         let ran = b.json("/api/running");
-        let mut h = sheet_page(&b, &jar, LAMP);
-        h.app.chrome.dock(crate::editor::Pane::Claude, true);
-        h.wait(0.2);
-        if h.app.chrome.rect("agent instruction").is_none() {
-            h.press("tab claude");
-        }
-        h.wait(ARM + 0.3);
+        let (mut h, inverted) = held(&b, &jar, ARM + 0.3);
         h.ctx
             .memory_mut(|m| m.surrender_focus(m.focused().unwrap_or(egui::Id::NULL)));
         h.frame(vec![]);
@@ -677,6 +695,12 @@ fn with_nothing_described_tab_to_the_box_deploy_then_enter_or_space_opens_the_sh
             !(up || later),
             "{key:?}: a held key's repeats opened the sheet: {sent:?}"
         );
+        assert_eq!(
+            puts_of_main(&sent),
+            0,
+            "{key:?}: repeats saved the change: {sent:?}"
+        );
+        assert!(h.bv().instruct.pending.is_some(), "{key:?}: still held");
         assert!(
             focused_on(&h, "agent deploy"),
             "{key:?}: the keyboard is still on Deploy"
@@ -686,6 +710,11 @@ fn with_nothing_described_tab_to_the_box_deploy_then_enter_or_space_opens_the_sh
         let (up, more) = watch_for_sheet(&b, &jar, &mut h, 0.5);
         sent.extend(more);
         assert!(up, "{key:?}: a new press on Deploy opened the sheet: {sent:?}");
+        assert_eq!(
+            b.json("/api/projects/line/files/main.st")["text"],
+            inverted.as_str(),
+            "{key:?}: the press saved the change first"
+        );
         assert_eq!(deploys(&sent), 0, "{key:?}: nothing deployed yet: {sent:?}");
         assert_eq!(b.json("/api/running"), ran, "{key:?}: the box runs what it ran");
     }
@@ -715,4 +744,80 @@ fn with_nothing_described_enter_in_the_empty_box_opens_no_sheet() {
     let (up, sent) = watch_for_sheet(&b, &jar, &mut h, 0.6);
     assert!(!up, "Enter with nothing described opened the sheet: {sent:?}");
     assert_eq!(deploys(&sent), 0, "{sent:?}");
+}
+
+// ---- A held change can always be applied (docs/UI.md "One button") ----
+
+/// Shift+Tab from nothing focused until the keyboard is on `key` (forward
+/// Tab is kept by the page's code editor).
+fn shift_tab_onto(h: &mut Harness, key: &str) {
+    h.ctx
+        .memory_mut(|m| m.surrender_focus(m.focused().unwrap_or(egui::Id::NULL)));
+    h.frame(vec![]);
+    let shift = |pressed| Event::Key {
+        key: egui::Key::Tab,
+        physical_key: None,
+        pressed,
+        repeat: false,
+        modifiers: Modifiers::SHIFT,
+    };
+    for _ in 0..60 {
+        if focused_on(h, key) {
+            break;
+        }
+        h.frame(vec![shift(true), shift(false)]);
+        h.frame(vec![]);
+    }
+    assert!(focused_on(h, key), "Shift+Tab reached {key}");
+}
+
+/// With the box empty the green arrow applies the held change and there is
+/// no Apply tick; with any other text in it the button is Send, and the
+/// held change shows its Apply tick, which a click, or Tab then Enter or
+/// Space, takes: the change is saved to the box and no sheet opens.
+#[test]
+fn on_a_box_with_other_text_in_the_box_a_held_change_shows_an_apply_tick_that_applies_it() {
+    {
+        let b = Bench::new();
+        let jar = Jar::default();
+        let (h, _) = held(&b, &jar, ARM + 0.3);
+        assert!(
+            h.has("agent deploy") && !h.has("agent apply") && !h.has("agent send"),
+            "the box empty: the arrow alone applies"
+        );
+    }
+    for how in ["a click", "Tab, Enter", "Tab, Space"] {
+        let b = Bench::new();
+        let jar = Jar::default();
+        let (mut h, inverted) = held(&b, &jar, ARM + 0.3);
+        h.bv().instruct.draft = "and make the horn blow".into();
+        h.frame(vec![]);
+        h.wait(0.1);
+        assert!(h.has("agent send"), "{how}: other text, so Send");
+        assert!(
+            h.has("agent apply"),
+            "{how}: an Apply control shows for the held change"
+        );
+        match how {
+            "a click" => h.press("agent apply"),
+            "Tab, Enter" => {
+                shift_tab_onto(&mut h, "agent apply");
+                tap(&mut h, egui::Key::Enter);
+            }
+            _ => {
+                shift_tab_onto(&mut h, "agent apply");
+                tap(&mut h, egui::Key::Space);
+            }
+        }
+        let mut sent = settle_box(&b, &jar, &mut h);
+        h.wait(0.3);
+        sent.extend(settle_box(&b, &jar, &mut h));
+        assert!(h.bv().instruct.pending.is_none(), "{how}: the change was applied");
+        assert_eq!(puts_of_main(&sent), 1, "{how}: saved once: {sent:?}");
+        assert_eq!(
+            b.json("/api/projects/line/files/main.st")["text"],
+            inverted.as_str(),
+            "{how}: the box has the change"
+        );
+    }
 }
