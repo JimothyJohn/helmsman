@@ -184,6 +184,7 @@
   function api(method, path, body) {
     var opt = { method: method, credentials: 'include', headers: {} };
     var timer = null;
+    var hadSession = !!me;
     var timedOut = false;
     if (typeof AbortController === 'function') {
       var ac = new AbortController();
@@ -205,6 +206,10 @@
       if (!res.ok && res.err.type === 'signed_out' && me) {
         me = null;
         signedOut({ notice: 'Your sign-in has ended, and nothing was changed. Sign in again to carry on.', bad: true });
+        res.gone = true;
+      } else if (hadSession && !me) {
+        // The sign-in ended (or the person left) while this request was out:
+        // whatever drew it must not go on drawing from a cleared account.
         res.gone = true;
       }
       return res;
