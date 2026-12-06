@@ -800,6 +800,39 @@ fn describe_says_why_the_account_service_cannot_be_used() {
 fn a_refused_who_is_signed_in_claims_no_sign_in() {
     let text = describe_after(&error(403, "origin_not_allowed", "This page may not ask."), false);
     assert!(!text.contains(REFUSED), "{text}");
+    assert!(
+        text.contains(
+            "The account service refused this page, so Describe cannot be used here now. Nothing was \
+             changed, and it is not something you can fix from here."
+        ),
+        "{text}"
+    );
+}
+
+/// The header says the same of signing in, with nobody shown signed in.
+#[test]
+fn a_refused_page_says_signing_in_does_not_work_here() {
+    let mut svc = Svc::new();
+    let (_a, cookie) = svc.person("alice@acme.com", "Alice");
+    let b = Browser::default();
+    let mut h = load_with(&mut svc, &b, Some(&cookie), &mut |r| {
+        if matches!(r.call, Call::Me) {
+            Answer::With(error(403, "origin_not_allowed", "This page may not ask."))
+        } else {
+            Answer::Svc
+        }
+    });
+    assert!(!signed_in(&h), "nobody is shown signed in");
+    let mut text = all_text(&mut h);
+    if h.has("account sign in") {
+        let at = h.rect("account sign in").center();
+        h.frame(vec![Event::PointerMoved(at)]);
+        h.wait(1.2);
+        h.frame(vec![Event::PointerMoved(at)]);
+        text.push_str(&all_text(&mut h));
+    }
+    assert!(text.contains("so signing in does not work here now"), "{text}");
+    assert!(!text.contains("sign out"), "no Sign out to press: {text}");
 }
 
 /// A turn held for a ticket that does not come in 20 s says the wait timed
@@ -877,29 +910,43 @@ fn a_first_ticket_that_never_comes_is_not_waited_on_forever() {
         }
     });
     show_describe(&mut h);
-    if h.has("agent instruction") {
-        describe(&mut h, "keep the lamp on");
-        for _ in 0..600 {
-            step(&mut h, &mut svc, 100);
-            for r in std::mem::take(&mut sim(&mut h).acc_link.sent) {
-                if !matches!(r.call, Call::Ticket) {
-                    let reply = svc.answer(&r);
-                    sim(&mut h).acc_link.inbox.push((r.call.clone(), reply));
-                }
+    let waiting = all_text(&mut h);
+    assert!(
+        waiting.contains("Waiting for the account service to let Describe run for this sign-in…"),
+        "while the first ticket is awaited: {waiting}"
+    );
+    assert!(
+        !waiting.contains("Checking who is signed in"),
+        "Alice is known: {waiting}"
+    );
+    assert!(
+        h.has("agent instruction"),
+        "the instruction can be written meanwhile"
+    );
+    describe(&mut h, "keep the lamp on");
+    for _ in 0..250 {
+        step(&mut h, &mut svc, 100);
+        for r in std::mem::take(&mut sim(&mut h).acc_link.sent) {
+            if !matches!(r.call, Call::Ticket) {
+                let reply = svc.answer(&r);
+                sim(&mut h).acc_link.inbox.push((r.call.clone(), reply));
             }
         }
-        let text = said(&mut h);
-        assert!(
-            text.contains("timed out"),
-            "60 s on, the ticket never answered: {}",
-            text.lines().take(12).collect::<Vec<_>>().join(" | ")
-        );
-        assert!(
-            !text.contains("not sent again"),
-            "it was never sent: \"again\" claims a first send: {text}"
-        );
-        assert!(sim(&mut h).link.sent.is_empty(), "no turn without a ticket");
     }
+    let text = said(&mut h);
+    assert!(
+        text.contains(
+            "The wait for the account service timed out, so the instruction was not sent. Nothing was \
+             changed; try again in a moment."
+        ),
+        "25 s on, the ticket never answered: {}",
+        text.lines().take(12).collect::<Vec<_>>().join(" | ")
+    );
+    assert!(
+        !text.contains("not sent again"),
+        "it was never sent: \"again\" claims a first send: {text}"
+    );
+    assert!(sim(&mut h).link.sent.is_empty(), "no turn without a ticket");
 }
 
 /// The playground loaded with every request answered as `how` says.
@@ -1828,4 +1875,364 @@ fn a_cut_row_names_the_whole_project_without_accounts() {
     h.wait(1.2);
     h.frame(vec![Event::PointerMoved(at)]);
     assert!(all_text(&mut h).contains(name), "the tooltip names it whole");
+}
+
+// ---- round 5: the sign-out wait, a shut page, same bytes, 404s -------------
+
+/// Every request the page makes in `ms` of its clock, answered as `how`
+/// says; `/me` answered before anything else sent with it (a `/me` answer
+/// that still names someone, arriving first, must not be believed while a
+/// sign-out is on its way). Returns what was sent and whether a person was
+/// shown signed in on any frame.
+fn run_watching(
+    h: &mut Harness,
+    svc: &mut Svc,
+    ms: u64,
+    how: &mut dyn FnMut(&Req) -> Answer,
+) -> (Vec<Req>, bool) {
+    let (mut all, mut shown) = (Vec::new(), false);
+    for _ in 0..ms / 100 {
+        step(h, svc, 100);
+        let mut sent = std::mem::take(&mut sim(h).acc_link.sent);
+        sent.sort_by_key(|r| !matches!(r.call, Call::Me));
+        for r in sent {
+            match how(&r) {
+                Answer::Svc => {
+                    let reply = svc.answer(&r);
+                    sim(h).acc_link.inbox.push((r.call.clone(), reply));
+                }
+                Answer::With(reply) => sim(h).acc_link.inbox.push((r.call.clone(), reply)),
+                Answer::Drop => {}
+            }
+            all.push(r);
+        }
+        shown |= signed_in(h);
+    }
+    (all, shown)
+}
+
+fn is_signout(r: &Req) -> bool {
+    matches!(r.call, Call::SignOut)
+}
+
+/// From the press, the badge is a disabled "Signing out…" that says why it
+/// waits; a second press does nothing; the sign-out a page going away
+/// would send is armed for the whole wait and disarmed when it is done.
+#[test]
+fn the_sign_out_wait_is_shown_and_cannot_be_pressed_twice() {
+    let mut svc = Svc::new();
+    let (_alice, cookie) = svc.person("alice@acme.com", "Alice");
+    let b = Browser::default();
+    let mut h = load(&mut svc, &b, Some(&cookie));
+    save_project(&mut h, "line_two", LAMP);
+    settle(&mut h, &mut svc);
+    save_project(&mut h, "line_two", &LAMP.replace("TRUE", "FALSE"));
+    h.press("account menu");
+    h.wait(0.2);
+    let tip = {
+        let at = h.rect("account sign out").center();
+        h.frame(vec![Event::PointerMoved(at)]);
+        h.wait(1.2);
+        h.frame(vec![Event::PointerMoved(at)]);
+        all_text(&mut h)
+    };
+    assert!(
+        tip.contains(
+            "Signs you out here. Programs saved to your account leave this browser; one not saved \
+             stays, kept for you."
+        ),
+        "the Sign out tooltip: {tip}"
+    );
+    h.press("account sign out");
+    let mut hold = |r: &Req| {
+        if upload_of(r, "line_two") {
+            Answer::Drop
+        } else {
+            Answer::Svc
+        }
+    };
+    let (sent, _) = run_watching(&mut h, &mut svc, 1000, &mut hold);
+    assert!(h.has("account signing out"), "the badge shows the wait");
+    assert!(!h.has("account menu"), "and no menu to open");
+    assert!(all_text(&mut h).contains("Signing out…"));
+    let armed = sim(&mut h)
+        .acc_link
+        .armed
+        .clone()
+        .expect("a sign-out armed for a page going away");
+    assert_eq!(armed.method, "POST");
+    assert!(armed.url.ends_with("/accounts/v1/signout"), "{}", armed.url);
+    let tip = {
+        let at = h.rect("account signing out").center();
+        h.frame(vec![Event::PointerMoved(at)]);
+        h.wait(1.2);
+        h.frame(vec![Event::PointerMoved(at)]);
+        all_text(&mut h)
+    };
+    assert!(
+        tip.contains("Your last changes are being saved to your account first, then you are signed out."),
+        "{tip}"
+    );
+    // Pressed again, by pointer and by keyboard: nothing.
+    h.press("account signing out");
+    h.frame(vec![Event::Key {
+        key: Key::Enter,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    }]);
+    let (more, _) = run_watching(&mut h, &mut svc, 12_000, &mut hold);
+    let all: Vec<&Req> = sent.iter().chain(more.iter()).collect();
+    assert_eq!(all.iter().filter(|r| is_signout(r)).count(), 1, "one sign-out");
+    assert_eq!(
+        all.iter().filter(|r| upload_of(r, "line_two")).count(),
+        1,
+        "one save attempt"
+    );
+    assert!(h.has("account sign in"), "signed out after the wait");
+    assert!(sim(&mut h).acc_link.armed.is_none(), "disarmed once done");
+}
+
+/// The page shut (or reloaded) inside the sign-out wait: the sign-out is
+/// remembered, and the next page sends `POST /signout` and empties the
+/// cache by R1 before anyone is shown signed in, though `/me` still names
+/// the person when it answers first.
+#[test]
+fn a_page_shut_in_the_sign_out_wait_finishes_it_at_the_next_load() {
+    let mut svc = Svc::new();
+    let (alice, cookie) = svc.person("alice@acme.com", "Alice");
+    let b = Browser::default();
+    let mut h = load(&mut svc, &b, Some(&cookie));
+    save_project(&mut h, "in_step", LAMP);
+    save_project(&mut h, "line_two", LAMP);
+    settle(&mut h, &mut svc);
+    let edited = LAMP.replace("TRUE", "FALSE");
+    save_project(&mut h, "line_two", &edited);
+    h.press("account menu");
+    h.wait(0.2);
+    h.press("account sign out");
+    let (sent, _) = run_watching(&mut h, &mut svc, 2000, &mut |r| {
+        if upload_of(r, "line_two") {
+            Answer::Drop
+        } else {
+            Answer::Svc
+        }
+    });
+    assert!(!sent.iter().any(is_signout), "still waiting on the save");
+    drop(h);
+    assert!(
+        crate::account_sync::AccountSync::with_store(Box::new(b.sync.clone())).leaving_begun(),
+        "the sign-out was remembered before the wait"
+    );
+    assert!(
+        svc.sessions.contains_key(&cookie),
+        "the service's session is still open"
+    );
+    // The next page, the same browser and cookie.
+    let mut v = PlaygroundView::with_storage(Box::new(b.projects.clone()));
+    v.sync = crate::account_sync::AccountSync::with_store(Box::new(b.sync.clone()));
+    v.accounts = Accounts::with_base(Some(BASE));
+    v.accounts.set_origin(ORIGIN);
+    v.accounts.set_cookie(Some(&cookie));
+    v.chat.set_free_base(CHAT);
+    let mut app = App::sim();
+    app.sim = Some(v);
+    let mut h = Harness::new(app);
+    let mut shown = signed_in(&h);
+    let (sent, seen) = run_watching(&mut h, &mut svc, 15_000, &mut |_| Answer::Svc);
+    shown |= seen;
+    assert!(!shown, "nobody shown signed in on any frame");
+    assert!(sent.iter().any(is_signout), "the sign-out was sent");
+    assert!(
+        !svc.sessions.contains_key(&cookie),
+        "the service's session is ended"
+    );
+    assert!(h.has("account sign in"));
+    assert!(!sim(&mut h).proj.saved.contains_key("in_step"), "in step: gone");
+    let here = local_text(&mut h, "line_two");
+    let there = svc
+        .live(&alice)
+        .iter()
+        .find(|g| g.name == "line_two")
+        .and_then(|g| main_st(&g.bytes));
+    assert!(
+        here.as_deref() == Some(edited.as_str()) || there.as_deref() == Some(edited.as_str()),
+        "the edit is not lost: here {here:?}, account {there:?}"
+    );
+    if here.is_some() {
+        assert_eq!(
+            sim(&mut h).sync.kept_for("line_two").map(|k| k.person.clone()),
+            Some(alice),
+            "kept for Alice"
+        );
+    }
+    assert!(!sim(&mut h).sync.leaving_begun(), "finished");
+}
+
+/// A save that reached the account after the sign-out wait gave up: at the
+/// next sign-in the account's copy holds the same bytes, so the project is
+/// relinked with no conflict copy and no notice. A true conflict (the
+/// account holds something else) still makes the copy.
+#[test]
+fn a_save_that_landed_after_the_wait_relinks_with_no_conflict() {
+    for same in [true, false] {
+        let mut svc = Svc::new();
+        let (alice, cookie) = svc.person("alice@acme.com", "Alice");
+        let b = Browser::default();
+        let mut h = load(&mut svc, &b, Some(&cookie));
+        save_project(&mut h, "line_two", LAMP);
+        settle(&mut h, &mut svc);
+        let edited = LAMP.replace("TRUE", "FALSE");
+        save_project(&mut h, "line_two", &edited);
+        let mut held = Vec::new();
+        let out = sign_out(&mut h, &mut svc, &mut |r| {
+            if upload_of(r, "line_two") {
+                held.push(r.clone());
+                Answer::Drop
+            } else {
+                Answer::Svc
+            }
+        });
+        assert!(out.is_some(), "signed out");
+        assert_eq!(held.len(), 1);
+        assert!(
+            sim(&mut h).sync.kept_for("line_two").is_some(),
+            "kept for Alice meanwhile"
+        );
+        // The save reaches the account late; or another change does.
+        let id = svc.live(&alice)[0].id.clone();
+        if same {
+            let _ = svc.answer(&held[0]);
+        } else {
+            svc.put(&id, zip_with(&LAMP.replace("TRUE", "NOT lamp")));
+        }
+        let before = sim(&mut h).log.counts();
+        let c2 = svc.session(&alice);
+        sign_in_here(&mut h, &mut svc, &c2);
+        later(&mut h, &mut svc, 2 * 60_000);
+        settle(&mut h, &mut svc);
+        let live = svc.live(&alice);
+        let names: Vec<&str> = live.iter().map(|g| g.name.as_str()).collect();
+        let notices = sim(&mut h)
+            .log
+            .iter()
+            .filter(|m| m.full().contains("Both are kept"))
+            .count();
+        if same {
+            assert_eq!(names, ["line_two"], "no conflict copy");
+            assert_eq!(live[0].version, 2, "nothing saved again");
+            assert_eq!(notices, 0, "no notice");
+            assert_eq!(sim(&mut h).log.counts(), before, "nothing logged at all");
+            assert_eq!(
+                sim(&mut h).sync.link("line_two").map(|l| l.version),
+                Some(2),
+                "relinked"
+            );
+        } else {
+            assert_eq!(names.len(), 2, "both kept: {names:?}");
+            assert!(names.iter().any(|n| n.contains("(conflict")), "{names:?}");
+            assert_eq!(notices, 1);
+        }
+        assert!(sim(&mut h).sync.kept_for("line_two").is_none(), "matched again");
+        if same {
+            assert_eq!(
+                local_text(&mut h, "line_two").as_deref(),
+                Some(edited.as_str()),
+                "the edit here"
+            );
+        } else {
+            assert!(local_text(&mut h, "line_two").is_some(), "still here");
+        }
+    }
+}
+
+/// A build with no accounts URL: renaming and deleting a project write
+/// nothing to the account-sync store.
+#[test]
+fn without_accounts_rename_and_delete_write_nothing_for_accounts() {
+    let b = Browser::default();
+    let mut v = PlaygroundView::with_storage(Box::new(b.projects.clone()));
+    v.sync = crate::account_sync::AccountSync::with_store(Box::new(b.sync.clone()));
+    v.accounts = Accounts::with_base(None);
+    let mut app = App::sim();
+    app.sim = Some(v);
+    let mut h = Harness::new(app);
+    h.wait(0.3);
+    save_project(&mut h, "mine", LAMP);
+    h.press("pane files");
+    h.wait(0.3);
+    let row = h.rect("project mine");
+    h.right_click(row.center());
+    h.wait(0.2);
+    h.press("menu rename project");
+    h.wait(0.2);
+    h.frame(vec![Event::Key {
+        key: Key::A,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::COMMAND,
+    }]);
+    h.frame(vec![Event::Text("yours".into())]);
+    h.press("name ok");
+    h.wait(0.3);
+    assert!(sim(&mut h).proj.saved.contains_key("yours"), "renamed");
+    let row = h.rect("project yours");
+    h.right_click(row.center());
+    h.wait(0.2);
+    h.press("menu delete project");
+    h.wait(0.2);
+    h.press("confirm yes");
+    h.wait(0.3);
+    assert!(!sim(&mut h).proj.saved.contains_key("yours"), "deleted");
+    assert_eq!(
+        *b.sync.0.borrow(),
+        None,
+        "nothing written to the account-sync store"
+    );
+}
+
+/// A program deleted from the account (elsewhere): the next save is
+/// answered 404, the page says the project stays in this browser only,
+/// and it is not uploaded again on its own.
+#[test]
+fn a_program_gone_from_the_account_stays_here_only() {
+    let mut svc = Svc::new();
+    let (alice, cookie) = svc.person("alice@acme.com", "Alice");
+    let b = Browser::default();
+    let mut h = load(&mut svc, &b, Some(&cookie));
+    save_project(&mut h, "line_two", LAMP);
+    settle(&mut h, &mut svc);
+    for g in svc.progs.iter_mut().filter(|g| g.space == alice) {
+        g.deleted = true;
+    }
+    let edited = LAMP.replace("TRUE", "FALSE");
+    save_project(&mut h, "line_two", &edited);
+    let first = settle(&mut h, &mut svc);
+    assert!(first.iter().any(|r| upload_of(r, "line_two")), "the save went");
+    let log = log_text(&mut h);
+    assert!(
+        log.contains("line_two is no longer in your account. It stays in this browser only."),
+        "{log}"
+    );
+    let mut again = Vec::new();
+    for _ in 0..3 {
+        later(&mut h, &mut svc, 2 * 60_000);
+        again.extend(settle(&mut h, &mut svc));
+    }
+    assert!(
+        !again.iter().any(|r| upload_of(r, "line_two")),
+        "not uploaded again: {:?}",
+        again
+            .iter()
+            .map(|r| format!("{} {}", r.method, r.url))
+            .collect::<Vec<_>>()
+    );
+    assert!(svc.live(&alice).is_empty(), "nothing new in the account");
+    assert_eq!(
+        local_text(&mut h, "line_two").as_deref(),
+        Some(edited.as_str()),
+        "kept here"
+    );
 }

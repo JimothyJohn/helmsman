@@ -764,12 +764,19 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
     has a problem on its side, so Describe cannot be used now. Nothing was
     changed; try again in a moment." Refused: "The account service
     refused Describe for this sign-in. Nothing was changed; sign out, then
-    sign in again." No status code or gateway text is shown.
+    sign in again." Refused asking who is signed in, with nobody shown
+    signed in: "The account service refused this page, so Describe cannot
+    be used here now. Nothing was changed, and it is not something you
+    can fix from here.", and the header says signing in does not work
+    here now; neither says to sign out. No status code or gateway text is
+    shown.
   - *Signed in.* The badge (`account menu`) shows the person's name, or
     the address while they have none, cut short so the header and the
     panes keep their widths whatever the name holds (markup is drawn as
     text). Its menu has Account (`account page`, the `/account/` page)
-    and Sign out (`account sign out`). Each Describe turn carries the
+    and Sign out (`account sign out`; its tooltip: "Signs you out here.
+    Programs saved to your account leave this browser; one not saved
+    stays, kept for you."). Each Describe turn carries the
     person's chat ticket (`x-account-ticket`). A ticket's life is counted
     from its arrival on this computer's clock (the service's expiry only
     shortens it), held between 5 and 10 minutes and renewed 2 minutes
@@ -779,6 +786,10 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
     that nothing was changed and is not retried. A turn held for a ticket
     that does not come in 20 s says the wait for the account service
     timed out, the instruction was not sent, and nothing was changed.
+    Until the first ticket comes Describe reads "Waiting for the account
+    service to let Describe run for this sign-in…"; none in 20 s: "The
+    wait for the account service timed out, so the instruction was not
+    sent. Nothing was changed; try again in a moment."
     `allowance_spent` says today's turns are used up and when they come
     back, and is not retried. Every control here is reached with Tab and
     pressed with Enter or Space.
@@ -809,8 +820,12 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
     project name) and both survive a reload. Saves made with the service
     out of reach stay here marked "not saved to your account yet" and go
     up when it answers; a gateway's garbled reply to a save does the
-    same. A program deleted elsewhere keeps the copy here, and the page
-    says it is no longer in the account. A personal program moved into an
+    same. A program deleted elsewhere keeps the copy here: a save answered
+    404 says "{local} is no longer in your account. It stays in this
+    browser only.", and it is not uploaded again on its own. A save that
+    reached the account unanswered (after a sign-out wait gave up)
+    leaves the account's copy holding these very bytes: the next sign-in
+    relinks it to that version with no conflict copy and no notice. A personal program moved into an
     organization by a domain claim is followed to its new space: the next
     save lands there, nothing says it is no longer in the account, and no
     duplicate is made. Renamed while an upload is under way, it is one
@@ -836,14 +851,24 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
     linked program in step with the account leaves this browser (the
     project, its link and its author's name), the person's own and an
     organization's alike. One that differs from the account gets one save
-    attempt first, and sign-out waits for it, 8 s at most. What still
+    attempt first, and sign-out waits for it, 8 s at most. From the press
+    the badge is a disabled "Signing out…" (`account signing out`, tooltip
+    "Your last changes are being saved to your account first, then you
+    are signed out.") and a second press does nothing. The sign-out is
+    remembered before the wait: a page shut or reloaded inside it sends
+    `POST /signout` at once (`keepalive`, on `pagehide`), and a page that
+    loads with a sign-out unfinished sends it and empties the cache as
+    above before anyone is shown signed in. What still
     differs, and anything made while signed in that never reached the
     account, stays here as a project kept for that person, and the
     sign-out note names it. A kept project is never uploaded to, offered
     to or linked for anyone else: their row reads "kept for {shown}: not
     in your account". At its own person's next sign-in it is matched to
     its account program again (saved, or kept as a conflict copy), never
-    duplicated. A session ended elsewhere, or one that ran out while the
+    duplicated. To anyone reading this browser signed out, a kept project
+    looks like any other project here; a change made to it then goes to
+    its person's account at their next sign-in (one programmer per
+    browser). A session ended elsewhere, or one that ran out while the
     page was shut, ends the same way at the page's next look, and the
     badge is Sign in again.
   - *Settings* (light mode, word wrap and the rest of the typed record)
@@ -851,6 +876,8 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
     in step with: for that person the newer copy wins; for anyone else
     the account's record wins when there is one, and the browser's copy
     seeds the account only when it has none. Nobody else sees them. A
+    build with no accounts URL writes and applies no settings copy, and
+    renaming or deleting a project there writes nothing for accounts. A
     kind of slip the Agent calls a habit (said three times) is written to
     the account, where only the person sees it and clears it (the site's
     `/account/` page); a habit the account already holds counts on the

@@ -22,7 +22,9 @@ made in the playground appears in the account's program list; a reload
 brings it back from the account (a fresh browser profile signed in the
 same way gets it too); another browser changes it and the first sees the
 newer copy; another change on both sides at once keeps both; sign out
-(the account's programs leave this browser); sign in again (they return).
+(the account's programs leave this browser); sign in again (they return);
+a save held at the network while signing out shows "Signing out…", and a
+page closed or reloaded inside that wait leaves nobody signed in.
 
 Exit status: 1 when a check failed (printed, with its screenshot), else 0.
 """
@@ -447,6 +449,62 @@ def journey(env, browser, out):
     a.page.wait_for_timeout(800)
     a.shot("files-signed-in-again")
     a.expect(bool(back), f"signed in again, {name!r} comes back from the account")
+    # 8. The sign-out wait, and a page shut or reloaded inside it. A save
+    #    of the open program is held at the network (its PUT never
+    #    answers), so Sign out waits on it and shows "Signing out…".
+    def held_save_then_sign_out(marker):
+        held = []
+        def hold(route):
+            # The open project is the example again, so Save makes the
+            # person's own copy (POST); a linked one would PUT.
+            if route.request.method in ("PUT", "POST") and "/programs" in route.request.url:
+                held.append(route)  # never answered: the save stays in flight
+            else:
+                route.continue_()
+        a.page.route("**/accounts/v1/spaces/**", hold)
+        a.click(*TAB_CODE)
+        a.page.wait_for_timeout(800)
+        a.click(130, 300)
+        a.page.keyboard.press("Meta+ArrowDown")
+        a.page.keyboard.insert_text(f"\n(* {marker} *)")
+        a.page.wait_for_timeout(300)
+        a.click(*SAVE)
+        # Playwright runs the route handler only inside its own calls.
+        until("the save to be in flight", lambda: (a.page.wait_for_timeout(200), held)[1], 30)
+        a.click(*BADGE)
+        a.page.wait_for_timeout(600)
+        a.click(*SIGN_OUT)
+        a.page.wait_for_timeout(700)
+        return held
+    def none_signed_in(how):
+        me = a.api("GET", "/me")
+        a.expect(me["status"] == 401, f"{how}: the service's session is ended ({me['status']})")
+        st = stored_text(a)
+        a.expect("(conflict" not in st and "Press line" not in st,
+                 f"{how}: no account program in this browser")
+        print(f"     {how}: stored " + st.replace("\n", " | ")[:500])
+    held_save_then_sign_out("held while signing out")
+    a.shot("signing-out")
+    # (a) The page is closed inside the wait; a new one in the same browser.
+    a.page.close()
+    a.page = a.ctx.new_page()
+    a.page.on("console", lambda m: a.console.append((m.type, m.text)))
+    a.page.on("pageerror", lambda e: a.console.append(("pageerror", str(e))))
+    a.open_playground(layout("files"))
+    a.page.wait_for_timeout(2000)
+    a.shot("new-page-after-closing-in-the-wait")
+    none_signed_in("closed in the wait")
+    # (b) Signed in again, the same, and the page reloaded inside the wait.
+    a.sign_in("alice@acme.com")
+    a.open_playground(layout("files"))
+    until("the program back again", lambda: "(conflict" in stored_text(a), 60)
+    held_save_then_sign_out("held again")
+    a.shot("signing-out-again")
+    a.page.unroute("**/accounts/v1/spaces/**")
+    a.page.reload(wait_until="load")
+    a.page.wait_for_timeout(5000)
+    a.shot("reloaded-in-the-wait")
+    none_signed_in("reloaded in the wait")
     b.close()
     return a.failed + [f"[a] turns sent: {turns}"] if turns else a.failed
 
