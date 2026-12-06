@@ -749,7 +749,10 @@ fn a_hostile_or_long_name_is_text_and_moves_nothing() {
     for name in [
         "<b>Bold</b><script>window.__xss=1</script>",
         &"W".repeat(80),
-        "\u{202e}evil\u{202d} \u{200b}zero",
+        // Text-direction characters are refused by the service
+        // (accounts-protocol.md, names, since agent-relay 5fd5f4e); the
+        // zero-width ones it allows.
+        "evil\u{200d} \u{200b}zero\u{200c}",
         &"界".repeat(80),
     ] {
         let r = relay.call(&cookie, "PATCH", "/me", Some(&json!({ "name": name })));
@@ -1395,7 +1398,7 @@ fn hostile_program_names_from_the_account_move_no_pane() {
         "<img src=x onerror=alert(1)>".to_string(),
         "W".repeat(120),
         "../../etc/passwd".to_string(),
-        "\u{202e}gpj.exe".to_string(),
+        "\u{200b}gpj.exe\u{200d}".to_string(),
         "   spaces   ".to_string(),
         "blink".to_string(),
     ];
