@@ -1,0 +1,805 @@
+// The account page: sign in with a code, your details, your organizations.
+// The browser client of the accounts service; every address, name and
+// message from it is put on the page with textContent, never as markup.
+(function () {
+  'use strict';
+
+  var app = document.getElementById('app');
+  var bannerHost = document.getElementById('banner');
+  var NET = 'Could not reach the Helmsman service. Nothing was changed. Check your connection and try again.';
+  var ROLES = { owner: 'Owner', admin: 'Admin', member: 'Member', guest: 'Guest' };
+  var MAILBOXES = ['admin', 'administrator', 'webmaster', 'hostmaster', 'postmaster'];
+
+  // Where the accounts service is: the page's own meta tag (the address a
+  // publish step sets for production or staging), and a local address only
+  // when this page itself is served from this machine.
+  function apiBase() {
+    var m = document.querySelector('meta[name="helmsman-accounts"]');
+    var base = (m && m.content) || 'https://api.helmsman.advin.io';
+    var host = location.hostname;
+    if (host === 'localhost' || host === '127.0.0.1' || host === '[::1]') {
+      var q = new URLSearchParams(location.search).get('accounts');
+      if (q && /^http:\/\/(127\.0\.0\.1|localhost)(:[0-9]{1,5})?$/.test(q)) { base = q; }
+    }
+    return base.replace(/\/+$/, '');
+  }
+  var BASE = apiBase();
+
+  var me = null;
+
+  // ---- small helpers -------------------------------------------------
+
+  function h(tag, props) {
+    var el = document.createElement(tag);
+    var p = props || {};
+    Object.keys(p).forEach(function (k) {
+      var v = p[k];
+      if (v === null || v === undefined || v === false) { return; }
+      if (k === 'text') { el.textContent = v; }
+      else if (k === 'on') { Object.keys(v).forEach(function (ev) { el.addEventListener(ev, v[ev]); }); }
+      else { el.setAttribute(k, v === true ? '' : v); }
+    });
+    for (var i = 2; i < arguments.length; i++) {
+      var kid = arguments[i];
+      if (kid === null || kid === undefined || kid === false) { continue; }
+      el.appendChild(typeof kid === 'string' ? document.createTextNode(kid) : kid);
+    }
+    return el;
+  }
+  function clear(el) { while (el.firstChild) { el.removeChild(el.firstChild); } }
+  var uid = 0;
+  function nextId(p) { uid += 1; return p + uid; }
+  function role(r) { return ROLES[r] || r; }
+  function date(ms) { return ms ? new Date(ms).toLocaleDateString() : ''; }
+  function domainOf(addr) { return String(addr || '').split('@').pop().toLowerCase(); }
+  function cleanEmail(s) { return String(s || '').trim().toLowerCase(); }
+  function wait(s) {
+    if (s < 90) { return s + ' seconds'; }
+    if (s < 5400) { return Math.ceil(s / 60) + ' minutes'; }
+    return Math.ceil(s / 3600) + ' hours';
+  }
+
+  function field(label, input, hint) {
+    if (!input.id) { input.id = nextId('f'); }
+    var hid = null;
+    if (hint) { hid = input.id + '-hint'; input.setAttribute('aria-describedby', hid); }
+    return h('div', { class: 'field' },
+      h('label', { for: input.id, text: label }),
+      input,
+      hint ? h('p', { class: 'hint', id: hid, text: hint }) : null);
+  }
+  function button(text, onclick, cls, extra) {
+    var b = h('button', Object.assign({ type: 'button', class: 'btn ' + (cls || ''), text: text }, extra || {}));
+    if (onclick) { b.addEventListener('click', onclick); }
+    return b;
+  }
+  function note() { return h('p', { class: 'note', role: 'status', 'aria-live': 'polite' }); }
+  function say(el, text, bad) {
+    el.textContent = text || '';
+    el.className = 'note' + (text ? (bad ? ' bad' : ' good') : '');
+  }
+  function busy(btn, label, work) {
+    var old = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = label;
+    return work().then(function (r) { btn.disabled = false; btn.textContent = old; return r; },
+      function (e) { btn.disabled = false; btn.textContent = old; throw e; });
+  }
+  function form(children, onsubmit) {
+    var f = h('form', { novalidate: true });
+    children.forEach(function (c) { f.appendChild(c); });
+    f.addEventListener('submit', function (e) { e.preventDefault(); onsubmit(f); });
+    return f;
+  }
+
+  // A button that asks once, in the page, before it does something that
+  // cannot be taken back.
+  function askButton(label, question, yes, onyes, aria) {
+    var host = h('span', { class: 'ask' });
+    function rest() {
+      clear(host);
+      host.appendChild(button(label, ask, 'danger small', aria ? { 'aria-label': aria } : {}));
+    }
+    function ask() {
+      clear(host);
+      var no = button('Cancel', function () { rest(); host.firstChild.focus(); }, 'small');
+      var go = button(yes, function () { go.disabled = true; no.disabled = true; onyes(); }, 'danger go small');
+      host.appendChild(h('span', { role: 'group', 'aria-label': question },
+        h('span', { text: question + ' ' }), go, document.createTextNode(' '), no));
+      no.focus();
+    }
+    rest();
+    return host;
+  }
+
+  // ---- talking to the service ---------------------------------------
+
+  function errFrom(res, d) {
+    var e = (d && d.error) || {};
+    var msg = e.message;
+    if (!msg) {
+      if (res.status === 401) { msg = 'You are not signed in. Sign in again.'; }
+      else if (res.status >= 500) { msg = 'The service had a problem, so this may not have been done. Reload the page to see where things stand.'; }
+      else { msg = 'The service refused that request. Nothing was changed.'; }
+    }
+    if (e.type === 'wrong_code' && typeof e.tries_left === 'number' && !/[0-9]/.test(msg)) {
+      msg += ' ' + e.tries_left + ' ' + (e.tries_left === 1 ? 'try' : 'tries') + ' left.';
+    }
+    if (e.type === 'rate_limited' && typeof e.retry_after_s === 'number' && !/second|minute|hour/.test(msg)) {
+      msg += ' Try again in ' + wait(e.retry_after_s) + '.';
+    }
+    return { type: e.type || 'error', message: msg, tries_left: e.tries_left, retry_after_s: e.retry_after_s };
+  }
+
+  function api(method, path, body) {
+    var opt = { method: method, credentials: 'include', headers: {} };
+    if (body !== undefined) { opt.headers['content-type'] = 'application/json'; opt.body = JSON.stringify(body); }
+    return fetch(BASE + '/accounts/v1' + path, opt).then(function (r) {
+      if (r.status === 204) { return { ok: true, status: 204, data: null }; }
+      return r.json().then(function (d) { return d; }, function () { return null; }).then(function (d) {
+        return r.ok ? { ok: true, status: r.status, data: d } : { ok: false, status: r.status, err: errFrom(r, d) };
+      });
+    }, function () {
+      return { ok: false, status: 0, err: { type: 'network', message: NET } };
+    }).then(function (res) {
+      if (!res.ok && res.err.type === 'signed_out' && me) {
+        me = null;
+        signedOut({ notice: 'Your sign-in has ended, and nothing was changed. Sign in again to carry on.', bad: true });
+        res.gone = true;
+      }
+      return res;
+    });
+  }
+  function enc(s) { return encodeURIComponent(s); }
+
+  function setView(node) {
+    clear(app);
+    app.appendChild(node);
+  }
+  function banner(text, bad) {
+    clear(bannerHost);
+    if (!text) { return; }
+    bannerHost.appendChild(h('div', { class: 'banner ' + (bad ? 'bad' : 'good'), role: 'status', 'aria-live': 'polite' },
+      h('p', { text: text })));
+  }
+  function focusHeading(root) {
+    var t = root.querySelector('h2');
+    if (t) { t.setAttribute('tabindex', '-1'); t.focus(); }
+  }
+
+  // ---- signed out ------------------------------------------------------
+
+  function signedOut(opts) {
+    opts = opts || {};
+    var card = h('div', { class: 'card' });
+    setView(card);
+
+    function stepEmail(email, notice, bad) {
+      clear(card);
+      var input = h('input', { type: 'email', autocomplete: 'email', inputmode: 'email', maxlength: '254', required: true, value: email || '', autocapitalize: 'none', spellcheck: 'false' });
+      var msg = note();
+      var send = button('Send code', null, 'primary', { type: 'submit' });
+      card.appendChild(h('h2', { text: 'Sign in' }));
+      card.appendChild(h('p', { text: 'Enter your email address and we send you a six-digit code. There is no password, and the first sign-in makes your account.' }));
+      card.appendChild(form([field('Email address', input), send, msg], function () {
+        var addr = cleanEmail(input.value);
+        if (!addr) { say(msg, 'Enter your email address first.', true); input.focus(); return; }
+        say(msg, '');
+        busy(send, 'Sending', function () { return api('POST', '/signin/start', { email: addr }); }).then(function (res) {
+          if (res.gone) { return; }
+          if (res.ok) { stepCode(addr, 'We sent a six-digit code to ' + addr + '. It works for 10 minutes.', false, false); }
+          else { say(msg, res.err.message, true); input.focus(); }
+        });
+      }));
+      if (notice) { say(msg, notice, bad); }
+      if (!opts.noFocus) { focusHeading(card); }
+    }
+
+    function stepCode(email, notice, bad, auto, code) {
+      clear(card);
+      var input = h('input', { type: 'text', class: 'code', inputmode: 'numeric', autocomplete: 'one-time-code', maxlength: '8', pattern: '[0-9]*', value: code || '' });
+      var msg = note();
+      var go = button('Sign in', null, 'primary', { type: 'submit' });
+      var again = button('Send a new code', function () {
+        say(msg, '');
+        busy(again, 'Sending', function () { return api('POST', '/signin/start', { email: email }); }).then(function (res) {
+          if (res.gone) { return; }
+          if (res.ok) { input.value = ''; say(msg, 'We sent a new code to ' + email + '. The earlier one no longer works.'); input.focus(); }
+          else { say(msg, res.err.message, true); }
+        });
+      }, 'small');
+      var other = button('Use a different address', function () { stepEmail(email, '', false); }, 'small');
+      card.appendChild(h('h2', { text: 'Enter your code' }));
+      card.appendChild(h('p', { text: 'The code was sent to ' + email + '.' }));
+      function verify() {
+        var c = input.value.replace(/\s+/g, '');
+        if (!/^[0-9]{6}$/.test(c)) { say(msg, 'The code is six digits. Check the email and type it again.', true); input.focus(); return; }
+        say(msg, '');
+        busy(go, 'Checking', function () { return api('POST', '/signin/verify', { email: email, code: c }); }).then(function (res) {
+          if (res.gone) { return; }
+          input.value = '';
+          if (res.ok) { me = res.data; banner(''); home(); }
+          else {
+            var m = res.err.message;
+            if (res.err.type === 'code_expired') { m += ' Use "Send a new code".'; }
+            say(msg, m, true);
+            input.focus();
+          }
+        });
+      }
+      card.appendChild(form([field('Six-digit code', input), h('div', { class: 'row' }, go, again, other), msg], verify));
+      if (notice) { say(msg, notice, bad); }
+      if (auto) { verify(); } else { input.focus(); }
+    }
+
+    if (opts.email && opts.code && /^[0-9]{6}$/.test(opts.code)) {
+      stepCode(opts.email, 'Checking the code from your email.', false, true, opts.code);
+    } else if (opts.email) {
+      stepEmail(opts.email, opts.notice, !!opts.bad);
+    } else {
+      stepEmail('', opts.notice, !!opts.bad);
+    }
+  }
+
+  // ---- signed in: you --------------------------------------------------
+
+  function refreshMe() {
+    return api('GET', '/me').then(function (res) {
+      if (res.ok) { me = res.data; }
+      return res;
+    });
+  }
+
+  function home(msg) {
+    var root = h('div');
+    setView(root);
+    var person = me.person;
+
+    root.appendChild(h('h2', { text: 'You' }));
+    root.appendChild(h('p', { text: 'Signed in as ' + person.email + '.' }));
+
+    // name
+    var nameIn = h('input', { type: 'text', maxlength: '80', autocomplete: 'name', value: person.name || '' });
+    var nameMsg = note();
+    var nameSave = button('Save name', null, 'primary', { type: 'submit' });
+    root.appendChild(h('div', { class: 'blk' },
+      h('h3', { text: 'Your name' }),
+      form([field('Name', nameIn, 'Your colleagues see this in member lists and on programs you save.'), nameSave, nameMsg], function () {
+        var n = nameIn.value.trim();
+        if (!n) { say(nameMsg, 'Enter a name first.', true); nameIn.focus(); return; }
+        busy(nameSave, 'Saving', function () { return api('PATCH', '/me', { name: n }); }).then(function (res) {
+          if (res.gone) { return; }
+          if (res.ok) { me = res.data; say(nameMsg, 'Name saved.'); } else { say(nameMsg, res.err.message, true); }
+        });
+      })));
+
+    // invitations
+    if ((me.invitations || []).length) {
+      var invMsg = note();
+      var ul = h('ul', { class: 'plain' });
+      me.invitations.forEach(function (inv) {
+        var acc = button('Accept', null, 'primary small');
+        var dec = button('Decline', null, 'small');
+        acc.setAttribute('aria-label', 'Accept the invitation to ' + inv.org.name);
+        dec.setAttribute('aria-label', 'Decline the invitation to ' + inv.org.name);
+        acc.addEventListener('click', function () {
+          acc.disabled = dec.disabled = true;
+          api('POST', '/invitations/' + enc(inv.id) + '/accept').then(function (res) {
+            if (res.gone) { return; }
+            if (res.ok) { me = res.data; home('You joined ' + inv.org.name + ' as ' + role(inv.role).toLowerCase() + '.'); }
+            else { acc.disabled = dec.disabled = false; say(invMsg, res.err.message, true); }
+          });
+        });
+        dec.addEventListener('click', function () {
+          acc.disabled = dec.disabled = true;
+          api('POST', '/invitations/' + enc(inv.id) + '/decline').then(function (res) {
+            if (res.gone) { return; }
+            if (res.ok) { return refreshMe().then(function () { home('Invitation to ' + inv.org.name + ' declined.'); }); }
+            acc.disabled = dec.disabled = false; say(invMsg, res.err.message, true);
+          });
+        });
+        ul.appendChild(h('li', null,
+          h('p', { text: inv.org.name + ' invites you as ' + role(inv.role).toLowerCase() + (inv.invited_by ? ' (from ' + inv.invited_by + ')' : '') + '. Open until ' + date(inv.expires_at_ms) + '.' }),
+          h('div', { class: 'row' }, acc, dec)));
+      });
+      root.appendChild(h('div', { class: 'blk' }, h('h3', { text: 'Invitations waiting' }), ul, invMsg));
+    }
+
+    // organizations
+    var orgUl = h('ul', { class: 'plain' });
+    (me.memberships || []).forEach(function (m) {
+      var li = h('li', null, h('strong', { text: m.org.name }), h('span', { class: 'tag', text: role(m.role) }));
+      if (m.role !== 'guest') {
+        var open = button('Open', function () { orgPage(m.org.id); }, 'small');
+        open.setAttribute('aria-label', 'Open ' + m.org.name);
+        li.appendChild(h('div', { class: 'row' }, open));
+      } else {
+        li.appendChild(h('p', { class: 'hint', text: 'You see the programs shared with you.' }));
+      }
+      orgUl.appendChild(li);
+    });
+    var orgName = h('input', { type: 'text', maxlength: '80', autocomplete: 'off' });
+    var orgMsg = note();
+    var orgMake = button('Create organization', null, 'primary', { type: 'submit' });
+    root.appendChild(h('div', { class: 'blk' },
+      h('h3', { text: 'Your organizations' }),
+      (me.memberships || []).length ? orgUl : h('p', { text: 'You are not in an organization yet.' }),
+      h('h3', { text: 'Create an organization' }),
+      form([field('Organization name', orgName, 'You become its owner. Invite people by address, or claim your company domain inside it so everyone with an address there joins.'), orgMake, orgMsg], function () {
+        var n = orgName.value.trim();
+        if (!n) { say(orgMsg, 'Enter a name first.', true); orgName.focus(); return; }
+        busy(orgMake, 'Creating', function () { return api('POST', '/orgs', { name: n }); }).then(function (res) {
+          if (res.gone) { return; }
+          if (!res.ok) { say(orgMsg, res.err.message, true); return; }
+          var id = res.data && res.data.id;
+          refreshMe().then(function () { if (id) { orgPage(id, n + ' created. You are its owner.'); } else { home(); } });
+        });
+      })));
+
+    // sign out
+    var soMsg = note();
+    var so = button('Sign out', function () { signOut(false, so, soMsg); }, 'small');
+    var soAll = button('Sign out everywhere', function () { signOut(true, soAll, soMsg); }, 'small');
+    root.appendChild(h('div', { class: 'blk' },
+      h('h3', { text: 'Sign out' }),
+      h('p', { text: 'Sign out ends this browser’s sign-in. Sign out everywhere also ends it on every other computer where you are signed in.' }),
+      h('div', { class: 'row' }, so, soAll), soMsg));
+
+    // delete account
+    var delIn = h('input', { type: 'text', autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false' });
+    var delMsg = note();
+    var delGo = button('Delete my account', null, 'danger', { type: 'submit', disabled: true });
+    delIn.addEventListener('input', function () { delGo.disabled = cleanEmail(delIn.value) !== cleanEmail(person.email); });
+    root.appendChild(h('div', { class: 'blk' },
+      h('h3', { text: 'Delete your account' }),
+      h('p', { text: 'This signs you out everywhere. Your own programs, settings and history with Helmsman are removed after 30 days, and signing in again before then brings them back. Programs you saved to an organization stay with it.' }),
+      form([field('To confirm, type your email address (' + person.email + ')', delIn), delGo, delMsg], function () {
+        if (cleanEmail(delIn.value) !== cleanEmail(person.email)) { return; }
+        busy(delGo, 'Deleting', function () { return api('DELETE', '/me'); }).then(function (res) {
+          if (res.gone) { return; }
+          if (res.ok) { me = null; signedOut({ notice: 'Your account is marked for deletion and you are signed out. Sign in within 30 days to keep it.', noFocus: false }); }
+          else { say(delMsg, res.err.message, true); }
+        });
+      })));
+
+    if (msg) { var top = note(); root.insertBefore(top, root.children[1]); say(top, msg); }
+    focusHeading(root);
+  }
+
+  function signOut(everywhere, btn, msg) {
+    busy(btn, 'Signing out', function () { return api('POST', '/signout', everywhere ? { everywhere: true } : {}); }).then(function (res) {
+      if (res.gone) { return; }
+      if (res.ok) { me = null; signedOut({ notice: everywhere ? 'You are signed out everywhere.' : 'You are signed out.' }); }
+      else { say(msg, res.err.message, true); }
+    });
+  }
+
+  // ---- one organization --------------------------------------------------
+
+  // A block of the page that can be loaded again on its own, so a change
+  // to the members does not move the reader off the domains.
+  function section(parent, title, build) {
+    var el = h('div', { class: 'blk' });
+    var hd = h('h3', { text: title, tabindex: '-1' });
+    var msg = note();
+    var body = h('div');
+    el.appendChild(hd); el.appendChild(msg); el.appendChild(body);
+    parent.appendChild(el);
+    var s = {
+      say: function (t, bad) { say(msg, t, bad); },
+      load: function (t, bad) {
+        return Promise.resolve(build(body, s)).then(function () { if (t) { s.say(t, bad); } });
+      },
+      reload: function (t, bad) {
+        s.say('');
+        return s.load(t, bad).then(function () { hd.focus(); });
+      }
+    };
+    return s;
+  }
+  function failP(res) { return h('p', { class: 'note bad', text: res.err.message }); }
+
+  function orgPage(orgId, msg) {
+    var m = (me.memberships || []).filter(function (x) { return x.org.id === orgId; })[0];
+    var root = h('div');
+    setView(root);
+    if (!m) { home(); return; }
+    var myRole = m.role;
+    var isOwner = myRole === 'owner';
+    var isAdmin = isOwner || myRole === 'admin';
+    var ctx = { org: m.org };
+
+    root.appendChild(button('Back to your account', function () { refreshMe().then(function (r) { if (!r.gone) { home(); } }); }, 'small'));
+    var title = h('h2', { text: m.org.name, tabindex: '-1' });
+    root.appendChild(title);
+    var sub = h('p');
+    root.appendChild(sub);
+    var topMsg = note();
+    root.appendChild(topMsg);
+    if (msg) { say(topMsg, msg); }
+    title.focus();
+
+    function drawSub() {
+      var d = ctx.org.domains || [];
+      sub.textContent = 'Your role: ' + role(myRole).toLowerCase() + '.' + (d.length ? ' Domains: ' + d.join(', ') + '.' : '');
+    }
+    drawSub();
+
+    function leaveBlock() {
+      var byDomain = (ctx.org.domains || []).indexOf(domainOf(me.person.email)) >= 0;
+      var s = section(root, 'Leave', function (body) {
+        clear(body);
+        if (byDomain) {
+          body.appendChild(h('p', { text: 'You belong to ' + ctx.org.name + ' through your address at ' + domainOf(me.person.email) + ', so you cannot leave it. An owner or admin can remove you.' }));
+          return;
+        }
+        body.appendChild(h('p', { text: 'You lose access to what this organization shares with you. The only owner cannot leave while others are members.' }));
+        body.appendChild(askButton('Leave ' + ctx.org.name, 'Leave this organization?', 'Yes, leave', function () {
+          api('DELETE', '/orgs/' + enc(orgId) + '/members/' + enc(me.person.id)).then(function (res) {
+            if (res.gone) { return; }
+            if (res.ok) { refreshMe().then(function () { home('You left ' + ctx.org.name + '.'); }); }
+            else { s.reload(res.err.message, true); }
+          });
+        }));
+      });
+      return s;
+    }
+
+    if (myRole === 'guest') {
+      root.appendChild(h('p', { text: 'As a guest you see only the programs that are shared with you.' }));
+      leaveBlock().load();
+      return;
+    }
+
+    // keep the org (name, domains, switch) fresh
+    function loadOrg() {
+      return api('GET', '/orgs/' + enc(orgId)).then(function (res) {
+        if (res.gone) { return res; }
+        if (res.ok && res.data) {
+          ctx.org = Object.assign({}, ctx.org, res.data.org || res.data);
+          clear(title); title.textContent = ctx.org.name;
+          drawSub();
+        } else if (!res.ok) { say(topMsg, res.err.message, true); }
+        return res;
+      });
+    }
+
+    // members
+    var members = section(root, 'Members', function (body, s) {
+      return api('GET', '/orgs/' + enc(orgId) + '/members').then(function (res) {
+        clear(body);
+        if (res.gone) { return; }
+        if (!res.ok) { body.appendChild(failP(res)); return; }
+        var all = res.data.members || [];
+        var live = all.filter(function (x) { return !x.removed; });
+        var gone = all.filter(function (x) { return x.removed; });
+        var domains = ctx.org.domains || [];
+        var tbody = h('tbody');
+        live.forEach(function (p) {
+          var self = p.person_id === me.person.id;
+          var who = p.name || p.email;
+          var roleCell = h('td', { 'data-label': 'Role' });
+          var canChange = isAdmin && (isOwner || p.role === 'member' || p.role === 'admin');
+          if (canChange) {
+            var opts = [];
+            if (domains.indexOf(domainOf(p.email)) >= 0) { opts = (isOwner ? ['owner'] : []).concat(['admin', 'member']); }
+            else { opts = ['guest'].concat(domains.length === 0 ? ['member'] : []); }
+            if (opts.indexOf(p.role) < 0) { opts.unshift(p.role); }
+            var sel = h('select', { 'aria-label': 'Role of ' + who });
+            opts.forEach(function (o) { var op = h('option', { value: o, text: role(o) }); if (o === p.role) { op.selected = true; } sel.appendChild(op); });
+            var setb = button('Change role', null, 'small', { 'aria-label': 'Change the role of ' + who });
+            setb.addEventListener('click', function () {
+              if (sel.value === p.role) { s.say('That is already ' + who + '’s role.'); return; }
+              setb.disabled = true;
+              api('PATCH', '/orgs/' + enc(orgId) + '/members/' + enc(p.person_id), { role: sel.value }).then(function (r) {
+                if (r.gone) { return; }
+                if (!r.ok) { setb.disabled = false; s.say(r.err.message, true); return; }
+                if (self) { refreshMe().then(function () { orgPage(orgId, 'Your role is now ' + role(sel.value).toLowerCase() + '.'); }); }
+                else { s.reload(who + ' is now ' + role(sel.value).toLowerCase() + '.'); }
+              });
+            });
+            roleCell.appendChild(h('div', { class: 'row' }, sel, setb));
+          } else { roleCell.textContent = role(p.role); }
+          var act = h('td', { class: 'act' });
+          if (isAdmin && !self && (isOwner || p.role === 'member' || p.role === 'guest')) {
+            var byDom = domains.indexOf(domainOf(p.email)) >= 0;
+            act.appendChild(askButton('Remove', 'Remove ' + who + '?' + (byDom ? ' They cannot sign in until you restore them.' : ''), 'Yes, remove', function () {
+              api('DELETE', '/orgs/' + enc(orgId) + '/members/' + enc(p.person_id)).then(function (r) {
+                if (r.gone) { return; }
+                if (r.ok) { s.reload(who + ' was removed. Their sign-ins ended.'); } else { s.reload(r.err.message, true); }
+              });
+            }, 'Remove ' + who));
+          }
+          tbody.appendChild(h('tr', null,
+            h('td', { 'data-label': 'Name', text: (p.name || 'No name yet') + (self ? ' (you)' : '') }),
+            h('td', { 'data-label': 'Address', text: p.email }),
+            roleCell,
+            h('td', { 'data-label': 'Joined', text: date(p.joined_at_ms) }),
+            isAdmin ? act : null));
+        });
+        var head = h('tr', null, h('th', { scope: 'col', text: 'Name' }), h('th', { scope: 'col', text: 'Address' }), h('th', { scope: 'col', text: 'Role' }), h('th', { scope: 'col', text: 'Joined' }), isAdmin ? h('th', { scope: 'col', text: 'Actions' }) : null);
+        body.appendChild(h('div', { class: 'table-scroll' }, h('table', null, h('thead', null, head), tbody)));
+        if (isAdmin && gone.length) {
+          body.appendChild(h('h3', { text: 'Removed addresses' }));
+          body.appendChild(h('p', { class: 'hint', text: 'These addresses are at one of your domains but cannot sign in until you restore them.' }));
+          var ul = h('ul', { class: 'plain' });
+          gone.forEach(function (p) {
+            var rb = button('Restore', function () {
+              rb.disabled = true;
+              api('POST', '/orgs/' + enc(orgId) + '/members/' + enc(p.person_id) + '/restore').then(function (r) {
+                if (r.gone) { return; }
+                if (r.ok) { s.reload(p.email + ' can sign in again.'); } else { rb.disabled = false; s.say(r.err.message, true); }
+              });
+            }, 'small', { 'aria-label': 'Restore ' + p.email });
+            ul.appendChild(h('li', null, h('span', { text: p.email + ' ' }), rb));
+          });
+          body.appendChild(ul);
+        }
+      });
+    });
+
+    // invitations
+    var invites = isAdmin ? section(root, 'Invitations', function (body, s) {
+      return api('GET', '/orgs/' + enc(orgId) + '/invitations').then(function (res) {
+        clear(body);
+        if (res.gone) { return; }
+        var emailIn = h('input', { type: 'email', autocomplete: 'off', inputmode: 'email', maxlength: '254', autocapitalize: 'none', spellcheck: 'false' });
+        var sel = h('select');
+        function roles() {
+          var domains = ctx.org.domains || [];
+          var o = ['guest'];
+          if (domains.length === 0) { o.push('member'); }
+          else if (domains.indexOf(domainOf(emailIn.value)) >= 0) { o.push('member', 'admin'); }
+          var cur = sel.value;
+          clear(sel);
+          o.forEach(function (r) { var op = h('option', { value: r, text: role(r) }); if (r === cur) { op.selected = true; } sel.appendChild(op); });
+        }
+        roles();
+        emailIn.addEventListener('input', roles);
+        var send = button('Send invitation', null, 'primary', { type: 'submit' });
+        body.appendChild(form([
+          field('Address to invite', emailIn, 'We email the invitation. It is good for 14 days. A guest sees only the programs shared with them. An address outside your domains can join as a guest' + ((ctx.org.domains || []).length ? '.' : ' or as a member.')),
+          field('Role', sel), send], function () {
+          var addr = cleanEmail(emailIn.value);
+          if (!addr) { s.say('Enter an address first.', true); emailIn.focus(); return; }
+          busy(send, 'Sending', function () { return api('POST', '/orgs/' + enc(orgId) + '/invitations', { email: addr, role: sel.value }); }).then(function (r) {
+            if (r.gone) { return; }
+            if (r.ok) { s.reload('Invitation sent to ' + addr + '.'); } else { s.say(r.err.message, true); }
+          });
+        }));
+        if (!res.ok) { body.appendChild(failP(res)); return; }
+        var list = res.data.invitations || [];
+        if (!list.length) { body.appendChild(h('p', { class: 'hint', text: 'No invitations are open.' })); return; }
+        body.appendChild(h('h3', { text: 'Open invitations' }));
+        var ul = h('ul', { class: 'plain' });
+        list.forEach(function (inv) {
+          var wb = button('Withdraw', function () {
+            wb.disabled = true;
+            api('DELETE', '/orgs/' + enc(orgId) + '/invitations/' + enc(inv.id)).then(function (r) {
+              if (r.gone) { return; }
+              if (r.ok) { s.reload('Invitation to ' + inv.email + ' withdrawn.'); } else { wb.disabled = false; s.say(r.err.message, true); }
+            });
+          }, 'small', { 'aria-label': 'Withdraw the invitation to ' + inv.email });
+          ul.appendChild(h('li', null, h('span', { text: inv.email + ', ' + role(inv.role).toLowerCase() + ', open until ' + date(inv.expires_at_ms) + '. ' }), wb));
+        });
+        body.appendChild(ul);
+      });
+    }) : null;
+
+    // domains
+    var settings;
+    var domainsBlock = isAdmin ? section(root, 'Domains', function (body, s) {
+      return api('GET', '/orgs/' + enc(orgId) + '/domains').then(function (res) {
+        clear(body);
+        if (res.gone) { return; }
+        body.appendChild(h('p', { text: 'When you prove your organization holds a domain, everyone with an address there joins it at their next sign-in, and the programs in their personal spaces move into it. Each of them is told by email.' }));
+        var claims = res.ok ? (res.data.domains || []) : [];
+        if (!res.ok) { body.appendChild(failP(res)); }
+        var ul = h('ul', { class: 'plain' });
+        claims.forEach(function (c) { ul.appendChild(claimItem(c, s)); });
+        if (claims.length) { body.appendChild(ul); }
+
+        var domIn = h('input', { type: 'text', autocomplete: 'off', inputmode: 'url', autocapitalize: 'none', spellcheck: 'false' });
+        var rDns = h('input', { type: 'radio', name: nextId('m'), value: 'dns', checked: true });
+        var rMail = h('input', { type: 'radio', name: rDns.name, value: 'mailbox' });
+        var boxSel = h('select');
+        var boxField = field('Which mailbox gets the confirmation', boxSel);
+        boxField.hidden = true;
+        function boxes() {
+          var d = domIn.value.trim().toLowerCase() || 'your domain';
+          var cur = boxSel.value;
+          clear(boxSel);
+          MAILBOXES.forEach(function (n) { var op = h('option', { value: n, text: n + '@' + d }); if (n === cur) { op.selected = true; } boxSel.appendChild(op); });
+        }
+        boxes();
+        domIn.addEventListener('input', boxes);
+        function pick() { boxField.hidden = !rMail.checked; }
+        rDns.addEventListener('change', pick);
+        rMail.addEventListener('change', pick);
+        var start = button('Start the claim', null, 'primary', { type: 'submit' });
+        body.appendChild(h('h3', { text: 'Claim a domain' }));
+        body.appendChild(form([
+          field('Domain', domIn, 'For example, example.com. Public mail services cannot be claimed.'),
+          h('fieldset', null, h('legend', { text: 'How to prove it' }),
+            h('label', null, rDns, 'Add a DNS record'),
+            h('label', null, rMail, 'Confirm from a mailbox at the domain')),
+          boxField, start], function () {
+          var d = domIn.value.trim().toLowerCase();
+          if (!d) { s.say('Enter a domain first.', true); domIn.focus(); return; }
+          var payload = rMail.checked ? { domain: d, method: 'mailbox', mailbox: boxSel.value } : { domain: d, method: 'dns' };
+          busy(start, 'Starting', function () { return api('POST', '/orgs/' + enc(orgId) + '/domains', payload); }).then(function (r) {
+            if (r.gone) { return; }
+            if (!r.ok) { s.say(r.err.message, true); return; }
+            s.reload(rMail.checked ? 'We sent a confirmation to ' + boxSel.value + '@' + d + '. Open the link in it to finish.'
+              : 'Claim started. Add the record shown below, then press Check now.');
+          });
+        }));
+      });
+    }) : null;
+
+    function copyBtn(label, text, msgEl) {
+      return button('Copy', function () {
+        var done = function () { say(msgEl, label + ' copied.'); };
+        var fail = function () { say(msgEl, 'Copying did not work. Select the text and copy it by hand.', true); };
+        if (navigator.clipboard && navigator.clipboard.writeText) { navigator.clipboard.writeText(text).then(done, fail); } else { fail(); }
+      }, 'small', { 'aria-label': 'Copy the ' + label });
+    }
+
+    function claimItem(c, s) {
+      var verified = c.status === 'verified';
+      var li = h('li', null,
+        h('strong', { text: c.domain }),
+        h('span', { class: 'tag ' + (verified ? 'ok' : 'wait'), text: verified ? 'Verified' : 'Waiting' }));
+      var how = c.method === 'dns' ? 'DNS record' : c.method === 'mailbox' ? 'Mailbox confirmation' : 'Set by hand by Helmsman';
+      li.appendChild(h('p', { class: 'hint', text: verified ? 'Verified by ' + (c.method === 'dns' ? 'DNS record' : c.method === 'mailbox' ? 'mailbox confirmation' : 'Helmsman, by hand') + (c.verified_at_ms ? ' on ' + date(c.verified_at_ms) : '') + '.' : how + '. A claim that is not finished within 7 days lapses.' }));
+      if (!verified && c.method === 'dns' && c.dns) {
+        var cm = note();
+        var result = note();
+        li.appendChild(h('p', { text: 'At your DNS provider, add a TXT record with this name and this value, then press Check now. A new record can take a few minutes to show up.' }));
+        li.appendChild(h('div', null, h('strong', { text: 'Name' }), h('span', { class: 'val', text: c.dns.name }), copyBtn('name', c.dns.name, cm)));
+        li.appendChild(h('div', null, h('strong', { text: 'Value' }), h('span', { class: 'val', text: c.dns.value }), copyBtn('value', c.dns.value, cm)));
+        var chk = button('Check now', null, 'primary small', { 'aria-label': 'Check the DNS record for ' + c.domain });
+        chk.addEventListener('click', function () {
+          busy(chk, 'Looking', function () { return api('POST', '/orgs/' + enc(orgId) + '/domains/' + enc(c.domain) + '/check'); }).then(function (r) {
+            if (r.gone) { return; }
+            if (!r.ok) { say(result, r.err.message, true); return; }
+            if (r.data.status === 'verified') {
+              loadOrg().then(function () { s.reload(c.domain + ' is verified. Everyone with an address there joins ' + ctx.org.name + ' at their next sign-in.'); if (settings) { settings.load(); } });
+              return;
+            }
+            var seen = r.data.seen || [];
+            say(result, seen.length ? 'Not verified yet. We found ' + seen.length + ' TXT ' + (seen.length === 1 ? 'record' : 'records') + ' at that name, and none is the value above: ' + seen.join(' | ')
+              : 'Not verified yet. We found no TXT record at that name. Check the name and value at your DNS provider and try again in a few minutes.', true);
+          });
+        });
+        li.appendChild(h('div', { class: 'row' }, chk));
+        li.appendChild(cm); li.appendChild(result);
+      } else if (!verified && c.method === 'mailbox') {
+        li.appendChild(h('p', { text: 'A confirmation went to ' + (c.mailbox ? c.mailbox + '@' + c.domain : 'a mailbox at ' + c.domain) + '. Open the link in it to finish. To send it again, release this claim and start a new one.' }));
+      }
+      if (isOwner) {
+        li.appendChild(askButton(verified ? 'Release' : 'Cancel claim', (verified ? 'Release ' : 'Cancel the claim on ') + c.domain + '?' + (verified ? ' Members stay, and later sign-ins no longer join.' : ''),
+          verified ? 'Yes, release' : 'Yes, cancel it', function () {
+            api('DELETE', '/orgs/' + enc(orgId) + '/domains/' + enc(c.domain)).then(function (r) {
+              if (r.gone) { return; }
+              loadOrg().then(function () {
+                s.reload(r.ok ? c.domain + ' released.' : r.err.message, !r.ok);
+                if (settings) { settings.load(); }
+              });
+            });
+          }, (verified ? 'Release ' : 'Cancel the claim on ') + c.domain));
+      }
+      return li;
+    }
+
+    // settings: sign-in switch, rename, delete
+    settings = isAdmin ? section(root, 'Settings', function (body, s) {
+      clear(body);
+      var hasDomain = (ctx.org.domains || []).length > 0;
+      var sw = h('input', { type: 'checkbox', role: 'switch', id: nextId('sw'), checked: !!ctx.org.require_org_sign_in, disabled: !hasDomain });
+      sw.checked = !!ctx.org.require_org_sign_in;
+      sw.addEventListener('change', function () {
+        var want = sw.checked;
+        sw.disabled = true;
+        api('PATCH', '/orgs/' + enc(orgId), { require_org_sign_in: want }).then(function (r) {
+          if (r.gone) { return; }
+          if (r.ok) { ctx.org.require_org_sign_in = want; s.reload(want ? 'Organization sign-in is now required.' : 'Organization sign-in is no longer required.'); }
+          else { sw.disabled = false; sw.checked = !want; s.say(r.err.message, true); }
+        });
+      });
+      body.appendChild(h('div', { class: 'field' },
+        h('label', { for: sw.id }, sw, 'Require organization sign-in'),
+        h('p', { class: 'hint', text: hasDomain
+          ? 'When this is on, people with an address at your verified domains belong to this organization, and cannot make or join another one as a member.'
+          : 'Available once one of your domains is verified.' })));
+
+      var nameIn = h('input', { type: 'text', maxlength: '80', value: ctx.org.name, autocomplete: 'off' });
+      var nameBtn = button('Rename', null, 'primary', { type: 'submit' });
+      body.appendChild(form([field('Organization name', nameIn), nameBtn], function () {
+        var n = nameIn.value.trim();
+        if (!n) { s.say('Enter a name first.', true); nameIn.focus(); return; }
+        busy(nameBtn, 'Saving', function () { return api('PATCH', '/orgs/' + enc(orgId), { name: n }); }).then(function (r) {
+          if (r.gone) { return; }
+          if (r.ok) { loadOrg().then(function () { return refreshMe(); }).then(function () { s.reload('Renamed to ' + n + '.'); }); }
+          else { s.say(r.err.message, true); }
+        });
+      }));
+
+      if (isOwner) {
+        body.appendChild(h('h3', { text: 'Delete this organization' }));
+        body.appendChild(h('p', { text: 'You can delete an organization when you are its only member and it holds no programs.' }));
+        body.appendChild(askButton('Delete organization', 'Delete ' + ctx.org.name + ' for good?', 'Yes, delete it', function () {
+          api('DELETE', '/orgs/' + enc(orgId)).then(function (r) {
+            if (r.gone) { return; }
+            if (r.ok) { refreshMe().then(function () { home(ctx.org.name + ' was deleted.'); }); }
+            else { s.reload(r.err.message, true); }
+          });
+        }));
+      }
+    }) : null;
+
+    leaveBlock().load();
+    members.load();
+    if (invites) { invites.load(); }
+    if (domainsBlock) { domainsBlock.load(); }
+    var first = loadOrg();
+    if (settings) { first.then(function () { settings.load(); }); }
+    return first;
+  }
+
+  // ---- the link in a mailbox confirmation -------------------------------
+
+  function confirmDomain(token) {
+    banner('Confirming the domain.');
+    return api('POST', '/domains/confirm', { token: token }).then(function (res) {
+      if (res.ok) {
+        var d = res.data || {};
+        banner((d.domain || 'The domain') + ' now belongs to ' + ((d.org && d.org.name) || 'the organization') + '. Everyone with an address there joins it at their next sign-in.');
+      } else {
+        banner(res.err.message + (res.err.type === 'network' ? '' : ' Ask an admin of the organization to start the confirmation again.'), true);
+      }
+    });
+  }
+
+  // ---- start -----------------------------------------------------------
+
+  function fragment() {
+    var out = {};
+    var raw = location.hash.replace(/^#/, '');
+    if (!raw) { return out; }
+    raw.split('&').forEach(function (pair) {
+      var i = pair.indexOf('=');
+      if (i < 1) { return; }
+      try { out[pair.slice(0, i)] = decodeURIComponent(pair.slice(i + 1)); } catch (e) { /* ignore a bad escape */ }
+    });
+    // the code and the token do not stay in the address bar or the history
+    history.replaceState(null, '', location.pathname + location.search);
+    return out;
+  }
+
+  function start() {
+    var frag = fragment();
+    var pending = frag.confirm ? confirmDomain(frag.confirm) : Promise.resolve();
+    frag.confirm = null;
+    pending.then(function () { return api('GET', '/me'); }).then(function (res) {
+      if (res.ok) {
+        me = res.data;
+        home();
+        if (frag.email && cleanEmail(frag.email) !== cleanEmail(me.person.email)) {
+          banner('You are signed in as ' + me.person.email + '. To use ' + frag.email + ', sign out first.');
+        }
+      } else if (res.status === 401 || (res.err && res.err.type === 'signed_out')) {
+        me = null;
+        signedOut({ email: frag.email ? cleanEmail(frag.email) : '', code: frag.code || '', noFocus: !!frag.email });
+      } else {
+        var card = h('div', { class: 'card' }, h('h2', { text: 'Account' }), h('p', { class: 'note bad', text: res.err.message }),
+          button('Try again', function () { start(); }, 'primary'));
+        setView(card);
+      }
+      frag.code = null;
+    });
+  }
+  start();
+  // a link from an email opened in a tab that already shows this page
+  window.addEventListener('hashchange', function () { if (location.hash) { start(); } });
+})();
