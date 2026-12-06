@@ -30,6 +30,7 @@ import argparse
 import functools
 import http.server
 import json
+import urllib.parse
 import os
 import re
 import shutil
@@ -300,10 +301,23 @@ def journey(env, browser, out):
     prog = progs[0]
     name, pid = prog["name"], prog["id"]
     print(f"     program {name!r} {pid} v{prog['version']}")
+    # A program with a long name of the account's own, made elsewhere: the
+    # Files row shows that name cut short and the pane keeps its width.
+    long = "Press line " + "two station " * 8 + "end"
+    r = a.page.evaluate(
+        """async ([src, dst]) => { const b = await (await fetch(src, {credentials: 'include'})).arrayBuffer();
+             const r = await fetch(dst, {method: 'POST', body: b, credentials: 'include',
+               headers: {'content-type': 'application/zip'}});
+             return {status: r.status, text: await r.text()}; }""",
+        [API + f"/accounts/v1/spaces/{home}/programs/{pid}",
+         API + f"/accounts/v1/spaces/{home}/programs?name=" + urllib.parse.quote(long)])
+    a.expect(r["status"] == 201, f"a long-named program made in the account ({r['status']})")
     # 4. A reload: the program is still there, and a fresh browser signed in
     #    as the same person gets it from the account.
     a.open_playground(layout("files"))
-    a.shot("reloaded")
+    until("the long-named program here", lambda: "Press" in stored_text(a) or "press" in stored_text(a), 30)
+    a.page.wait_for_timeout(800)
+    a.shot("reloaded-long-name")
     b = Run(env, browser, out, "b")
     b.sign_in("alice@acme.com")
     b.open_playground(layout("files"))
