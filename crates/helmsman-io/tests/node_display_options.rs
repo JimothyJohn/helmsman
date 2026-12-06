@@ -1,5 +1,5 @@
 //! Display options on a node's I/O map (`unit=`, `min=`, `max=`, `warn=`,
-//! `alarm=`, `decimals=`; here beside node_map.rs, which also holds the node
+//! `alarm=`, `decimals=`; here beside `node_map.rs`, which also holds the node
 //! to the box's parser), read through the public parser and through
 //! `GET /api/signals` the way a canvas reads them. The same refusals as the
 //! box's parser (crates/helmsman-io), and a unit the box would refuse stays
@@ -19,8 +19,14 @@ const DEVICE: &str = "device rio modbus-tcp 192.168.3.50:502 unit=1\n";
 
 fn numeric_lines(opts: &str) -> Vec<(&'static str, String)> {
     vec![
-        ("device in", format!("{DEVICE}in level real rio hr:5:f32 unit=mm {opts}\n")),
-        ("device out", format!("{DEVICE}out level int rio hr:8:i16 {opts}\n")),
+        (
+            "device in",
+            format!("{DEVICE}in level real rio hr:5:f32 unit=mm {opts}\n"),
+        ),
+        (
+            "device out",
+            format!("{DEVICE}out level int rio hr:8:i16 {opts}\n"),
+        ),
         ("sim in", format!("in level real sim unit=mm {opts}\n")),
         ("sim out", format!("out level int sim {opts}\n")),
     ]
@@ -29,7 +35,10 @@ fn numeric_lines(opts: &str) -> Vec<(&'static str, String)> {
 fn bool_lines(opts: &str) -> Vec<(&'static str, String)> {
     vec![
         ("device in", format!("{DEVICE}in level bool rio di:1 {opts}\n")),
-        ("device out", format!("{DEVICE}out level bool rio coil:0 {opts}\n")),
+        (
+            "device out",
+            format!("{DEVICE}out level bool rio coil:0 {opts}\n"),
+        ),
         ("sim in", format!("in level bool sim {opts}\n")),
         ("sim out", format!("out level bool sim {opts}\n")),
     ]
@@ -39,7 +48,10 @@ fn refused(what: &str, src: &str) {
     match parse(src) {
         Ok(_) => panic!("{what}: accepted\n{src}"),
         Err(bad) => {
-            assert!(bad.why.contains("level"), "{what}: the error does not name the point: {bad}\n{src}");
+            assert!(
+                bad.why.contains("level"),
+                "{what}: the error does not name the point: {bad}\n{src}"
+            );
             assert!(
                 (1..=src.lines().count()).contains(&bad.line),
                 "{what}: line number out of range: {bad}"
@@ -82,7 +94,15 @@ fn every_good_option_is_accepted_on_every_kind_of_numeric_point() {
 
 #[test]
 fn a_bool_point_takes_none_of_them() {
-    for opts in ["min=0", "max=1", "min=0 max=1", "warn=0..1", "warn=..1", "alarm=0..1", "decimals=1"] {
+    for opts in [
+        "min=0",
+        "max=1",
+        "min=0 max=1",
+        "warn=0..1",
+        "warn=..1",
+        "alarm=0..1",
+        "decimals=1",
+    ] {
         for (what, src) in bool_lines(opts) {
             refused(&format!("{what} `{opts}`"), &src);
         }
@@ -134,7 +154,12 @@ fn a_value_that_is_not_a_number_is_refused() {
 
 #[test]
 fn decimals_outside_zero_to_three_are_refused() {
-    for opts in ["decimals=4", "decimals=10", "decimals=256", "decimals=99999999999999999999"] {
+    for opts in [
+        "decimals=4",
+        "decimals=10",
+        "decimals=256",
+        "decimals=99999999999999999999",
+    ] {
         for (what, src) in numeric_lines(opts) {
             refused(&format!("{what} `{opts}`"), &src);
         }
@@ -165,7 +190,11 @@ fn limits_out_of_order_are_refused() {
             refused(&format!("{what} `{opts}`"), &src);
         }
     }
-    for opts in ["warn=..80 alarm=..90", "warn=10.. alarm=5..", "warn=10..80 alarm=5..90"] {
+    for opts in [
+        "warn=..80 alarm=..90",
+        "warn=10.. alarm=5..",
+        "warn=10..80 alarm=5..90",
+    ] {
         for (what, src) in numeric_lines(opts) {
             accepted(&format!("{what} `{opts}`"), &src);
         }
@@ -184,7 +213,10 @@ const TWICE: [&str; 6] = [
 #[test]
 fn a_key_given_twice_on_a_device_point_is_refused() {
     for opts in TWICE {
-        for (what, src) in numeric_lines(opts).into_iter().filter(|(w, _)| w.starts_with("device")) {
+        for (what, src) in numeric_lines(opts)
+            .into_iter()
+            .filter(|(w, _)| w.starts_with("device"))
+        {
             refused(&format!("{what} `{opts}`"), &src);
         }
     }
@@ -193,7 +225,10 @@ fn a_key_given_twice_on_a_device_point_is_refused() {
 #[test]
 fn a_key_given_twice_on_a_sim_point_is_refused() {
     for opts in TWICE {
-        for (what, src) in numeric_lines(opts).into_iter().filter(|(w, _)| w.starts_with("sim")) {
+        for (what, src) in numeric_lines(opts)
+            .into_iter()
+            .filter(|(w, _)| w.starts_with("sim"))
+        {
             refused(&format!("{what} `{opts}`"), &src);
         }
     }
@@ -261,7 +296,9 @@ fn by_name<'a>(all: &'a Json, name: &str) -> &'a Json {
         .unwrap_or_else(|| panic!("no signal {name} in {all}"))
 }
 
-const KEYS: [&str; 8] = ["unit", "min", "max", "lo_warn", "hi_warn", "lo_alarm", "hi_alarm", "decimals"];
+const KEYS: [&str; 8] = [
+    "unit", "min", "max", "lo_warn", "hi_warn", "lo_alarm", "hi_alarm", "decimals",
+];
 
 #[test]
 fn signals_carry_the_unit_and_every_display_option() {
@@ -285,7 +322,10 @@ fn signals_carry_the_unit_and_every_display_option() {
     assert_eq!(level["dir"], json!("in"));
     assert_eq!(level["quality"], json!("good"));
     assert_eq!(level["sim"], json!(false));
-    assert!(level.get("value").is_some() && level.get("point_error").is_some(), "{level}");
+    assert!(
+        level.get("value").is_some() && level.get("point_error").is_some(),
+        "{level}"
+    );
 
     let speed = by_name(&all, "speed");
     assert_eq!(speed["unit"], json!("rpm"));
@@ -300,7 +340,14 @@ fn signals_carry_the_unit_and_every_display_option() {
 #[test]
 fn a_signal_without_options_has_every_key_and_all_are_null() {
     let map = format!("{DEVICE}in level real rio hr:5:f32\nin flag bool rio di:1\nout lamp bool sim\n");
-    let v = view(&map, &[("level", "in", false), ("flag", "in", false), ("lamp", "out", true)]);
+    let v = view(
+        &map,
+        &[
+            ("level", "in", false),
+            ("flag", "in", false),
+            ("lamp", "out", true),
+        ],
+    );
     let all = get_signals(&v);
     for n in ["level", "flag", "lamp"] {
         let s = by_name(&all, n);
@@ -315,7 +362,10 @@ fn options_belong_to_their_own_signal_only() {
     let map = format!(
         "{DEVICE}in a real rio hr:1:f32 unit=mm min=0 max=1\nin b real rio hr:3:f32\nin c real rio hr:5:f32 decimals=2\n"
     );
-    let v = view(&map, &[("a", "in", false), ("b", "in", false), ("c", "in", false)]);
+    let v = view(
+        &map,
+        &[("a", "in", false), ("b", "in", false), ("c", "in", false)],
+    );
     let all = get_signals(&v);
     assert_eq!(by_name(&all, "a")["max"], json!(1.0));
     for k in KEYS {
@@ -339,9 +389,13 @@ const BOX_REFUSED_UNITS: [&str; 4] = [
 /// The unit `GET /api/signals` serves for `name` once `src` is the node's map.
 fn unit_of(src: &str, name: &str) -> Option<String> {
     parse(src).unwrap_or_else(|e| panic!("{e}\n{src}"));
-    let sim = src.lines().any(|l| l.contains(&format!(" {name} ")) && l.trim_end().contains(" sim"));
+    let sim = src
+        .lines()
+        .any(|l| l.contains(&format!(" {name} ")) && l.trim_end().contains(" sim"));
     let v = view(src, &[(name, "in", sim)]);
-    by_name(&get_signals(&v), name)["unit"].as_str().map(str::to_string)
+    by_name(&get_signals(&v), name)["unit"]
+        .as_str()
+        .map(str::to_string)
 }
 
 #[test]
@@ -349,7 +403,10 @@ fn a_unit_the_box_would_refuse_is_ignored_on_the_node_and_the_map_loads() {
     for unit in BOX_REFUSED_UNITS {
         for (what, line) in [
             ("device", format!("{DEVICE}in level real rio hr:5:f32 {unit}\n")),
-            ("device with options", format!("{DEVICE}in level real rio hr:5:f32 min=0 max=9 {unit}\n")),
+            (
+                "device with options",
+                format!("{DEVICE}in level real rio hr:5:f32 min=0 max=9 {unit}\n"),
+            ),
             ("sim", format!("in level real sim {unit}\n")),
         ] {
             // The box really does refuse it (the premise of the guarantee).
@@ -359,7 +416,11 @@ fn a_unit_the_box_would_refuse_is_ignored_on_the_node_and_the_map_loads() {
             );
             assert_eq!(unit_of(&line, "level"), None, "{what} {unit:?}");
             let v = view(&line, &[("level", "in", what == "sim")]);
-            assert_eq!(by_name(&get_signals(&v), "level")["unit"], Json::Null, "{what} {unit:?}");
+            assert_eq!(
+                by_name(&get_signals(&v), "level")["unit"],
+                Json::Null,
+                "{what} {unit:?}"
+            );
         }
     }
 }
@@ -367,16 +428,26 @@ fn a_unit_the_box_would_refuse_is_ignored_on_the_node_and_the_map_loads() {
 #[test]
 fn a_good_unit_is_served_and_a_sixteen_character_one_too() {
     let sixteen = "abcdefghijklmnop";
-    assert_eq!(unit_of(&format!("{DEVICE}in level real rio hr:5:f32 unit=mm\n"), "level").as_deref(), Some("mm"));
     assert_eq!(
-        unit_of(&format!("{DEVICE}in level real rio hr:5:f32 unit={sixteen}\n"), "level").as_deref(),
+        unit_of(&format!("{DEVICE}in level real rio hr:5:f32 unit=mm\n"), "level").as_deref(),
+        Some("mm")
+    );
+    assert_eq!(
+        unit_of(
+            &format!("{DEVICE}in level real rio hr:5:f32 unit={sixteen}\n"),
+            "level"
+        )
+        .as_deref(),
         Some(sixteen)
     );
     let map = format!("{DEVICE}in level real rio hr:5:f32 unit=m/s\n");
     let v = view(&map, &[("level", "in", false)]);
     assert_eq!(by_name(&get_signals(&v), "level")["unit"], json!("m/s"));
     // Bool points have a unit too (it was never refused there).
-    assert_eq!(unit_of(&format!("{DEVICE}in flag bool rio di:1 unit=on\n"), "flag").as_deref(), Some("on"));
+    assert_eq!(
+        unit_of(&format!("{DEVICE}in flag bool rio di:1 unit=on\n"), "flag").as_deref(),
+        Some("on")
+    );
 }
 
 #[test]
@@ -385,10 +456,16 @@ fn a_repeated_unit_on_a_device_point_loads_and_the_first_valid_one_is_kept() {
     assert_eq!(unit_of(&line("unit=mm unit=cm"), "level").as_deref(), Some("mm"));
     assert_eq!(unit_of(&line("unit=mm unit=mm"), "level").as_deref(), Some("mm"));
     assert_eq!(unit_of(&line("unit= unit=cm"), "level").as_deref(), Some("cm"));
-    assert_eq!(unit_of(&line("unit=abcdefghijklmnopq unit=cm"), "level").as_deref(), Some("cm"));
+    assert_eq!(
+        unit_of(&line("unit=abcdefghijklmnopq unit=cm"), "level").as_deref(),
+        Some("cm")
+    );
     assert_eq!(unit_of(&line("unit=mm unit="), "level").as_deref(), Some("mm"));
     // ...and it does not switch off the display options beside it.
-    accepted("repeat beside options", &line("unit=mm unit=cm min=0 max=10 warn=..8"));
+    accepted(
+        "repeat beside options",
+        &line("unit=mm unit=cm min=0 max=10 warn=..8"),
+    );
     // The box refuses the same line: the node's leniency is its own.
     assert!(helmsman_io::text::parse(&line("unit=mm unit=cm")).is_err());
 }

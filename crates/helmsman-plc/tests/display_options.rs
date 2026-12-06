@@ -77,7 +77,6 @@ impl Resp {
             )
         })
     }
-
 }
 
 fn send(addr: SocketAddr, method: &str, path: &str, bearer: Option<&str>, ctype: &str, body: &[u8]) -> Resp {
@@ -208,7 +207,6 @@ fn start(map: &str) -> Plc {
     plc
 }
 
-
 fn signals(plc: &Plc) -> Json {
     let r = get(plc.addr, "/api/signals");
     assert_eq!(r.status, 200, "{r:?}");
@@ -223,7 +221,9 @@ fn by_name<'a>(all: &'a Json, name: &str) -> &'a Json {
         .unwrap_or_else(|| panic!("no signal {name} in {all}"))
 }
 
-const KEYS: [&str; 8] = ["unit", "min", "max", "lo_warn", "hi_warn", "lo_alarm", "hi_alarm", "decimals"];
+const KEYS: [&str; 8] = [
+    "unit", "min", "max", "lo_warn", "hi_warn", "lo_alarm", "hi_alarm", "decimals",
+];
 
 /// A device nothing listens on (the refusal tests never reach it).
 const DEVICE: &str = "device rio modbus-tcp 127.0.0.1:1 unit=1 timeout_ms=100\n";
@@ -335,7 +335,10 @@ fn a_box_refuses_to_start_on_a_bad_option_and_names_the_point() {
     ];
     for (what, line) in lines {
         for (kind, at, pre) in [("device", "rio hr:5:f32", DEVICE), ("sim", "sim", "")] {
-            let text = format!("{pre}{}\nout lamp bool sim\nin start bool sim\n", line.replace("{at}", at));
+            let text = format!(
+                "{pre}{}\nout lamp bool sim\nin start bool sim\n",
+                line.replace("{at}", at)
+            );
             let line_no = pre.lines().count() + 1;
             let map = tmp("map").join("opts.map");
             std::fs::write(&map, &text).unwrap();
@@ -349,9 +352,18 @@ fn a_box_refuses_to_start_on_a_bad_option_and_names_the_point() {
                 .unwrap();
             let err = String::from_utf8_lossy(&out.stderr);
             assert_eq!(out.status.code(), Some(1), "{what} {kind}: {text}\n{err}");
-            assert!(err.contains(&format!("opts.map:{line_no}")), "{what} {kind}: wanted the line in {err}");
-            assert!(err.contains("level"), "{what} {kind}: wanted the point named in {err}");
-            assert!(!err.contains("CIP on"), "refused before going on the network: {err}");
+            assert!(
+                err.contains(&format!("opts.map:{line_no}")),
+                "{what} {kind}: wanted the line in {err}"
+            );
+            assert!(
+                err.contains("level"),
+                "{what} {kind}: wanted the point named in {err}"
+            );
+            assert!(
+                !err.contains("CIP on"),
+                "refused before going on the network: {err}"
+            );
         }
     }
 }

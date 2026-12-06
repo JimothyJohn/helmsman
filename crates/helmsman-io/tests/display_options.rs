@@ -6,6 +6,8 @@
 //! Every refusal is paired with the same line made valid, so a parser that
 //! refuses the keys outright (one that does not know them) cannot pass.
 
+#![allow(clippy::format_push_string)] // the test builds a line a piece at a time
+
 use helmsman_io::text::{parse, render};
 use proptest::prelude::*;
 
@@ -15,8 +17,14 @@ const DEVICE: &str = "device rio modbus-tcp 192.168.3.50:502 unit=1\n";
 /// a sim output, each carrying `opts`.
 fn numeric_lines(opts: &str) -> Vec<(&'static str, String)> {
     vec![
-        ("device in", format!("{DEVICE}in level real rio hr:5:f32 unit=mm {opts}\n")),
-        ("device out", format!("{DEVICE}out level int rio hr:8:i16 {opts}\n")),
+        (
+            "device in",
+            format!("{DEVICE}in level real rio hr:5:f32 unit=mm {opts}\n"),
+        ),
+        (
+            "device out",
+            format!("{DEVICE}out level int rio hr:8:i16 {opts}\n"),
+        ),
         ("sim in", format!("in level real sim unit=mm {opts}\n")),
         ("sim out", format!("out level int sim {opts}\n")),
         ("box channel", format!("in level int box i2c:1:72:0:i16 {opts}\n")),
@@ -26,7 +34,10 @@ fn numeric_lines(opts: &str) -> Vec<(&'static str, String)> {
 fn bool_lines(opts: &str) -> Vec<(&'static str, String)> {
     vec![
         ("device in", format!("{DEVICE}in level bool rio di:1 {opts}\n")),
-        ("device out", format!("{DEVICE}out level bool rio coil:0 {opts}\n")),
+        (
+            "device out",
+            format!("{DEVICE}out level bool rio coil:0 {opts}\n"),
+        ),
         ("sim in", format!("in level bool sim {opts}\n")),
         ("sim out", format!("out level bool sim {opts}\n")),
         ("box channel", format!("out level bool box do:0 {opts}\n")),
@@ -74,14 +85,24 @@ fn every_good_option_is_accepted_on_every_kind_of_numeric_point() {
     ] {
         for (what, src) in numeric_lines(opts) {
             let f = parse(&src).unwrap_or_else(|e| panic!("{what} `{opts}`: {e:?}\n{src}"));
-            f.map.validate().unwrap_or_else(|e| panic!("{what} `{opts}`: {e:?}"));
+            f.map
+                .validate()
+                .unwrap_or_else(|e| panic!("{what} `{opts}`: {e:?}"));
         }
     }
 }
 
 #[test]
 fn a_bool_point_takes_none_of_them() {
-    for opts in ["min=0", "max=1", "min=0 max=1", "warn=0..1", "warn=..1", "alarm=0..1", "decimals=1"] {
+    for opts in [
+        "min=0",
+        "max=1",
+        "min=0 max=1",
+        "warn=0..1",
+        "warn=..1",
+        "alarm=0..1",
+        "decimals=1",
+    ] {
         for (what, src) in bool_lines(opts) {
             refused(&format!("{what} `{opts}`"), &src);
         }
@@ -134,7 +155,12 @@ fn a_value_that_is_not_a_number_is_refused() {
 
 #[test]
 fn decimals_outside_zero_to_three_are_refused() {
-    for opts in ["decimals=4", "decimals=10", "decimals=256", "decimals=99999999999999999999"] {
+    for opts in [
+        "decimals=4",
+        "decimals=10",
+        "decimals=256",
+        "decimals=99999999999999999999",
+    ] {
         for (what, src) in numeric_lines(opts) {
             refused(&format!("{what} `{opts}`"), &src);
         }
@@ -165,7 +191,11 @@ fn limits_out_of_order_are_refused() {
             refused(&format!("{what} `{opts}`"), &src);
         }
     }
-    for opts in ["warn=..80 alarm=..90", "warn=10.. alarm=5..", "warn=10..80 alarm=5..90"] {
+    for opts in [
+        "warn=..80 alarm=..90",
+        "warn=10.. alarm=5..",
+        "warn=10..80 alarm=5..90",
+    ] {
         for (what, src) in numeric_lines(opts) {
             parse(&src).unwrap_or_else(|e| panic!("{what} `{opts}`: {e:?}"));
         }
@@ -216,7 +246,18 @@ in plain real sim min=-2.5
 ";
     let f = parse(src).unwrap();
     let text = render(&f);
-    for must in ["unit=mm", "min=0", "max=100", "warn=10..80", "alarm=5..90", "decimals=1", "warn=..50", "alarm=5..", "decimals=3", "min=-2.5"] {
+    for must in [
+        "unit=mm",
+        "min=0",
+        "max=100",
+        "warn=10..80",
+        "alarm=5..90",
+        "decimals=1",
+        "warn=..50",
+        "alarm=5..",
+        "decimals=3",
+        "min=-2.5",
+    ] {
         assert!(text.contains(must), "`{must}` is missing from\n{text}");
     }
     let back = parse(&text).unwrap();
