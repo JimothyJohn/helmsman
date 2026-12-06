@@ -744,8 +744,8 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
     simulation, editing and the browser's projects are all there. The
     Describe tab says Describe needs sign-in (`describe sign in text`)
     with its own Sign in (`describe sign in`, the same page) and sends no
-    turn; the card names the other way in, the visitor's own API key on
-    a page served from their own computer. On the visitor's own key
+    turn; the card says "With your own API key, Describe works without
+    an account too." On the visitor's own key
     Describe works signed out, the turn going straight to the API on the
     key with no ticket (decisions: "Describe and the Agent need an
     account (or the visitor's own key)"); signed in, the own key wins
@@ -785,15 +785,25 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
     account then holds it as private, which the organization's owners
     and admins still see (decisions: "Admins still see it, and sign-in
     says so"), and its tooltip says so. A program in the account the page
-    cannot open is named in plain words, without file-format terms, once
-    for each version and not at every list, and nothing here changes.
+    cannot open is named in plain words, without file-format terms, and
+    nothing here changes; it is logged once as an error, and a newer
+    version gets its own entry (its detail ends "This was its version
+    N."). The conflict notice is logged once as information and neither
+    turns the Messages tab red nor raises its error count. The conflict
+    copy's account name is cut to the service's 120 characters (the
+    program's name first, then the address to at most 60, each cut
+    marked "…"), so a long name by a long address still keeps both.
     The Files rows show a program by the account's own name, cut short
     on one line (never wrapped) at the panel's default width, with a
     tooltip giving the whole name and the name it is kept under here.
     A gateway's garbled reply to a save leaves the project here marked
     not saved to the account yet; one asking who is signed in is said
-    in plain words with nothing changed. A computer whose clock runs
-    ahead of the service's still asks for chat tickets at a sane pace.
+    in plain words with nothing changed. A chat ticket's life is counted
+    from its arrival on this computer's clock (the service's expiry only
+    shortens it), so a clock ahead of or behind the service's still asks
+    for tickets at a sane pace, at least 30 s apart, and a ticket service
+    that answers with errors leaves Describe saying the service did not
+    answer.
     Program names from the
     account (up to 120 characters, any markup) arrive as projects whose
     rows stay inside the Files pane, and a name never becomes a path.

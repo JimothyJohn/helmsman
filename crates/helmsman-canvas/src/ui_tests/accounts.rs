@@ -718,7 +718,11 @@ fn signed_out_the_header_offers_sign_in_and_describe_sends_nothing() {
     );
     assert!(h.has("describe sign in"), "with a way to sign in from the tab");
     assert!(
-        text.contains("own API key"),
+        text.contains(
+            "Signing in takes your email address and a code we send to it. The editor, the \
+             diagram and the simulation work without it. With your own API key, Describe works \
+             without an account too."
+        ),
         "the card names the other way in, the visitor's own key: {text}"
     );
     h.opened.clear();
@@ -1169,6 +1173,8 @@ fn changed_here_and_elsewhere_both_copies_are_kept() {
     let theirs = LAMP.replace("lamp := TRUE", "lamp := NOT lamp");
     let mine = LAMP.replace("lamp := TRUE", "lamp := FALSE");
     assert_eq!(relay.put(&cookie, &home, &id, 1, &zip_with(&theirs)).status, 200);
+    let errors_before = sim(&mut h).log.counts()[2];
+    let badge_before = sim(&mut h).log.errors();
     save_project(&mut h, "line_two", &mine);
     settle(&mut h, Net::Up);
     // The refusal itself makes the client keep its copy: no list is due yet.
@@ -1254,6 +1260,24 @@ fn changed_here_and_elsewhere_both_copies_are_kept() {
         Some(quoted.as_str()),
         conflict["name"].as_str(),
         "the name it gives is the account's: {line}"
+    );
+    let notices: Vec<crate::messages::Message> = sim(&mut h)
+        .log
+        .iter()
+        .filter(|m| m.full().contains("Both are kept"))
+        .cloned()
+        .collect();
+    assert_eq!(notices.len(), 1, "logged once: {notices:?}");
+    assert_eq!(notices[0].level, crate::messages::Level::Info, "as information");
+    assert_eq!(
+        sim(&mut h).log.counts()[2],
+        errors_before,
+        "no error counted: the Messages tab does not turn red"
+    );
+    assert_eq!(sim(&mut h).log.errors(), badge_before, "nor its badge");
+    assert!(
+        !sim(&mut h).log.take_fresh(),
+        "no fresh error for the tab to flash"
     );
     let error = h.ctx.global_style().visuals.error_fg_color;
     let colors = text_colors(&h, "Both are kept");
@@ -1595,18 +1619,17 @@ fn a_program_the_page_cannot_open_is_told_in_plain_words_once_per_version() {
     let id = String::from_utf8_lossy(&garbage.body).to_string();
     let id: Json = serde_json::from_str(&id).unwrap();
     let id = id["id"].as_str().unwrap().to_string();
-    // Entries in the Messages log: each is drawn after its time ("1.5s").
-    let count = |h: &mut Harness| {
-        let text = all_text(h);
-        let lines: Vec<&str> = text.lines().collect();
-        lines
-            .windows(2)
-            .filter(|w| {
-                let t = w[0].trim();
-                t.ends_with('s') && t[..t.len() - 1].parse::<f64>().is_ok() && w[1] == SAID
-            })
-            .count()
+    // Entries in the Messages log holding the sentence, newest last.
+    let entries = |h: &mut Harness| -> Vec<crate::messages::Message> {
+        sim(h)
+            .log
+            .iter()
+            .filter(|m| m.text.contains(SAID) || m.full().contains(SAID))
+            .cloned()
+            .collect()
     };
+    let count = |h: &mut Harness| entries(h).len();
+    let errors_before = sim(&mut h).log.counts()[2];
     later(&mut h, 2 * 60_000);
     settle(&mut h, Net::Up);
     h.wait(0.5);
@@ -1614,7 +1637,23 @@ fn a_program_the_page_cannot_open_is_told_in_plain_words_once_per_version() {
     assert_eq!(before, after, "nothing in this browser changed");
     assert!(signed_in(&h), "still signed in");
     let text = all_text(&mut h);
-    assert_eq!(count(&mut h), 1, "said, in these words: {text}");
+    assert_eq!(count(&mut h), 1, "said once, in these words: {text}");
+    let first = entries(&mut h).remove(0);
+    assert_eq!(
+        first.level,
+        crate::messages::Level::Error,
+        "a failure is logged as an error"
+    );
+    assert_eq!(
+        sim(&mut h).log.counts()[2],
+        errors_before + 1,
+        "the error count rises by one"
+    );
+    assert!(
+        first.full().trim_end().ends_with("This was its version 1."),
+        "{:?}",
+        first.full()
+    );
     for _ in 0..3 {
         later(&mut h, 2 * 60_000);
         settle(&mut h, Net::Up);
@@ -1634,6 +1673,12 @@ fn a_program_the_page_cannot_open_is_told_in_plain_words_once_per_version() {
     settle(&mut h, Net::Up);
     h.wait(0.3);
     assert_eq!(count(&mut h), 2, "a new version is said: {}", all_text(&mut h));
+    let newest = entries(&mut h).pop().unwrap();
+    assert!(
+        newest.full().trim_end().ends_with("This was its version 2."),
+        "{:?}",
+        newest.full()
+    );
 }
 
 /// Settings follow the person, newer wins: one browser's change reaches
@@ -2013,4 +2058,211 @@ fn a_garbled_reply_to_a_save_is_said_plainly_and_the_project_stays() {
     assert!(!text.contains("502") && !text.contains("Bad gateway"), "{text}");
     assert!(sim(&mut h).proj.saved.contains_key("line_two"), "kept here");
     assert!(named(&relay.programs(&cookie, &home), "line_two").is_none());
+}
+
+/// Runs the page `frames` frames of `step_ms` each, every accounts request
+/// answered by the service except chat tickets when `ticket_fault` is set
+/// (answered with that status and a body that is not the service's): how
+/// many tickets were asked for.
+fn run_page(h: &mut Harness, frames: usize, step_ms: u64, ticket_fault: Option<u16>) -> usize {
+    let mut tickets = 0;
+    for _ in 0..frames {
+        let now = sim(h).wall_ms();
+        sim(h).clock_ms = Some(now + step_ms);
+        h.frame(vec![]);
+        for r in std::mem::take(&mut sim(h).acc_link.sent) {
+            let is_ticket = matches!(r.call, Call::Ticket);
+            if is_ticket {
+                tickets += 1;
+            }
+            let reply = match (is_ticket, ticket_fault) {
+                (true, Some(status)) => Reply {
+                    status,
+                    body: b"<html>Service Unavailable</html>".to_vec(),
+                    ..Reply::default()
+                },
+                _ => carry(&r),
+            };
+            sim(h).acc_link.inbox.push((r.call.clone(), reply));
+        }
+    }
+    tickets
+}
+
+/// A computer whose clock runs 30 minutes behind the service's: tickets
+/// are asked for at a sane pace, renewed before they run out, and a turn
+/// twelve minutes on still carries one the chat accepts.
+#[test]
+fn a_clock_behind_the_service_keeps_a_good_ticket_at_a_sane_pace() {
+    let Some(relay) = Relay::start(&[]) else { return };
+    let cookie = relay.sign_in("alice@acme.com");
+    let mut h = load(
+        &relay,
+        &Browser {
+            cookie: Some(cookie),
+            ..Browser::default()
+        },
+    );
+    let now = sim(&mut h).wall_ms();
+    sim(&mut h).clock_ms = Some(now - 30 * 60_000);
+    let first = run_page(&mut h, 300, 100, None);
+    assert!(
+        first <= 2,
+        "{first} ticket requests in 30 s with the clock 30 minutes behind"
+    );
+    // Twelve minutes of the page, a second a frame.
+    let more = run_page(&mut h, 720, 1000, None);
+    assert!(more <= 3, "{more} ticket requests in 12 minutes");
+    describe(&mut h, "keep the lamp on");
+    run_page(&mut h, 60, 100, None);
+    let n = sim(&mut h).link.sent.len();
+    assert!(n >= 1, "the turn went");
+    assert!(
+        sim(&mut h).link.sent[n - 1]
+            .1
+            .header("x-account-ticket")
+            .is_some(),
+        "with a ticket"
+    );
+    let r = answer_turn(&mut h, n - 1, &relay.chat);
+    assert_ne!(error_type(&r), "ticket_expired", "a ticket the chat still takes");
+    assert!(signed_in(&h));
+}
+
+/// A service that answers every ticket ask with an error (a gateway in the
+/// way): the page keeps asking at least 30 s apart, sends no turn without
+/// a ticket, and Describe says the service did not answer.
+#[test]
+fn a_failing_ticket_service_is_asked_at_a_pace_and_describe_says_so() {
+    let Some(relay) = Relay::start(&[]) else { return };
+    let cookie = relay.sign_in("alice@acme.com");
+    let mut h = load(
+        &relay,
+        &Browser {
+            cookie: Some(cookie),
+            ..Browser::default()
+        },
+    );
+    // Twelve minutes of the page, a second a frame: past the renewal and
+    // the end of the ticket the page held from its load.
+    let asked = run_page(&mut h, 720, 1000, Some(503));
+    assert!(asked >= 1, "a ticket was asked for");
+    assert!(
+        asked <= 25,
+        "{asked} ticket requests in 12 minutes, at least 30 s apart"
+    );
+    let before = sim(&mut h).link.sent.len();
+    describe(&mut h, "keep the lamp on");
+    // A minute more, a tenth of a second a frame.
+    let then = run_page(&mut h, 600, 100, Some(503));
+    assert!(then <= 3, "{then} ticket requests in the minute after a turn");
+    assert!(
+        sim(&mut h)
+            .link
+            .sent
+            .iter()
+            .skip(before)
+            .all(|(_, r)| r.header("x-account-ticket").is_some()),
+        "no turn without a ticket"
+    );
+    show_describe(&mut h);
+    let text = all_text(&mut h);
+    assert!(
+        text.contains("did not answer"),
+        "Describe says the service did not answer: {text}"
+    );
+    assert!(
+        !text.contains("503") && !text.contains("Service Unavailable"),
+        "{text}"
+    );
+}
+
+/// The conflict copy's name is cut to the service's 120 characters (the
+/// program's name first, the address to at most 60, each cut marked "…"),
+/// so a 120-character program changed on both sides by a person with a
+/// long address still keeps both copies and nothing is refused.
+#[test]
+fn a_conflict_on_a_long_name_by_a_long_address_keeps_both_copies() {
+    let Some(relay) = Relay::start(&[]) else { return };
+    let email = format!(
+        "{}@controls-engineering.example-plant.org",
+        "line.supervisor.".repeat(4).trim_end_matches('.')
+    );
+    assert!(email.len() > 60, "{}", email.len());
+    let cookie = relay.sign_in(&email);
+    let home = relay.home(&cookie);
+    let name: String = format!("Press line {}", "station ".repeat(20))
+        .chars()
+        .take(120)
+        .collect();
+    let name = name.trim_end().to_string();
+    let made = relay.create(&cookie, &home, &name, &zip_with(LAMP));
+    assert_eq!(made.status, 201, "{}", String::from_utf8_lossy(&made.body));
+    let id: Json = serde_json::from_slice(&made.body).unwrap();
+    let id = id["id"].as_str().unwrap().to_string();
+    let mut h = load(
+        &relay,
+        &Browser {
+            cookie: Some(cookie.clone()),
+            ..Browser::default()
+        },
+    );
+    later(&mut h, 2 * 60_000);
+    settle(&mut h, Net::Up);
+    let local = sim(&mut h)
+        .proj
+        .saved
+        .keys()
+        .find(|k| k.to_lowercase().starts_with("press"))
+        .cloned()
+        .unwrap_or_else(|| panic!("arrived: {:?}", sim(&mut h).proj.saved.keys().collect::<Vec<_>>()));
+    let theirs = LAMP.replace("lamp := TRUE", "lamp := NOT lamp");
+    let mine = LAMP.replace("lamp := TRUE", "lamp := FALSE");
+    assert_eq!(relay.put(&cookie, &home, &id, 1, &zip_with(&theirs)).status, 200);
+    save_project(&mut h, &local, &mine);
+    let asked = settle(&mut h, Net::Up);
+    later(&mut h, 2 * 60_000);
+    settle(&mut h, Net::Up);
+    let list = relay.programs(&cookie, &home);
+    let names: Vec<String> = list
+        .iter()
+        .filter_map(|p| p["name"].as_str().map(str::to_string))
+        .collect();
+    let kept = named(&list, &name).unwrap_or_else(|| panic!("the account's copy keeps its name: {names:?}"));
+    assert_eq!(
+        main_st(&relay.bytes(&cookie, &home, kept["id"].as_str().unwrap()).body).as_deref(),
+        Some(theirs.as_str())
+    );
+    let copy = list
+        .iter()
+        .find(|p| p["name"].as_str().is_some_and(|n| n.contains("(conflict, ")))
+        .unwrap_or_else(|| {
+            panic!(
+                "the conflict copy was saved, nothing refused: {names:?} after {:?}",
+                asked.iter().map(|r| r.url.clone()).collect::<Vec<_>>()
+            )
+        });
+    let cname = copy["name"].as_str().unwrap();
+    assert!(
+        cname.chars().count() <= 120,
+        "{} characters: {cname}",
+        cname.chars().count()
+    );
+    assert!(cname.ends_with(')'), "{cname}");
+    let (head, tail) = cname.split_once(" (conflict, ").unwrap();
+    assert!(
+        head.ends_with('…') && name.starts_with(head.trim_end_matches('…')),
+        "the name gives way, marked: {cname}"
+    );
+    let who = tail.trim_end_matches(')').rsplit(", ").next().unwrap();
+    assert!(who.chars().count() <= 60, "the address at most 60: {who:?}");
+    assert!(
+        who.ends_with('…') || who == email,
+        "a cut address is marked: {who:?}"
+    );
+    assert_eq!(
+        main_st(&relay.bytes(&cookie, &home, copy["id"].as_str().unwrap()).body).as_deref(),
+        Some(mine.as_str()),
+        "with this browser's changes"
+    );
 }
