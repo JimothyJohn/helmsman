@@ -198,6 +198,40 @@ fn natural(h: &Harness, needle: &str) -> Option<f32> {
     Some(h.ctx.fonts_mut(|f| f.layout_job(job)).size().x)
 }
 
+/// For each piece of text containing `needle` that the last frame drew in
+/// the left pane (`right` false) or the right one, whether it was cut
+/// with an ellipsis. Another pane may list the same name at its own width:
+/// since 2026-12-05 the Devices tab lists a port with no io.map line under
+/// Simulated (Nick: "All of the simulated variables should be under their
+/// own Simulated device"), so "shown whole" is read in one pane.
+fn elided_in_pane(h: &Harness, needle: &str, right: bool) -> Vec<bool> {
+    fn walk(s: &egui::Shape, needle: &str, xs: (f32, f32), out: &mut Vec<bool>) {
+        match s {
+            egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, needle, xs, out)),
+            egui::Shape::Text(t) if t.galley.job.text.contains(needle) => {
+                let x = t.visual_bounding_rect().center().x;
+                if (xs.0..=xs.1).contains(&x) {
+                    out.push(t.galley.elided);
+                }
+            }
+            _ => {}
+        }
+    }
+    let w = width(h, right);
+    let xs = if right { (h.size.x - w, h.size.x) } else { (0.0, w) };
+    let mut out = Vec::new();
+    for c in &h.shapes {
+        walk(&c.shape, needle, xs, &mut out);
+    }
+    out
+}
+
+/// The pane on `right`'s side drew `needle`, and nowhere in it cut short.
+fn whole_in_pane(h: &Harness, needle: &str, right: bool) -> bool {
+    let seen = elided_in_pane(h, needle, right);
+    !seen.is_empty() && seen.iter().all(|elided| !elided)
+}
+
 fn diagram_ok(h: &Harness, what: &str) {
     let d = h.app.chrome.diagram.width();
     assert!(d >= DIAGRAM_MIN - 0.5, "{what}: the diagram is {d} pt wide");
@@ -215,6 +249,9 @@ fn snap(h: &mut Harness, right: bool) {
 
 #[test]
 fn space_over_a_pane_snaps_it_to_its_widest_row_on_every_tab_and_side() {
+    // How many times the other pane listed the name too (the I/O tab's
+    // port under Simulated in the Devices tab beside it).
+    let mut elsewhere = 0;
     for right in [false, true] {
         for p in NAMED {
             let mut h = page(p, right);
@@ -231,11 +268,28 @@ fn space_over_a_pane_snaps_it_to_its_widest_row_on_every_tab_and_side() {
             let ctx = format!("{p:?} right={right}: pane {was} -> {w}, the name is {nat}");
             assert!(w >= nat + PAD, "wider than it was, to hold the name: {ctx}");
             assert!(w <= nat + SLACK, "no wider than the name and its padding: {ctx}");
-            assert!(h.drew(MID) && !h.elided(MID), "the name is shown whole: {ctx}");
+            assert!(
+                whole_in_pane(&h, MID, right),
+                "the name is shown whole in the snapped pane: {ctx}: {:?}",
+                elided_in_pane(&h, MID, right)
+            );
+            // The port has no io.map line: with the Devices tab in the
+            // other pane, it is listed there too, at that pane's width.
+            if p == Pane::Io && right && h.app.chrome.devices_open() {
+                assert!(
+                    !elided_in_pane(&h, MID, !right).is_empty(),
+                    "the other pane's Devices tab lists the port under Simulated: {ctx}"
+                );
+                elsewhere += 1;
+            }
             assert_eq!(running(&h), on, "Space over a pane never runs or stops: {ctx}");
             diagram_ok(&h, &ctx);
         }
     }
+    assert_eq!(
+        elsewhere, 1,
+        "the I/O tab docked right had the Devices tab beside it, listing the name"
+    );
 }
 
 #[test]
@@ -1460,6 +1514,7 @@ fn row_with_buttons(
     name_key: &str,
     button_keys: [&str; 2],
     shown: &str,
+    also_in_other_pane: bool,
 ) -> (f32, f32) {
     let mut h = page(Pane::Io, right);
     set_up(&mut h);
@@ -1480,9 +1535,16 @@ fn row_with_buttons(
     let w = width(&h, right);
     let ctx = format!("right={right} from {took}: pane {w}, the row needs {need}");
     assert!(
-        h.drew(shown) && !h.elided(shown),
-        "the text is shown whole: {ctx}"
+        whole_in_pane(&h, shown, right),
+        "the text is shown whole in the snapped pane: {ctx}: {:?}",
+        elided_in_pane(&h, shown, right)
     );
+    if also_in_other_pane {
+        assert!(
+            !elided_in_pane(&h, shown, !right).is_empty(),
+            "the other pane lists the same name too: {ctx}"
+        );
+    }
     let (lo, hi) = if right { (h.size.x - w, h.size.x) } else { (0.0, w) };
     let name = h.rect(name_key);
     let (b0, b1) = (h.rect(button_keys[0]), h.rect(button_keys[1]));
@@ -1534,6 +1596,7 @@ fn a_device_row_with_its_edit_and_delete_buttons_shows_its_whole_name_after_a_sn
                     &format!("delete device {LONG_NAME}"),
                 ],
                 LONG_NAME,
+                false,
             ));
         }
         assert!(
@@ -1571,6 +1634,9 @@ fn an_io_card_header_with_its_buttons_shows_its_whole_name_after_a_snap() {
                     &format!("io diagram {LONG_NAME}"),
                 ],
                 LONG_NAME,
+                // Docked right, the Devices tab beside it lists the port,
+                // which has no io.map line, under Simulated.
+                right,
             ));
         }
         assert!(

@@ -191,8 +191,11 @@ pub(crate) fn press_on_page(v: &mut PlaygroundView, key: &str) {
 }
 
 /// The change the Agent's answer made is held (docs/UI.md "Show Changes"):
-/// nothing of it written, no revision, nothing saved. Then Apply in the
-/// Describe tab, as a person presses it.
+/// nothing of it written, no revision, nothing saved. Then the green arrow
+/// by Send, as a person presses it: it applies the change as a version and
+/// runs it. While the arrow can apply, the change has no Apply tick of its
+/// own (docs/UI.md, Nick 2026-12-05: "even having 2 to me is tacky").
+#[track_caller]
 pub(crate) fn apply(v: &mut PlaygroundView) {
     assert!(
         v.instruct.pending.is_some(),
@@ -200,7 +203,18 @@ pub(crate) fn apply(v: &mut PlaygroundView) {
         v.instruct.outcome
     );
     let refusal = v.instruct.pending.as_ref().and_then(|p| p.summary.refusal());
-    press_on_page(v, "agent apply");
+    let draft = v.instruct.draft.clone();
+    let mut p = OnPage::new(v);
+    assert!(
+        p.app.chrome.rect("agent apply").is_none(),
+        "no Apply tick beside the arrow"
+    );
+    assert!(
+        p.app.chrome.rect("agent send").is_none(),
+        "the arrow, not Send; the box holds {draft:?}"
+    );
+    p.press("agent deploy");
+    p.done(v);
     assert!(
         v.instruct.pending.is_none(),
         "Apply took the held change: {:?} {refusal:?}",
@@ -1592,6 +1606,8 @@ fn plan_of(n: usize, done: usize, state: instruct::PlanState) -> instruct::Plan 
         untested: Vec::new(),
         briefs: Vec::new(),
         of: None,
+        spare: None,
+        split_failed: None,
     }
 }
 

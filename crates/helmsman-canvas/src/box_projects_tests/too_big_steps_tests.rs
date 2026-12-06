@@ -1,7 +1,13 @@
 //! A change over the cap of one step goes on in steps on the box page
 //! too (Nick, 2026-12-02). On a box the Agent works on the box's own copy
 //! of the project, so each step is saved to the box before the next is
-//! asked. The playground's half is `ui_tests/too_big_steps.rs`.
+//! asked. Since 2026-12-05 each step that passes its checks is saved as it
+//! comes, with nothing pressed (Nick: "When it goes through the steps it
+//! should just automatically add them and show them to the user with
+//! highlights as they come and at the end all of the new ones should be
+//! highlighted. I don't want them to have to hit enter a million
+//! times."); nothing is deployed until the engineer says so. The
+//! playground's half is `ui_tests/too_big_steps.rs`.
 
 use super::*;
 use crate::instruct_tests::{LAMP, follows};
@@ -111,36 +117,29 @@ fn assert_no_refusal(h: &Harness, when: &str) {
     );
 }
 
-fn assert_step_held(h: &Harness, k: usize, n: usize, name: &str) {
-    assert!(has(h, "agent pending"), "step {k} is held: {}", screen_text(h));
-    assert!(has(h, "agent apply"), "step {k}: Apply is there");
-    assert_no_refusal(h, &format!("step {k} held"));
-    let step = squash(&text_in(h, "agent pending step"));
+/// Nothing is held for Apply: no held panel, no Apply, no Discard.
+fn assert_nothing_held(h: &Harness, when: &str) {
+    for key in ["agent pending", "agent apply", "agent discard"] {
+        assert!(!has(h, key), "{when}: {key} is not there: {}", screen_text(h));
+    }
+}
+
+/// The row's one button while steps are still to come: never the green
+/// arrow (docs/UI.md: a plan with steps still to come shows no arrow).
+fn assert_no_arrow(h: &Harness, when: &str) {
     assert!(
-        step.starts_with(&format!("Step {k} of {n}")),
-        "the panel says which step this is: {step:?}"
+        !has(h, "agent deploy"),
+        "{when}: no green arrow while steps are to come: {}",
+        screen_text(h)
     );
-    assert!(step.contains(name), "and the step's words: {step:?}");
 }
 
-fn assert_next(h: &Harness, coming: &[&str], done: &[&str]) {
-    let next = squash(&text_in(h, "agent pending next"));
-    let mut at = 0;
-    for c in coming {
-        let Some(k) = next[at..].find(c) else {
-            panic!("the steps to come list {c:?}, in order: {next:?}")
-        };
-        at += k + c.len();
-    }
-    for d in done {
-        assert!(!next.contains(d), "{d:?} is not still to come: {next:?}");
-    }
-}
-
-/// The page with [`INSTRUCTION`] sent, answered over the cap, the plan
-/// answered with [`STEPS`] and step 1 answered within the cap: held.
-fn box_step_one_held(b: &Bench, jar: &Jar, h: &mut Harness, sent: &mut Vec<PReq>) {
+/// The page with [`INSTRUCTION`] sent, answered over the cap and the plan
+/// answered with [`STEPS`]: step 1 asked, nothing typed.
+fn box_step_one_asked(b: &Bench, jar: &Jar, h: &mut Harness, sent: &mut Vec<PReq>) {
     h.bv().instruct.draft = INSTRUCTION.into();
+    // Typed: the row's one button is Send again.
+    h.frame(vec![]);
     h.press("agent send");
     sent.extend(settle_box(b, jar, h));
     assert_eq!(asked(h), 1, "Send asked the box's Agent once");
@@ -167,8 +166,23 @@ fn box_step_one_held(b: &Bench, jar: &Jar, h: &mut Harness, sent: &mut Vec<PReq>
         msg.contains(NAMES[0]),
         "the request is for step 1, in its words: {msg}"
     );
+}
+
+/// [`box_step_one_asked`], then step 1 answered within the cap: saved to
+/// the box with nothing pressed, and step 2 asked.
+fn box_step_two_asked(b: &Bench, jar: &Jar, h: &mut Harness, sent: &mut Vec<PReq>) {
+    box_step_one_asked(b, jar, h, sent);
     let more = answered(b, jar, h, sent, &answer(&noted(10)));
-    assert_eq!(more, 0, "step 1 within the cap is held: nothing more asked");
+    assert_eq!(
+        more,
+        1,
+        "step 1 is saved and step 2 asked, nothing pressed: {}",
+        screen_text(h)
+    );
+    assert_eq!(on_box(b, "line", "main.st"), noted(10), "step 1 is on the box");
+    assert_eq!(saves(sent), 1, "one save");
+    assert!(asked_last(h).contains(NAMES[1]), "step 2 asked");
+    assert_nothing_held(h, "step 1 saved");
 }
 
 fn saves(sent: &[PReq]) -> usize {
@@ -177,21 +191,32 @@ fn saves(sent: &[PReq]) -> usize {
         .count()
 }
 
+/// The outcome's status line, if any.
+fn status(h: &mut Harness) -> String {
+    h.bv()
+        .instruct
+        .outcome
+        .as_ref()
+        .map(|o| o.status.clone())
+        .unwrap_or_default()
+}
+
 /// 1, 2, 3, 9 on a box: no refusal, a plan and step 1 asked with nothing
-/// typed, step 1 held alone with Apply on, "Step 1 of 3" and the steps to
-/// come in the panel, inside its default width; the box keeps its file.
+/// typed, step 1 answered within the cap is saved to the box at once and
+/// step 2 asked: nothing held, no Apply, no green arrow while steps are
+/// to come, the outcome "Step 1 of 3", the panels at their width.
 #[test]
-fn on_a_box_an_answer_over_the_cap_goes_on_in_steps_and_step_one_is_held() {
+fn on_a_box_an_answer_over_the_cap_goes_on_in_steps_and_step_one_is_saved_with_no_press() {
     let b = Bench::new();
     let jar = Jar::default();
     let mut h = box_page(&b, &jar);
     let (left, right) = (h.rect("left"), h.rect("right"));
     let mut sent = Vec::new();
-    box_step_one_held(&b, &jar, &mut h, &mut sent);
-    assert_step_held(&h, 1, 3, NAMES[0]);
-    assert_next(&h, &NAMES[1..], &NAMES[..1]);
-    assert_eq!(on_box(&b, "line", "main.st"), LAMP, "held, not saved");
-    assert_eq!(saves(&sent), 0);
+    box_step_two_asked(&b, &jar, &mut h, &mut sent);
+    assert_no_arrow(&h, "step 2 asked");
+    let s = status(&mut h);
+    assert!(s.starts_with("Step 1 of 3: Updated main.st"), "{s:?}");
+    assert_eq!(deploys(&sent), 0, "saved, not deployed");
     h.wait(0.3);
     let (l, r) = (
         h.rect("left").right() - left.right(),
@@ -201,33 +226,48 @@ fn on_a_box_an_answer_over_the_cap_goes_on_in_steps_and_step_one_is_held() {
         l.abs() <= 8.0 && r.abs() <= 8.0,
         "the panels kept their width: left grew {l}, right grew {r}"
     );
-    let edge = 1400.0 - crate::editor::RIGHT_W;
-    for key in ["agent pending step", "agent pending next"] {
-        let k = h.rect(key);
-        assert!(
-            k.left() >= edge - 1.0 && k.right() <= 1401.0,
-            "{key} {k:?} stays in the panel's {} pt default width",
-            crate::editor::RIGHT_W
-        );
-    }
 }
 
-/// 4, 7 on a box: Apply saves the step to the box, and only once it is
-/// saved is the next step asked; each step is its own save; after the
-/// last nothing is held and nothing is deployed.
+/// The page's save of the step answered with `text`, taken off the wire
+/// as soon as it goes out, so the box has not had it yet; the page's other
+/// calls go on to the box.
+fn answer_and_hold_the_save(b: &Bench, jar: &Jar, h: &mut Harness, text: &str) -> Vec<PReq> {
+    box_answer(h, text);
+    let mut held = Vec::new();
+    for _ in 0..20 {
+        h.frame(vec![]);
+        let out = std::mem::take(&mut h.bv().psent);
+        let (mine, other): (Vec<PReq>, Vec<PReq>) = out.into_iter().partition(|q| q.method == "PUT");
+        held.extend(mine);
+        if !other.is_empty() {
+            deliver(b, jar, h, other);
+        }
+        if saves(&held) > 0 {
+            return held;
+        }
+    }
+    panic!(
+        "the step's save never went out: {} {:?}",
+        screen_text(h),
+        h.bv().instruct.outcome
+    );
+}
+
+/// 4, 7 on a box: each step is saved to the box as it comes, and only
+/// once it is saved is the next step asked; each step is its own save;
+/// after the last nothing is held, nothing is deployed, the outcome says
+/// "All 3 steps applied." and the green arrow offers the deploy.
 #[test]
 fn on_a_box_each_step_is_saved_before_the_next_is_asked() {
     let b = Bench::new();
     let jar = Jar::default();
     let mut h = box_page(&b, &jar);
     let mut sent = Vec::new();
-    box_step_one_held(&b, &jar, &mut h, &mut sent);
+    box_step_one_asked(&b, &jar, &mut h, &mut sent);
     let files = [noted(10), noted(20), noted(31)];
     for k in 0..3 {
-        assert_step_held(&h, k + 1, 3, NAMES[k]);
         let n = asked(&mut h);
-        h.press("agent apply");
-        // The save is on its way and the box has not answered it yet.
+        let held = answer_and_hold_the_save(&b, &jar, &mut h, &answer(&files[k]));
         for _ in 0..10 {
             h.frame(vec![]);
         }
@@ -238,25 +278,25 @@ fn on_a_box_each_step_is_saved_before_the_next_is_asked() {
             k + 2,
             k + 1
         );
+        assert_nothing_held(&h, &format!("step {} saving", k + 1));
+        sent.extend(held.iter().cloned());
+        deliver(&b, &jar, &mut h, held);
         sent.extend(settle_box(&b, &jar, &mut h));
         h.wait(0.2);
         sent.extend(settle_box(&b, &jar, &mut h));
-        let file = on_box(&b, "line", "main.st");
-        assert!(
-            file.contains(&format!("(* note {} *)", files[k].matches("(* note").count() - 1)),
-            "step {} saved to the box: {file}",
-            k + 1
-        );
-        assert!(
-            !file.contains(&format!("(* note {} *)", files[k].matches("(* note").count())),
-            "and no more than step {}: {file}",
+        assert_eq!(
+            on_box(&b, "line", "main.st"),
+            files[k],
+            "step {} saved to the box, and no more",
             k + 1
         );
         assert_eq!(saves(&sent), k + 1, "each step is its own save");
+        assert_nothing_held(&h, &format!("step {} saved", k + 1));
         if k == 2 {
             assert_eq!(asked(&mut h), n, "nothing asked after the last step");
             break;
         }
+        assert_no_arrow(&h, &format!("step {} saved", k + 1));
         assert_eq!(
             asked(&mut h),
             n + 1,
@@ -265,106 +305,163 @@ fn on_a_box_each_step_is_saved_before_the_next_is_asked() {
         );
         let msg = asked_last(&mut h);
         assert!(msg.contains(NAMES[k + 1]), "for step {}: {msg}", k + 2);
-        let more = answered(&b, &jar, &mut h, &mut sent, &answer(&files[k + 1]));
-        assert_eq!(more, 0);
     }
-    assert!(!has(&h, "agent pending"), "nothing held after the last step");
-    assert!(!has(&h, "agent apply"));
     assert!(!has(&h, "agent run steps"), "nothing paused");
     assert_eq!(deploys(&sent), 0, "steps are saved, not deployed");
+    let s = status(&mut h);
+    assert!(
+        s.starts_with("All 3 steps applied. Step 3 of 3: Updated main.st"),
+        "{s:?}"
+    );
+    assert!(
+        has(&h, "agent deploy") && !has(&h, "agent send") && !has(&h, "agent stop"),
+        "after the last step the row's one button is the green arrow: {}",
+        screen_text(&h)
+    );
+    let tip = box_tip(&mut h, "agent deploy");
+    assert!(
+        tip.starts_with("deploy (enter)"),
+        "the arrow deploys the saved steps (nothing is held to apply): {tip:?}"
+    );
 }
 
-/// 5 on a box: a step whose split is the one step again pauses the plan
-/// with words that say it was not done and nothing changed by it; the box
-/// keeps step 1; "Try this step again" asks for step 2 once more.
+/// On a box the line marks grow with the plan: after each step they are
+/// every line the plan has added so far, marked against main.st as it
+/// was before step 1 (Nick, 2026-12-05: "show them to the user with
+/// highlights as they come and at the end all of the new ones should be
+/// highlighted").
 #[test]
-fn on_a_box_a_step_that_cannot_be_split_pauses_and_try_this_step_again_asks_again() {
+fn on_a_box_the_marks_grow_with_each_step_and_end_on_everything_the_plan_added() {
     let b = Bench::new();
     let jar = Jar::default();
     let mut h = box_page(&b, &jar);
     let mut sent = Vec::new();
-    box_step_one_held(&b, &jar, &mut h, &mut sent);
-    h.press("agent apply");
-    sent.extend(settle_box(&b, &jar, &mut h));
+    box_step_one_asked(&b, &jar, &mut h, &mut sent);
+    for (n, more) in [(10_u32, 1), (20, 1), (31, 0)] {
+        assert_eq!(
+            answered(&b, &jar, &mut h, &mut sent, &answer(&noted(n as usize))),
+            more
+        );
+        h.wait(0.2);
+        let Some(m) = h.app.chrome.st_marks.clone() else {
+            panic!("after the step up to note {}: the plan's lines are marked", n - 1)
+        };
+        assert!(
+            m.applies(&noted(n as usize)),
+            "the marks are of the file on the page: {m:?}"
+        );
+        assert_eq!(
+            m.added,
+            (9..9 + n).collect::<Vec<_>>(),
+            "after the step up to note {}: every line the plan added so far",
+            n - 1
+        );
+        assert!(m.removed.is_empty(), "nothing removed: {m:?}");
+    }
+}
+
+/// The box's Agent ends the turn in flight early (`budget`) halfway
+/// through the code: the answer ran out of room. The page's calls to the
+/// box carried out; how many messages the page sent after it.
+fn box_cut_off(b: &Bench, jar: &Jar, h: &mut Harness, sent: &mut Vec<PReq>) -> usize {
+    use crate::box_agent::Incoming;
+    let n = asked(h);
+    let seq = h.bv().chat_sent.last().expect("a message").seq;
+    let ev = |name: &str, d: Json| format!("event: {name}\ndata: {d}\n\n");
+    let body = [
+        ev("session", serde_json::json!({"id": "s1"})),
+        ev(
+            "text",
+            serde_json::json!({ "delta": "Why: x.\n\n```st\nPROGRAM lamp\n" }),
+        ),
+        ev("done", serde_json::json!({"stop": "budget", "why": null})),
+    ]
+    .concat();
+    h.bv().agent.apply(Incoming::Chunk { seq, text: body });
+    h.bv().agent.apply(Incoming::End { seq });
+    sent.extend(settle_box(b, jar, h));
     h.wait(0.2);
-    sent.extend(settle_box(&b, &jar, &mut h));
-    assert!(asked_last(&mut h).contains(NAMES[1]), "step 2 asked");
+    sent.extend(settle_box(b, jar, h));
+    asked(h) - n
+}
+
+/// 5 on a box: a step whose checked answer is over the cap and whose split
+/// is the one step again is saved whole (Nick, 2026-12-04, as of
+/// 2026-12-05): no pause, nothing held, its note on the outcome, and step
+/// 3 asked. (The box page does not split a step that runs out of room, so
+/// the pause of an unsplittable step cut off has no box half:
+/// `ui_tests::too_big_steps::a_step_that_cannot_be_split_pauses_and_try_again_asks_for_it`.)
+#[test]
+fn on_a_box_a_checked_step_whose_split_is_the_one_step_is_saved_whole_not_paused() {
+    let b = Bench::new();
+    let jar = Jar::default();
+    let mut h = box_page(&b, &jar);
+    let mut sent = Vec::new();
+    box_step_two_asked(&b, &jar, &mut h, &mut sent);
     let more = answered(&b, &jar, &mut h, &mut sent, &answer(&noted(41)));
     assert_no_refusal(&h, "step 2 answered over the cap");
     assert_eq!(more, 1, "a request to split step 2 goes out");
-    let more = answered(&b, &jar, &mut h, &mut sent, &plan(&STEPS[1..2]));
-    assert_eq!(more, 0, "no loop: the plan pauses");
-    assert_no_refusal(&h, "paused");
-    assert!(!has(&h, "agent apply"), "nothing held to apply");
-    assert!(
-        has(&h, "agent run steps"),
-        "Try this step again: {}",
-        screen_text(&h)
-    );
-    let page = screen_text(&h);
-    let low = page.to_lowercase();
-    assert!(
-        low.contains("step 2"),
-        "the pause names the step not done: {page}"
-    );
-    assert!(
-        low.contains("nothing") || low.contains("not changed") || low.contains("unchanged"),
-        "and says nothing was changed by it: {page}"
-    );
     let file = on_box(&b, "line", "main.st");
-    assert!(
-        file.contains("(* note 9 *)") && !file.contains("(* note 10 *)"),
-        "the box keeps step 1 alone: {file}"
-    );
-    assert_eq!(saves(&sent), 1);
-    let n = asked(&mut h);
-    h.press("agent run steps");
-    sent.extend(settle_box(&b, &jar, &mut h));
-    h.wait(0.2);
-    assert_eq!(asked(&mut h), n + 1, "Try this step again asks again");
+    assert_eq!(file, noted(10), "not saved while the split is asked");
+    let more = answered(&b, &jar, &mut h, &mut sent, &plan(&STEPS[1..2]));
+    assert_eq!(more, 1, "saved whole, then step 3 asked: {}", screen_text(&h));
+    assert_box_written_whole(&mut h, 2);
+    assert_eq!(on_box(&b, "line", "main.st"), noted(41), "step 2 saved whole");
+    assert_eq!(saves(&sent), 2);
     let msg = asked_last(&mut h);
-    assert!(msg.contains(NAMES[1]), "for step 2: {msg}");
-    let more = answered(&b, &jar, &mut h, &mut sent, &answer(&noted(20)));
-    assert_eq!(more, 0);
-    assert_step_held(&h, 2, 3, NAMES[1]);
+    assert!(msg.contains(NAMES[2]), "for step 3: {msg}");
+    assert_eq!(deploys(&sent), 0, "saved, not deployed");
 }
 
-/// 6 on a box: Discard of a held step drops the plan; the box keeps the
-/// saved step; nothing more is asked or saved; the instruction is back in
-/// the box.
+/// 6 on a box: Stop while a step is asked ends the plan; the box keeps the
+/// steps saved, nothing more is asked or saved, nothing is held, and a
+/// late answer to the step changes nothing.
 #[test]
-fn on_a_box_discard_of_a_held_step_keeps_the_saved_steps_on_the_box() {
+fn on_a_box_stop_while_a_step_is_asked_keeps_the_saved_steps_on_the_box() {
+    use crate::box_agent::Incoming;
     let b = Bench::new();
     let jar = Jar::default();
     let mut h = box_page(&b, &jar);
     let mut sent = Vec::new();
-    box_step_one_held(&b, &jar, &mut h, &mut sent);
-    h.press("agent apply");
-    sent.extend(settle_box(&b, &jar, &mut h));
-    h.wait(0.2);
-    sent.extend(settle_box(&b, &jar, &mut h));
-    let more = answered(&b, &jar, &mut h, &mut sent, &answer(&noted(20)));
-    assert_eq!(more, 0);
-    assert_step_held(&h, 2, 3, NAMES[1]);
+    box_step_two_asked(&b, &jar, &mut h, &mut sent);
     let n = asked(&mut h);
-    h.press("agent discard");
+    let seq = h.bv().chat_sent.last().expect("a message").seq;
+    assert!(has(&h, "agent stop"), "Stop is offered while step 2 is asked");
+    h.press("agent stop");
     sent.extend(settle_box(&b, &jar, &mut h));
     h.wait(0.5);
     sent.extend(settle_box(&b, &jar, &mut h));
-    let file = on_box(&b, "line", "main.st");
-    assert!(
-        file.contains("(* note 9 *)") && !file.contains("(* note 10 *)"),
-        "the box keeps step 1, step 2 is dropped: {file}"
-    );
-    assert_eq!(saves(&sent), 1, "nothing more saved");
-    assert!(!has(&h, "agent pending"), "nothing held");
-    assert!(!has(&h, "agent run steps"), "no plan left");
-    assert_eq!(asked(&mut h), n, "the rest of the plan is not asked for");
-    let field = squash(&text_in(&h, "agent instruction"));
-    assert!(
-        field.contains(INSTRUCTION),
-        "the instruction is back in the box: {field:?}"
-    );
+    let check = |h: &mut Harness, sent: &[PReq], when: &str| {
+        assert_eq!(
+            on_box(&b, "line", "main.st"),
+            noted(10),
+            "{when}: the box keeps step 1"
+        );
+        assert_eq!(saves(sent), 1, "{when}: nothing more saved");
+        assert_eq!(deploys(sent), 0, "{when}: nothing deployed");
+        assert_nothing_held(h, when);
+        assert!(!has(h, "agent run steps"), "{when}: no plan left");
+        assert_eq!(asked(h), n, "{when}: the rest of the plan is not asked for");
+        let page = screen_text(h);
+        assert!(
+            page.contains("Step 1 of 3 applied") && page.contains("stopped"),
+            "{when}: the page says the plan stopped after step 1: {page}"
+        );
+    };
+    check(&mut h, &sent, "after Stop");
+    let ev = |name: &str, d: Json| format!("event: {name}\ndata: {d}\n\n");
+    let late = [
+        ev("session", serde_json::json!({"id": "s1"})),
+        ev("text", serde_json::json!({ "delta": answer(&noted(20)) })),
+        ev("done", serde_json::json!({"stop": "end_turn", "why": null})),
+    ]
+    .concat();
+    h.bv().agent.apply(Incoming::Chunk { seq, text: late });
+    h.bv().agent.apply(Incoming::End { seq });
+    sent.extend(settle_box(&b, &jar, &mut h));
+    h.wait(0.2);
+    sent.extend(settle_box(&b, &jar, &mut h));
+    check(&mut h, &sent, "after a late answer");
 }
 
 /// What the page says of the last instruction: its outcome line, if any,
@@ -378,23 +475,6 @@ fn told(h: &mut Harness) -> String {
         .map(|o| format!("{o:?}"))
         .unwrap_or_default();
     format!("{outcome} {}", screen_text(h)).to_lowercase()
-}
-
-/// Apply pressed on the step held and one frame drawn: the page's save of
-/// the step, taken off the wire so the box has not had it yet.
-fn apply_and_hold_the_save(h: &mut Harness) -> Vec<PReq> {
-    h.press("agent apply");
-    h.frame(vec![]);
-    let held = std::mem::take(&mut h.bv().psent);
-    assert_eq!(
-        saves(&held),
-        1,
-        "Apply sends the step's save: {:?}",
-        held.iter()
-            .map(|q| format!("{} {}", q.method, q.url))
-            .collect::<Vec<_>>()
-    );
-    held
 }
 
 /// The saves taken off the wire reach the box and its answers reach the
@@ -421,8 +501,8 @@ fn on_a_box_a_steps_save_refused_says_not_saved_and_the_plan_stopped() {
     let (jar, jb) = (Jar::default(), Jar::default());
     let mut h = box_page(&b, &jar);
     let mut sent = Vec::new();
-    box_step_one_held(&b, &jar, &mut h, &mut sent);
-    // A second page saves main.st under the held step.
+    box_step_one_asked(&b, &jar, &mut h, &mut sent);
+    // A second page saves main.st while step 1 is asked.
     let mut c = page(&b, &jb, Some(("alice", ALICE)));
     c.projects.open_project("line");
     settle(&b, &jb, &mut c.projects);
@@ -434,8 +514,7 @@ fn on_a_box_a_steps_save_refused_says_not_saved_and_the_plan_stopped() {
     settle(&b, &jb, &mut c.projects);
     assert_eq!(on_box(&b, "line", "main.st"), theirs, "their save landed");
     let n = asked(&mut h);
-    h.press("agent apply");
-    sent.extend(settle_box(&b, &jar, &mut h));
+    let _ = answered(&b, &jar, &mut h, &mut sent, &answer(&noted(10)));
     h.wait(0.3);
     sent.extend(settle_box(&b, &jar, &mut h));
     assert_eq!(
@@ -468,9 +547,9 @@ fn on_a_box_a_plan_ended_by_a_project_switch_mid_save_says_it_stopped_and_claims
     settle_box(&b, &jar, &mut h);
     open_line(&b, &jar, &mut h);
     let mut sent = Vec::new();
-    box_step_one_held(&b, &jar, &mut h, &mut sent);
+    box_step_one_asked(&b, &jar, &mut h, &mut sent);
     let n = asked(&mut h);
-    let held = apply_and_hold_the_save(&mut h);
+    let held = answer_and_hold_the_save(&b, &jar, &mut h, &answer(&noted(10)));
     h.bv().projects.open_project("second");
     sent.extend(settle_box(&b, &jar, &mut h));
     deliver(&b, &jar, &mut h, held);
@@ -522,19 +601,20 @@ fn on_a_box_a_plan_ended_by_a_project_switch_mid_save_says_it_stopped_and_claims
     }
 }
 
-/// Round 3, 7: a new instruction sent while a held step's save is on its
-/// way drops the old plan: once the save lands, the old plan's next step
-/// is never asked, and nothing of it is held.
+/// Round 3, 7: a new instruction sent while a step's save is on its way
+/// drops the old plan: once the save lands, the old plan's next step is
+/// never asked, and nothing of it is held.
 #[test]
 fn on_a_box_a_new_instruction_while_a_step_saves_drops_the_old_plan() {
     let b = Bench::new();
     let jar = Jar::default();
     let mut h = box_page(&b, &jar);
     let mut sent = Vec::new();
-    box_step_one_held(&b, &jar, &mut h, &mut sent);
-    let held = apply_and_hold_the_save(&mut h);
+    box_step_one_asked(&b, &jar, &mut h, &mut sent);
+    let held = answer_and_hold_the_save(&b, &jar, &mut h, &answer(&noted(10)));
     let n = asked(&mut h);
     h.bv().instruct.draft = "comment it".into();
+    h.frame(vec![]);
     assert!(
         has(&h, "agent send"),
         "Send is offered while the step saves: {}",
@@ -570,22 +650,22 @@ fn on_a_box_a_new_instruction_while_a_step_saves_drops_the_old_plan() {
         "the old plan's step 2 is never asked: {last}"
     );
     assert_eq!(more, 0, "the new instruction's answer asks nothing more: {last}");
+    // A one-go change: held for the engineer, not saved as it comes.
     assert!(
-        !has(&h, "agent pending step"),
-        "nothing of the old plan is held: {}",
-        screen_text(&h)
-    );
-    // Its change held and applied: the old plan does not come back.
-    assert!(
-        has(&h, "agent apply"),
+        has(&h, "agent pending"),
         "the new change is held: {}",
         screen_text(&h)
     );
+    assert_eq!(saves(&sent), 0, "the new change waits for the engineer");
     let n = asked(&mut h);
-    h.press("agent apply");
+    apply_on_box(h.bv());
     sent.extend(settle_box(&b, &jar, &mut h));
     h.wait(0.3);
     sent.extend(settle_box(&b, &jar, &mut h));
+    if has(&h, "deploy sheet cancel") {
+        h.press("deploy sheet cancel");
+        h.wait(0.2);
+    }
     assert_eq!(
         on_box(&b, "line", "main.st"),
         noted(12),
@@ -613,10 +693,12 @@ fn on_a_box_a_new_instruction_answered_before_the_steps_save_lands_drops_the_old
     let jar = Jar::default();
     let mut h = box_page(&b, &jar);
     let mut sent = Vec::new();
-    box_step_one_held(&b, &jar, &mut h, &mut sent);
-    let held = apply_and_hold_the_save(&mut h);
+    box_step_one_asked(&b, &jar, &mut h, &mut sent);
+    let held = answer_and_hold_the_save(&b, &jar, &mut h, &answer(&noted(10)));
     let n = asked(&mut h);
     h.bv().instruct.draft = "comment it".into();
+    // Typed: the row's one button is Send again.
+    h.frame(vec![]);
     h.press("agent send");
     h.frame(vec![]);
     assert_eq!(asked(&mut h), n + 1, "the new instruction is sent");
@@ -650,4 +732,702 @@ fn on_a_box_a_new_instruction_answered_before_the_steps_save_lands_drops_the_old
         file.contains("(* note 9 *)") && !file.contains("(* note 10 *)"),
         "the old step's save landed: {file}"
     );
+}
+
+/// Step 2 split in two by the box's Agent: its parts.
+const PARTS: [&str; 2] = [
+    "Add notes 10 to 14, note 10 to note 14, as comment lines just before the end.",
+    "Add notes 15 to 19, note 15 to note 19, as comment lines just before the end.",
+];
+
+/// The note a step saved whole carries on the outcome, after its size.
+const BIGGER_THAN_USUAL: &str = "(a step is usually at most 8 blocks or 30 lines). It could not be made smaller and was applied as it came. Look it over.";
+
+/// The note on the outcome for step `k` saved whole, if any.
+fn whole_note(h: &mut Harness, k: usize) -> Option<String> {
+    let prefix = format!("Step {k}: This step is bigger than usual: ");
+    h.bv()
+        .instruct
+        .outcome
+        .as_ref()
+        .and_then(|o| o.problems.iter().find(|p| p.starts_with(&prefix)).cloned())
+}
+
+/// A step saved whole on a box: nothing held, not paused, the old pause
+/// nowhere, and the plan's outcome carries "Step {k}: This step is bigger
+/// than usual: ... It could not be made smaller and was applied as it
+/// came. Look it over."
+fn assert_box_written_whole(h: &mut Harness, k: usize) {
+    assert_box_written_whole_because(h, k, None);
+}
+
+/// [`assert_box_written_whole`]; with `failed`, the request to split the
+/// step failed (round 5): the note says so with a reason that has
+/// `failed` in it, its last period trimmed, and never that it could not
+/// be made smaller.
+fn assert_box_written_whole_because(h: &mut Harness, k: usize, failed: Option<&str>) {
+    let page = screen_text(h);
+    for old in [
+        "could not be split into smaller steps",
+        "changes more than one step may",
+        "Nothing was changed by this step",
+        "is too big for one answer",
+    ] {
+        assert!(!page.contains(old), "{old:?} is not on the page: {page}");
+    }
+    assert!(!has(h, "agent run steps"), "not paused: {page}");
+    assert_nothing_held(h, &format!("step {k} saved whole"));
+    assert_no_refusal(h, &format!("step {k} saved whole"));
+    let outcome = h.bv().instruct.outcome.clone();
+    let Some(note) = whole_note(h, k) else {
+        panic!("the outcome carries step {k}'s note: {outcome:?}")
+    };
+    let rest = &note[format!("Step {k}: This step is bigger than usual: ").len()..];
+    let Some(end) = rest.find(" (a step is usually") else {
+        panic!("the note says how big a step usually is: {note:?}")
+    };
+    assert!(
+        rest[..end].ends_with(" lines"),
+        "the note gives the size: {note:?}"
+    );
+    let tail = &rest[end + 1..];
+    if let Some(failed) = failed {
+        let Some(why) = tail
+            .strip_prefix(
+                "(a step is usually at most 8 blocks or 30 lines). The request to split it into smaller steps failed: ",
+            )
+            .and_then(|t| t.strip_suffix(". It was applied as it came. Look it over."))
+        else {
+            panic!("the note says the split failed, and why: {note:?}")
+        };
+        assert!(
+            why.contains(failed),
+            "the reason is the failure's own ({failed:?}): {note:?}"
+        );
+        assert!(
+            !why.is_empty() && !why.ends_with('.'),
+            "the reason, its last period trimmed: {why:?}"
+        );
+        assert!(!note.contains("could not be made smaller"), "{note:?}");
+    } else {
+        assert_eq!(tail, BIGGER_THAN_USUAL, "{note:?}");
+    }
+}
+
+/// Nick's case on a box (2026-12-04, as of 2026-12-05): step 2's checked
+/// answer over the cap, split once, and its first part over the cap again
+/// is saved whole like any step, nothing pressed, its note on the
+/// outcome; the old pause never shows. Only once it is saved is the next
+/// step asked; the note stays on the outcome to the end of the plan.
+#[test]
+fn on_a_box_a_checked_step_over_the_cap_that_cannot_be_made_smaller_is_saved_with_a_note() {
+    let b = Bench::new();
+    let jar = Jar::default();
+    let mut h = box_page(&b, &jar);
+    let (left, right) = (h.rect("left"), h.rect("right"));
+    let mut sent = Vec::new();
+    box_step_two_asked(&b, &jar, &mut h, &mut sent);
+    let more = answered(&b, &jar, &mut h, &mut sent, &answer(&noted(41)));
+    assert_no_refusal(&h, "step 2 answered over the cap");
+    assert_eq!(more, 1, "step 2 over the cap is asked for as smaller steps first");
+    let more = answered(&b, &jar, &mut h, &mut sent, &plan(&PARTS));
+    assert_eq!(more, 1, "the split's first part is asked at once");
+    let n = asked(&mut h);
+    let held = answer_and_hold_the_save(&b, &jar, &mut h, &answer(&noted(41)));
+    for _ in 0..10 {
+        h.frame(vec![]);
+    }
+    assert_eq!(asked(&mut h), n, "the next step waits for the save");
+    sent.extend(held.iter().cloned());
+    deliver(&b, &jar, &mut h, held);
+    sent.extend(settle_box(&b, &jar, &mut h));
+    h.wait(0.2);
+    sent.extend(settle_box(&b, &jar, &mut h));
+    assert_eq!(
+        on_box(&b, "line", "main.st"),
+        noted(41),
+        "the step over the cap is saved whole"
+    );
+    assert_eq!(saves(&sent), 2, "as its own save");
+    assert_box_written_whole(&mut h, 2);
+    assert_eq!(asked(&mut h), n + 1, "then the next step is asked, nothing typed");
+    let msg = asked_last(&mut h);
+    assert!(
+        msg.contains("note 15 to note 19"),
+        "for the split's second part: {msg}"
+    );
+    let (l, r) = (
+        h.rect("left").right() - left.right(),
+        right.left() - h.rect("right").left(),
+    );
+    assert!(
+        l.abs() <= 8.0 && r.abs() <= 8.0,
+        "the panels kept their width: left grew {l}, right grew {r}"
+    );
+    assert_eq!(answered(&b, &jar, &mut h, &mut sent, &answer(&noted(42))), 1);
+    assert_eq!(answered(&b, &jar, &mut h, &mut sent, &answer(&noted(53))), 0);
+    assert_eq!(on_box(&b, "line", "main.st"), noted(53), "every step saved");
+    assert_eq!(saves(&sent), 4);
+    let s = status(&mut h);
+    assert!(s.starts_with("All 4 steps applied. Step 4 of 4:"), "{s:?}");
+    assert_box_written_whole(&mut h, 2);
+    assert!(whole_note(&mut h, 3).is_none() && whole_note(&mut h, 4).is_none());
+    assert_eq!(deploys(&sent), 0, "saved, not deployed");
+}
+
+/// Round 6: why a split that ran out of room failed, in the page's words on
+/// both pages; never the raw stop code (reviewer, round 3: a plant engineer
+/// reads this note).
+const RAN_OUT: &str = "the answer ran out of room before it was finished";
+
+/// The note of the step saved whole names no raw stop code.
+fn assert_no_stop_code(h: &mut Harness, k: usize) {
+    let note = whole_note(h, k).unwrap_or_default();
+    for code in ["budget", "max_tokens"] {
+        assert!(!note.contains(code), "no {code:?} in the note: {note:?}");
+    }
+}
+
+/// On a box, a step's checked answer over the cap is kept while the step
+/// is asked for as smaller steps; when that request runs out of room (the
+/// box ends the turn on its budget), the kept answer is saved whole: no
+/// pause and nothing thrown away, and step 3 is asked.
+#[test]
+fn on_a_box_a_checked_step_whose_split_request_runs_out_of_room_is_saved_whole() {
+    let b = Bench::new();
+    let jar = Jar::default();
+    let mut h = box_page(&b, &jar);
+    let mut sent = Vec::new();
+    box_step_two_asked(&b, &jar, &mut h, &mut sent);
+    let more = answered(&b, &jar, &mut h, &mut sent, &answer(&noted(41)));
+    assert_eq!(more, 1, "a request to split step 2 goes out");
+    let more = box_cut_off(&b, &jar, &mut h, &mut sent);
+    assert_eq!(more, 1, "saved whole and step 3 asked: {}", screen_text(&h));
+    assert_box_written_whole_because(&mut h, 2, Some(RAN_OUT));
+    assert_no_stop_code(&mut h, 2);
+    assert_eq!(on_box(&b, "line", "main.st"), noted(41), "saved");
+    assert!(asked_last(&mut h).contains(NAMES[2]), "step 3 asked");
+}
+
+/// The box's Agent ends the turn in flight `how`: `"failed"` (the request
+/// broke, its reason ending in a period), `"status"` (the box answered 500)
+/// or `"max_tokens"` (the answer was cut off at the model's limit). The
+/// page's calls to the box carried out; how many messages the page sent
+/// after it.
+fn box_split_ends(b: &Bench, jar: &Jar, h: &mut Harness, sent: &mut Vec<PReq>, how: &str) -> usize {
+    use crate::box_agent::Incoming;
+    let n = asked(h);
+    let seq = h.bv().chat_sent.last().expect("a message").seq;
+    let ev = |name: &str, d: Json| format!("event: {name}\ndata: {d}\n\n");
+    match how {
+        "failed" => h.bv().agent.apply(Incoming::Failed {
+            seq,
+            why: "connection reset by peer.".into(),
+        }),
+        "status" => h.bv().agent.apply(Incoming::Status {
+            seq,
+            status: 500,
+            body: r#"{"type":"error","error":{"type":"relay_error","message":"x","retryable":true}}"#.into(),
+        }),
+        "max_tokens" => {
+            let body = [
+                ev("session", serde_json::json!({"id": "s1"})),
+                ev("text", serde_json::json!({ "delta": "1. Add note 10 to no" })),
+                ev("done", serde_json::json!({"stop": "max_tokens", "why": null})),
+            ]
+            .concat();
+            h.bv().agent.apply(Incoming::Chunk { seq, text: body });
+            h.bv().agent.apply(Incoming::End { seq });
+        }
+        _ => unreachable!("{how}"),
+    }
+    sent.extend(settle_box(b, jar, h));
+    h.wait(0.2);
+    sent.extend(settle_box(b, jar, h));
+    asked(h) - n
+}
+
+/// On a box, the request to split a step whose checked answer is over the
+/// cap fails outright, is refused by the box, or is cut off at the model's
+/// limit (coordinator's decision, 2026-12-04: any ending but `end_turn`
+/// counts): the kept answer is saved whole as its own save, the failure's
+/// reason in its note, nothing deployed, and step 3 is asked.
+#[test]
+fn on_a_box_a_checked_step_whose_split_request_fails_is_saved_whole() {
+    for how in ["failed", "status", "max_tokens"] {
+        let b = Bench::new();
+        let jar = Jar::default();
+        let mut h = box_page(&b, &jar);
+        let mut sent = Vec::new();
+        box_step_two_asked(&b, &jar, &mut h, &mut sent);
+        let more = answered(&b, &jar, &mut h, &mut sent, &answer(&noted(41)));
+        assert_eq!(more, 1, "{how}: a request to split step 2 goes out");
+        let more = box_split_ends(&b, &jar, &mut h, &mut sent, how);
+        assert_eq!(
+            more,
+            1,
+            "{how}: saved whole and step 3 asked: {}",
+            screen_text(&h)
+        );
+        let page = screen_text(&h);
+        assert!(
+            !page.contains("was not done and changed nothing"),
+            "{how}: the plan did not stop: {page}"
+        );
+        let reason = match how {
+            "failed" => "connection reset by peer",
+            "status" => "500",
+            _ => RAN_OUT,
+        };
+        assert_box_written_whole_because(&mut h, 2, Some(reason));
+        if how == "max_tokens" {
+            assert_no_stop_code(&mut h, 2);
+        }
+        assert_eq!(on_box(&b, "line", "main.st"), noted(41), "{how}: saved whole");
+        assert_eq!(saves(&sent), 2, "{how}: as its own save");
+        let msg = asked_last(&mut h);
+        assert!(msg.contains(NAMES[2]), "{how}: step 3 asked: {msg}");
+        assert_eq!(deploys(&sent), 0, "{how}: saved, not deployed");
+    }
+}
+
+/// On a box, the engineer presses Stop while a step's checked answer over
+/// the cap is being asked for as smaller steps: the plan stops as it does
+/// today, nothing is held or saved, no note, the box keeps step 1 alone,
+/// the page says step 2 was not done and changed nothing, and the box's
+/// answer to the split arriving after the Stop asks nothing and holds
+/// nothing.
+#[test]
+fn on_a_box_stop_during_the_split_holds_nothing() {
+    use crate::box_agent::Incoming;
+    let b = Bench::new();
+    let jar = Jar::default();
+    let mut h = box_page(&b, &jar);
+    let mut sent = Vec::new();
+    box_step_two_asked(&b, &jar, &mut h, &mut sent);
+    let more = answered(&b, &jar, &mut h, &mut sent, &answer(&noted(41)));
+    assert_eq!(more, 1, "a request to split step 2 goes out");
+    let n = asked(&mut h);
+    let seq = h.bv().chat_sent.last().expect("a message").seq;
+    assert!(has(&h, "agent stop"), "Stop is offered while the split is asked");
+    h.press("agent stop");
+    sent.extend(settle_box(&b, &jar, &mut h));
+    h.wait(0.2);
+    sent.extend(settle_box(&b, &jar, &mut h));
+    let check = |h: &mut Harness, sent: &[PReq], when: &str| {
+        let page = screen_text(h);
+        assert_nothing_held(h, when);
+        assert!(!has(h, "agent run steps"), "{when}: not paused: {page}");
+        assert!(
+            !page.contains("This step is bigger than usual") && whole_note(h, 2).is_none(),
+            "{when}: no note of a step saved whole: {page}"
+        );
+        assert!(
+            page.contains("Step 1 of 3 applied")
+                && page.contains("step 2 was not done and changed nothing")
+                && page.contains("stopped"),
+            "{when}: the page says the plan stopped at step 2 with nothing changed: {page}"
+        );
+        assert_eq!(
+            on_box(&b, "line", "main.st"),
+            noted(10),
+            "{when}: the box keeps step 1 alone"
+        );
+        assert_eq!(saves(sent), 1, "{when}: nothing more saved");
+        assert_eq!(deploys(sent), 0, "{when}: nothing deployed");
+        assert_eq!(asked(h), n, "{when}: nothing more asked");
+    };
+    check(&mut h, &sent, "after Stop");
+    // The box's answer to the split lands after the Stop.
+    let ev = |name: &str, d: Json| format!("event: {name}\ndata: {d}\n\n");
+    let late = [
+        ev("session", serde_json::json!({"id": "s1"})),
+        ev("text", serde_json::json!({ "delta": plan(&PARTS) })),
+        ev("done", serde_json::json!({"stop": "end_turn", "why": null})),
+    ]
+    .concat();
+    h.bv().agent.apply(Incoming::Chunk { seq, text: late });
+    h.bv().agent.apply(Incoming::End { seq });
+    sent.extend(settle_box(&b, &jar, &mut h));
+    h.wait(0.2);
+    sent.extend(settle_box(&b, &jar, &mut h));
+    check(&mut h, &sent, "after a late answer");
+}
+
+/// Round 4: on a box, a request to split that cannot be sent at all saves
+/// the kept answer whole. Step 2's answer over the cap arrives with the
+/// box's `status` event saying it has no relay any more, so the page
+/// cannot send the split: the plan does not stop for it, the step is saved
+/// whole with the reason in its note, nothing is deployed.
+#[test]
+fn on_a_box_a_checked_step_whose_split_cannot_be_sent_is_saved_whole() {
+    use crate::box_agent::Incoming;
+    let b = Bench::new();
+    let jar = Jar::default();
+    let mut h = box_page(&b, &jar);
+    let mut sent = Vec::new();
+    box_step_two_asked(&b, &jar, &mut h, &mut sent);
+    let seq = h.bv().chat_sent.last().expect("a message").seq;
+    let ev = |name: &str, d: Json| format!("event: {name}\ndata: {d}\n\n");
+    let body = [
+        ev("session", serde_json::json!({"id": "s1"})),
+        ev("text", serde_json::json!({ "delta": answer(&noted(41)) })),
+        ev(
+            "status",
+            serde_json::json!({"state": "unconfigured", "message": "no relay on this box"}),
+        ),
+        ev("done", serde_json::json!({"stop": "end_turn", "why": null})),
+    ]
+    .concat();
+    h.bv().agent.apply(Incoming::Chunk { seq, text: body });
+    h.bv().agent.apply(Incoming::End { seq });
+    sent.extend(settle_box(&b, &jar, &mut h));
+    h.wait(0.2);
+    sent.extend(settle_box(&b, &jar, &mut h));
+    assert!(
+        h.bv().agent.refusal("split it").is_some(),
+        "the box has no relay now: the split cannot be sent"
+    );
+    let page = screen_text(&h);
+    assert!(
+        !page.contains("step 2 was not done"),
+        "the plan did not stop at step 2: {page}"
+    );
+    // Step 3 cannot be asked either: the plan stops there and says why,
+    // with steps 1 and 2 applied.
+    assert!(
+        page.contains("Steps 1 to 2 of 3 applied; step 3 was not done and changed nothing")
+            && page.contains("no relay on this box"),
+        "the page says step 3 could not be asked, and why: {page}"
+    );
+    assert_eq!(on_box(&b, "line", "main.st"), noted(41), "saved whole");
+    assert_eq!(saves(&sent), 2, "as its own save");
+    assert_eq!(deploys(&sent), 0, "saved, not deployed");
+    // The plan ended at step 3, and the notes of its steps stay on the
+    // outcome to the end of the plan (the contract of 2026-12-05): step 2
+    // was saved as it came, and the engineer is still told to look it over.
+    let note = whole_note(&mut h, 2);
+    assert!(
+        note.as_deref()
+            .is_some_and(|n| n.contains("no relay on this box")),
+        "step 2's note, with the box's reason, is still on the outcome the plan ended with: {note:?} {:?}",
+        h.bv().instruct.outcome
+    );
+}
+
+/// The tip of `key` on a box, in lower case, with the pointer resting on
+/// it: the lines that came up with the pointer, the first that starts
+/// like a tip of the row's buttons, else all of them.
+fn box_tip(h: &mut Harness, key: &str) -> String {
+    fn lines(h: &Harness) -> Vec<String> {
+        fn walk(s: &egui::Shape, out: &mut Vec<String>) {
+            match s {
+                egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+                egui::Shape::Text(t) => out.push(squash(t.galley.text()).to_lowercase()),
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        for c in &h.shapes {
+            walk(&c.shape, &mut out);
+        }
+        out
+    }
+    h.frame(vec![egui::Event::PointerMoved(egui::pos2(2.0, 2.0))]);
+    h.wait(0.3);
+    let before = lines(h);
+    let at = h.rect(key).center();
+    h.frame(vec![egui::Event::PointerMoved(at)]);
+    h.wait(1.5);
+    let new: Vec<String> = lines(h)
+        .into_iter()
+        .filter(|l| !l.trim().is_empty() && !before.contains(l))
+        .collect();
+    // The bench is not served while the pointer rests, so the page's
+    // connection banner may come up beside the tip: read the tip alone.
+    new.iter()
+        .find(|l| l.contains("(enter)"))
+        .cloned()
+        .unwrap_or_else(|| new.join(" | "))
+}
+
+// Dropped 2026-12-05 (auto-apply): "the size tip of a step held whole
+// says it could not be made smaller" (round 4 and 5). A plan's step is
+// never held now, so there is no held panel or size line to carry that
+// tip; what the tip said is in the note on the outcome, pinned by
+// `assert_box_written_whole_because`.
+
+/// Round 5 on a box: the reason a step's split failed belongs to that step.
+/// Step 2's split runs out of room and step 2 is saved with the reason;
+/// step 3's checked answer is over the cap and its split comes back as the
+/// one step: step 3 is saved whole as one that could not be made smaller,
+/// with no word of step 2's failure. Both notes are on the final outcome.
+#[test]
+fn on_a_box_a_reason_from_one_steps_failed_split_never_shows_on_a_later_step_saved_whole() {
+    let b = Bench::new();
+    let jar = Jar::default();
+    let mut h = box_page(&b, &jar);
+    let mut sent = Vec::new();
+    box_step_two_asked(&b, &jar, &mut h, &mut sent);
+    assert_eq!(answered(&b, &jar, &mut h, &mut sent, &answer(&noted(41))), 1);
+    assert_eq!(box_cut_off(&b, &jar, &mut h, &mut sent), 1);
+    assert_box_written_whole_because(&mut h, 2, Some(RAN_OUT));
+    assert_eq!(on_box(&b, "line", "main.st"), noted(41), "step 2 saved");
+    assert!(asked_last(&mut h).contains(NAMES[2]), "step 3 asked");
+    // 34 lines more than step 2: over the cap.
+    let more = answered(&b, &jar, &mut h, &mut sent, &answer(&noted(75)));
+    assert_eq!(more, 1, "step 3 over the cap is asked for as smaller steps");
+    let more = answered(&b, &jar, &mut h, &mut sent, &plan(&STEPS[2..3]));
+    assert_eq!(more, 0, "its split is the one step: saved whole, the plan done");
+    assert_eq!(on_box(&b, "line", "main.st"), noted(75));
+    assert_box_written_whole(&mut h, 3);
+    let note = whole_note(&mut h, 3).unwrap_or_default();
+    assert!(note.contains("34 lines"), "{note:?}");
+    for stale in ["budget", "failed", "ran out of room"] {
+        assert!(
+            !note.contains(stale),
+            "step 2's failure {stale:?} is not in step 3's note: {note:?}"
+        );
+    }
+    assert_box_written_whole_because(&mut h, 2, Some(RAN_OUT));
+    let s = status(&mut h);
+    assert!(s.starts_with("All 3 steps applied. Step 3 of 3:"), "{s:?}");
+}
+
+/// Round 6 on a box: a split turn that ends on a stop other than
+/// `end_turn`, `budget` or `max_tokens` saves the step whole with "the
+/// answer stopped (<stop>)", unless the box gave a `why` with it, which
+/// is the reason then.
+#[test]
+fn on_a_box_a_split_that_stops_any_other_way_gives_the_stop_or_the_boxs_why() {
+    use crate::box_agent::Incoming;
+    for (why, reason) in [
+        (None, "the answer stopped (refusal)"),
+        (
+            Some("the model would not write this change"),
+            "the model would not write this change",
+        ),
+    ] {
+        let b = Bench::new();
+        let jar = Jar::default();
+        let mut h = box_page(&b, &jar);
+        let mut sent = Vec::new();
+        box_step_two_asked(&b, &jar, &mut h, &mut sent);
+        assert_eq!(answered(&b, &jar, &mut h, &mut sent, &answer(&noted(41))), 1);
+        let n = asked(&mut h);
+        let seq = h.bv().chat_sent.last().expect("a message").seq;
+        let ev = |name: &str, d: Json| format!("event: {name}\ndata: {d}\n\n");
+        let body = [
+            ev("session", serde_json::json!({"id": "s1"})),
+            ev("done", serde_json::json!({"stop": "refusal", "why": why})),
+        ]
+        .concat();
+        h.bv().agent.apply(Incoming::Chunk { seq, text: body });
+        h.bv().agent.apply(Incoming::End { seq });
+        sent.extend(settle_box(&b, &jar, &mut h));
+        h.wait(0.2);
+        sent.extend(settle_box(&b, &jar, &mut h));
+        assert_eq!(
+            asked(&mut h),
+            n + 1,
+            "{reason}: saved whole and step 3 asked: {}",
+            screen_text(&h)
+        );
+        assert_box_written_whole_because(&mut h, 2, Some(reason));
+        if why.is_some() {
+            let note = whole_note(&mut h, 2).unwrap_or_default();
+            assert!(
+                !note.contains("(refusal)"),
+                "the box's why wins over the stop: {note:?}"
+            );
+        }
+        assert_eq!(saves(&sent), 2, "{reason}: saved whole");
+    }
+}
+
+// ---- Stop stays Stop for the whole plan (docs/UI.md "One button") ----
+//
+// Between a step's save going out and the box answering it, nothing is
+// asked and nothing is held; the row's one button is still Stop, and a
+// click, an Enter or a Tab-then-Enter/Space meant for it never opens
+// "What changes on the machine".
+
+fn gap_key(key: egui::Key, pressed: bool) -> Event {
+    Event::Key {
+        key,
+        physical_key: None,
+        pressed,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    }
+}
+
+fn gap_tap(h: &mut Harness, key: egui::Key) {
+    h.frame(vec![gap_key(key, true)]);
+    h.frame(vec![gap_key(key, false)]);
+}
+
+fn gap_focused_on(h: &Harness, key: &str) -> bool {
+    let Some(id) = h.ctx.memory(egui::Memory::focused) else {
+        return false;
+    };
+    let Some(r) = h.ctx.read_response(id).map(|r| r.rect) else {
+        return false;
+    };
+    h.app
+        .chrome
+        .rect(key)
+        .is_some_and(|k| k.contains(r.center()) && r.contains(k.center()))
+}
+
+fn gap_tab_onto(h: &mut Harness, key: &str) {
+    // Shift+Tab from nothing focused, the path the box's keyboard tests
+    // pin: forward Tab is kept by the page's code editor.
+    h.ctx
+        .memory_mut(|m| m.surrender_focus(m.focused().unwrap_or(egui::Id::NULL)));
+    h.frame(vec![]);
+    let shift = |pressed| Event::Key {
+        key: egui::Key::Tab,
+        physical_key: None,
+        pressed,
+        repeat: false,
+        modifiers: Modifiers::SHIFT,
+    };
+    for _ in 0..60 {
+        if gap_focused_on(h, key) {
+            break;
+        }
+        h.frame(vec![shift(true), shift(false)]);
+        h.frame(vec![]);
+    }
+    assert!(
+        gap_focused_on(h, key),
+        "Shift+Tab reached {key}: {}",
+        screen_text(h)
+    );
+}
+
+/// The row's one button is Stop, never the arrow or Send.
+fn assert_stop_only(h: &Harness, when: &str) {
+    assert!(
+        has(h, "agent stop") && !has(h, "agent deploy") && !has(h, "agent send"),
+        "{when}: the row's one button is Stop (stop {}, arrow {}, send {}): {}",
+        has(h, "agent stop"),
+        has(h, "agent deploy"),
+        has(h, "agent send"),
+        screen_text(h)
+    );
+}
+
+/// Step 1 answered and its save taken off the wire, the box not having
+/// answered it: the page's calls so far, the save, and where Stop was.
+fn in_the_save_gap(b: &Bench, jar: &Jar, h: &mut Harness) -> (Vec<PReq>, Vec<PReq>, Rect) {
+    let mut sent = Vec::new();
+    box_step_one_asked(b, jar, h, &mut sent);
+    assert_stop_only(h, "step 1 asked");
+    let stop_at = h.rect("agent stop");
+    let held = answer_and_hold_the_save(b, jar, h, &answer(&noted(10)));
+    (sent, held, stop_at)
+}
+
+/// The held save reaches the box, and the page goes on until quiet.
+fn gap_ends(b: &Bench, jar: &Jar, h: &mut Harness, sent: &mut Vec<PReq>, held: Vec<PReq>) {
+    sent.extend(held.iter().cloned());
+    deliver(b, jar, h, held);
+    sent.extend(settle_box(b, jar, h));
+    h.wait(0.6);
+    sent.extend(settle_box(b, jar, h));
+    h.wait(0.6);
+    sent.extend(settle_box(b, jar, h));
+}
+
+fn assert_stopped_without_a_sheet(h: &mut Harness, sent: &[PReq], n: usize, how: &str) {
+    assert!(
+        h.app.chrome.rect("deploy sheet").is_none(),
+        "{how}: What changes on the machine did not open: {}",
+        screen_text(h)
+    );
+    assert_eq!(deploys(sent), 0, "{how}: nothing deployed");
+    assert_eq!(asked(h), n, "{how}: the plan asked for nothing more");
+    assert!(
+        screen_text(h).to_lowercase().contains("stopped"),
+        "{how}: the page says the plan stopped: {}",
+        screen_text(h)
+    );
+}
+
+/// Every frame from the first step until the plan ends, while a step's
+/// save waits for the box's reply, the row's one button is Stop.
+#[test]
+fn on_a_box_the_button_is_stop_at_every_frame_while_a_steps_save_waits_for_its_reply() {
+    let b = Bench::new();
+    let jar = Jar::default();
+    let mut h = box_page(&b, &jar);
+    let mut sent = Vec::new();
+    box_step_one_asked(&b, &jar, &mut h, &mut sent);
+    let files = [noted(10), noted(20)];
+    for (k, file) in files.iter().enumerate() {
+        assert_stop_only(&h, &format!("step {} asked", k + 1));
+        let held = answer_and_hold_the_save(&b, &jar, &mut h, &answer(file));
+        assert_stop_only(&h, &format!("step {} save sent", k + 1));
+        for f in 0..10 {
+            h.frame(vec![]);
+            assert_stop_only(&h, &format!("step {} save waiting, frame {f}", k + 1));
+        }
+        gap_ends(&b, &jar, &mut h, &mut sent, held);
+        assert_stop_only(&h, &format!("step {} saved, step {} asked", k + 1, k + 2));
+    }
+}
+
+/// A click on Stop where it was, in the gap, stops the plan.
+#[test]
+fn on_a_box_a_click_on_stop_while_a_steps_save_waits_stops_the_plan_and_opens_no_sheet() {
+    let b = Bench::new();
+    let jar = Jar::default();
+    let mut h = box_page(&b, &jar);
+    let (mut sent, held, stop_at) = in_the_save_gap(&b, &jar, &mut h);
+    let n = asked(&mut h);
+    h.click(stop_at.center());
+    h.frame(vec![]);
+    gap_ends(&b, &jar, &mut h, &mut sent, held);
+    assert_stopped_without_a_sheet(&mut h, &sent, n, "a click on Stop");
+}
+
+/// Enter in the box in the gap is not the deploy arrow's.
+#[test]
+fn on_a_box_enter_while_a_steps_save_waits_opens_no_sheet() {
+    let b = Bench::new();
+    let jar = Jar::default();
+    let mut h = box_page(&b, &jar);
+    let (mut sent, held, _) = in_the_save_gap(&b, &jar, &mut h);
+    let n = asked(&mut h);
+    let at = h.rect("agent instruction").center();
+    h.click(at);
+    h.frame(vec![]);
+    gap_tap(&mut h, egui::Key::Enter);
+    gap_ends(&b, &jar, &mut h, &mut sent, held);
+    assert!(
+        h.app.chrome.rect("deploy sheet").is_none(),
+        "Enter in the gap: What changes on the machine did not open: {}",
+        screen_text(&h)
+    );
+    assert_eq!(deploys(&sent), 0, "Enter in the gap: nothing deployed");
+    assert!(asked(&mut h) <= n + 1, "Enter in the gap asked for nothing odd");
+}
+
+/// Tab to the button, then Enter or Space, in the gap: Stop.
+#[test]
+fn on_a_box_tab_then_enter_or_space_on_the_button_while_a_steps_save_waits_stops_the_plan() {
+    for key in [egui::Key::Enter, egui::Key::Space] {
+        let b = Bench::new();
+        let jar = Jar::default();
+        let mut h = box_page(&b, &jar);
+        let (mut sent, held, _) = in_the_save_gap(&b, &jar, &mut h);
+        let n = asked(&mut h);
+        assert_stop_only(&h, "the save waiting");
+        gap_tab_onto(&mut h, "agent stop");
+        gap_tap(&mut h, key);
+        gap_ends(&b, &jar, &mut h, &mut sent, held);
+        assert_stopped_without_a_sheet(&mut h, &sent, n, &format!("Tab then {key:?}"));
+    }
 }

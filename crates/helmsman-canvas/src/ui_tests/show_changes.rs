@@ -83,6 +83,8 @@ fn main_st(h: &Harness) -> String {
 /// (the whole file) and a scenario that holds on it.
 fn ask(h: &mut Harness, instruction: &str, code: &str, scenario: &str) {
     sim(h).instruct.draft = instruction.into();
+    // Typed: the row's one button is Send again.
+    h.frame(vec![]);
     h.press("agent send");
     h.frame(vec![]);
     let answer = format!("Why: as asked.\n\n```st\n{code}```\n\n{scenario}");
@@ -156,9 +158,10 @@ fn held() -> (Harness, Store) {
 
 /// Docs/UI.md "Show Changes": a green answer is held, never written on
 /// arrival: nothing is written, saved, run or deployed; the tab shows its
-/// size and the outputs it changes by name, then Show Changes, Apply and
-/// Discard. Apply writes it as before, one revision that runs at once. A
-/// reload drops what was held.
+/// size and the outputs it changes by name, then Show Changes and Discard,
+/// the green arrow by Send applying it (Nick 2026-12-05). The arrow writes
+/// it as Apply did, one revision that runs at once. A reload drops what
+/// was held.
 #[test]
 fn a_green_answer_is_held_and_nothing_is_written_saved_or_run_until_apply() {
     let (mut h, store) = page_with(LAMP);
@@ -187,11 +190,15 @@ fn a_green_answer_is_held_and_nothing_is_written_saved_or_run_until_apply() {
         "agent pending size",
         "agent pending outputs",
         "agent show changes",
-        "agent apply",
         "agent discard",
+        "agent deploy",
     ] {
         assert!(h.has(k), "{k} in the tab");
     }
+    // The green arrow applies it; no Apply tick beside it and no Send
+    // with it (docs/UI.md, Nick 2026-12-05: "even having 2 to me is tacky").
+    assert!(!h.has("agent apply"), "no Apply tick while the arrow can apply");
+    assert!(!h.has("agent send"), "the arrow, not Send");
     let size = text_of(&h, "agent pending size");
     assert!(
         size.contains("2 blocks") || size.contains("1 block"),
@@ -218,7 +225,7 @@ fn a_green_answer_is_held_and_nothing_is_written_saved_or_run_until_apply() {
     }
 
     // Apply: written, saved, one revision, run at once.
-    h.press("agent apply");
+    h.apply_by_arrow();
     h.wait(0.2);
     assert!(sim(&mut h).instruct.pending.is_none());
     assert_eq!(main_st(&h), inverted());
@@ -315,6 +322,8 @@ fn words_in(h: &Harness, key: &str) -> Vec<String> {
 /// every request it makes with `answer` until it settles.
 fn send_and_answer(h: &mut Harness, instruction: &str, answer: &str) {
     sim(h).instruct.draft = instruction.into();
+    // Typed: the row's one button is Send again.
+    h.frame(vec![]);
     h.press("agent send");
     h.frame(vec![]);
     answer_until_settled(h, answer);
@@ -467,7 +476,7 @@ fn send_with_a_change_held_replaces_it_and_the_request_carries_it() {
             sim(&mut h).instruct.outcome
         );
         assert_eq!(main_st(&h), LAMP);
-        h.press("agent apply");
+        h.apply_by_arrow();
         h.wait(0.2);
         assert_eq!(main_st(&h), commented(), "{way}: Apply writes the new change");
     }
@@ -596,7 +605,7 @@ fn show_changes_draws_the_proposal_while_the_current_program_runs_on() {
     assert_eq!(main_st(&h), LAMP, "the file is untouched");
     assert!(!h.drew("zzz"), "nothing typed lands in the proposal");
     // The tab's Apply lands exactly what was shown.
-    h.press("agent apply");
+    h.apply_by_arrow();
     h.wait(0.2);
     assert!(sim(&mut h).instruct.pending.is_none());
     assert!(
@@ -692,6 +701,8 @@ fn discard_from_the_tab_shown_or_not_leaves_everything_as_it_was() {
         // Send is on again.
         let n = sim(&mut h).link.sent.len();
         sim(&mut h).instruct.draft = "comment it".into();
+        // Typed: the row's one button is Send again.
+        h.frame(vec![]);
         h.press("agent send");
         h.frame(vec![]);
         assert_eq!(sim(&mut h).link.sent.len(), n + 1, "{key}: Send works again");
@@ -715,7 +726,7 @@ fn apply_after_an_edit_by_hand_since_send_is_refused_and_writes_nothing() {
         h.wait(0.2);
         let saved = store.0.borrow().clone();
         let revs = sim(&mut h).proj.revisions().len();
-        h.press("agent apply");
+        h.apply_by_arrow();
         h.wait(0.2);
         assert_eq!(main_st(&h), edited, "saved={save}: the edit stands");
         assert!(
@@ -767,6 +778,8 @@ fn grown(decl: &str, body: &str, notes: usize) -> String {
 /// nothing more typed.
 fn ask_once(h: &mut Harness, instruction: &str, answer: &str) -> usize {
     sim(h).instruct.draft = instruction.into();
+    // Typed: the row's one button is Send again.
+    h.frame(vec![]);
     h.press("agent send");
     h.frame(vec![]);
     let n = sim(h).link.sent.len();
@@ -874,7 +887,7 @@ fn exactly_eight_blocks_and_thirty_lines_apply_nine_or_thirty_one_go_in_steps() 
             "{case}: {size}"
         );
         assert!(size.contains(&format!("{lines} lines")), "{case}: {size}");
-        h.press("agent apply");
+        h.apply_by_arrow();
         h.wait(0.2);
         assert_eq!(main_st(&h), code, "{case}: applied");
     }
@@ -974,7 +987,7 @@ fn apply_waits_for_the_answer_while_an_instruction_is_in_flight() {
     // The answer arrives: held in the old one's place, and Apply is on.
     answer_until_settled(&mut h, &st(&commented()));
     assert_eq!(held_instruction(&mut h).as_deref(), Some("comment it"));
-    h.press("agent apply");
+    h.apply_by_arrow();
     h.wait(0.2);
     assert_eq!(main_st(&h), commented(), "Apply is on again once it answered");
 }
@@ -1012,7 +1025,7 @@ fn stop_then_apply_at_once_writes_the_held_change() {
     let (mut h, _) = held_and_asked();
     h.press("agent stop");
     h.frame(vec![]);
-    h.press("agent apply");
+    h.apply_by_arrow();
     h.wait(0.2);
     assert_eq!(main_st(&h), inverted(), "{:?}", sim(&mut h).instruct.outcome);
     assert!(sim(&mut h).instruct.pending.is_none());
@@ -1193,8 +1206,11 @@ fn apply_from_another_project_is_off_and_names_the_project_to_open() {
     assert!(wrong.is_empty(), "{wrong:#?}");
     sim(&mut h).open_project("mine");
     sim(&mut h).proj.open_file("main.st");
+    // The words typed in other are still in the box: Send, until cleared.
     h.wait(0.3);
-    h.press("agent apply");
+    sim(&mut h).instruct.draft.clear();
+    h.wait(0.3);
+    h.apply_by_arrow();
     h.wait(0.2);
     assert_eq!(main_st(&h), inverted(), "applied in its own project");
 }
@@ -1249,11 +1265,15 @@ fn a_new_program_from_an_example_leaves_the_tab_ready() {
         if sim(&mut h).instruct.busy() {
             wrong.push("the tab is still working".to_string());
         }
-        if h.has("agent stop") || !h.has("agent send") {
+        // Ready: Stop gone, and the row's one button is Send, or the green
+        // arrow while the box is empty and the program waits to run
+        // (docs/UI.md, Nick 2026-12-05); typing below must bring Send.
+        if h.has("agent stop") || !(h.has("agent send") ^ h.has("agent deploy")) {
             wrong.push(format!(
-                "Stop shown {} / Send shown {}",
+                "Stop shown {} / Send shown {} / arrow shown {}",
                 h.has("agent stop"),
-                h.has("agent send")
+                h.has("agent send"),
+                h.has("agent deploy")
             ));
         }
         let status = sim(&mut h)
@@ -1276,9 +1296,11 @@ fn a_new_program_from_an_example_leaves_the_tab_ready() {
         if let Some(r) = sim(&mut h).instruct.refusal() {
             wrong.push(format!("the next instruction is refused: {r:?}"));
         }
-        if h.has("agent send") {
+        if h.has("agent send") && !h.has("agent deploy") {
             h.press("agent send");
             h.frame(vec![]);
+        } else {
+            wrong.push("typing did not bring Send back alone".to_string());
         }
         if sim(&mut h).link.sent.len() != n + 1 {
             wrong.push("the next instruction was not sent".to_string());
@@ -1313,7 +1335,7 @@ fn discard_gives_back_the_held_changes_instruction() {
             let edited = format!("{LAMP}(* mine *)\n");
             sim(&mut h).proj.current_text_mut().unwrap().clone_from(&edited);
             h.wait(0.2);
-            h.press("agent apply");
+            h.apply_by_arrow();
         } else {
             h.press("agent discard");
         }
@@ -1344,7 +1366,8 @@ enum Ends {
 /// 2026-11-29: "add on top", not "throwing it all away"). An instruction
 /// sent over it that ends with no change to hold (Stop, a request that
 /// fails, an answer refused, an answer that is only words) leaves the
-/// held change held, Apply still writes it, and the tab shows the reply.
+/// held change held, the green arrow still writes it, and the tab shows
+/// the reply.
 #[test]
 fn a_held_change_stays_when_the_next_instruction_holds_no_change() {
     use crate::claude::Incoming;
@@ -1439,11 +1462,19 @@ fn a_held_change_stays_when_the_next_instruction_holds_no_change() {
         {
             wrong.push(format!("{end:?}: the reply {reply:?} is not shown"));
         }
-        if !h.has("agent apply") {
-            wrong.push(format!("{end:?}: no Apply for the held change"));
+        // The green arrow applies it, the box empty or holding only the
+        // instruction put back (docs/UI.md, Nick 2026-12-05).
+        if !h.has("agent deploy") || h.has("agent apply") || h.has("agent send") {
+            wrong.push(format!(
+                "{end:?}: arrow {} / Apply tick {} / Send {}, the box holding {:?}",
+                h.has("agent deploy"),
+                h.has("agent apply"),
+                h.has("agent send"),
+                sim(&mut h).instruct.draft
+            ));
             continue;
         }
-        h.press("agent apply");
+        h.apply_by_arrow();
         h.wait(0.2);
         if main_st(&h) != inverted() {
             wrong.push(format!(
@@ -1598,7 +1629,7 @@ fn an_output_the_instruction_does_not_name_is_a_warning_and_applies() {
                 ));
             }
         }
-        h.press("agent apply");
+        h.apply_by_arrow();
         h.wait(0.2);
         if main_st(&h) == faster {
             assert_ne!(*store.0.borrow(), saved, "{instruction:?}: saved");
@@ -1679,7 +1710,7 @@ fn a_device_the_instruction_names_names_its_outputs() {
                 "{instruction:?} ({device}): named {named} but warning shown {warned}"
             ));
         }
-        h.press("agent apply");
+        h.apply_by_arrow();
         h.wait(0.2);
         if main_st(&h) != enabled() {
             wrong.push(format!(
@@ -1737,7 +1768,7 @@ fn the_warning_stays_inside_the_panels_default_width() {
     let shown = if h.drew(&upper) { upper } else { ALARM.to_string() };
     assert!(h.drew(&shown), "the warning says the whole name");
     assert!(!h.elided(&shown), "the name is not cut short");
-    h.press("agent apply");
+    h.apply_by_arrow();
     h.wait(0.2);
     assert_eq!(main_st(&h), raised, "Apply is on");
 }
@@ -1795,7 +1826,7 @@ fn a_broken_current_file_is_held_to_the_line_cap_with_a_note() {
         );
         assert!(h.has("agent pending note"), "the tab says only the lines count");
         assert_eq!(main_st(&h), broken, "nothing written");
-        h.press("agent apply");
+        h.apply_by_arrow();
         h.wait(0.2);
         assert_eq!(main_st(&h), fixed, "within the line cap: applied");
     }
@@ -2459,7 +2490,7 @@ fn back_in_the_project_a_held_change_is_there_and_correct() {
     h.wait(0.3);
     assert!(h.has("st proposed"), "Show Changes draws it in mine");
     assert!(h.drew("lamp := NOT start;"), "mine's proposal");
-    h.press("agent apply");
+    h.apply_by_arrow();
     h.wait(0.2);
     assert_eq!(main_st(&h), inverted(), "applied in its own project");
     assert!(sim(&mut h).instruct.pending.is_none());
@@ -2484,6 +2515,8 @@ fn answered_in_other(
 ) -> Harness {
     let (mut h, _) = page_of(files);
     sim(&mut h).instruct.draft = instruction.into();
+    // Typed: the row's one button is Send again.
+    h.frame(vec![]);
     h.press("agent send");
     h.frame(vec![]);
     assert!(sim(&mut h).instruct.busy(), "{:?}", sim(&mut h).instruct.outcome);
@@ -2546,7 +2579,7 @@ fn assert_measured_in_mine(
             "refusal in mine: {:?}",
             p.summary.refusal()
         );
-        h.press("agent apply");
+        h.apply_by_arrow();
         h.wait(0.2);
         if refused {
             assert_eq!(main_st(&h), mine_main, "Apply is off for a change past the cap");
@@ -2966,6 +2999,8 @@ fn an_instruction_running_in_a_replaced_project_ends_and_holds_nothing() {
         for how in ["replace", "delete and upload"] {
             let (mut h, _) = page_of(&[("main.st", LAMP)]);
             sim(&mut h).instruct.draft = "invert the lamp".into();
+            // Typed: the row's one button is Send again.
+            h.frame(vec![]);
             h.press("agent send");
             h.frame(vec![]);
             assert!(sim(&mut h).instruct.busy(), "setup");
@@ -3010,6 +3045,8 @@ fn an_instruction_running_in_a_replaced_project_ends_and_holds_nothing() {
 fn a_retry_running_when_the_project_is_replaced_ends_and_holds_nothing() {
     let (mut h, _) = page_of(&[("main.st", LAMP)]);
     sim(&mut h).instruct.draft = "invert the lamp".into();
+    // Typed: the row's one button is Send again.
+    h.frame(vec![]);
     h.press("agent send");
     h.frame(vec![]);
     let broken = "Why: x.\n\n```st\nPROGRAM lamp\nlamp := ;\nEND_PROGRAM\n```\n";
@@ -3037,6 +3074,8 @@ fn a_retry_running_when_the_project_is_replaced_ends_and_holds_nothing() {
 fn a_rename_and_another_project_renamed_to_the_name_end_the_running_instruction() {
     let (mut h, _) = page_of(&[("main.st", LAMP)]);
     sim(&mut h).instruct.draft = "invert the lamp".into();
+    // Typed: the row's one button is Send again.
+    h.frame(vec![]);
     h.press("agent send");
     h.frame(vec![]);
     sim(&mut h).proj.rename("mine", "retired");
@@ -3095,7 +3134,7 @@ fn after_discard_a_new_instruction_in_the_replaced_project_works() {
     h.press("agent show changes");
     h.wait(0.3);
     assert!(h.has("st proposed") && h.drew("lamp := NOT start;"), "shown");
-    h.press("agent apply");
+    h.apply_by_arrow();
     h.wait(0.2);
     assert_eq!(main_st(&h), inverted(), "applied");
 }
@@ -3124,7 +3163,7 @@ fn acts_on_another_project_an_import_and_history_leave_the_held_change_alone() {
     h.app.chrome.show_code();
     h.wait(0.3);
     assert!(held_instruction(&mut h).is_some(), "still held");
-    h.press("agent apply");
+    h.apply_by_arrow();
     h.wait(0.3);
     assert_eq!(main_st(&h), inverted(), "Apply wrote it");
 }
@@ -3143,7 +3182,7 @@ fn a_rename_the_page_refuses_changes_nothing_for_a_held_change_or_a_run() {
         h.wait(0.3);
         assert_eq!(sim(&mut h).proj.open, "mine", "{to}: still mine");
         h.app.chrome.show_code();
-        h.press("agent apply");
+        h.apply_by_arrow();
         h.wait(0.3);
         assert_eq!(main_st(&h), inverted(), "{to}: the held change still applies");
 
@@ -3151,6 +3190,8 @@ fn a_rename_the_page_refuses_changes_nothing_for_a_held_change_or_a_run() {
         open_other(&mut h, TANK);
         open_mine(&mut h);
         sim(&mut h).instruct.draft = "invert the lamp".into();
+        // Typed: the row's one button is Send again.
+        h.frame(vec![]);
         h.press("agent send");
         h.frame(vec![]);
         assert!(sim(&mut h).instruct.busy(), "{to}: setup");

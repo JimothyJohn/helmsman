@@ -696,6 +696,7 @@ impl Harness {
         }
     }
 
+    #[track_caller]
     fn rect(&self, key: &str) -> Rect {
         self.app.chrome.rect(key).unwrap_or_else(|| {
             let keys: Vec<&String> = self.app.chrome.hits.iter().map(|(k, _)| k).collect();
@@ -703,6 +704,7 @@ impl Harness {
         })
     }
 
+    #[track_caller]
     fn press(&mut self, key: &str) {
         // File, Edit, View and Help are the submenus of the one menu.
         if key.starts_with("bar ") && key != "bar menu" {
@@ -719,6 +721,30 @@ impl Harness {
 
     fn bv(&mut self) -> &mut BoxView {
         self.app.boxv.as_mut().unwrap()
+    }
+
+    fn has(&self, key: &str) -> bool {
+        self.app.chrome.rect(key).is_some()
+    }
+
+    /// Applies the held change the one way the Describe row offers while
+    /// a deploy can follow: the green arrow at the row's right end. It
+    /// applies the change as a version in History and goes on to deploy
+    /// it (runs it in the page; on a box, opens "What changes on the
+    /// machine" once the save lands). The held change has no Apply tick
+    /// beside it then, and Send is not drawn with the arrow (docs/UI.md,
+    /// Nick 2026-12-05: "even having 2 to me is tacky").
+    #[track_caller]
+    fn apply_by_arrow(&mut self) {
+        assert!(
+            self.app.chrome.rect("agent apply").is_none(),
+            "no Apply tick while the arrow can apply"
+        );
+        assert!(
+            self.app.chrome.rect("agent send").is_none(),
+            "one button at the row's end: the arrow, not Send"
+        );
+        self.press("agent deploy");
     }
 
     /// What the page sent: a click queues, the next frame sends.
@@ -741,6 +767,15 @@ impl Harness {
 /// page is drawn by itself, so what the test set on it (a watched node)
 /// stays as it was.
 pub(crate) fn press_on_box(v: &mut BoxView, key: &str) {
+    on_box_page(v, key, true);
+}
+
+/// Whether `key` is drawn on the page `v` is, the Describe tab up.
+pub(crate) fn drawn_on_box(v: &mut BoxView, key: &str) -> bool {
+    on_box_page(v, key, false)
+}
+
+fn on_box_page(v: &mut BoxView, key: &str, press: bool) -> bool {
     let ctx = egui::Context::default();
     let mut chrome = crate::editor::Chrome::default();
     chrome.msgs = false;
@@ -784,6 +819,9 @@ pub(crate) fn press_on_box(v: &mut BoxView, key: &str) {
         }
     }
 
+    if !press {
+        return chrome.rect(key).is_some();
+    }
     let at = chrome
         .rect(key)
         .unwrap_or_else(|| {
@@ -809,11 +847,16 @@ pub(crate) fn press_on_box(v: &mut BoxView, key: &str) {
     ] {
         frame(v, &mut chrome, e);
     }
+    true
 }
 
 /// The answer is held on the box's page too (docs/UI.md "Show Changes"):
-/// nothing was sent to be written. Apply, as a person presses it; the
-/// PUT it queues goes with the next [`pump`].
+/// nothing was sent to be written. The green arrow by Send, as a person
+/// presses it: it applies the change, and the PUT it queues goes with the
+/// next [`pump`]; the deploy sheet waits for that save and a second press.
+/// While the arrow can apply there is no Apply tick (docs/UI.md, Nick
+/// 2026-12-05: "even having 2 to me is tacky").
+#[track_caller]
 pub(crate) fn apply_on_box(v: &mut BoxView) {
     assert!(
         v.instruct.pending.is_some(),
@@ -826,12 +869,26 @@ pub(crate) fn apply_on_box(v: &mut BoxView) {
         v.psent
     );
     let refusal = v.instruct.pending.as_ref().and_then(|p| p.summary.refusal());
-    press_on_box(v, "agent apply");
+    assert!(!drawn_on_box(v, "agent apply"), "no Apply tick beside the arrow");
+    assert!(!drawn_on_box(v, "agent send"), "the arrow, not Send");
+    press_on_box(v, "agent deploy");
     assert!(
         v.instruct.pending.is_none(),
         "Apply took the held change: {:?} {refusal:?}",
         v.instruct.outcome
     );
+}
+
+/// Apply by its tick, where the green arrow cannot apply and deploy the
+/// held change (a deploy under way): the tick shows with its why.
+#[track_caller]
+pub(crate) fn apply_by_tick_on_box(v: &mut BoxView) {
+    assert!(
+        v.instruct.pending.is_some(),
+        "a change is held: {:?}",
+        v.instruct.outcome
+    );
+    press_on_box(v, "agent apply");
 }
 
 // ---- the tests ----
@@ -2366,6 +2423,14 @@ fn the_agent_on_a_box_saves_a_checked_answer_with_its_history_and_undo_restores_
     );
     apply_on_box(&mut v);
     run(&b, &jar, &mut v, &ctx);
+    // The arrow saved the change and opened "What changes on the
+    // machine"; the engineer cancels it: saved, nothing deployed.
+    assert!(
+        drawn_on_box(&mut v, "deploy sheet"),
+        "the sheet is up after the save"
+    );
+    press_on_box(&mut v, "deploy sheet cancel");
+    assert!(!drawn_on_box(&mut v, "deploy sheet"), "Cancel shut the sheet");
     let o = v.instruct.outcome.clone().unwrap();
     assert_eq!(o.kind, Kind::Applied, "{o:?}");
     assert_eq!(o.status, "Updated main.st: 1 scenario passed, kept as a test.");
@@ -6408,9 +6473,12 @@ fn the_agent_tab_deploys_and_pulses_while_a_change_is_not_running() {
     r.token_held = true;
     r.remote = Some("http://10.0.0.41:8088".into());
     h.wait(0.3);
+    // What runs is unchanged: the row's one button is Send, and re-deploy
+    // is the Code header's Deploy (docs/UI.md, Nick 2026-12-05: "even
+    // having 2 to me is tacky").
     assert!(
-        h.app.chrome.rect("agent deploy").is_some(),
-        "Deploy is on the Agent tab"
+        h.has("agent send") && !h.has("agent deploy"),
+        "nothing waits: Send, no arrow"
     );
     assert!(!h.bv().agent_pending, "nothing waits: no pulse");
     h.bv().projects.module.as_mut().unwrap().text = SRC.replace("slew := 0;", "slew := 500;");
@@ -6439,6 +6507,10 @@ fn the_agent_tab_deploys_and_pulses_while_a_change_is_not_running() {
     h.bv().log_agent();
     h.wait(0.1);
     assert!(h.bv().agent_pending, "the Agent's change waits: Deploy pulses");
+    assert!(
+        h.has("agent deploy") && !h.has("agent send"),
+        "an applied change waits: the arrow, not Send"
+    );
     assert!(h.app.chrome.rect("agent deploy pending").is_none(), "no label");
     assert!(!h.drew("is not running yet"), "no label");
     // Deploy sits at the tab's right edge: by the ribbon that holds the
@@ -6952,10 +7024,19 @@ fn an_agent_answer_on_a_skipper_gets_its_placeholders_saved_with_it() {
         "{body}"
     );
     assert!(urls.iter().any(|u| u.ends_with("/files/main.st")), "{urls:?}");
-    assert!(
-        !urls.iter().any(|u| u.ends_with("/files/notes.st")),
-        "the other edit stays unsaved: {urls:?}"
-    );
+    // The Agent's save is main.st with its placeholder in io.map, not the
+    // other edit. The arrow then goes on to deploy, and "Deploy saves
+    // first" (docs/UI.md, the Code header's Deploy; the arrow replaced
+    // Apply here, Nick 2026-12-05): the other edit may be saved then, but
+    // only after the change's own files.
+    let put = |f: &str| sent.iter().position(|q| q.method == "PUT" && q.url.ends_with(f));
+    let (main, map) = (put("/files/main.st"), put("/files/io.map"));
+    if let Some(notes) = put("/files/notes.st") {
+        assert!(
+            main.is_some_and(|m| m < notes) && map.is_some_and(|m| m < notes),
+            "the other edit was saved before the Agent's change: {urls:?}"
+        );
+    }
 }
 
 /// Nick 2026-11-25: "I'm signed in but the help agent isn't working: Sign
@@ -7245,6 +7326,8 @@ fn box_held_with(b: &Bench, jar: &Jar, instruction: &str) -> (Harness, Vec<PReq>
         h.press("tab claude");
     }
     h.bv().instruct.draft = instruction.into();
+    // Typed: the row's one button is Send again.
+    h.frame(vec![]);
     h.press("agent send");
     let mut sent = settle_box(b, jar, &mut h);
     let inverted = LAMP.replace("lamp := start;", "lamp := NOT start;");
@@ -7295,7 +7378,7 @@ fn on_a_box_the_answer_is_held_and_apply_saves_the_file_and_deploys_nothing() {
     assert_eq!(b.json("/api/running"), ran, "the box runs what it ran");
     assert_eq!(b.json("/api/projects/line/files/main.st")["text"], LAMP);
     // Apply in the tab: the PUT, and no deploy.
-    h.press("agent apply");
+    h.apply_by_arrow();
     sent.extend(settle_box(&b, &jar, &mut h));
     assert!(h.bv().instruct.pending.is_none(), "{:?}", h.bv().instruct.outcome);
     assert_eq!(
@@ -7623,7 +7706,7 @@ fn on_a_box_back_in_the_project_the_held_change_is_there_and_correct() {
     h.wait(0.3);
     assert!(drawn_on_page(&h, "st proposed"), "Show Changes draws it in line");
     assert!(h.drew("lamp := NOT start;"));
-    h.press("agent apply");
+    h.apply_by_arrow();
     settle_box(&b, &jar, &mut h);
     assert!(h.bv().instruct.pending.is_none(), "{:?}", h.bv().instruct.outcome);
     assert_eq!(on_box(&b, "line", "main.st"), inverted);
@@ -7650,6 +7733,8 @@ fn box_answered_in_second(
         h.press("tab claude");
     }
     h.bv().instruct.draft = instruction.into();
+    // Typed: the row's one button is Send again.
+    h.frame(vec![]);
     h.press("agent send");
     settle_box(b, jar, &mut h);
     assert!(h.bv().instruct.busy(), "{:?}", h.bv().instruct.outcome);
@@ -7716,7 +7801,7 @@ fn assert_box_measured_in_line(
             "refusal in line: {:?}",
             p.summary.refusal()
         );
-        h.press("agent apply");
+        h.apply_by_arrow();
         settle_box(b, jar, &mut h);
         if refused {
             assert_eq!(
@@ -7774,6 +7859,8 @@ fn box_held_named(b: &Bench, jar: &Jar, name: &str) -> Harness {
         h.press("tab claude");
     }
     h.bv().instruct.draft = "invert the lamp".into();
+    // Typed: the row's one button is Send again.
+    h.frame(vec![]);
     h.press("agent send");
     settle_box(b, jar, &mut h);
     let inverted = LAMP.replace("lamp := start;", "lamp := NOT start;");
@@ -8307,7 +8394,7 @@ fn on_a_box_a_plain_upload_that_gets_a_409_leaves_the_held_change_working() {
     give(&mut h, answers);
     settle_box(&b, &jar, &mut h);
     h.wait(0.2);
-    h.press("agent apply");
+    h.apply_by_arrow();
     settle_box(&b, &jar, &mut h);
     assert!(h.bv().instruct.pending.is_none(), "{:?}", h.bv().instruct.outcome);
     assert_eq!(on_box(&b, "line", "main.st"), inverted, "Apply wrote it");
@@ -8376,6 +8463,8 @@ fn box_running(b: &Bench, jar: &Jar) -> Harness {
 
 fn send_on_box(b: &Bench, jar: &Jar, h: &mut Harness) {
     h.bv().instruct.draft = "invert the lamp".into();
+    // Typed: the row's one button is Send again.
+    h.frame(vec![]);
     h.press("agent send");
     settle_box(b, jar, h);
     assert!(
@@ -8496,6 +8585,8 @@ fn on_a_box_an_instruction_cannot_start_while_replace_waits_and_works_after_the_
                 h.frame(vec![]);
             }
             h.bv().instruct.draft = "invert the lamp".into();
+            // Typed: the row's one button is Send again.
+            h.frame(vec![]);
             h.press("agent send");
             if h.bv().chat_sent.len() != asked || h.bv().instruct.busy() {
                 all.push(format!("{what}: an instruction started while Replace waits"));
@@ -8512,6 +8603,8 @@ fn on_a_box_an_instruction_cannot_start_while_replace_waits_and_works_after_the_
             }
             // After the reply a new instruction in the new project works.
             h.bv().instruct.draft = "invert the lamp".into();
+            // Typed: the row's one button is Send again.
+            h.frame(vec![]);
             h.press("agent send");
             settle_box(&b, &jar, &mut h);
             let inverted = LAMP.replace("lamp := start;", "lamp := NOT start;");
@@ -8627,6 +8720,8 @@ fn on_a_box_after_discard_a_new_instruction_in_the_new_project_works() {
     // With the marked change still held, an instruction either is refused or
     // goes without it.
     h.bv().instruct.draft = "turn the horn on".into();
+    // Typed: the row's one button is Send again.
+    h.frame(vec![]);
     h.press("agent send");
     settle_box(&b, &jar, &mut h);
     let carried = h
@@ -8643,6 +8738,8 @@ fn on_a_box_after_discard_a_new_instruction_in_the_new_project_works() {
     settle_box(&b, &jar, &mut h);
     assert!(h.bv().instruct.pending.is_none(), "Discard clears it");
     h.bv().instruct.draft = "invert the lamp".into();
+    // Typed: the row's one button is Send again.
+    h.frame(vec![]);
     h.press("agent send");
     settle_box(&b, &jar, &mut h);
     let inverted = LAMP.replace("lamp := start;", "lamp := NOT start;");
@@ -8665,7 +8762,7 @@ fn on_a_box_after_discard_a_new_instruction_in_the_new_project_works() {
     settle_box(&b, &jar, &mut h);
     h.wait(0.3);
     assert!(drawn_on_page(&h, "st proposed"), "shown");
-    h.press("agent apply");
+    h.apply_by_arrow();
     settle_box(&b, &jar, &mut h);
     assert_eq!(on_box(&b, LOSING, "main.st"), inverted, "applied");
 }
@@ -8691,7 +8788,7 @@ fn on_a_box_acts_on_another_project_and_an_import_leave_the_held_change_alone() 
     h.wait(0.3);
     assert!(h.bv().instruct.pending.is_some(), "still held");
     h.app.chrome.show_code();
-    h.press("agent apply");
+    h.apply_by_arrow();
     settle_box(&b, &jar, &mut h);
     assert!(h.bv().instruct.pending.is_none(), "{:?}", h.bv().instruct.outcome);
     assert!(
@@ -8786,7 +8883,7 @@ fn on_a_box_a_rename_the_page_can_refuse_asks_nothing_and_changes_nothing() {
         }
         give(&mut h, asked);
         settle_box(&b, &jar, &mut h);
-        h.press("agent apply");
+        h.apply_by_arrow();
         settle_box(&b, &jar, &mut h);
         if on_box(&b, LOSING, "main.st") != inverted {
             wrong.push(format!(
@@ -8864,7 +8961,7 @@ fn on_a_box_a_rename_to_a_name_the_box_cannot_accept_asks_nothing_and_changes_no
         if h.bv().projects.notice.as_ref().is_none_or(|n| n.0.is_empty()) {
             wrong.push(format!("{to:?}: the page says nothing about why"));
         }
-        h.press("agent apply");
+        h.apply_by_arrow();
         settle_box(&b, &jar, &mut h);
         if on_box(&b, LOSING, "main.st") != inverted {
             wrong.push(format!("{to:?}: the held change does not apply afterwards"));
@@ -8939,6 +9036,8 @@ fn on_a_box_send_is_off_while_an_act_on_its_project_waits_for_a_reply() {
                 open_project_named(&b, &jar, &mut h, LOSING);
             }
             h.bv().instruct.draft = "invert the lamp".into();
+            // Typed: the row's one button is Send again.
+            h.frame(vec![]);
             h.press("agent send");
             settle_box(&b, &jar, &mut h);
             if h.bv().chat_sent.len() == asked {
@@ -9270,3 +9369,8 @@ mod enter_deploy_tests;
 // 2026-12-04) ----
 
 mod wait_line_tests;
+
+// ---- Simulated is one entry in the Devices tab, on a box (Nick,
+// 2026-12-05) ----
+
+mod simulated_device_tests;
