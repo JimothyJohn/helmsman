@@ -55,6 +55,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 ROOT = Path(__file__).resolve().parent.parent
+PROD_API = "https://api.helmsman.advin.io"
 XSS_ORG = "<img src=x onerror=window.__xss=1>"
 XSS_NAME = "<b>bold</b><script>window.__xss=1</script>"
 DEADLINE = 15  # seconds a condition may take
@@ -90,6 +91,9 @@ class Env:
         self.out = out
         self.web_port = free_port()
         self.api_port = free_port()
+        self.on_port = free_port()  # the site as scripts/account-page.sh prepares it for publishing
+        self.on_docs = out / "docs-on"
+        self.on_web = None
         self.mail = out / "mail"
         self.web = None
         self.relay = None
@@ -98,6 +102,14 @@ class Env:
     @property
     def page(self):
         return f"http://127.0.0.1:{self.web_port}/account/"
+
+    @property
+    def base(self):
+        return f"http://127.0.0.1:{self.web_port}/"
+
+    @property
+    def on_base(self):
+        return f"http://127.0.0.1:{self.on_port}/"
 
     @property
     def api(self):
@@ -115,6 +127,19 @@ class Env:
         self.web = socketserver.ThreadingTCPServer(("127.0.0.1", self.web_port), handler)
         self.web.daemon_threads = True
         threading.Thread(target=self.web.serve_forever, daemon=True).start()
+        # the copy a publish step makes: the same pages, run through account-page.sh
+        # with the production address (https), which also switches accounts on
+        skip = shutil.ignore_patterns("playground", "help", "library", "brand", "*.pdf", "*.md", "ci", "devices", "specs", "odva-correspondence")
+        shutil.copytree(self.docs, self.on_docs, ignore=skip)
+        done = subprocess.run(["bash", str(ROOT / "scripts" / "account-page.sh"), str(self.on_docs), PROD_API],
+                              capture_output=True, text=True)
+        if done.returncode != 0:
+            raise AssertionError(f"scripts/account-page.sh failed on the staged copy: {done.stdout}{done.stderr}")
+        on_handler = functools.partial(Quiet, directory=str(self.on_docs))
+        self.on_web = socketserver.ThreadingTCPServer(("127.0.0.1", self.on_port), on_handler)
+        self.on_web.daemon_threads = True
+        threading.Thread(target=self.on_web.serve_forever, daemon=True).start()
+        (self.out / "shots").mkdir()
         self.start_relay()
 
     def start_relay(self):
@@ -161,9 +186,10 @@ class Env:
 
     def stop(self):
         self.stop_relay()
-        if self.web:
-            self.web.shutdown()
-            self.web.server_close()
+        for w in (self.web, self.on_web):
+            if w:
+                w.shutdown()
+                w.server_close()
         if self.log:
             self.log.close()
 
@@ -211,6 +237,11 @@ def not_say(pg, pattern):
     rx = re.compile(pattern, re.I | re.S)
     t = app_text(pg)
     assert not rx.search(t), f"the page says /{pattern}/ and should not:\n{t}"
+
+
+def shot(env, pg, name):
+    """A screenshot of what a person sees, kept on a passing run too (OUT/shots/)."""
+    pg.screenshot(path=str(env.out / "shots" / f"{name}.png"), full_page=True)
 
 
 def request_code(env, pg, email):
@@ -317,6 +348,7 @@ def t_sign_in_code(r):
     pg = r.ctx().newpage()
     pg.goto(env.url)
     say(pg, r"Sign in")
+    shot(env, pg, "01-sign-in")
     r.expect(not re.search(r"\ba eight", app_text(pg), re.I), f"'a eight-digit': {app_text(pg)[:400]}")
     code = request_code(env, pg, "signer@journey.test")
     r.expect(not re.search(r"\ba eight", app_text(pg), re.I), f"'a eight-digit' on the code screen: {app_text(pg)[:400]}")
@@ -352,6 +384,7 @@ def t_name_persists(r):
     env = r.env
     pg = r.ctx().newpage()
     sign_in(env, pg, "namer@journey.test")
+    shot(env, pg, "03-home")
     pg.get_by_label("Name", exact=True).fill("Nora Namer")
     pg.get_by_role("button", name="Save name").click()
     say(pg, r"Name saved")
@@ -401,6 +434,7 @@ def t_team_journey(r):
     owner.get_by_role("button", name="Create organization").click()
     say(owner, r"Acme Works created")
     say(owner, r"Your role: owner")
+    shot(env, owner, "04-organization")
 
     # invite a member and a guest
     def invite(email, role):
@@ -657,7 +691,8 @@ def t_override_ignored(r):
     c.route(re.compile(r"https://api\.helmsman\.advin\.io/.*"), stub)
     hits = []
     pg.on("request", lambda q: hits.append(q.url))
-    r.page_test = f"http://page.test:{env.web_port}/account/"
+    # the copy a publish step makes (accounts on, the production service), served as page.test
+    r.page_test = f"http://page.test:{env.on_port}/account/"
     pg.goto(f"{r.page_test}?accounts={env.api}")
     say(pg, r"Sign in")
     until("a request to the page's own service", lambda: any("api.helmsman.advin.io" in u for u in hits))
@@ -673,7 +708,7 @@ def t_override_ignored(r):
     pg2 = c.newpage()
     hits2 = []
     pg2.on("request", lambda q: hits2.append(q.url))
-    pg2.goto(f"{env.page}?accounts=https://evil.example")
+    pg2.goto(f"{env.on_base}account/?accounts=https://evil.example")
     say(pg2, r"Sign in")
     until("the page's own service to be asked", lambda: any("api.helmsman.advin.io" in u for u in hits2))
     assert not [u for u in hits2 if urlparse(u).hostname == "evil.example"], hits2
@@ -845,11 +880,9 @@ def t_link_same_browser(r):
     link = mail_link(env.mails("linker@journey.test", "signin-code")[-1], "email")
     pg2 = c.newpage()
     log = track(env, pg2)
-    done = []
-    pg2.on("requestfinished", lambda q: done.append(q.url) if q.url.endswith("/accounts/v1/me") else None)
     pg2.goto(at(env, link[link.index("#"):]))
-    until("the page to have asked who is signed in", lambda: done)
     say(pg2, r"Press Sign in")
+    until("the page to have asked who is signed in", lambda: [x for x in log if x[1].endswith("/accounts/v1/me")])
     assert pg2.get_by_label("Eight-digit code").input_value() == code, "the link did not fill the code"
     assert "linker@journey.test" in app_text(pg2), "the link did not fill the address"
     assert not [x for x in log if "signin" in x[1]], f"the page sent a sign-in request by itself: {log}"
@@ -874,11 +907,9 @@ def t_link_from_another_browser(r):
     victim = r.ctx()
     vp = victim.newpage()
     log = track(env, vp)
-    done = []
-    vp.on("requestfinished", lambda q: done.append(q.url) if q.url.endswith("/accounts/v1/me") else None)
     vp.goto(at(env, link[link.index("#"):]))
-    until("the page to have asked who is signed in", lambda: done)
     say(vp, r"Press Sign in")
+    until("the page to have asked who is signed in", lambda: [x for x in log if x[1].endswith("/accounts/v1/me")])
     assert not [x for x in log if "signin" in x[1]], f"the page sent the stranger's code by itself: {log}"
     vp.get_by_role("button", name="Sign in", exact=True).click()
     say(vp, r"different browser|another browser|other browser")
@@ -949,6 +980,7 @@ def t_confirm_link(r):
     log = track(env, anon)
     anon.goto(at(env, link[link.index("#"):]))
     say(anon, r"Confirm confirm\.test")
+    shot(env, anon, "05-confirmation-card")
     t = app_text(anon)
     assert "Confirm Works" in t and "confirm.test" in t, f"the preview shows neither organization nor domain:\n{t}"
     assert "boss@confirm.test" in t, f"the card does not say who asked:\n{t}"
@@ -1130,6 +1162,7 @@ def t_eight_digits(r):
     assert len(code) == 8, code
     f = pg.get_by_label("Eight-digit code")
     f.fill(code)
+    shot(env, pg, "02-code-step-360")
     no_h_scroll(r, pg, "the code screen with eight digits typed")
     box = f.bounding_box()
     assert box and box["x"] >= 0 and box["x"] + box["width"] <= 360, f"the code field leaves the screen: {box}"
@@ -1159,6 +1192,10 @@ def t_six_digits_refused(r):
     say(pg, r"Signed in as short@journey\.test")
 
 
+def wait_lines(t):
+    return "\n".join(l for l in t.splitlines() if re.search(r"wait|many|limit|today|hour|minute", l, re.I))
+
+
 def t_wait_messages(r):
     """rate_limited on making an organization, on invitations and on confirmations is said as a wait."""
     env = r.env
@@ -1174,6 +1211,8 @@ def t_wait_messages(r):
     say(pg, r"wait|try again|later|tomorrow|too many")
     t = app_text(pg)
     assert not re.search(r"rate_limited|\b429\b|retry_after", t), f"a raw code is shown:\n{t}"
+    # each wait says what was limited, and that nothing was made
+    assert re.search(r"as many organizations (as|today)", t, re.I) and re.search(r"Nothing was made", t), f"the wait does not say what was limited:\n{wait_lines(t)}"
     st, body = env.api_call(oc, "GET", "/accounts/v1/me")
     assert len(body["memberships"]) == 5, "a sixth organization was made"
     assert "The sixth" not in [m["org"]["name"] for m in body["memberships"]]
@@ -1188,9 +1227,11 @@ def t_wait_messages(r):
     say(pg, r"Address to invite")
     pg.get_by_label("Address to invite").fill("one-too-many@inv.test")
     pg.get_by_role("button", name="Send invitation").click()
+    pg.get_by_role("button", name="Send invitation").wait_for()  # the answer is in
     say(pg, r"wait|try again|later|too many")
     t = app_text(pg)
     assert not re.search(r"rate_limited|\b429\b|retry_after", t), f"a raw code is shown:\n{t}"
+    assert re.search(r"invitations", t, re.I) and re.search(r"Nothing was sent", t, re.I), f"the wait does not say what was limited:\n{wait_lines(t)}"
     assert not env.mails("one-too-many@inv.test", "invitation"), "an invitation was sent past the limit"
     # confirmations: 10 an hour for one organization
     for i in range(10):
@@ -1199,9 +1240,11 @@ def t_wait_messages(r):
     pg.get_by_label("Domain", exact=True).fill("eleventh.example")
     pg.get_by_label("Confirm from a mailbox at the domain").check()
     pg.get_by_role("button", name="Start the claim").click()
+    pg.get_by_role("button", name="Start the claim").wait_for()  # the answer is in
     say(pg, r"wait|try again|later|too many")
     t = app_text(pg)
     assert not re.search(r"rate_limited|\b429\b|retry_after", t), f"a raw code is shown:\n{t}"
+    assert re.search(r"confirmation", t, re.I), f"the wait does not say what was limited:\n{wait_lines(t)}"
     assert not env.mails("admin@eleventh.example", "domain-confirmation"), "a confirmation was sent past the limit"
 
 
@@ -1264,6 +1307,503 @@ def t_delete_org_release_and_require(r):
     assert pg.locator("[role=alert], .banner.bad").count() == 0, f"an error after deleting:\n{app_text(pg)}"
 
 
+# ---- round four: the accounts switch, the texts, bdi, focus
+
+SITE_PAGES = ["", "programming/", "skipper/", "security/", "account/"]
+OFF_LINE = "Accounts are not available on this site."
+BANNED_OFF = re.compile(r"status|roadmap|coming soon|early release|not yet|soon|beta|preview|planned|launch", re.I)
+ENTRY = "details.menu nav a[href$='account/']"
+FOOT = "footer nav a[href$='account/']"
+
+
+def entries(pg):
+    return pg.evaluate("""() => ({
+        menu: [...document.querySelectorAll("details.menu nav a[href$='account/']")].map(a => [a.textContent, a.getAttribute('aria-current')]),
+        foot: [...document.querySelectorAll("footer nav a[href$='account/']")].map(a => a.textContent),
+        any: document.querySelectorAll("a[href$='account/']").length,
+        menuHasDocs: !!document.querySelector("details.menu nav a[href$='help/']"),
+        switch: window.HELMSMAN_ACCOUNTS })""")
+
+
+def body_says(pg, text):
+    until(f"the page to say {text!r}", lambda: text in pg.evaluate("document.body.innerText"))
+
+
+def not_body_says(pg, text):
+    assert text not in pg.evaluate("document.body.innerText"), f"the page says {text!r}"
+
+
+def t_accounts_off(r):
+    """The committed site: no Account entry anywhere, and /account/ asks the service nothing."""
+    env = r.env
+    c = r.ctx()
+    outside = []
+
+    def watch(q):
+        # fonts and the like come from elsewhere; the service is what must stay silent
+        if "/accounts/v1" in q.url or q.url.startswith((env.api, PROD_API)):
+            outside.append(q.url)
+    for path in SITE_PAGES:
+        pg = c.newpage()
+        pg.on("request", watch)
+        pg.goto(env.base + path)
+        e = entries(pg)
+        assert e["switch"] is False, f"{path or 'home'}: the committed site has the switch at {e['switch']!r}"
+        assert e["menuHasDocs"], f"{path or 'home'}: the menu was not found"
+        assert e["any"] == 0, f"{path or 'home'}: an Account entry is on the page with accounts off: {e}"
+        pg.close()
+    # the account page itself, plain and with every way of asking for accounts that must not work
+    for q in ("", "?accounts=https://evil.example", "?accounts=http://evil.example:1"):
+        pg = c.newpage()
+        pg.on("request", watch)
+        pg.goto(env.base + "account/" + q)
+        body_says(pg, OFF_LINE)
+        pg.wait_for_load_state("networkidle")
+        t = pg.evaluate("document.body.innerText")
+        assert pg.locator("#app input, #app button, #app form").count() == 0, f"a form is on the off page:\n{t}"
+        assert not re.search(r"Send code|Sign in|Email address", t), f"the off page offers sign-in:\n{t}"
+        assert not BANNED_OFF.search(OFF_LINE), OFF_LINE
+        if q == "":
+            shot(env, pg, "07-off-state")
+        pg.close()
+    # off on the other host name too, even with the service's own address given
+    pg = c.newpage()
+    pg.on("request", watch)
+    pg.goto(f"http://page.test:{env.web_port}/account/?accounts={env.api}")
+    body_says(pg, OFF_LINE)
+    pg.wait_for_load_state("networkidle")
+    pg.close()
+    assert not outside, f"with accounts off the pages asked the service: {outside}"
+    # on the network: not one request to the service, on any host
+    hits = []
+    pg = c.newpage()
+    pg.on("request", lambda q: hits.append(q.url) if "/accounts/v1" in q.url else None)
+    pg.goto(env.base + "account/")
+    body_says(pg, OFF_LINE)
+    pg.wait_for_load_state("networkidle")
+    assert not hits, f"the off page sent requests to the service: {hits}"
+
+
+def t_accounts_on_by_script(r):
+    """The copy scripts/account-page.sh prepares: Account in every site menu and footer."""
+    env = r.env
+    c = r.ctx()
+    seen = []
+
+    def stub(route):
+        seen.append(route.request.url)
+        cors = {"access-control-allow-origin": route.request.headers.get("origin", ""),
+                "access-control-allow-credentials": "true",
+                "access-control-allow-methods": "GET, POST, PUT, PATCH, DELETE",
+                "access-control-allow-headers": "content-type, if-match, if-none-match"}
+        if route.request.method == "OPTIONS":
+            route.fulfill(status=204, headers=cors)
+            return
+        route.fulfill(status=401, content_type="application/json", headers=cors,
+                      body='{"type":"error","error":{"type":"signed_out","message":"You are signed out.","retryable":false}}')
+    c.route(re.compile(re.escape(PROD_API) + r"/.*"), stub)
+    for path in SITE_PAGES:
+        pg = c.newpage()
+        pg.goto(env.on_base + path)
+        e = entries(pg)
+        where = path or "home"
+        assert e["switch"] is True, f"{where}: {e}"
+        assert len(e["menu"]) == 1 and e["menu"][0][0].startswith("Account"), f"{where}: the menu's Account entry: {e}"
+        assert e["foot"] == ["Account"], f"{where}: the footer's Account entry: {e}"
+        if path == "account/":
+            assert e["menu"][0][1] == "page", f"{where}: the menu entry is not aria-current: {e}"
+        else:
+            assert e["menu"][0][1] is None, f"{where}: aria-current on another page's entry: {e}"
+        # beside Docs: the entry sits right before it
+        before_docs = pg.evaluate("document.querySelector(\"details.menu nav a[href$='account/']\").nextElementSibling.getAttribute('href')")
+        assert before_docs.endswith("help/"), f"{where}: Account is not beside Docs ({before_docs})"
+        # the entry leads to the page
+        href = pg.evaluate("document.querySelector(\"details.menu nav a[href$='account/']\").href")
+        st = c.request.get(href).status
+        assert st == 200, f"{where}: the Account entry leads to {href}: {st}"
+        pg.close()
+    # the page itself asks its own (https) service, and so offers sign-in
+    pg = c.newpage()
+    pg.goto(env.on_base + "account/")
+    say(pg, r"Send code")
+    assert any(u.startswith(PROD_API) for u in seen), seen
+    not_body_says(pg, OFF_LINE)
+
+
+def t_accounts_on_by_local_override(r):
+    """On localhost, ?accounts= to a local service is the other way on."""
+    env = r.env
+    c = r.ctx()
+    for path in SITE_PAGES:
+        pg = c.newpage()
+        pg.goto(env.base + path + "?accounts=" + env.api)
+        e = entries(pg)
+        where = path or "home"
+        r.expect(len(e["menu"]) == 1 and e["foot"] == ["Account"], f"{where}: with ?accounts= on localhost, the entries are: {e}")
+        if path == "account/":
+            r.expect(e["menu"] and e["menu"][0][1] == "page", f"{where}: {e}")
+            say(pg, r"Send code")
+        pg.close()
+    # and without it, or with a non-local address, they are not there
+    for q in ("", "?accounts=https://evil.example", "?accounts=http://evil.example:1"):
+        pg = c.newpage()
+        pg.goto(env.base + q)
+        assert entries(pg)["any"] == 0, f"{q!r}: {entries(pg)}"
+        pg.close()
+
+
+def t_obrien_link(r):
+    """An address with an apostrophe goes through the mail and the link."""
+    env = r.env
+    c = r.ctx()
+    pg = c.newpage()
+    addr = "o'brien@acme.test"
+    pg.goto(env.url)
+    code = request_code(env, pg, addr)
+    link = mail_link(env.mails(addr, "signin-code")[-1], "email")
+    pg2 = c.newpage()
+    pg2.goto(at(env, link[link.index("#"):]))
+    say(pg2, r"Press Sign in")
+    assert pg2.get_by_label("Eight-digit code").input_value() == code, "the link did not fill the code"
+    assert addr in app_text(pg2), f"the address is not shown:\n{app_text(pg2)}"
+    pg2.get_by_role("button", name="Sign in", exact=True).click()
+    say(pg2, re.escape(f"Signed in as {addr}"))
+    # the hostile ones still never render (t_hostile_link has the full set)
+    pg3 = c.newpage()
+    pg3.goto(at(env, "#email=o%27brien%27%3Cimg%20src%3Dx%20onerror%3Dwindow.__xss%3D1%3E%40x.test&code=12345678"))
+    pg3.wait_for_function("!document.body.innerText.includes('Loading')")
+    assert pg3.locator("img[src='x']").count() == 0 and pg3.evaluate("window.__xss") is None
+    assert "<img" not in app_text(pg3), app_text(pg3)
+
+
+def t_texts_no_answer_read(r):
+    """A preview that cannot be reached is a read: it says nothing was changed, and says to try again."""
+    env = r.env
+    pg = r.ctx().newpage()
+    env.stop_relay()
+    pg.goto(at(env, "#confirm=" + "a" * 64))
+    say(pg, r"could not reach")
+    t = app_text(pg)
+    assert re.search(r"nothing was changed", t, re.I), f"a read that got no answer should say nothing changed:\n{t}"
+    assert not re.search(r"may or may not", t, re.I), t
+    assert not re.search(r"\bConfirm confirm", t, re.I), t
+
+
+def t_texts_failed_confirm(r):
+    """Confirm pressed and the service gone: what happens next, in words that fit the state."""
+    env = r.env
+    oc = r.ctx()
+    api_login(env, oc, "boss@fail.test")
+    org = api_org(env, oc, "Fail Works")
+    before = len(env.mails("admin@fail.test", "domain-confirmation"))
+    st, body = env.api_call(oc, "POST", f"/accounts/v1/orgs/{org}/domains", {"domain": "fail.test", "method": "mailbox", "mailbox": "admin"})
+    assert st == 201, (st, body)
+    link = mail_link(env.next_mail("admin@fail.test", "domain-confirmation", before), "confirm")
+    pg = r.ctx().newpage()
+    pg.goto(at(env, link[link.index("#"):]))
+    say(pg, r"Confirm fail\.test")
+    env.stop_relay()
+    pg.get_by_role("button", name=re.compile(r"^Confirm fail", re.I)).click()
+    say(pg, r"Confirm again|again")
+    t = app_text(pg)
+    r.expect(re.search(r"press Confirm again", t, re.I), f"it does not say to press Confirm again:\n{t}")
+    r.expect(re.search(r"has been used", t, re.I) and re.search(r"first press went through", t, re.I),
+             f"it does not say what a 'used' answer would mean:\n{t}")
+    r.expect(not re.search(r"reload", t, re.I), f"it says to reload, which loses the link:\n{t}")
+    r.expect(not re.search(r"nothing was changed", t, re.I), f"a write that got no answer claims nothing changed:\n{t}")
+    assert pg.get_by_role("button", name=re.compile(r"^Confirm fail", re.I)).count() == 1, "the Confirm button is gone"
+    assert pg.get_by_role("button", name=re.compile(r"^Confirm fail", re.I)).is_enabled(), "the Confirm button is not usable again"
+
+
+def t_texts_timeout(r):
+    """A request that is never answered stops at about 30 s and says it timed out. A read says nothing
+    changed, a write says it may or may not have gone through."""
+    env = r.env
+    # a service that accepts and never answers
+    lsock = socket.socket()
+    lsock.bind(("127.0.0.1", 0))
+    lsock.listen(16)
+    held = []
+    parked = []
+    stop = threading.Event()
+
+    def accept():
+        lsock.settimeout(0.2)
+        while not stop.is_set():
+            try:
+                held.append(lsock.accept()[0])
+            except OSError:
+                pass
+    threading.Thread(target=accept, daemon=True).start()
+    try:
+        stall = f"http://127.0.0.1:{lsock.getsockname()[1]}"
+        rc = r.ctx()
+        rd = rc.newpage()
+        t0 = time.monotonic()
+        rd.goto(f"{env.page}?accounts={stall}")
+        # a signed-in context whose write is held
+        wc = r.ctx()
+        api_login(env, wc, "slow@timeout.test")
+        wp = wc.newpage()
+        wp.goto(env.url)
+        say(wp, r"Signed in as slow@timeout\.test")
+
+        def hold(route):
+            if route.request.method in ("GET", "OPTIONS", "HEAD"):
+                route.continue_()
+            else:
+                parked.append(route)  # a write is neither answered nor failed until the check ends
+        wp.route(re.compile(r".*/accounts/v1/me$"), hold)
+        wp.get_by_label("Name", exact=True).fill("Held Name")
+        t1 = time.monotonic()
+        wp.get_by_role("button", name="Save name").click()
+        say(rd, r"timed out", 60)
+        took_read = time.monotonic() - t0
+        say(wp, r"timed out", 60)
+        took_write = time.monotonic() - t1
+        tr, tw = app_text(rd), app_text(wp)
+        assert 25 <= took_read <= 40, f"the read gave up after {took_read:.0f} s (the limit is 30 s)"
+        assert 25 <= took_write <= 40, f"the write gave up after {took_write:.0f} s (the limit is 30 s)"
+        assert re.search(r"nothing was changed", tr, re.I), f"a read that timed out should say nothing changed:\n{tr}"
+        assert re.search(r"may or may not", tw, re.I), f"a write that timed out should say it may have gone through:\n{tw}"
+        assert not re.search(r"nothing was changed", tw, re.I), f"a write that timed out says nothing changed:\n{tw}"
+        assert wp.get_by_label("Name", exact=True).input_value() == "Held Name", "the typed name was dropped"
+        for t in (tr, tw):
+            assert not re.search(r"AbortError|aborted|signal|Failed to fetch|TypeError", t), f"an internal word is shown:\n{t}"
+    finally:
+        stop.set()
+        for rt in parked:
+            try:
+                rt.abort()  # the held write is let go, quietly
+            except Exception:  # noqa: BLE001
+                pass
+        for h in held:
+            h.close()
+        lsock.close()
+
+
+def t_texts_sign_in_no_answer(r):
+    """Sign in with no answer keeps the code and says to press Sign in again, not to reload."""
+    env = r.env
+    pg = r.ctx().newpage()
+    pg.goto(env.url)
+    code = request_code(env, pg, "again@journey.test")
+    env.stop_relay()
+    pg.get_by_label("Eight-digit code").fill(code)
+    pg.get_by_role("button", name="Sign in", exact=True).click()
+    say(pg, r"did not answer|could not reach|may or may not")
+    t = app_text(pg)
+    assert re.search(r"press Sign in again", t, re.I), f"it does not say to press Sign in again:\n{t}"
+    # "reload" may come only as what to do if Sign in then says the code was used
+    i, j = t.lower().find("press sign in again"), t.lower().find("reload")
+    assert j < 0 or (0 <= i < j and re.search(r"if it then says", t[i:j], re.I)), f"it sends the person to reload before the second press:\n{t}"
+    assert pg.get_by_label("Eight-digit code").input_value() == code, "the typed code was dropped"
+    assert pg.get_by_role("button", name="Sign in", exact=True).is_enabled()
+
+
+def t_domain_texts(r):
+    """Who joins when: the people already there at once, the later ones at their first sign-in."""
+    env = r.env
+    oc = r.ctx()
+    api_login(env, oc, "boss@texts.test")
+    api_org(env, oc, "Texts Works")
+    pg = oc.newpage()
+    pg.goto(env.url)
+    say(pg, r"Signed in as")
+    go_to_org(pg, "Texts Works")
+    say(pg, r"Claim a domain")
+    t = app_text(pg)
+    r.expect(re.search(r"already has an account.{0,120}at once", t, re.I | re.S), f"it does not say existing people join at once:\n{t}")
+    r.expect(re.search(r"later.{0,60}first sign.?in", t, re.I | re.S), f"it does not say later people join at their first sign-in:\n{t}")
+
+
+def t_self_demotion_admin_to_member(r):
+    """An admin making themselves a member is asked twice."""
+    env = r.env
+    oc = r.ctx()
+    api_login(env, oc, "owner@admin.test")
+    org = api_org(env, oc, "Admin Works")
+    ac = api_join(env, r, oc, org, "adm@admin.test", "admin")
+    me = env.api_call(ac, "GET", "/accounts/v1/me")[1]["person"]["id"]
+    pg = ac.newpage()
+    log = track(env, pg)
+    pg.goto(env.url)
+    say(pg, r"Signed in as adm@admin\.test")
+    go_to_org(pg, "Admin Works")
+    row = pg.locator("tr", has_text="adm@admin.test")
+    row.get_by_role("combobox").select_option(label="Member")
+    n = len(log)
+    row.get_by_role("button", name=re.compile("Change the role")).click()
+    until("a question", lambda: pg.get_by_role("button", name=re.compile(r"^Yes", re.I)).count() >= 1)
+    assert not writes(log, n), f"the first press of an admin's self-demotion sent: {log[n:]}"
+    role = lambda: next(m["role"] for m in env.api_call(oc, "GET", f"/accounts/v1/orgs/{org}/members")[1]["members"] if m["person_id"] == me)
+    assert role() == "admin", "demoted on the first press"
+    pg.get_by_role("button", name=re.compile(r"^Cancel", re.I)).first.click()
+    assert not writes(log, n), f"Cancel sent: {log[n:]}"
+    assert role() == "admin"
+    row = pg.locator("tr", has_text="adm@admin.test")
+    row.get_by_role("combobox").select_option(label="Member")
+    row.get_by_role("button", name=re.compile("Change the role")).click()
+    until("a question", lambda: pg.get_by_role("button", name=re.compile(r"^Yes", re.I)).count() >= 1)
+    pg.get_by_role("button", name=re.compile(r"^Yes", re.I)).first.click()
+    until("the role to change", lambda: role() == "member")
+
+
+def t_confirm_card_focus(r):
+    """On a confirmation link the card's heading has the focus, so a screen reader starts there."""
+    env = r.env
+    oc = r.ctx()
+    api_login(env, oc, "boss@focus.test")
+    org = api_org(env, oc, "Focus Works")
+    before = len(env.mails("admin@focus.test", "domain-confirmation"))
+    st, body = env.api_call(oc, "POST", f"/accounts/v1/orgs/{org}/domains", {"domain": "focus.test", "method": "mailbox", "mailbox": "admin"})
+    assert st == 201, (st, body)
+    link = mail_link(env.next_mail("admin@focus.test", "domain-confirmation", before), "confirm")
+    pg = r.ctx().newpage()
+    pg.goto(at(env, link[link.index("#"):]))
+    say(pg, r"Confirm focus\.test")
+    where = "(() => { const a = document.activeElement; return a ? [a.tagName, a.innerText] : null; })()"
+    until("the card's heading to hold the focus", lambda: (pg.evaluate(where) or [""])[0] == "H2")
+    tag, text = pg.evaluate(where)
+    assert text.lower().startswith("confirm focus.test"), f"the focus is on {tag} {text!r}"
+
+
+def bdi_report(pg, name):
+    """Where a name is on the page: in a <bdi>, or loose in a sentence (a heading, a button and a table
+    cell hold a name on their own, and are not sentences)."""
+    return pg.evaluate("""(n) => { const w = document.createTreeWalker(document.querySelector('#app').parentNode, NodeFilter.SHOW_TEXT);
+        let inside = 0, loose = []; const key = n.slice(0, 20);
+        while (w.nextNode()) { const x = w.currentNode; if (!x.textContent.includes(key)) { continue; }
+          if (x.parentElement.closest('bdi')) { inside++; }
+          else if (x.textContent.trim() !== n && !x.parentElement.closest('h1,h2,h3,button,caption,td,th,option,input,textarea')) { loose.push(x.parentElement.tagName + ': ' + x.textContent.slice(0, 80)); } }
+        return { inside, loose }; }""", name)
+
+
+def t_names_in_sentences_are_isolated(r):
+    """A name or address inside a sentence is its own bidi run (<bdi>): hostile ones render as text and
+    leave the sentence in order. A direction control is refused by the service now, so that one is stubbed."""
+    env = r.env
+    long_org = (XSS_ORG + "W" * 80)[:80]  # the service's limit is 80 characters
+    c = r.ctx()
+    api_login(env, c, "mallory@bdi.test")
+    org = api_org(env, c, long_org)
+    pg = c.newpage()
+    pg.add_init_script("window.__probe = 1")
+    pg.goto(env.url)
+    say(pg, r"Signed in as")
+    go_to_org(pg, XSS_ORG)
+    t = app_text(pg)
+    assert pg.evaluate("window.__xss") is None, "a name ran as script"
+    assert pg.locator("#app img").count() == 0, "markup became an element"
+    # the invitation, as the invitee reads it: the organization's name sits inside a sentence
+    inv = "viewer@bdi.test"
+    before = len(env.mails(inv, "invitation"))
+    pg.get_by_label("Address to invite").fill(inv)
+    pg.get_by_label("Role", exact=True).select_option(label="Guest")
+    pg.get_by_role("button", name="Send invitation").click()
+    link = mail_link(env.next_mail(inv, "invitation", before), "invitation")
+    say(pg, re.escape(inv))
+    inbdi = bdi_report(pg, inv)
+    assert inbdi["inside"] >= 1, f"the invited address is in no <bdi> in the list of open invitations: {inbdi}"
+    assert not inbdi["loose"], f"the invited address sits in a sentence outside a <bdi>: {inbdi}"
+    vc = r.ctx()
+    v = vc.newpage()
+    v.add_init_script("window.__probe = 1")
+    sign_in(env, v, inv)
+    v.goto(at(env, link[link.index("#"):]))
+    say(v, re.escape("<img src=x"))
+    rep = bdi_report(v, long_org)
+    assert rep["inside"] >= 1, f"the organization's name is in no <bdi> in the invitation:\n{app_text(v)[:600]}"
+    assert not rep["loose"], f"the organization's name sits in a sentence outside a <bdi>: {rep}"
+    assert v.evaluate("window.__xss") is None and v.locator("#app img").count() == 0, "markup became an element"
+    assert v.evaluate("document.documentElement.scrollWidth <= document.documentElement.clientWidth"), "a long name scrolls the invitation sideways"
+    shot(env, v, "09-invitation-with-a-hostile-name")
+    assert pg.evaluate("document.documentElement.scrollWidth <= document.documentElement.clientWidth"), "a long name scrolls the page sideways"
+
+    # the stubbed direction control: the service refuses it, a page must still keep the sentence in order
+    rlo = "‮" + "evil@bdi.test"
+    pg2 = c.newpage()
+
+    def me(route):
+        if route.request.method != "GET":
+            route.continue_()
+            return
+        resp = route.fetch()
+        body = resp.json()
+        body["person"]["email"] = rlo
+        route.fulfill(response=resp, json=body)
+    pg2.route(re.compile(r".*/accounts/v1/me$"), me)
+    pg2.goto(env.url)
+    say(pg2, r"Signed in as")
+    ok = pg2.evaluate("""(rlo) => {
+        const b = [...document.querySelectorAll('#app bdi')].find(x => x.textContent === rlo);
+        if (!b) { return 'no <bdi> holds the address'; }
+        const before = b.previousSibling, after = b.nextSibling;
+        const rect = (node) => { const r = document.createRange(); r.selectNodeContents(node); return r.getBoundingClientRect(); };
+        const bb = b.getBoundingClientRect();
+        if (!before || !before.textContent.endsWith('Signed in as ')) { return 'text before: ' + (before && before.textContent); }
+        if (rect(before).right > bb.left + 1) { return 'the address sits left of the words before it'; }
+        if (after && after.textContent.trim() !== '' && rect(after).left < bb.right - 1) { return 'the words after the address were pulled before it: ' + JSON.stringify(after.textContent); }
+        return 'ok'; }""", rlo)
+    assert ok == "ok", ok
+    shot(env, pg2, "08-bdi-stubbed-direction-control")
+
+
+def t_confirm_card_isolates_names(r):
+    """The confirmation card's sentences, with a hostile organization name and asker (stubbed reply)."""
+    env = r.env
+    pg = r.ctx().newpage()
+    org = "‮Evil " + XSS_ORG
+
+    def preview(route):
+        route.fulfill(status=200, content_type="application/json",
+                      headers={"access-control-allow-origin": route.request.headers.get("origin", ""),
+                               "access-control-allow-credentials": "true"},
+                      body=json.dumps({"domain": "bdi.example", "org": {"id": "o_" + "0" * 32, "name": org}, "mailbox": "admin", "asked_by": "‮x@bdi.example"}))
+    pg.route(re.compile(r".*/accounts/v1/domains/confirm/preview$"), preview)
+    pg.add_init_script("window.__probe = 1")
+    pg.goto(at(env, "#confirm=" + "a" * 64))
+    say(pg, r"Confirm bdi\.example")
+    assert pg.evaluate("window.__xss") is None and pg.locator("#app img, main img").count() == 0, "markup became an element"
+    assert pg.evaluate("(n) => [...document.querySelectorAll('bdi')].some(b => b.textContent === n)", org), f"the organization is in no <bdi>:\n{app_text(pg)}"
+    loose = pg.evaluate("""(n) => { const w = document.createTreeWalker(document.querySelector('#app').parentNode, NodeFilter.SHOW_TEXT);
+        let bad = []; while (w.nextNode()) { const x = w.currentNode; if (x.textContent.includes(n) && !x.parentElement.closest('bdi')) { bad.push(x.textContent.slice(0, 80)); } } return bad; }""", "Evil")
+    assert not loose, f"a name is in a sentence outside a <bdi>: {loose}"
+
+
+def t_401_between_org_and_settings(r):
+    """The session ends between the organization page's load and its Settings read: no page error."""
+    env = r.env
+    oc = r.ctx()
+    api_login(env, oc, "gone@session.test")
+    org = api_org(env, oc, "Session Works")
+    pg = oc.newpage()
+
+    answered = []
+
+    def settings(route):
+        if route.request.method == "GET":
+            answered.append(1)
+            route.fulfill(status=401, content_type="application/json",
+                          headers={"access-control-allow-origin": route.request.headers.get("origin", ""),
+                                   "access-control-allow-credentials": "true"},
+                          body='{"type":"error","error":{"type":"signed_out","message":"You are signed out.","retryable":false}}')
+        else:
+            route.continue_()
+    pg.route(re.compile(r".*/accounts/v1/orgs/" + org + r"$"), settings)
+    pg.goto(env.url)
+    say(pg, r"Signed in as gone@session\.test")
+    pg.get_by_role("button", name=re.compile("Session Works")).first.click()
+    until("the Settings read to be answered with a 401", lambda: answered)
+    pg.wait_for_load_state("networkidle")
+    until("the page to settle", lambda: pg.evaluate("document.body.innerText").count("Loading") == 0)
+    t = app_text(pg)
+    assert not re.search(r"TypeError|undefined|Cannot read|\[object", t), f"an internal word is shown:\n{t}"
+    pg.wait_for_load_state("networkidle")
+    # the page is somewhere sensible: signed out (sign-in again) or still on the organization, never blank
+    assert len(t.strip()) > 20, f"the page is blank:\n{t!r}"
+
+
 CHECKS = [
     ("sign in by code: wrong code shows the tries left", t_sign_in_code),
     ("eight digits fit the code field at 360 px", t_eight_digits),
@@ -1292,6 +1832,20 @@ CHECKS = [
     ("360 px wide: long addresses and long names do not scroll sideways", t_narrow_long_address),
     ("a write the service does not answer does not claim nothing changed", t_unreachable),
     ("a sign-in the service does not answer keeps the typed code", t_unreachable_keeps_the_code),
+    ("accounts off (the committed site): no Account entry, and /account/ asks nothing", t_accounts_off),
+    ("accounts on by scripts/account-page.sh: Account in every menu and footer", t_accounts_on_by_script),
+    ("accounts on by ?accounts= on localhost: Account in every menu and footer", t_accounts_on_by_local_override),
+    ("an address with an apostrophe signs in through the emailed link", t_obrien_link),
+    ("a preview nobody answers is a read: nothing was changed", t_texts_no_answer_read),
+    ("a Confirm nobody answers says to press it again and what a used link would mean", t_texts_failed_confirm),
+    ("a sign-in nobody answers says to press Sign in again, not to reload", t_texts_sign_in_no_answer),
+    ("a request past 30 s says it timed out, a read and a write differently", t_texts_timeout),
+    ("the domain text says who joins now and who joins at first sign-in", t_domain_texts),
+    ("an admin making themselves a member is asked twice", t_self_demotion_admin_to_member),
+    ("a confirmation link puts the focus on the card's heading", t_confirm_card_focus),
+    ("names in sentences are isolated, hostile ones render as text", t_names_in_sentences_are_isolated),
+    ("the confirmation card isolates a hostile organization and asker", t_confirm_card_isolates_names),
+    ("a 401 between an organization's load and its Settings read raises no page error", t_401_between_org_and_settings),
 ]
 
 

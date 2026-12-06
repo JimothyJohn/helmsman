@@ -105,30 +105,51 @@ fn the_page_exists_with_its_script_and_style() {
 }
 
 #[test]
-fn every_page_with_the_site_menu_lists_the_account_page() {
+fn the_committed_site_has_accounts_switched_off() {
+    let js = read(&docs().join("site.js"));
+    let lines: Vec<&str> = js
+        .lines()
+        .filter(|l| l.contains("HELMSMAN_ACCOUNTS") && !l.trim_start().starts_with("//"))
+        .collect();
+    assert!(
+        lines.contains(&"window.HELMSMAN_ACCOUNTS = false;"),
+        "the switch line is missing or not off: {lines:?}"
+    );
+    assert!(
+        !js.lines().any(|l| l == "window.HELMSMAN_ACCOUNTS = true;"),
+        "the committed site.js has accounts on"
+    );
+}
+
+#[test]
+fn with_accounts_off_no_menu_or_footer_lists_account() {
     let pages = menu_pages();
     assert!(pages.len() >= 4, "the menu pages were not found: {pages:?}");
     for (p, hrefs) in &pages {
-        let paths: Vec<String> = hrefs.iter().map(|h| site_path(h)).collect();
         assert!(
-            paths.iter().any(|h| h == "account/"),
-            "{} has the site menu and does not list Account: {hrefs:?}",
+            !hrefs.iter().any(|h| site_path(h) == "account/"),
+            "{} lists Account in its menu while accounts are off: {hrefs:?}",
+            p.display()
+        );
+        let html = read(p);
+        assert!(
+            !html.contains("href=\"account/\"") && !html.contains("href=\"../account/\""),
+            "{} links to the account page while accounts are off",
             p.display()
         );
     }
 }
 
 #[test]
-fn the_account_pages_menu_lists_what_the_homes_does() {
-    let home = menu(&read(&docs().join("index.html"))).expect("the home page's menu");
-    let mine = menu(&page()).expect("the account page's menu");
-    let mine: Vec<String> = mine.iter().map(|h| site_path(h)).collect();
-    for h in &home {
-        let h = site_path(h);
-        assert!(mine.contains(&h), "the Account page's menu lacks {h}: {mine:?}");
+fn every_page_with_the_site_menu_loads_the_shared_script_that_adds_the_entry() {
+    for (p, _) in menu_pages() {
+        let html = read(&p);
+        assert!(
+            html.contains("src=\"site.js\"") || html.contains("src=\"../site.js\""),
+            "{} has the Site menu and does not load site.js, so it can never show Account",
+            p.display()
+        );
     }
-    // and it marks itself as the current page, so a screen reader says where it is
-    assert!(page().contains("href=\"../account/\" aria-current=\"page\""));
 }
 
 #[test]
@@ -321,6 +342,12 @@ fn what_a_visitor_reads_follows_the_voice_rules() {
         .filter(|l| !l.starts_with('/') || l.contains(' '))
         .collect();
     bad.extend(voice_violations("account.js", &read_by_a_visitor));
+    assert!(
+        literals(&script())
+            .iter()
+            .any(|l| l == "Accounts are not available on this site."),
+        "the off state's line is not what the brief says"
+    );
     // "a eight-digit code": the article for a word that starts with a vowel sound
     for s in visible_html(&page()).iter().chain(&read_by_a_visitor) {
         let lower = format!(" {} ", s.to_lowercase());
@@ -661,6 +688,7 @@ fn staged(tag: &str) -> (PathBuf, PathBuf) {
     std::fs::create_dir_all(dir.join("account")).unwrap();
     let file = dir.join("account/index.html");
     std::fs::copy(docs().join("account/index.html"), &file).unwrap();
+    std::fs::copy(docs().join("site.js"), dir.join("site.js")).unwrap();
     (dir, file)
 }
 
@@ -703,6 +731,19 @@ fn the_script_rewrites_both_places_and_nothing_else() {
     );
     // the rewritten page still passes the rules above
     assert!(!csp(&after).contains("unsafe-"));
+    // and the switch in site.js is on, with nothing else in it changed
+    let js_before = read(&docs().join("site.js"));
+    let js_after = read(&dir.join("site.js"));
+    assert!(js_after.lines().any(|l| l == "window.HELMSMAN_ACCOUNTS = true;"));
+    assert!(!js_after.lines().any(|l| l == "window.HELMSMAN_ACCOUNTS = false;"));
+    assert_eq!(
+        js_after.replace(
+            "window.HELMSMAN_ACCOUNTS = true;",
+            "window.HELMSMAN_ACCOUNTS = false;"
+        ),
+        js_before,
+        "something else in site.js changed"
+    );
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -713,7 +754,13 @@ fn the_script_is_idempotent_and_every_run_ends_at_the_committed_page_without_loo
     let d = dir.to_str().unwrap();
     assert!(run_sh(&[d, "https://a.example:8443"]).0);
     let once = std::fs::read(&file).unwrap();
+    let js_once = std::fs::read(dir.join("site.js")).unwrap();
     assert!(run_sh(&[d, "https://a.example:8443"]).0);
+    assert_eq!(
+        std::fs::read(dir.join("site.js")).unwrap(),
+        js_once,
+        "a second run changed site.js"
+    );
     assert_eq!(
         std::fs::read(&file).unwrap(),
         once,
@@ -739,6 +786,11 @@ fn the_script_is_idempotent_and_every_run_ends_at_the_committed_page_without_loo
     let again = std::fs::read(&file).unwrap();
     assert!(run_sh(&[d, PROD]).0);
     assert_eq!(std::fs::read(&file).unwrap(), again);
+    assert_eq!(
+        std::fs::read(dir.join("site.js")).unwrap(),
+        js_once,
+        "site.js drifted over many runs"
+    );
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -774,6 +826,11 @@ fn the_script_refuses_what_is_not_a_bare_https_host_and_leaves_the_file_alone() 
             std::fs::read(&file).unwrap(),
             committed,
             "{bad:?} changed the file"
+        );
+        assert_eq!(
+            read(&dir.join("site.js")),
+            read(&docs().join("site.js")),
+            "{bad:?} changed site.js"
         );
     }
     // wrong argument counts
@@ -811,6 +868,33 @@ fn the_script_stops_when_a_replacement_target_is_missing() {
         assert!(!ok, "{tag}: the script said it worked: {said}");
         assert!(!said.trim().is_empty(), "{tag}: no word of why");
         assert_eq!(read(&file), broken, "{tag}: the file was touched");
+        assert_eq!(
+            read(&dir.join("site.js")),
+            read(&docs().join("site.js")),
+            "{tag}: site.js was touched"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+    // site.js without the switch line, or missing: the script fails and
+    // neither file changes
+    for (tag, js) in [
+        ("nosw", Some("// no switch here\n")),
+        ("sw-on", Some("window.HELMSMAN_ACCOUNTS = maybe;\n")),
+        ("nojs", None),
+    ] {
+        let (dir, file) = staged(tag);
+        let page_before = read(&file);
+        match js {
+            Some(t) => std::fs::write(dir.join("site.js"), t).unwrap(),
+            None => std::fs::remove_file(dir.join("site.js")).unwrap(),
+        }
+        let (ok, said) = run_sh(&[dir.to_str().unwrap(), "https://new.example.com"]);
+        assert!(!ok, "{tag}: the script said it worked: {said}");
+        assert!(!said.trim().is_empty(), "{tag}: no word of why");
+        assert_eq!(read(&file), page_before, "{tag}: the page was touched");
+        if let Some(t) = js {
+            assert_eq!(read(&dir.join("site.js")), t, "{tag}: site.js was touched");
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
     // no page at all
