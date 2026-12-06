@@ -336,9 +336,12 @@ const BOX_REFUSED_UNITS: [&str; 4] = [
     "unit=#mm",               // `#` starts a comment, so the unit is empty
 ];
 
+/// The unit `GET /api/signals` serves for `name` once `src` is the node's map.
 fn unit_of(src: &str, name: &str) -> Option<String> {
-    let m = parse(src).unwrap_or_else(|e| panic!("{e}\n{src}"));
-    m.points.iter().find(|p| p.name == name).unwrap().unit.clone()
+    parse(src).unwrap_or_else(|e| panic!("{e}\n{src}"));
+    let sim = src.lines().any(|l| l.contains(&format!(" {name} ")) && l.trim_end().contains(" sim"));
+    let v = view(src, &[(name, "in", sim)]);
+    by_name(&get_signals(&v), name)["unit"].as_str().map(str::to_string)
 }
 
 #[test]
