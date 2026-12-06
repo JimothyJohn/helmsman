@@ -250,6 +250,9 @@ def main():
 TAB_DESCRIBE = (32, 114)
 TAB_CODE = (74, 114)
 TAB_FILES = (196, 114)
+TAB_SIGNALS = (347, 607)  # the bottom pane's two tabs
+TAB_MESSAGES = (347, 648)
+INFO_FILTER = (386, 692)  # the Messages tab's info count (a toggle that hides info)
 SIGN_IN = (1302, 40)
 SAVE = (1284, 111)
 BADGE = (1258, 40)
@@ -369,6 +372,16 @@ def journey(env, browser, out):
     a.page.keyboard.press("Meta+ArrowDown")
     a.page.keyboard.type("\n(* edited in A *)")
     a.page.wait_for_timeout(300)
+    # Typing the comment a key at a time logs compile errors for the
+    # half-typed line, which turn the Messages tab red. Looking at the tab
+    # marks them seen, so the shots after the conflict show whether the
+    # conflict itself turns it red again (it must not) and the error count
+    # here is the one the conflict must leave as it is.
+    a.click(*TAB_MESSAGES)
+    a.page.wait_for_timeout(500)
+    a.shot("messages-before-save")
+    a.click(*TAB_SIGNALS)
+    a.page.wait_for_timeout(300)
     a.click(*SAVE)
     a.page.wait_for_timeout(1000)
     a.shot("a-edited-and-saved")
@@ -384,6 +397,20 @@ def journey(env, browser, out):
     a.page.wait_for_timeout(800)
     a.shot("both-kept")
     a.expect(bool(names), f"both copies kept: {names}")
+    # The conflict is a notice: the Messages tab shows what the log holds
+    # after it (FEATURES.md: no red tab, no error count for a conflict).
+    a.click(*TAB_MESSAGES)
+    a.page.wait_for_timeout(600)
+    a.shot("messages-after-conflict")
+    a.click(*INFO_FILTER)
+    a.page.wait_for_timeout(400)
+    a.shot("messages-errors-only")
+    a.click(*INFO_FILTER)
+    for kind, text in a.console:
+        if kind in ("error", "pageerror", "warning"):
+            print(f"     console {kind}: {text[:300]}")
+    a.click(*TAB_SIGNALS)
+    a.page.wait_for_timeout(300)
     # 7. Sign out from the badge's menu.
     a.click(*BADGE)
     a.page.wait_for_timeout(600)
