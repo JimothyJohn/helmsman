@@ -197,14 +197,14 @@
       var msg = note();
       var send = button('Send code', null, 'primary', { type: 'submit' });
       card.appendChild(h('h2', { text: 'Sign in' }));
-      card.appendChild(h('p', { text: 'Enter your email address and we send you a eight-digit code. There is no password, and the first sign-in makes your account.' }));
+      card.appendChild(h('p', { text: 'Enter your email address and we send you an eight-digit code. There is no password, and the first sign-in makes your account.' }));
       card.appendChild(form([field('Email address', input), send, msg], function () {
         var addr = cleanEmail(input.value);
         if (!addr) { say(msg, 'Enter your email address first.', true); input.focus(); return; }
         say(msg, '');
         busy(send, 'Sending', function () { return api('POST', '/signin/start', { email: addr }); }).then(function (res) {
           if (res.gone) { return; }
-          if (res.ok) { stepCode(addr, 'We sent a eight-digit code to ' + addr + '. It works for 10 minutes.', false); }
+          if (res.ok) { stepCode(addr, 'We sent an eight-digit code to ' + addr + '. It works for 10 minutes.', false); }
           else { say(msg, res.err.message, true); input.focus(); }
         });
       }));
