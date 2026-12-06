@@ -603,6 +603,15 @@ impl Accounts {
         self.ticket.as_ref().filter(|_| self.ticket_until_ms > now_ms)
     }
 
+    /// The ticket asked for got no answer in time: another may be asked
+    /// for, at the usual pace (a late answer is still taken).
+    pub fn ticket_lost(&mut self, now_ms: u64) {
+        if self.ticket_out {
+            self.ticket_out = false;
+            self.next_ticket_ms = self.next_ticket_ms.max(now_ms + RETRY_MS);
+        }
+    }
+
     /// The chat said the ticket is no good: a new one is asked for.
     pub fn drop_ticket(&mut self) {
         self.ticket = None;
@@ -649,7 +658,7 @@ impl Accounts {
                     self.next_me_ms = now_ms + RETRY_MS;
                     if !matches!(self.who, Who::SignedIn(_)) {
                         self.trouble_status = reply.status;
-                        self.who = Who::Unreachable(unreachable_line(&reply));
+                        self.who = Who::Unreachable(unreachable_line(&reply, false));
                     }
                 }
                 None
@@ -676,7 +685,7 @@ impl Accounts {
                 } else {
                     self.next_ticket_ms = now_ms + RETRY_MS;
                     self.trouble_status = reply.status;
-                    self.ticket_trouble = Some(unreachable_line(&reply));
+                    self.ticket_trouble = Some(unreachable_line(&reply, true));
                 }
                 None
             }
@@ -704,10 +713,15 @@ impl Accounts {
 
 /// Why the service could not be used, in a line: the network only when
 /// the request got no answer; the service's own words for a refusal it
-/// explained; else what its status means.
-fn unreachable_line(reply: &Reply) -> String {
+/// explained to someone signed in (`signed_in`); a refusal with nobody
+/// signed in is the page's, which the reader cannot put right; else what
+/// its status means.
+fn unreachable_line(reply: &Reply, signed_in: bool) -> String {
     if reply.status == 0 {
         return "The account service did not answer. Check this computer's network connection, then try again in a moment.".into();
+    }
+    if !signed_in && !matches!(reply.status, 429 | 200..=299 | 500..) {
+        return "The account service refused this page, so signing in does not work here now. Nothing was changed, and it is not something you can fix from here.".into();
     }
     if let Some(m) = error_message(&reply.body) {
         return m;

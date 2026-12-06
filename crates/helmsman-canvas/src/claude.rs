@@ -1073,6 +1073,9 @@ pub const FREE_CLOSED_TEXT: &str = "The free chat is closed for now.";
 /// none came in time (made here, never by the service).
 pub const TICKET_TIMEOUT: &str = "ticket_timeout";
 
+/// The longest anything waits for a chat ticket, first or renewed, s.
+pub const TICKET_WAIT_S: u64 = 20;
+
 /// Said when the free chat needs someone signed in and nobody is
 /// (`crate::accounts`).
 pub const SIGN_IN_TEXT: &str = "Sign in to use Describe.";
@@ -1092,8 +1095,15 @@ pub enum Gate {
     Busy,
     /// It answered: a fault on its side (5xx).
     Fault,
-    /// It answered with a refusal.
+    /// It answered with a refusal, someone signed in.
     Refused,
+    /// It refused this page's question who is signed in: nobody is known
+    /// to be, and the reader cannot put it right.
+    PageRefused,
+    /// Signed in, waiting for the chat ticket.
+    Waiting,
+    /// Signed in, and the chat ticket did not come in [`TICKET_WAIT_S`].
+    TimedOut,
     /// Signed in with a ticket in hand.
     Ready,
 }
@@ -1130,6 +1140,13 @@ impl Gate {
             ),
             Self::Refused => Some(
                 "The account service refused Describe for this sign-in. Nothing was changed; sign out, then sign in again.",
+            ),
+            Self::PageRefused => Some(
+                "The account service refused this page, so Describe cannot be used here now. Nothing was changed, and it is not something you can fix from here.",
+            ),
+            Self::Waiting => Some("Waiting for the account service to let Describe run for this sign-in…"),
+            Self::TimedOut => Some(
+                "The wait for the account service timed out, so the instruction was not sent. Nothing was changed; try again in a moment.",
             ),
         }
     }

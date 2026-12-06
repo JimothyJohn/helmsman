@@ -76,7 +76,8 @@ pub struct Link {
 }
 
 /// The longest a turn waits for a new chat ticket, s.
-const HELD_FOR_S: f64 = 20.0;
+#[allow(clippy::cast_precision_loss)]
+const HELD_FOR_S: f64 = crate::claude::TICKET_WAIT_S as f64;
 
 /// The longest a sign-out waits for the last saves to the account, ms.
 const LEAVE_MS: u64 = 8_000;
@@ -477,6 +478,9 @@ pub struct PlaygroundView {
     pub sync: crate::account_sync::AccountSync,
     /// The page time of the accounts' last turn, s.
     acc_t: f64,
+    /// Since when (wall ms, page s) Describe waits for a chat ticket with
+    /// none in hand, and whether that wait has timed out.
+    ticket_wait: Option<(u64, f64, bool)>,
     /// Signing out once the last saves are back, or by this wall time.
     leaving: Option<u64>,
     /// The person's settings, the browser's copy and the account's
@@ -598,6 +602,7 @@ impl PlaygroundView {
             acc_link: AccLink::default(),
             sync: crate::account_sync::AccountSync::new(),
             acc_t: 0.0,
+            ticket_wait: None,
             leaving: None,
             settings: None,
             habits_next_ms: 0,
@@ -4095,14 +4100,35 @@ impl PlaygroundView {
         }
         let ticket = self.accounts.ticket(now).map(|t| t.text.clone());
         let signed_in = self.accounts.me().is_some();
+        // A ticket that does not come is not waited on for ever (by either
+        // clock: the wall's, or the page's when a test holds the wall).
+        let waiting = signed_in && ticket.is_none() && self.accounts.want_ticket;
+        let timed_out = if waiting {
+            let (since_ms, since_t, over) = self.ticket_wait.get_or_insert((now, self.acc_t, false));
+            let limit_ms = crate::claude::TICKET_WAIT_S * 1000;
+            if !*over && (now.saturating_sub(*since_ms) >= limit_ms || self.acc_t - *since_t >= HELD_FOR_S) {
+                *over = true;
+                self.accounts.ticket_lost(now);
+            }
+            *over
+        } else {
+            self.ticket_wait = None;
+            false
+        };
         self.chat.account = match &self.accounts.who {
             Who::Off => Gate::Off,
             Who::SignedOut => Gate::SignedOut,
-            Who::Unreachable(_) => Gate::trouble(self.accounts.trouble_status),
+            // Nobody known signed in: a refusal is the page's.
+            Who::Unreachable(_) => match Gate::trouble(self.accounts.trouble_status) {
+                Gate::Refused => Gate::PageRefused,
+                g => g,
+            },
             Who::SignedIn(_) if ticket.is_some() => Gate::Ready,
             Who::SignedIn(_) if self.accounts.ticket_trouble.is_some() => {
                 Gate::trouble(self.accounts.trouble_status)
             }
+            Who::SignedIn(_) if timed_out => Gate::TimedOut,
+            Who::SignedIn(_) if waiting => Gate::Waiting,
             Who::Unknown | Who::SignedIn(_) => Gate::Checking,
         };
         for l in [
