@@ -241,7 +241,7 @@ fn on_a_box_an_operator_sees_assign_off_on_a_simulated_point_and_nothing_is_writ
     }
 }
 
-/// ASSIGN_MAP with `beacon`, an output declared as a `sim` line.
+/// `ASSIGN_MAP` with `beacon`, an output declared as a `sim` line.
 fn with_beacon() -> String {
     format!("{ASSIGN_MAP}out beacon bool sim\n")
 }
