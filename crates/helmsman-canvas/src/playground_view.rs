@@ -218,9 +218,8 @@ fn sign_in_ui(ui: &mut egui::Ui, chrome: &mut Chrome) {
     ui.label(
         RichText::new(
             "Signing in takes your email address and a code we send to it. \
-             The editor, the diagram and the simulation work without it, \
-             and so does Describe on your own API key when this page is \
-             served from your own computer with it.",
+             The editor, the diagram and the simulation work without it. \
+             With your own API key, Describe works without an account too.",
         )
         .color(t.muted),
     );
@@ -4277,11 +4276,19 @@ impl PlaygroundView {
     fn sync_settled(&mut self) {
         let t = self.log_time();
         for n in self.sync.take_notes() {
-            if n.bad {
-                self.log.warning(t, n.text.clone());
+            // Logged here, once each: the notice below is marked seen so
+            // the log does not take it a second time. Only a failure is
+            // an error; the rest is information.
+            let level = if n.bad {
+                crate::messages::Level::Error
             } else {
-                self.log.info(t, n.text.clone());
+                crate::messages::Level::Info
+            };
+            match &n.detail {
+                Some(d) => self.log.push_detail(t, level, n.text.clone(), d.clone()),
+                None => self.log.push(t, level, n.text.clone()),
             }
+            self.seen.notice = Some(n.text.clone());
             self.proj.notice = Some((n.text, n.bad));
         }
         if std::mem::take(&mut self.sync.reload) {

@@ -157,6 +157,8 @@ pub struct Note {
     pub text: String,
     /// It is a problem.
     pub bad: bool,
+    /// The whole of it, where that says more than `text`.
+    pub detail: Option<String>,
 }
 
 /// The projects kept in the account: see the module.
@@ -286,7 +288,11 @@ impl AccountSync {
     }
 
     fn note(&mut self, text: String, bad: bool) {
-        self.notes.push(Note { text, bad });
+        self.notes.push(Note {
+            text,
+            bad,
+            detail: None,
+        });
     }
 
     fn save(&mut self) {
@@ -534,15 +540,20 @@ impl AccountSync {
                 }
                 let Ok(files) = helmsman_project::read_zip(&reply.body) else {
                     self.unreadable.insert(meta.id.clone(), meta.version);
-                    self.note(
-                        format!(
-                            "{} in your account is not a program this page can open, so it was not \
-                                 brought into this browser. Nothing here was changed. Save it to your \
-                                 account again from the page where it was made.",
-                            meta.name
-                        ),
-                        true,
+                    let text = format!(
+                        "{} in your account is not a program this page can open, so it was not \
+                         brought into this browser. Nothing here was changed. Save it to your \
+                         account again from the page where it was made.",
+                        meta.name
                     );
+                    // The version in the whole text: a newer one that
+                    // cannot be opened either is said again.
+                    let detail = format!("{text} This was its version {}.", meta.version);
+                    self.notes.push(Note {
+                        text,
+                        bad: true,
+                        detail: Some(detail),
+                    });
                     return;
                 };
                 // The local copy changed while this came: keep both.
@@ -701,7 +712,7 @@ impl AccountSync {
             .to_string();
         proj.put_quiet(&copy, files.clone());
         self.names
-            .insert(copy.clone(), format!("{shown} ({}, {date}, {who})", "conflict"));
+            .insert(copy.clone(), conflict_name(&shown, &date, &who));
         // The local copy is safe: the account's may land on it.
         if let Some(l) = self.person.links.get_mut(local) {
             l.hash = hash(&files);
@@ -1025,6 +1036,27 @@ impl AccountSync {
         }
         (!parts.is_empty()).then(|| parts.join(" · "))
     }
+}
+
+/// The longest program name the service takes, in characters.
+const NAME_MAX: usize = 120;
+
+/// `<name> (conflict, <date>, <who>)`, cut to [`NAME_MAX`]: the name
+/// gives way first, then who.
+fn conflict_name(name: &str, date: &str, who: &str) -> String {
+    let cut = |t: &str, n: usize| -> String {
+        if t.chars().count() <= n {
+            t.to_string()
+        } else {
+            let mut c: String = t.chars().take(n.saturating_sub(1)).collect();
+            c.push('…');
+            c
+        }
+    };
+    let who = cut(who, 60);
+    let tail = format!(" (conflict, {date}, {who})");
+    let room = NAME_MAX.saturating_sub(tail.chars().count()).max(1);
+    format!("{}{tail}", cut(name, room))
 }
 
 /// The programs in a list reply.

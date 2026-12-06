@@ -38,6 +38,17 @@ const SIGNED_IN_RECHECK_MS: u64 = 5 * 60_000;
 pub const RETRY_MS: u64 = 30_000;
 /// A ticket is renewed this long before it runs out, ms.
 const TICKET_MARGIN_MS: u64 = 2 * 60_000;
+/// The longest a ticket is used, from when it arrived, ms: the service
+/// gives ten minutes. `expires_at_ms` is the service's clock, so this
+/// computer's clock only shortens a ticket's life here, never lengthens it.
+const TICKET_LIFE_MS: u64 = 10 * 60_000;
+/// The shortest life a ticket just received is given, ms, whatever the
+/// two clocks say (a clock ahead of the service's would make every ticket
+/// look spent on arrival).
+const TICKET_FLOOR_MS: u64 = 5 * 60_000;
+/// Never two ticket asks closer than this, ms (a refused turn's one new
+/// ticket aside).
+const TICKET_GAP_MS: u64 = 30_000;
 
 /// What a reply's body names as its error (`error.type`).
 #[must_use]
@@ -325,6 +336,8 @@ pub struct Accounts {
     cookie: Option<String>,
     pub who: Who,
     ticket: Option<Ticket>,
+    /// Until when the ticket is used, on this computer's clock, ms.
+    ticket_until_ms: u64,
     /// The free chat is in use, so a ticket is kept fresh.
     pub want_ticket: bool,
     /// Why the last ticket could not be had (shown on the Describe tab).
@@ -363,6 +376,7 @@ impl Accounts {
             origin: None,
             cookie: None,
             ticket: None,
+            ticket_until_ms: 0,
             want_ticket: false,
             ticket_trouble: None,
             me_out: false,
@@ -494,12 +508,10 @@ impl Accounts {
             self.queue(r);
         }
         let signed_in = matches!(self.who, Who::SignedIn(_));
-        let stale = self
-            .ticket
-            .as_ref()
-            .is_none_or(|t| t.expires_at_ms <= now_ms + TICKET_MARGIN_MS);
+        let stale = self.ticket.is_none() || self.ticket_until_ms <= now_ms + TICKET_MARGIN_MS;
         if signed_in && self.want_ticket && stale && !self.ticket_out && now_ms >= self.next_ticket_ms {
             self.ticket_out = true;
+            self.next_ticket_ms = now_ms + TICKET_GAP_MS;
             let r = self.json_req(Call::Ticket, "POST", "/chat-ticket", &json!({}));
             self.queue(r);
         }
@@ -527,7 +539,7 @@ impl Accounts {
     /// is held.
     #[must_use]
     pub fn ticket(&self, now_ms: u64) -> Option<&Ticket> {
-        self.ticket.as_ref().filter(|t| t.expires_at_ms > now_ms)
+        self.ticket.as_ref().filter(|_| self.ticket_until_ms > now_ms)
     }
 
     /// The chat said the ticket is no good: a new one is asked for.
@@ -588,6 +600,9 @@ impl Accounts {
                     (reply.ok(), v["ticket"].as_str(), v["expires_at_ms"].as_u64())
                 {
                     let a = &v["allowance"];
+                    let life = exp.saturating_sub(now_ms).clamp(TICKET_FLOOR_MS, TICKET_LIFE_MS);
+                    self.ticket_until_ms = now_ms + life;
+                    self.next_ticket_ms = self.next_ticket_ms.max(now_ms + TICKET_GAP_MS);
                     self.ticket = Some(Ticket {
                         text: t.to_string(),
                         expires_at_ms: exp,
