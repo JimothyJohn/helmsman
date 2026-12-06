@@ -218,14 +218,14 @@ def request_code(env, pg, email):
     pg.get_by_label("Email address").fill(email)
     pg.get_by_role("button", name="Send code").click()
     mail = env.next_mail(email, "signin-code", before)
-    pg.get_by_label("Six-digit code").wait_for()
-    return re.search(r"\n\s+(\d{6})\n", mail).group(1)
+    pg.get_by_label("Eight-digit code").wait_for()
+    return re.search(r"\n\s+(\d{8})\n", mail).group(1)
 
 
 def sign_in(env, pg, email):
     pg.goto(env.url)
     code = request_code(env, pg, email)
-    pg.get_by_label("Six-digit code").fill(code)
+    pg.get_by_label("Eight-digit code").fill(code)
     pg.get_by_role("button", name="Sign in", exact=True).click()
     say(pg, rf"Signed in as {re.escape(email)}")
 
@@ -317,15 +317,17 @@ def t_sign_in_code(r):
     pg = r.ctx().newpage()
     pg.goto(env.url)
     say(pg, r"Sign in")
+    r.expect(not re.search(r"\ba eight", app_text(pg), re.I), f"'a eight-digit': {app_text(pg)[:400]}")
     code = request_code(env, pg, "signer@journey.test")
-    wrong = "000000" if code != "000000" else "111111"
-    pg.get_by_label("Six-digit code").fill(wrong)
+    r.expect(not re.search(r"\ba eight", app_text(pg), re.I), f"'a eight-digit' on the code screen: {app_text(pg)[:400]}")
+    wrong = "00000000" if code != "00000000" else "11111111"
+    pg.get_by_label("Eight-digit code").fill(wrong)
     pg.get_by_role("button", name="Sign in", exact=True).click()
     say(pg, r"4 tries left")
-    pg.get_by_label("Six-digit code").fill(wrong)
+    pg.get_by_label("Eight-digit code").fill(wrong)
     pg.get_by_role("button", name="Sign in", exact=True).click()
     say(pg, r"3 tries left")
-    pg.get_by_label("Six-digit code").fill(code)
+    pg.get_by_label("Eight-digit code").fill(code)
     pg.get_by_role("button", name="Sign in", exact=True).click()
     say(pg, r"Signed in as signer@journey\.test")
 
@@ -378,9 +380,9 @@ def t_keyboard_only(r):
     assert name.strip() == "Send code", f"Tab from the address landed on {name!r}"
     pg.keyboard.press("Enter")
     mail = env.next_mail("keys@journey.test", "signin-code", before)
-    code = re.search(r"\n\s+(\d{6})\n", mail).group(1)
-    pg.get_by_label("Six-digit code").wait_for()
-    tab_to("Six-digit code")
+    code = re.search(r"\n\s+(\d{8})\n", mail).group(1)
+    pg.get_by_label("Eight-digit code").wait_for()
+    tab_to("Eight-digit code")
     pg.keyboard.type(code)
     pg.keyboard.press("Tab")
     name = pg.evaluate("document.activeElement.innerText")
@@ -426,7 +428,7 @@ def t_team_journey(r):
     mia = mia_ctx.newpage()
     mia.goto(env.page + "?accounts=" + env.api + m_link[m_link.index("#"):])
     code = request_code(env, mia, "mia@outside.test")
-    mia.get_by_label("Six-digit code").fill(code)
+    mia.get_by_label("Eight-digit code").fill(code)
     mia.get_by_role("button", name="Sign in", exact=True).click()
     say(mia, r"Acme Works")
     mia.get_by_role("button", name=re.compile("Accept", re.I)).click()
@@ -508,7 +510,7 @@ def t_team_journey(r):
     bea.reload()
     say(bea, r"Send code")
     code = request_code(env, bea, "bea@acme.test")
-    bea.get_by_label("Six-digit code").fill(code)
+    bea.get_by_label("Eight-digit code").fill(code)
     bea.get_by_role("button", name="Sign in", exact=True).click()
     say(bea, r"removed")
     not_say(bea, r"Signed in as")
@@ -686,7 +688,7 @@ def narrow_walk(r, who, colleague, org_name, domain):
     no_h_scroll(r, pg, "the sign-in screen")
     code = request_code(env, pg, who)
     no_h_scroll(r, pg, "the code screen")
-    pg.get_by_label("Six-digit code").fill(code)
+    pg.get_by_label("Eight-digit code").fill(code)
     pg.get_by_role("button", name="Sign in", exact=True).click()
     say(pg, r"Signed in as")
     no_h_scroll(r, pg, "the account screen")
@@ -747,13 +749,13 @@ def t_unreachable_keeps_the_code(r):
     pg.goto(env.url)
     code = request_code(env, pg, "slowcode@journey.test")
     env.stop_relay()
-    pg.get_by_label("Six-digit code").fill(code)
+    pg.get_by_label("Eight-digit code").fill(code)
     pg.get_by_role("button", name="Sign in", exact=True).click()
     say(pg, r"did not answer|could not reach|may or may not")
     t = app_text(pg)
     r.expect(not re.search(r"nothing (was |has )?(been )?changed|not changed|no change", t, re.I),
              f"a sign-in that got no answer claims nothing changed:\n{t}")
-    assert pg.get_by_label("Six-digit code").input_value() == code, "the typed code was dropped"
+    assert pg.get_by_label("Eight-digit code").input_value() == code, "the typed code was dropped"
     not_say(pg, r"Signed in as")
 
 
@@ -783,7 +785,7 @@ def api_login(env, ctx, email):
     st, body = env.api_call(ctx, "POST", "/accounts/v1/signin/start", {"email": email})
     assert st == 202, (st, body)
     mail = env.next_mail(email, "signin-code", before)
-    code = re.search(r"\n\s+(\d{6})\n", mail).group(1)
+    code = re.search(r"\n\s+(\d{8})\n", mail).group(1)
     st, body = env.api_call(ctx, "POST", "/accounts/v1/signin/verify", {"email": email, "code": code})
     assert st == 200, (st, body)
     return body
@@ -848,7 +850,7 @@ def t_link_same_browser(r):
     pg2.goto(at(env, link[link.index("#"):]))
     until("the page to have asked who is signed in", lambda: done)
     say(pg2, r"Press Sign in")
-    assert pg2.get_by_label("Six-digit code").input_value() == code, "the link did not fill the code"
+    assert pg2.get_by_label("Eight-digit code").input_value() == code, "the link did not fill the code"
     assert "linker@journey.test" in app_text(pg2), "the link did not fill the address"
     assert not [x for x in log if "signin" in x[1]], f"the page sent a sign-in request by itself: {log}"
     not_say(pg2, r"Signed in as")
@@ -887,7 +889,7 @@ def t_link_from_another_browser(r):
     st, body = env.api_call(victim, "GET", "/accounts/v1/me")
     assert st == 401, f"the victim's browser holds a session: {st} {body}"
     # no try was spent: the real owner of the code can still use it
-    ap.get_by_label("Six-digit code").fill(code)
+    ap.get_by_label("Eight-digit code").fill(code)
     ap.get_by_role("button", name="Sign in", exact=True).click()
     say(ap, r"Signed in as attacker@evil\.test")
 
@@ -900,7 +902,7 @@ def t_hostile_link(r):
     cases = [
         "#email=%3Cimg%20src%3Dx%20onerror%3Dwindow.__xss%3D1%3E%0A%1B%5B31mred&code=12%0A3456",
         "#email=a%3Cimg%20src%3Dx%20onerror%3Dwindow.__xss%3D1%3E%40x.test&code=%3Cscript%3Ewindow.__xss%3D1%3C%2Fscript%3E",
-        "#email=%22%3E%3Cscript%3Ewindow.__xss%3D1%3C%2Fscript%3E%40x.test&code=123456",
+        "#email=%22%3E%3Cscript%3Ewindow.__xss%3D1%3C%2Fscript%3E%40x.test&code=12345678",
         "#email=bob%00%40x.test%0D%0Abcc%3Aevil%40x.test&code=1234%00",
         "#invitation=%3Cimg%20src%3Dx%20onerror%3Dwindow.__xss%3D1%3E",
         "#confirm=%3Cimg%20src%3Dx%20onerror%3Dwindow.__xss%3D1%3E%0A%1B%5B31m",
@@ -949,6 +951,8 @@ def t_confirm_link(r):
     say(anon, r"Confirm confirm\.test")
     t = app_text(anon)
     assert "Confirm Works" in t and "confirm.test" in t, f"the preview shows neither organization nor domain:\n{t}"
+    assert "boss@confirm.test" in t, f"the card does not say who asked:\n{t}"
+    assert not re.search(r"undefined|null|\bNaN\b", t), t
     assert any(x[1].endswith("/domains/confirm/preview") for x in log), log
     assert not [x for x in log if x[1].endswith("/domains/confirm")], f"opening the link confirmed it: {log}"
     assert not writes([x for x in log if not x[1].endswith("/preview")]), f"opening the link wrote: {log}"
@@ -1008,6 +1012,9 @@ def t_leave_and_sole_owner(r):
     if yes.count():
         yes.first.click()
     say(op, r"only owner|last owner|sole owner|another owner|make someone else")
+    leave_hint = op.locator("div.blk", has=op.get_by_role("button", name=re.compile(r"^Leave Leave Team"))).inner_text()
+    r.expect(not re.search(r"while others are members", leave_hint, re.I),
+             f"the standing line under Leave says the only owner cannot leave 'while others are members', and the result says it cannot leave alone either:\n{leave_hint}")
     st, body = env.api_call(oc, "GET", f"/accounts/v1/orgs/{org}")
     assert st == 200, "the only owner left"
     # the only owner alone cannot leave and is told to delete the organization
@@ -1114,6 +1121,108 @@ def t_remove_buttons(r):
     assert got["own2@roles.test"] == 1 and got["adm1@roles.test"] == 1, f"an owner is not offered Remove on an owner and an admin: {got}"
 
 
+def t_eight_digits(r):
+    env = r.env
+    c = r.ctx(viewport={"width": 360, "height": 740})
+    pg = c.newpage()
+    pg.goto(env.url)
+    code = request_code(env, pg, "narrow8@journey.test")
+    assert len(code) == 8, code
+    f = pg.get_by_label("Eight-digit code")
+    f.fill(code)
+    no_h_scroll(r, pg, "the code screen with eight digits typed")
+    box = f.bounding_box()
+    assert box and box["x"] >= 0 and box["x"] + box["width"] <= 360, f"the code field leaves the screen: {box}"
+    shown = pg.evaluate("(() => { const i = document.querySelector('input.code'); return i.scrollWidth <= i.clientWidth; })()")
+    assert shown, "the eight digits do not fit in their field"
+    pg.get_by_role("button", name="Sign in", exact=True).click()
+    say(pg, r"Signed in as narrow8@journey\.test")
+
+
+def t_six_digits_refused(r):
+    env = r.env
+    pg = r.ctx().newpage()
+    log = track(env, pg)
+    pg.goto(env.url)
+    code = request_code(env, pg, "short@journey.test")
+    for typed in ("123456", code[:7], "abcdefgh", "1234 5678", ""):
+        n = len(log)
+        pg.get_by_label("Eight-digit code").fill(typed)
+        pg.get_by_role("button", name="Sign in", exact=True).click()
+        say(pg, r"eight digits")
+        assert not [x for x in log[n:] if "signin" in x[1]], f"{typed!r}: a request was sent: {log[n:]}"
+        t = app_text(pg)
+        assert not re.search(r"tries left|wrong_code|\b4\d\d\b", t), f"{typed!r}: {t}"
+    # no try was spent by those: the real code still signs in with all five
+    pg.get_by_label("Eight-digit code").fill(code)
+    pg.get_by_role("button", name="Sign in", exact=True).click()
+    say(pg, r"Signed in as short@journey\.test")
+
+
+def t_wait_messages(r):
+    """rate_limited on making an organization, on invitations and on confirmations is said as a wait."""
+    env = r.env
+    oc = r.ctx()
+    api_login(env, oc, "busy@limits.test")
+    for i in range(5):
+        api_org(env, oc, f"Org {i}")
+    pg = oc.newpage()
+    pg.goto(env.url)
+    say(pg, r"Signed in as busy@limits\.test")
+    pg.get_by_label("Organization name").fill("The sixth")
+    pg.get_by_role("button", name="Create organization").click()
+    say(pg, r"wait|try again|later|tomorrow|too many")
+    t = app_text(pg)
+    assert not re.search(r"rate_limited|\b429\b|retry_after", t), f"a raw code is shown:\n{t}"
+    st, body = env.api_call(oc, "GET", "/accounts/v1/me")
+    assert len(body["memberships"]) == 5, "a sixth organization was made"
+    assert "The sixth" not in [m["org"]["name"] for m in body["memberships"]]
+    # invitations: 50 an hour for one organization
+    org = body["memberships"][0]["org"]["id"]
+    for i in range(50):
+        st, b = env.api_call(oc, "POST", f"/accounts/v1/orgs/{org}/invitations", {"email": f"g{i}@inv.test", "role": "guest"})
+        assert st == 201, (i, st, b)
+    pg.reload()
+    say(pg, r"Signed in as")
+    go_to_org(pg, body["memberships"][0]["org"]["name"])
+    say(pg, r"Address to invite")
+    pg.get_by_label("Address to invite").fill("one-too-many@inv.test")
+    pg.get_by_role("button", name="Send invitation").click()
+    say(pg, r"wait|try again|later|too many")
+    t = app_text(pg)
+    assert not re.search(r"rate_limited|\b429\b|retry_after", t), f"a raw code is shown:\n{t}"
+    assert not env.mails("one-too-many@inv.test", "invitation"), "an invitation was sent past the limit"
+    # confirmations: 10 an hour for one organization
+    for i in range(10):
+        st, b = env.api_call(oc, "POST", f"/accounts/v1/orgs/{org}/domains", {"domain": f"d{i}.example", "method": "mailbox", "mailbox": "admin"})
+        assert st == 201, (i, st, b)
+    pg.get_by_label("Domain", exact=True).fill("eleventh.example")
+    pg.get_by_label("Confirm from a mailbox at the domain").check()
+    pg.get_by_role("button", name="Start the claim").click()
+    say(pg, r"wait|try again|later|too many")
+    t = app_text(pg)
+    assert not re.search(r"rate_limited|\b429\b|retry_after", t), f"a raw code is shown:\n{t}"
+    assert not env.mails("admin@eleventh.example", "domain-confirmation"), "a confirmation was sent past the limit"
+
+
+def t_confirm_card_without_asker(r):
+    """A preview with no asked_by (an older service) still reads well."""
+    env = r.env
+    pg = r.ctx().newpage()
+
+    def preview(route):
+        route.fulfill(status=200, content_type="application/json",
+                      headers={"access-control-allow-origin": route.request.headers.get("origin", ""),
+                               "access-control-allow-credentials": "true"},
+                      body=json.dumps({"domain": "old.example", "org": {"id": "o_" + "0" * 32, "name": "Old Works"}, "mailbox": "admin"}))
+    pg.route(re.compile(r".*/accounts/v1/domains/confirm/preview$"), preview)
+    pg.goto(at(env, "#confirm=" + "a" * 64))
+    say(pg, r"Confirm old\.example")
+    t = app_text(pg)
+    assert "Old Works" in t, t
+    assert not re.search(r"undefined|null|\bNaN\b|\bat Old Works", t), f"the card shows a hole where the asker was:\n{t}"
+
+
 def t_delete_org_release_and_require(r):
     env = r.env
     oc = r.ctx()
@@ -1157,6 +1266,10 @@ def t_delete_org_release_and_require(r):
 
 CHECKS = [
     ("sign in by code: wrong code shows the tries left", t_sign_in_code),
+    ("eight digits fit the code field at 360 px", t_eight_digits),
+    ("a six-digit, short or lettered code is refused by the page, with no request", t_six_digits_refused),
+    ("the sixth organization in a day, the 51st invitation and the 11th confirmation say to wait", t_wait_messages),
+    ("a confirmation preview with no asker still reads well", t_confirm_card_without_asker),
     ("a sixth code in an hour is refused in plain words", t_rate_limited),
     ("a link opened in the same browser fills the code and waits for Sign in", t_link_same_browser),
     ("a stranger's link in another browser does not sign in, and says why", t_link_from_another_browser),

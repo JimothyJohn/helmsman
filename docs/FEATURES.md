@@ -747,8 +747,9 @@ menus, Voice, the Content-Security-Policy, the script's markup rules and
 scripts/account-page.sh.
 
 - **Sign in.** Account in the menu, type an address, Send code (or Enter),
-  type the six-digit code from the email, Sign in. A wrong code says how many
-  tries are left. A code works only in the browser that asked for it: the
+  type the eight-digit code from the email, Sign in. A code that is not
+  eight digits is refused by the page itself, with nothing sent. A wrong code
+  says how many tries are left. A code works only in the browser that asked for it: the
   emailed link (`#email=&code=`) fills the two fields and waits, sending
   nothing until Sign in is pressed, and leaves nothing of itself in the
   address bar. Opened in another browser, with someone else's address and
@@ -770,11 +771,12 @@ scripts/account-page.sh.
   addresses and Restore brings them back.
 - **Leave, delete, release.** Leave asks once and ends on "You left ..."
   (the sign-in screen, no error: leaving ends the person's sign-ins). The
-  only owner cannot leave, with others there or alone, and is told to hand
+  standing line under Leave says the only owner cannot leave, and the
+  only owner, with others there or alone, is told to hand
   ownership on or to delete the organization. Delete organization asks
   once. Release (a verified domain) asks once.
 - **A domain.** Claim a domain by DNS record or from a mailbox at it. The
-  mailbox link (`#confirm=`) writes nothing when opened: it shows which
+  mailbox link (`#confirm=`) writes nothing when opened: it shows who asked, which
   organization would take which domain and what that means, and confirms
   only on Confirm. Do not confirm changes nothing. The link works once; a
   second opening says it was used. Everyone with an address there is then a
@@ -786,6 +788,8 @@ scripts/account-page.sh.
 - **Failures read as words.** A read the service does not answer says it
   could not be reached and that nothing was changed; a write it does not
   answer says it may or may not have gone through, and keeps what was typed
-  (a name, a six-digit code). A sixth code in an hour says to wait. Names
+  (a name, an eight-digit code). A sixth code in an hour, the sixth organization in a day, the 51st
+  invitation and the 11th confirmation in an hour each say to wait and for
+  how long, never showing a code. Names
   are shown as text, never as markup. The `?accounts=` address is honoured
   only on a localhost page. At 360 px no screen scrolls sideways.

@@ -321,6 +321,15 @@ fn what_a_visitor_reads_follows_the_voice_rules() {
         .filter(|l| !l.starts_with('/') || l.contains(' '))
         .collect();
     bad.extend(voice_violations("account.js", &read_by_a_visitor));
+    // "a eight-digit code": the article for a word that starts with a vowel sound
+    for s in visible_html(&page()).iter().chain(&read_by_a_visitor) {
+        let lower = format!(" {} ", s.to_lowercase());
+        for w in [" a eight", " a eleven", " a hour", " a honest", " a 8-"] {
+            if lower.contains(w) {
+                bad.push(format!("grammar: {:?} in {s:?}", w.trim()));
+            }
+        }
+    }
     assert!(bad.is_empty(), "Voice (CLAUDE.md):\n{}", bad.join("\n"));
 }
 
