@@ -289,6 +289,10 @@ pub struct FilesUi {
     /// A line under a project's row, by project (the simulation signed in
     /// to an account: whose it is, whether it is saved there).
     pub notes: std::collections::BTreeMap<String, String>,
+    /// The name a project's row shows, by project, where it is not the
+    /// project's own (a program in the account keeps its own name; this
+    /// browser stores it under one a file name can hold).
+    pub titles: std::collections::BTreeMap<String, String>,
 }
 
 /// The name the popup uses for what was typed (Nick, 2026-11-24: "let
@@ -394,7 +398,12 @@ impl FilesUi {
                 continue;
             }
             let open = l.open == Some(p.name.as_str());
-            let mut text = format!("{} {}", if open { "▾" } else { "▸" }, p.name);
+            let title = self.titles.get(&p.name);
+            let mut text = format!(
+                "{} {}",
+                if open { "▾" } else { "▸" },
+                title.map_or(p.name.as_str(), String::as_str)
+            );
             if p.running {
                 text.push_str("  ● running");
             }
@@ -411,6 +420,10 @@ impl FilesUi {
                 "Your program, open. Right-click to copy, rename or delete it.".into()
             } else {
                 "Your program: click to open it. Right-click to copy, rename or delete it.".into()
+            };
+            let tip = match title {
+                Some(title) => format!("{title}, kept in this browser as {}. {tip}", p.name),
+                None => tip,
             };
             let r = if p.running && open {
                 // The running program, open: an arrow beside it deploys
@@ -440,7 +453,13 @@ impl FilesUi {
                 })
                 .inner
             } else {
-                ui.selectable_label(open, text).tip(tip.as_str())
+                // A long name is cut, never wrapped: a wrap leaves the
+                // arrow alone on the line above it.
+                ui.scope(|ui| {
+                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+                    ui.selectable_label(open, text).tip(tip.as_str())
+                })
+                .inner
             };
             chrome.hit(format!("project {}", p.name), r.rect);
             if let Some(note) = self.notes.get(&p.name) {

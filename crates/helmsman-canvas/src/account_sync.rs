@@ -182,6 +182,9 @@ pub struct AccountSync {
     /// The name a local project is made with in the account (a conflict's
     /// copy); such a project is uploaded whatever the offer said.
     names: BTreeMap<String, String>,
+    /// Programs the page could not open: id → the version that was read.
+    /// Not downloaded again until a newer one is listed.
+    unreadable: BTreeMap<String, u64>,
     /// The projects offered to bring in (empty: no offer open).
     pub offer: Vec<String>,
     notes: Vec<Note>,
@@ -240,6 +243,7 @@ impl AccountSync {
             stopped: BTreeMap::new(),
             retry_at_ms: 0,
             names: BTreeMap::new(),
+            unreadable: BTreeMap::new(),
             offer: Vec::new(),
             notes: Vec::new(),
             reload: false,
@@ -259,6 +263,7 @@ impl AccountSync {
         self.failing.clear();
         self.stopped.clear();
         self.names.clear();
+        self.unreadable.clear();
         self.offer.clear();
     }
 
@@ -527,15 +532,18 @@ impl AccountSync {
                     }
                     return;
                 }
-                let files = match helmsman_project::read_zip(&reply.body) {
-                    Ok(f) => f,
-                    Err(e) => {
-                        self.note(
-                            format!("{} could not be read from your account: {e}", meta.name),
-                            true,
-                        );
-                        return;
-                    }
+                let Ok(files) = helmsman_project::read_zip(&reply.body) else {
+                    self.unreadable.insert(meta.id.clone(), meta.version);
+                    self.note(
+                        format!(
+                            "{} in your account is not a program this page can open, so it was not \
+                                 brought into this browser. Nothing here was changed. Save it to your \
+                                 account again from the page where it was made.",
+                            meta.name
+                        ),
+                        true,
+                    );
+                    return;
                 };
                 // The local copy changed while this came: keep both.
                 let base = self.person.links.get(&local).map(|l| l.hash);
@@ -705,11 +713,14 @@ impl AccountSync {
         } else {
             meta.updated_by.clone()
         };
+        let kept_as = &self.names[&copy];
         self.note(
             format!(
-                "{local} was changed in your account by {by} while it was changed here. Both are kept: your changes are in {copy}."
+                "{shown} was changed in your account by {by} while you changed it here. Both are kept: \
+                 {local} now holds the account's version, and your changes are in {copy}, saved to \
+                 your account as \"{kept_as}\"."
             ),
-            true,
+            false,
         );
         self.save();
     }
@@ -755,7 +766,7 @@ impl AccountSync {
         let mut reserved: BTreeSet<String> = self.downloading.values().map(|(n, _)| n.clone()).collect();
         let mut work = Vec::new();
         for m in metas {
-            if self.downloading.contains_key(&m.id) {
+            if self.downloading.contains_key(&m.id) || self.unreadable.get(&m.id) == Some(&m.version) {
                 continue;
             }
             match by_id.get(&m.id) {
@@ -972,6 +983,18 @@ impl AccountSync {
             .is_some_and(|l| self.guest_in(&l.space))
     }
 
+    /// The name local project `name` has in the account, where that is
+    /// not `name` itself.
+    #[must_use]
+    pub fn account_name(&self, name: &str) -> Option<&str> {
+        self.person
+            .links
+            .get(name)
+            .map(|l| l.name.as_str())
+            .or_else(|| self.names.get(name).map(String::as_str))
+            .filter(|n| *n != name)
+    }
+
     /// What the project list says under local project `name`, signed in.
     #[must_use]
     pub fn row_note(&self, name: &str) -> Option<String> {
@@ -1015,9 +1038,7 @@ fn metas(v: &Json) -> Vec<Meta> {
 /// The service's words for a refusal, or a plain line.
 fn refusal(reply: &Reply) -> String {
     error_message(&reply.body).unwrap_or_else(|| {
-        format!(
-            "The account service answered with an error ({}); nothing was changed there.",
-            reply.status
-        )
+        "The account service could not do it just now; nothing was changed there. Try again in a moment."
+            .to_string()
     })
 }

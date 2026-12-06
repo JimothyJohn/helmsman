@@ -631,10 +631,8 @@ fn unreachable_line(reply: &Reply) -> String {
     } else if let Some(m) = error_message(&reply.body) {
         m
     } else {
-        format!(
-            "The account service answered with an error ({}). Nothing was changed; try again in a moment.",
-            reply.status
-        )
+        "The account service could not check who is signed in just now. Nothing was changed; try again in a moment."
+            .into()
     }
 }
 

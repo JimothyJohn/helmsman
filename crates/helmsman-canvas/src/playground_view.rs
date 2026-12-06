@@ -210,15 +210,17 @@ impl Link {
 /// is: what to do, and the way to the account page.
 fn sign_in_ui(ui: &mut egui::Ui, chrome: &mut Chrome) {
     let t = theme(ui);
-    let r = ui.label(RichText::new(crate::claude::SIGN_IN_TEXT).strong()).tip(
-        "Describe writes and changes programs for you. It is free to use once you sign in with your email address.",
-    );
+    let r = ui
+        .label(RichText::new(crate::claude::SIGN_IN_TEXT).strong())
+        .tip("Describe writes and changes programs for you. A daily allowance of it comes with an account.");
     chrome.hit("describe sign in text", r.rect);
     ui.add_space(4.0);
     ui.label(
         RichText::new(
             "Signing in takes your email address and a code we send to it. \
-             The editor, the diagram and the simulation work without it.",
+             The editor, the diagram and the simulation work without it, \
+             and so does Describe on your own API key when this page is \
+             served from your own computer with it.",
         )
         .color(t.muted),
     );
@@ -4116,9 +4118,9 @@ impl PlaygroundView {
         }
         let open = self.proj.open.clone();
         if let Some(mut on) = self.sync.only_me(&open) {
-            let r = ui.checkbox(&mut on, "Only me").tip(format!(
-                "When ticked, only you can see {open}; otherwise everyone in your organization can."
-            ));
+            let r = ui.checkbox(&mut on, "Only me").tip(
+                "Ticked: only you, your organization's owners and admins, and people you share it with see it.",
+            );
             chrome.hit("account only me", r.rect);
             if r.changed() {
                 self.sync.set_only_me(&open, on, &mut self.accounts);
@@ -4780,8 +4782,12 @@ impl Body for PlaygroundView {
         let mut rows = self.proj.rows();
         // Signed in: the account's view of each project.
         self.files_ui.notes.clear();
+        self.files_ui.titles.clear();
         if self.sync.me().is_some() {
             for r in &mut rows {
+                if let Some(t) = self.sync.account_name(&r.name) {
+                    self.files_ui.titles.insert(r.name.clone(), t.to_string());
+                }
                 if r.group == projects::Group::Mine && self.sync.shared(&r.name) {
                     r.group = projects::Group::Shared;
                 }
@@ -5507,7 +5513,8 @@ impl PlaygroundView {
             if free && self.free_closed_ui(ui, chrome) {
                 return;
             }
-            if free && self.chat.account == crate::claude::Gate::SignedOut {
+            // The visitor's own key needs no account.
+            if free && self.chat.account == crate::claude::Gate::SignedOut && !self.chat.has_key() {
                 sign_in_ui(ui, chrome);
                 return;
             }

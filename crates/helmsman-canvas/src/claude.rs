@@ -1092,7 +1092,7 @@ impl Gate {
             Self::Checking => Some("Checking who is signed in…"),
             Self::SignedOut => Some(SIGN_IN_TEXT),
             Self::Unreachable => Some(
-                "The account service cannot be reached from here, so Describe cannot be used now. Try again in a moment.",
+                "The account service did not answer, so Describe cannot be used now. Check this computer's network connection, then try again in a moment.",
             ),
         }
     }
@@ -1365,6 +1365,11 @@ impl Chat {
         match (self.proxy, &self.free_base) {
             (Proxy::Yes, _) => Ok(Route::Proxy),
             (Proxy::Checking, _) => Err("Checking for a local proxy…"),
+            // With accounts, the visitor's own key needs no account and
+            // wins over the free chat (docs/decisions/accounts-and-orgs.md).
+            (Proxy::No, Some(_)) if self.account != Gate::Off && self.has_key() => {
+                ApiKey::new(&self.key).map(Route::Direct).ok_or(UNAVAILABLE_TEXT)
+            }
             (Proxy::No, Some(base)) => match self.free {
                 Free::Open => match self.account.blocks() {
                     None => Ok(Route::Free(base.clone())),
