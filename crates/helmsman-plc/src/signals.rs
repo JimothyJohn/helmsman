@@ -26,6 +26,7 @@ use std::fmt;
 use std::time::Duration;
 
 use helmsman_iec::{Port, PortDir, Ty as StTy, Value as StValue};
+use helmsman_io::text::Show;
 use helmsman_io::{Binding, Dir, IoMap, MapError, Ty, Value};
 
 #[derive(Debug, Clone)]
@@ -38,6 +39,8 @@ struct Sig {
     /// The module whose output this is ([`Binding::Module`]).
     source: Option<String>,
     unit: Option<String>,
+    /// How it is shown (`min=`, `warn=`, ...); `None` when the map sets none.
+    show: Option<Show>,
     /// A placeholder no device backs ([`Binding::Sim`]).
     sim: bool,
     /// Outputs: what the links write.
@@ -174,6 +177,7 @@ impl SignalTable {
                         _ => None,
                     },
                     unit: s.unit.clone(),
+                    show: None,
                     command: safe,
                     safe,
                     error: None,
@@ -239,6 +243,20 @@ impl SignalTable {
     #[must_use]
     pub fn unit(&self, i: usize) -> Option<&str> {
         self.sigs.get(i)?.unit.as_deref()
+    }
+
+    /// How signal `i` is shown, if the map says (`min=`, `warn=`, ...).
+    #[must_use]
+    pub fn show(&self, i: usize) -> Option<Show> {
+        self.sigs.get(i)?.show
+    }
+
+    /// Records how the map's signals are shown, by name; a signal not
+    /// in `show` is shown as before.
+    pub fn set_show(&mut self, show: &BTreeMap<String, Show>) {
+        for s in &mut self.sigs {
+            s.show = show.get(&s.name).copied();
+        }
     }
 
     /// The module whose output signal `i` is, if it is one.
@@ -344,6 +362,7 @@ impl SignalTable {
             safe: zero(ty),
             source: None,
             unit: None,
+            show: None,
             sim: false,
             error: None,
             point: None,
