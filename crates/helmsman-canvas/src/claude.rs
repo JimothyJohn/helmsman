@@ -167,6 +167,22 @@ pub struct Request {
 }
 
 impl Request {
+    /// Sets header `name` to `value` (replacing one already there).
+    pub fn set_header(&mut self, name: &'static str, value: String) {
+        self.headers.retain(|(n, _)| *n != name);
+        self.headers.push((name, value));
+    }
+
+    /// The value of header `name`, when the request has it.
+    #[must_use]
+    #[allow(dead_code)] // what a test reads of a turn
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map(|(_, v)| v.as_str())
+    }
+
     /// Every header, the key's included: for the transport only.
     #[must_use]
     #[cfg_attr(not(any(test, target_arch = "wasm32")), allow(dead_code))]
@@ -674,6 +690,18 @@ impl Answer {
             .unwrap_or("");
         let why = match status {
             _ if kind == FREE_CLOSED => FREE_CLOSED_TEXT.into(),
+            _ if kind == "allowance_spent" => crate::accounts::allowance_spent_text(
+                err.as_ref().and_then(|e| e["error"]["resets_at_ms"].as_u64()),
+                crate::sim_projects::wall_ms(),
+            ),
+            _ if kind == "sign_in_required" => {
+                "Describe needs you signed in. Sign in at the top right, then try again. Nothing was changed"
+                    .into()
+            }
+            _ if kind == "ticket_expired" => {
+                "the sign-in for Describe ran out before the answer came. Try again. Nothing was changed"
+                    .into()
+            }
             // The free chat has no key on the engineer's computer; a page run
             // with one of its own does.
             401 => "the service did not accept this page's access (401). \
@@ -1036,6 +1064,40 @@ pub const FREE_CLOSED: &str = "free_chat_closed";
 /// What the Agent tab says then.
 pub const FREE_CLOSED_TEXT: &str = "The free chat is closed for now.";
 
+/// Said when the free chat needs someone signed in and nobody is
+/// (`crate::accounts`).
+pub const SIGN_IN_TEXT: &str = "Sign in to use Describe.";
+
+/// Whether the free chat may be used, as far as accounts go. A build with
+/// no accounts is [`Gate::Off`]: the free chat is as it always was.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Gate {
+    #[default]
+    Off,
+    /// Asking who is signed in, or fetching the chat ticket.
+    Checking,
+    SignedOut,
+    /// The account service did not answer.
+    Unreachable,
+    /// Signed in with a ticket in hand.
+    Ready,
+}
+
+impl Gate {
+    /// Why a free-chat turn cannot go now, as far as accounts go.
+    #[must_use]
+    pub const fn blocks(self) -> Option<&'static str> {
+        match self {
+            Self::Off | Self::Ready => None,
+            Self::Checking => Some("Checking who is signed in…"),
+            Self::SignedOut => Some(SIGN_IN_TEXT),
+            Self::Unreachable => Some(
+                "The account service cannot be reached from here, so Describe cannot be used now. Try again in a moment.",
+            ),
+        }
+    }
+}
+
 /// The free chat, as the page knows it. Only the browser's transport and
 /// the tests ever hear from it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1221,6 +1283,8 @@ pub struct Chat {
     pub takes: Takes,
     /// The survey answer went out (it is asked once).
     pub surveyed: bool,
+    /// Whether the free chat may be used as far as accounts go.
+    pub account: Gate,
     seq: u64,
     sse: Sse,
 }
@@ -1257,6 +1321,7 @@ impl Chat {
             free: Free::Checking,
             takes: Takes::default(),
             surveyed: false,
+            account: Gate::Off,
             seq: 0,
             sse: Sse::default(),
         };
@@ -1301,7 +1366,10 @@ impl Chat {
             (Proxy::Yes, _) => Ok(Route::Proxy),
             (Proxy::Checking, _) => Err("Checking for a local proxy…"),
             (Proxy::No, Some(base)) => match self.free {
-                Free::Open => Ok(Route::Free(base.clone())),
+                Free::Open => match self.account.blocks() {
+                    None => Ok(Route::Free(base.clone())),
+                    Some(why) => Err(why),
+                },
                 Free::Checking => Err("Checking the free chat…"),
                 Free::Closed { .. } => Err(FREE_CLOSED_TEXT),
                 Free::Unreachable => Err("The free chat cannot be reached from here."),

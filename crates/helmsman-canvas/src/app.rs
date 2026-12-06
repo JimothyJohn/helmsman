@@ -2997,6 +2997,9 @@ impl App {
     /// user glyph leads the name, the same for every role (Nick,
     /// 2026-11-25; the role is in the tip).
     fn login_button(&mut self, ui: &mut egui::Ui, hits: &mut Vec<(String, Rect)>) {
+        if self.source == Source::Sim {
+            self.account_spot(ui, hits);
+        }
         if self.source != Source::Box {
             return;
         }
@@ -3035,6 +3038,93 @@ impl App {
         hits.push(("sign in".to_string(), b.rect));
         if clicked || b.clicked() {
             self.login = !self.login;
+        }
+    }
+
+    /// The simulation's account (`crate::accounts`), in a build that has
+    /// accounts: Sign in (the site's account page), or who is signed in and
+    /// their organization, with Account and Sign out under it.
+    fn account_spot(&mut self, ui: &mut egui::Ui, hits: &mut Vec<(String, Rect)>) {
+        use crate::accounts::Who;
+        let Some(view) = self.sim.as_mut() else { return };
+        let narrow = ui.ctx().content_rect().width() < NARROW;
+        match &view.accounts.who {
+            Who::Off | Who::Unknown => {}
+            Who::SignedOut | Who::Unreachable(_) => {
+                let tip = match &view.accounts.who {
+                    Who::Unreachable(why) => format!("{why} Click to open the sign-in page."),
+                    _ => "Sign in with your email address to use Describe and keep your programs \
+                          and settings with you on any computer."
+                        .to_string(),
+                };
+                let b = ui.button(RichText::new("Sign in").strong()).tip(tip);
+                hits.push(("account sign in".to_string(), b.rect));
+                if b.clicked() {
+                    ui.ctx()
+                        .open_url(egui::OpenUrl::same_tab(crate::accounts::ACCOUNT_PAGE));
+                }
+            }
+            Who::SignedIn(me) => {
+                let cut = |s: &str, n: usize| {
+                    if s.chars().count() > n {
+                        format!("{}…", s.chars().take(n - 1).collect::<String>())
+                    } else {
+                        s.to_string()
+                    }
+                };
+                let org = me.home_org().map(|m| m.name.clone());
+                let text = match (&org, narrow) {
+                    (_, true) => cut(me.shown(), 10),
+                    (Some(o), false) => format!("{} · {}", cut(me.shown(), 20), cut(o, 16)),
+                    (None, false) => cut(me.shown(), 24),
+                };
+                let tip = match &org {
+                    Some(o) => format!(
+                        "Signed in as {} ({}). Programs are kept in {o}. Click for your account or to sign out.",
+                        me.shown(),
+                        me.email
+                    ),
+                    None => format!(
+                        "Signed in as {}. Programs are kept in your account. Click for your account or to sign out.",
+                        me.email
+                    ),
+                };
+                let mut sign_out = false;
+                let m = ui.menu_button(RichText::new(text).strong(), |ui| {
+                    let a = ui.button("Account").tip("Opens your account page.");
+                    if a.clicked() {
+                        ui.ctx()
+                            .open_url(egui::OpenUrl::same_tab(crate::accounts::ACCOUNT_PAGE));
+                        ui.close();
+                    }
+                    let o = ui.button("Sign out").tip(
+                        "Signs you out in this browser. Programs of your organization are removed from it.",
+                    );
+                    if o.clicked() {
+                        sign_out = true;
+                        ui.close();
+                    }
+                    (a.rect, o.rect)
+                });
+                hits.push(("account menu".to_string(), m.response.rect));
+                m.response.clone().tip(tip);
+                if let Some((a, o)) = m.inner {
+                    hits.push(("account page".to_string(), a));
+                    hits.push(("account sign out".to_string(), o));
+                }
+                let side = ui.spacing().interact_size.y;
+                let (at, _) = ui.allocate_exact_size(Vec2::splat(side), egui::Sense::hover());
+                glyphs::paint(
+                    ui.painter(),
+                    at.shrink(side * 0.12),
+                    glyphs::Icon::User,
+                    theme(ui).fg,
+                );
+                hits.push(("account glyph".to_string(), at));
+                if sign_out {
+                    view.account_sign_out();
+                }
+            }
         }
     }
 

@@ -60,10 +60,33 @@ pub struct Link {
     /// The design entries asked for their status, by address.
     #[cfg(not(target_arch = "wasm32"))]
     pub design_checks: Vec<String>,
+    /// The chat ticket of the person signed in (`crate::accounts`), sent
+    /// as `x-account-ticket` with every free-chat turn.
+    pub ticket: Option<String>,
+    /// The last turn sent, kept to send again once with a new ticket.
+    last: Option<(u64, Request)>,
+    /// A turn refused `ticket_expired`, held while a new ticket comes.
+    held: Option<crate::claude::Incoming>,
+    /// The turn already sent again (a turn is retried once).
+    retried: Option<u64>,
+    /// A held refusal let through after all.
+    released: Vec<crate::claude::Incoming>,
+}
+
+/// Whether `url` is a free-chat turn (the free chat's or the design
+/// entry's), which carries the account ticket.
+fn chat_turn(url: &str) -> bool {
+    url.ends_with("/demo/v1/messages")
 }
 
 impl Link {
-    fn send(&mut self, seq: u64, req: Request, ctx: &egui::Context) {
+    fn send(&mut self, seq: u64, mut req: Request, ctx: &egui::Context) {
+        if chat_turn(&req.url) {
+            self.last = Some((seq, req.clone()));
+            if let Some(t) = &self.ticket {
+                req.set_header("x-account-ticket", t.clone());
+            }
+        }
         #[cfg(target_arch = "wasm32")]
         self.web.send(seq, req, ctx);
         #[cfg(not(target_arch = "wasm32"))]
@@ -131,6 +154,109 @@ impl Link {
     }
 
     fn drain(&mut self) -> Vec<crate::claude::Incoming> {
+        #[cfg(target_arch = "wasm32")]
+        let got = self.web.drain();
+        #[cfg(not(target_arch = "wasm32"))]
+        let got = std::mem::take(&mut self.inbox);
+        let mut out = std::mem::take(&mut self.released);
+        for m in got {
+            if let crate::claude::Incoming::Status {
+                seq,
+                status: 401,
+                body,
+            } = &m
+                && self.ticket.is_some()
+                && self.retried != Some(*seq)
+                && self.last.as_ref().is_some_and(|(s, _)| s == seq)
+                && crate::accounts::error_type(body.as_bytes()).as_deref() == Some("ticket_expired")
+            {
+                self.retried = Some(*seq);
+                self.held = Some(m);
+                continue;
+            }
+            out.push(m);
+        }
+        out
+    }
+
+    /// A turn is waiting for a new ticket: the one it was sent with.
+    fn expired(&self) -> Option<&str> {
+        self.held.as_ref().and(self.ticket.as_deref())
+    }
+
+    /// Hands the link the ticket held now (`None`: there is none). A turn
+    /// held for a new ticket goes again with one; with no way to get one
+    /// (signed out), its refusal is let through.
+    fn renew(&mut self, ticket: Option<&str>, can_get_one: bool, ctx: &egui::Context) {
+        let old = self.ticket.take();
+        self.ticket = ticket.map(str::to_string);
+        if self.held.is_none() {
+            return;
+        }
+        match ticket {
+            Some(t) if old.as_deref() != Some(t) => {
+                self.held = None;
+                if let Some((seq, req)) = self.last.clone() {
+                    self.send(seq, req, ctx);
+                }
+            }
+            _ if !can_get_one => self.released.extend(self.held.take()),
+            _ => self.ticket = old,
+        }
+    }
+}
+
+/// The Describe tab when the free chat needs someone signed in and nobody
+/// is: what to do, and the way to the account page.
+fn sign_in_ui(ui: &mut egui::Ui, chrome: &mut Chrome) {
+    let t = theme(ui);
+    let r = ui.label(RichText::new(crate::claude::SIGN_IN_TEXT).strong()).tip(
+        "Describe writes and changes programs for you. It is free to use once you sign in with your email address.",
+    );
+    chrome.hit("describe sign in text", r.rect);
+    ui.add_space(4.0);
+    ui.label(
+        RichText::new(
+            "Signing in takes your email address and a code we send to it. \
+             The editor, the diagram and the simulation work without it.",
+        )
+        .color(t.muted),
+    );
+    ui.add_space(8.0);
+    let b = ui
+        .button("Sign in")
+        .tip("Opens the sign-in page. Come back here once you are signed in.");
+    chrome.hit("describe sign in", b.rect);
+    if b.clicked() {
+        ui.ctx()
+            .open_url(egui::OpenUrl::same_tab(crate::accounts::ACCOUNT_PAGE));
+    }
+}
+
+/// Where accounts requests go: the browser, or (natively) lists a test
+/// carries out itself against a real server and answers through `inbox`.
+#[derive(Default)]
+pub struct AccLink {
+    #[cfg(target_arch = "wasm32")]
+    web: crate::web::AccountsHttp,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub sent: Vec<crate::accounts::Req>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub inbox: Vec<(crate::accounts::Call, crate::accounts::Reply)>,
+}
+
+impl AccLink {
+    fn send(&mut self, req: crate::accounts::Req, ctx: &egui::Context) {
+        #[cfg(target_arch = "wasm32")]
+        self.web.send(req, ctx);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let _ = ctx;
+            self.sent.push(req);
+        }
+    }
+
+    fn drain(&mut self) -> Vec<(crate::accounts::Call, crate::accounts::Reply)> {
         #[cfg(target_arch = "wasm32")]
         return self.web.drain();
         #[cfg(not(target_arch = "wasm32"))]
@@ -309,6 +435,14 @@ pub struct PlaygroundView {
     /// Downloads made (natively nothing saves them: tests read them).
     #[cfg(not(target_arch = "wasm32"))]
     pub downloads: Vec<(String, Vec<u8>)>,
+    /// The person signed in to the accounts service (`crate::accounts`);
+    /// off in a build without one.
+    pub accounts: crate::accounts::Accounts,
+    /// Its transport.
+    pub acc_link: AccLink,
+    /// The wall clock the accounts use, ms since the epoch: `None` reads
+    /// the real one (tests set it).
+    pub clock_ms: Option<u64>,
 }
 
 impl PlaygroundView {
@@ -413,6 +547,9 @@ impl PlaygroundView {
             last_program: None,
             #[cfg(not(target_arch = "wasm32"))]
             downloads: Vec::new(),
+            accounts: crate::accounts::Accounts::new(),
+            acc_link: AccLink::default(),
+            clock_ms: None,
         };
         v.session.set_running(true);
         v.proj.running = Some(v.proj.open.clone());
@@ -2090,6 +2227,9 @@ impl PlaygroundView {
     /// Why a design cannot be asked for now, if it cannot: what is not the
     /// design entry's own words (those are said beside the entry).
     fn design_blocked(&self) -> Option<String> {
+        if let Some(why) = self.chat.account.blocks() {
+            return Some(why.into());
+        }
         if self.instruct.busy() {
             return Some("Still working on the last instruction.".into());
         }
@@ -3804,6 +3944,7 @@ impl PlaygroundView {
                 None => {}
             }
         }
+        self.account_tick(ctx);
         for m in self.link.drain() {
             self.chat.receive(m);
         }
@@ -3828,6 +3969,96 @@ impl PlaygroundView {
 }
 
 impl PlaygroundView {
+    /// The wall clock, ms ([`Self::clock_ms`] when a test set one).
+    #[must_use]
+    pub fn wall_ms(&self) -> u64 {
+        self.clock_ms.unwrap_or_else(crate::sim_projects::wall_ms)
+    }
+
+    /// The accounts' turn: replies taken, what is due sent, the free
+    /// chat's gate set, and the chat links handed the ticket.
+    fn account_tick(&mut self, ctx: &egui::Context) {
+        use crate::accounts::Who;
+        use crate::claude::Gate;
+        if !self.accounts.enabled() {
+            return;
+        }
+        let now = self.wall_ms();
+        self.accounts.want_ticket = self.chat.free_base().is_some();
+        for (call, reply) in self.acc_link.drain() {
+            if let Some((call, reply)) = self.accounts.receive(call, reply, now) {
+                self.account_reply(call, reply, now);
+            }
+        }
+        for e in self.accounts.take_events() {
+            self.account_event(e, now);
+        }
+        // A turn refused for its ticket: a new one is fetched for it.
+        let current = self.accounts.ticket(now).map(|t| t.text.clone());
+        let links = [
+            &self.link,
+            &self.side,
+            &self.start_link,
+            &self.summary_link,
+            &self.design_link,
+        ];
+        if links
+            .iter()
+            .any(|l| l.expired().is_some_and(|t| current.as_deref() == Some(t)))
+        {
+            self.accounts.drop_ticket();
+        }
+        self.account_due(now);
+        self.accounts.tick(now);
+        for r in self.accounts.take_requests() {
+            self.acc_link.send(r, ctx);
+        }
+        let ticket = self.accounts.ticket(now).map(|t| t.text.clone());
+        let signed_in = self.accounts.me().is_some();
+        self.chat.account = match &self.accounts.who {
+            Who::Off => Gate::Off,
+            Who::SignedOut => Gate::SignedOut,
+            Who::Unreachable(_) => Gate::Unreachable,
+            Who::SignedIn(_) if ticket.is_some() => Gate::Ready,
+            Who::SignedIn(_) if self.accounts.ticket_trouble.is_some() => Gate::Unreachable,
+            Who::Unknown | Who::SignedIn(_) => Gate::Checking,
+        };
+        for l in [
+            &mut self.link,
+            &mut self.side,
+            &mut self.start_link,
+            &mut self.summary_link,
+            &mut self.design_link,
+        ] {
+            l.renew(ticket.as_deref(), signed_in, ctx);
+        }
+        // Timers (a ticket to renew, a list to re-read) run without input.
+        ctx.request_repaint_after(std::time::Duration::from_secs(2));
+    }
+
+    /// Sign out, from the header's menu.
+    pub fn account_sign_out(&mut self) {
+        self.accounts.sign_out();
+    }
+
+    /// A reply for programs, settings or habits.
+    #[allow(clippy::unused_self, clippy::needless_pass_by_value)]
+    fn account_reply(&mut self, call: crate::accounts::Call, reply: crate::accounts::Reply, now: u64) {
+        let _ = (call, reply, now);
+    }
+
+    /// Someone signed in or out.
+    #[allow(clippy::unused_self, clippy::needless_pass_by_value)]
+    fn account_event(&mut self, e: crate::accounts::Event, now: u64) {
+        let _ = (e, now);
+    }
+
+    /// What the account needs sent at `now` besides who is signed in.
+    #[allow(clippy::unused_self)]
+    fn account_due(&mut self, now: u64) {
+        let _ = now;
+    }
+
     /// The simulation's state and clock as the label beside the run
     /// glyphs says them (`running · 12.3s`), and whether that is the
     /// good state (running, no fault).
@@ -5030,6 +5261,10 @@ impl PlaygroundView {
             // chat box; with no route at all the tab says so.
             let free = self.chat.free_base().is_some();
             if free && self.free_closed_ui(ui, chrome) {
+                return;
+            }
+            if free && self.chat.account == crate::claude::Gate::SignedOut {
+                sign_in_ui(ui, chrome);
                 return;
             }
             if self.chat.unavailable() {
