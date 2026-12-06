@@ -111,16 +111,14 @@ pub fn verdict(ui: &mut egui::Ui, h: &Health, link_down: bool, open: &mut bool, 
     let color = ink(t, h.level);
     let word = galley(ui, h.level.word(), text_size(k, 24.0), color, inner);
     let head = galley(ui, &h.headline, text_size(k, 19.0), t.fg, inner);
-    let sub = (!h.sub.is_empty()).then(|| galley(ui, &h.sub, text_size(k, 15.0), t.muted, inner));
-    let chip = h.simulated.then(|| {
-        galley(
-            ui,
-            "Simulation in this browser, no machine connected",
-            text_size(k, 14.0),
-            t.muted,
-            inner - 20.0 * k,
-        )
-    });
+    // The sub line, and for a simulation the words that no machine is
+    // connected after it, on one muted line.
+    let sub_text = match (h.sub.is_empty(), h.simulated) {
+        (_, false) => h.sub.clone(),
+        (true, true) => "Simulation in this browser, no machine connected".to_string(),
+        (false, true) => format!("{} · simulation in this browser, no machine connected", h.sub),
+    };
+    let sub = (!sub_text.is_empty()).then(|| galley(ui, &sub_text, text_size(k, 15.0), t.muted, inner));
     let mut y = pad;
     let word_at = Pos2::new(text_x, y);
     y += word.size().y;
@@ -130,14 +128,6 @@ pub fn verdict(ui: &mut egui::Ui, h: &Health, link_down: bool, open: &mut bool, 
     if let Some(s) = &sub {
         y += s.size().y + 2.0 * k;
     }
-    let chip_rect = chip.as_ref().map(|c| {
-        let r = Rect::from_min_size(
-            Pos2::new(text_x, y + 6.0 * k),
-            c.size() + Vec2::new(20.0 * k, 6.0 * k),
-        );
-        y = r.max.y;
-        r
-    });
     y = y.max(pad + 2.0 * r_mark);
 
     // The issues, under a hairline, indented under the text.
@@ -221,11 +211,6 @@ pub fn verdict(ui: &mut egui::Ui, h: &Health, link_down: bool, open: &mut bool, 
     p.galley(head_at + o, head, t.fg);
     if let Some(s) = sub {
         p.galley(sub_at + o, s, t.muted);
-    }
-    if let (Some(r), Some(c)) = (chip_rect, chip) {
-        let r = r.translate(o);
-        p.rect(r, CornerRadius::same(6), t.rule, Stroke::NONE, StrokeKind::Inside);
-        p.galley(r.min + Vec2::new(10.0 * k, 3.0 * k), c, t.muted);
     }
     if shown > 0 {
         let x0 = text_x + o.x;
@@ -375,6 +360,14 @@ pub fn cards(ui: &mut egui::Ui, cards: &[Card], k: f32, chrome: &mut Chrome) {
     }
 }
 
+/// One device row, laid out.
+struct Row {
+    head: Arc<Galley>,
+    note: Option<Arc<Galley>>,
+    state: DeviceState,
+    height: f32,
+}
+
 /// The devices as one framed list: lamp, name, how the link stands, and
 /// under it the error or where the box found it. Hit `monitor device {name}`.
 pub fn devices(ui: &mut egui::Ui, list: &[Device], link_down: bool, k: f32, chrome: &mut Chrome) {
@@ -384,12 +377,6 @@ pub fn devices(ui: &mut egui::Ui, list: &[Device], link_down: bool, k: f32, chro
     let dot = 8.0 * k;
     let x = pad + 2.0 * dot + 12.0 * k;
     let inner = (width - x - pad).max(60.0);
-    struct Row {
-        head: Arc<Galley>,
-        note: Option<Arc<Galley>>,
-        state: DeviceState,
-        height: f32,
-    }
     let rows: Vec<Row> = list
         .iter()
         .map(|d| {

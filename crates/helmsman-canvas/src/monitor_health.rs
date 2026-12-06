@@ -12,6 +12,7 @@
 
 use crate::monitor::{Feed, Fresh, OVERRUN_RECENT, Program, Run, age_text, load_lines};
 use crate::remote::SignalRow;
+use std::fmt::Write;
 
 /// How well things stand, worst last in [`Level::rank`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -325,10 +326,6 @@ fn signal_lists(rows: &[SignalRow]) -> (Vec<String>, Vec<String>) {
     (forced, missing)
 }
 
-fn lamp(level: Level) -> Option<Level> {
-    Some(level)
-}
-
 /// The verdict for what `feed` shows now (page time `now`, s).
 /// `unconfirmed`: programs a Stop was sent to that the machine has not
 /// said it stopped; `alarm`: the lines of the red alarm, which can name
@@ -473,7 +470,7 @@ pub fn health(feed: &dyn Feed, now: f64, unconfirmed: &[String], alarm: &[String
         };
         cards.push(Card {
             kind: CardKind::Programs,
-            level: lamp(worst),
+            level: Some(worst),
             word: worst.short().into(),
             value: if link_down {
                 "No current data".into()
@@ -521,7 +518,7 @@ pub fn health(feed: &dyn Feed, now: f64, unconfirmed: &[String], alarm: &[String
             level: if devices.is_empty() && !link_down {
                 None
             } else {
-                lamp(worst)
+                Some(worst)
             },
             word: if devices.is_empty() && !link_down {
                 "None".into()
@@ -552,16 +549,17 @@ pub fn health(feed: &dyn Feed, now: f64, unconfirmed: &[String], alarm: &[String
         };
         let mut tip = String::new();
         if !forced.is_empty() {
-            tip.push_str(&format!(
+            let _ = write!(
+                tip,
                 "Set by hand: {}. The program does not drive them until they are released.",
                 list(&forced)
-            ));
+            );
         }
         if !missing.is_empty() {
             if !tip.is_empty() {
                 tip.push('\n');
             }
-            tip.push_str(&format!("No reading: {}.", list(&missing)));
+            let _ = write!(tip, "No reading: {}.", list(&missing));
         }
         if tip.is_empty() {
             tip = format!(
@@ -571,7 +569,7 @@ pub fn health(feed: &dyn Feed, now: f64, unconfirmed: &[String], alarm: &[String
         }
         cards.push(Card {
             kind: CardKind::Signals,
-            level: lamp(worst),
+            level: Some(worst),
             word: worst.short().into(),
             value: if link_down {
                 "No current data".into()
@@ -633,7 +631,7 @@ pub fn health(feed: &dyn Feed, now: f64, unconfirmed: &[String], alarm: &[String
         };
         cards.push(Card {
             kind: CardKind::Scan,
-            level: lamp(worst),
+            level: Some(worst),
             word: worst.short().into(),
             value: if link_down {
                 "No current data".into()

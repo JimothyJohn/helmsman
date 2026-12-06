@@ -1115,7 +1115,7 @@ impl Monitor {
                     // Right to left: the toggle is the rightmost, so it is
                     // laid first; the group sits left of it.
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        controls(self, ui, chrome)
+                        controls(self, ui, chrome);
                     });
                 });
             });
