@@ -796,3 +796,249 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   the file on screen there never shows one. Tests: `box_projects_tests`
   (`kept`, `deleting_the_shown_file`), `ui_tests::files_tab`
   (`playground`).
+- **The playground's account** (docs/decisions/accounts-and-orgs.md; the
+  service is the relay's accounts function, its contract agent-relay's
+  docs/accounts-protocol.md). A playground built with
+  `HELMSMAN_ACCOUNTS_URL` (scripts/build-playground.sh; `make staging`
+  and `make ship` pass the relay stack's `AccountsUrl`) asks the service
+  who is signed in. A build without it behaves exactly as dev: nothing is
+  asked, and no settings copy is written or applied (Simulate, Back to
+  this box, light mode, reload, Simulate: light mode stays, and word
+  wrap, the trend's colours and the I/O tiles do not revert).
+  - *Signed out.* The header's right group shows Sign in (`account sign
+    in`); it opens the site's `/account/` page in the same tab. The
+    simulation, editing and the browser's projects are all there. The
+    Describe tab says Describe needs sign-in (`describe sign in text`)
+    with its own Sign in (`describe sign in`, the same page) and sends no
+    turn. In the browser the card ends "The editor, the diagram and the
+    simulation work without it."; natively it adds "With your own API
+    key, Describe works without an account too." On the visitor's own key
+    Describe works signed out, the turn going straight to the API on the
+    key with no ticket (decisions: "Describe and the Agent need an
+    account (or the visitor's own key)"); signed in, the own key wins
+    (docs/demo.md "Own key wins") and no ticket is asked for. Deleting a
+    project signed out says nothing about an organization.
+  - *When the service cannot be used,* Describe says why by cause, sends
+    nothing, and the simulation and the browser's projects are as they
+    were. No answer at all: the service did not answer, check this
+    computer's network connection. 429: "Too many requests went to the
+    account service just now, so Describe cannot be used yet. Nothing was
+    changed; wait a minute, then try again." 5xx: "The account service
+    has a problem on its side, so Describe cannot be used now. Nothing was
+    changed; try again in a moment." Refused: "The account service
+    refused Describe for this sign-in. Nothing was changed; sign out, then
+    sign in again." Refused asking who is signed in, with nobody shown
+    signed in: "The account service refused this page, so Describe cannot
+    be used here now. Nothing was changed, and it is not something you
+    can fix from here.", and the header says signing in does not work
+    here now; neither says to sign out. No status code or gateway text is
+    shown.
+  - *Signed in.* The badge (`account menu`) shows the person's name, or
+    the address while they have none, cut short so the header and the
+    panes keep their widths whatever the name holds (markup is drawn as
+    text). Its menu has Account (`account page`, the `/account/` page)
+    and Sign out (`account sign out`; its tooltip: "Signs you out here.
+    Programs saved to your account leave this browser; one not saved
+    stays, kept for you."). Each Describe turn carries the
+    person's chat ticket (`x-account-ticket`). A ticket's life is counted
+    from its arrival on this computer's clock (the service's expiry only
+    shortens it), held between 5 and 10 minutes and renewed 2 minutes
+    before it runs out, and tickets are asked for at least 30 s apart
+    whatever the clocks say. A turn refused `ticket_expired` fetches one
+    new ticket and goes once more; refused again, it says in plain words
+    that nothing was changed and is not retried. A turn held for a ticket
+    that does not come in 20 s says the wait for the account service
+    timed out, the instruction was not sent, and nothing was changed.
+    Until the first ticket comes Describe reads "Waiting for the account
+    service to let Describe run for this sign-in…"; none in 20 s: "The
+    wait for the account service timed out, so the instruction was not
+    sent. Nothing was changed; try again in a moment."
+    `allowance_spent` says today's turns are used up and when they come
+    back, and is not retried. Every control here is reached with Tab and
+    pressed with Enter or Space.
+  - *Programs.* The account is the true copy and this browser a cache. A
+    project made while the person is signed in is a program in their
+    home space (its `.zip`), each save naming the version it started
+    from; so is a conflict copy, and a project the person chose to bring
+    in. Nothing else goes up by itself: at a sign-in every project found
+    in this browser that is not the account's is offered (`account
+    offer`), once per project per person, even to a person who answered
+    an earlier offer. Bring them in (`account offer bring`) puts each in
+    the account and removes nothing here; Keep them in this browser only
+    (`account offer keep`) sends none and is remembered for that person.
+    A change made in another browser replaces the copy here when this one
+    has none of its own; a new browser signed in as the same person gets
+    the programs, and a linked program whose copy here is gone comes down
+    again. Changed on both sides, both are kept: the account's copy under
+    its name and this browser's beside it as `<name> (conflict, <date>,
+    <who>)`, here and in the account, and the page says so as information,
+    naming both: the project here that now holds the account's version and
+    the one holding this browser's changes. The conflict notice is logged
+    once as information and neither turns the Messages tab red nor raises
+    its error count. The conflict copy's account name is cut to the
+    service's 120 characters (the program's name first, then the address
+    to at most 60, each cut marked "…"), so a long name by a long address
+    still keeps both. Two account programs whose names make the same
+    local name both arrive (the second under a suffixed name that fits a
+    project name) and both survive a reload. Saves made with the service
+    out of reach stay here marked "not saved to your account yet" and go
+    up when it answers; a gateway's garbled reply to a save does the
+    same. A program deleted elsewhere keeps the copy here: a save answered
+    404 says "{local} is no longer in your account. It stays in this
+    browser only.", and it is not uploaded again on its own. A save that
+    reached the account unanswered (after a sign-out wait gave up)
+    leaves the account's copy holding these very bytes: the next sign-in
+    relinks it to that version with no conflict copy and no notice. A personal program moved into an
+    organization by a domain claim is followed to its new space: the next
+    save lands there, nothing says it is no longer in the account, and no
+    duplicate is made. Renamed while an upload is under way, it is one
+    program under the new name, and its account name is the name as
+    typed. In an organization's space a program's author may tick Only me
+    (`account only me`), and untick it; the account then holds it as
+    private, which the organization's owners and admins still see
+    (decisions: "Admins still see it, and sign-in says so"), and its
+    tooltip says so. A "Shared with you" row offers rename and delete
+    disabled, each saying why. A program in the account the page cannot
+    open is named in plain words, without file-format terms, and nothing
+    here changes; it is logged once as an error, and a newer version gets
+    its own entry (its detail ends "This was its version N."); a download
+    never leaves the browser's store unreadable. The Files rows show a
+    program by the account's own name, cut short on one line (never
+    wrapped) at the panel's default width, with a tooltip giving the
+    whole name and the name it is kept under here (a cut row's tooltip
+    names the whole project in a build without accounts too). Program
+    names from the account (up to 120 characters, any markup) arrive as
+    projects whose rows stay inside the Files pane, and a name never
+    becomes a path.
+  - *Sign-out and an ended session.* Signing out empties the cache: every
+    linked program in step with the account leaves this browser (the
+    project, its link and its author's name), the person's own and an
+    organization's alike. One that differs from the account gets one save
+    attempt first, and sign-out waits for it, 8 s at most. From the press
+    the badge is a disabled "Signing out…" (`account signing out`, tooltip
+    "Your last changes are being saved to your account first, then you
+    are signed out.") and a second press does nothing. The sign-out is
+    remembered before the wait: a page shut or reloaded inside it sends
+    `POST /signout` at once (`keepalive`, on `pagehide`), and a page that
+    loads with a sign-out unfinished sends it and empties the cache as
+    above before anyone is shown signed in. What still
+    differs, and anything made while signed in that never reached the
+    account, stays here as a project kept for that person, and the
+    sign-out note names it. A kept project is never uploaded to, offered
+    to or linked for anyone else: their row reads "kept for {shown}: not
+    in your account". At its own person's next sign-in it is matched to
+    its account program again (saved, or kept as a conflict copy), never
+    duplicated. To anyone reading this browser signed out, a kept project
+    looks like any other project here; a change made to it then goes to
+    its person's account at their next sign-in (one programmer per
+    browser). A session ended elsewhere, or one that ran out while the
+    page was shut, ends the same way at the page's next look, and the
+    badge is Sign in again.
+  - *Settings* (light mode, word wrap and the rest of the typed record)
+    follow the person. The browser's copy carries the person it was last
+    in step with: for that person the newer copy wins; for anyone else
+    the account's record wins when there is one, and the browser's copy
+    seeds the account only when it has none. Nobody else sees them. A
+    build with no accounts URL writes and applies no settings copy, and
+    renaming or deleting a project there writes nothing for accounts. A
+    kind of slip the Agent calls a habit (said three times) is written to
+    the account, where only the person sees it and clears it (the site's
+    `/account/` page); a habit the account already holds counts on the
+    next page. No test reaches this yet: which slips have a kind is not
+    written down here.
+  Tests: `ui_tests::accounts` (each starts its own `agent-relay-local`
+  from `HELMSMAN_ACCOUNTS_RELAY_BIN` and is skipped without it: the proof
+  of the wire), `ui_tests::accounts_offline` (no relay and no network:
+  the same rules against replies shaped after docs/accounts-protocol.md,
+  run in CI); in the browser, `scripts/playground-accounts-smoke.py`.
+
+## The Account page (the site)
+
+A page of the site (docs/account/, reached from the Account entry of the
+site menu once accounts are switched on, below), the browser client of the accounts service. It has no route of
+the box, tab or profile, so it has no row above and no parity journey: the
+walk is `make account-smoke` (scripts/account-smoke.py), which drives it in
+headless Chromium against a real accounts server given by
+`HELMSMAN_ACCOUNTS_RELAY_BIN` and is skipped, with a printed line, without
+it. What needs no browser is helmsman-canvas `tests/account_page.rs`: the
+menus, Voice, the Content-Security-Policy, the script's markup rules and
+scripts/account-page.sh.
+
+- **The accounts switch.** `window.HELMSMAN_ACCOUNTS` in docs/site.js is the
+  one switch, and the committed site has it `false`. Off: no Account entry in
+  any site menu or footer (home, programming, skipper, security, account), and
+  /account/ sends no request to any service and shows one line, "Accounts are
+  not available on this site.", with no form and no status, roadmap or
+  "coming soon". On: `scripts/account-page.sh <docs dir> <https url>` (run on
+  the copy that is published) points the page at the service and sets the line
+  to `true`, and every site page then lists Account beside Docs in its menu
+  and its footer, with `aria-current="page"` on the account page's entry. A
+  page served from localhost with `?accounts=http://127.0.0.1:<port>` points
+  the account page itself at that service and nothing else: the menus and
+  footers follow the switch in site.js alone, so on a committed (off) site no
+  page gains an Account entry. The script run again with the same address changes nothing,
+  and if it cannot do all of it (no site.js, no switch line, no meta tag, no
+  matching connect-src) it exits non-zero and leaves both files as they were.
+- **Sign in.** Account in the menu, type an address, Send code (or Enter),
+  type the eight-digit code from the email, Sign in. A code that is not
+  eight digits is refused by the page itself, with nothing sent. A wrong code
+  says how many tries are left. A code works only in the browser that asked for it: the
+  emailed link (`#email=&code=`) fills the two fields and waits, sending
+  nothing until Sign in is pressed, and leaves nothing of itself in the
+  address bar. Opened in another browser, with someone else's address and
+  code, it does not sign anyone in and says the code was asked for in a
+  different browser, with Send a new code as the way on. An address such as
+  `o'brien@acme.com` goes through the emailed link like any other. An address or
+  code in a link that is not one (markup, control characters, thousands of
+  characters) is left out and never shown. Tab and Enter alone do all of it.
+- **Your name and what is kept.** Name, Save name: kept over a reload. The
+  habits Helmsman has noted are listed, each can be cleared, or all.
+- **An organization.** Create an organization (you are its owner); invite by
+  address as Guest, Member or Admin; the invitee opens the emailed link
+  (`#invitation=`), signs in and Accepts; opened by another address it says
+  the invitation is meant for another address. Owners change a role; an
+  owner or admin Removes a member. An admin is offered Remove on admins,
+  members and guests and never on an owner; only an owner removes an
+  owner. Changing your own role away from owner, and Merge, ask a second
+  time (Yes, change my role / Yes, merge) and send nothing on the first
+  press. A person removed from a claimed domain is listed under Removed
+  addresses and Restore brings them back.
+- **Leave, delete, release.** Leave asks once and ends on "You left ..."
+  (the sign-in screen, no error: leaving ends the person's sign-ins). The
+  standing line under Leave says the only owner cannot leave, and the
+  only owner, with others there or alone, is told to hand
+  ownership on or to delete the organization. Delete organization asks
+  once. Release (a verified domain) asks once.
+- **A domain.** Claim a domain by DNS record or from a mailbox at it. The
+  mailbox link (`#confirm=`) writes nothing when opened: it shows who asked, which
+  organization would take which domain and what that means, and confirms
+  only on Confirm. Do not confirm changes nothing. The link works once; a
+  second opening says it was used. Everyone with an address there is then a
+  member at their next sign-in; the page says so: people who already have an
+  account there join at once, people at the domain who sign in later join when
+  they first sign in. On a confirmation link the card's heading holds the
+  keyboard focus. "Require organization sign-in" can be
+  switched on once a domain is verified, and off again. A guest sees only
+  the organization's name and their role.
+- **Sign out, here or everywhere, and delete the account** (the button stays
+  off until the address is typed).
+- **Failures read as words.** A read the service does not answer (the
+  confirmation preview) says it could not be reached and that nothing was
+  changed; a write it does not answer says it may or may not have gone
+  through, and keeps what was typed (a name, an eight-digit code). A Confirm
+  that gets no answer says to press Confirm again and that if it then says the
+  link has been used, the first press went through. A sign-in that gets no
+  answer keeps the code and says to press Sign in again. A request still
+  unanswered after 30 s stops and says it timed out (a read: nothing was
+  changed; a write: it may or may not have gone through). A session that ends
+  while an organization page's reads are in flight raises no page error: the
+  sign-in card shows and the late replies are ignored. A sixth code in an hour, the sixth organization in a day, the 51st
+  invitation and the 11th confirmation in an hour each say to wait and
+  for how long, each naming what was limited ("You have made as many
+  organizations today as one person may. Nothing was made."), never showing a
+  code. Names and addresses are shown as text, never as markup, and one that
+  sits inside a sentence is its own text-direction run (a `bdi` element), so
+  a hostile or very long one does not reorder or widen the words around it.
+  Changing your own role from admin to member asks a second time, like owner
+  to admin. The `?accounts=` address is honoured
+  only on a localhost page. At 360 px no screen scrolls sideways.

@@ -896,6 +896,50 @@ impl SimProjects {
         self.note(format!("Made {name}."), false);
     }
 
+    /// Puts `files` in as project `name`, quietly (a copy the account
+    /// sent, `crate::account_sync`): replacing what was stored under it.
+    /// The open project's editor takes it only when it holds no edits.
+    /// Refused (`false`, nothing changed) when the store could not take
+    /// it back ([`storable`]).
+    pub fn put_quiet(&mut self, name: &str, files: Files) -> bool {
+        if !storable(name, &files) {
+            return false;
+        }
+        if self.saved.contains_key(name) {
+            self.gens.done(&[name], &format!("replace {name}"));
+        }
+        if self.open == name && !self.dirty() {
+            self.files.clone_from(&files.0);
+            if !self.files.contains_key(&self.current) {
+                self.current = self.first_shown();
+            }
+        }
+        self.saved.insert(name.to_string(), files);
+        // A held store stays as it was until the person saves.
+        self.persist();
+        true
+    }
+
+    /// Removes project `name` from this browser, quietly (an
+    /// organization's copy when its person signs out). The open one is
+    /// left for the first example.
+    pub fn remove_quiet(&mut self, name: &str) {
+        if self.saved.remove(name).is_none() {
+            return;
+        }
+        self.history.remove(name);
+        self.gens.done(&[name], &format!("delete {name}"));
+        if self.running.as_deref() == Some(name) {
+            self.running = None;
+        }
+        if self.open == name {
+            let first = example_project(EXAMPLES[0].src).0;
+            self.open_project(&first);
+        } else {
+            self.persist();
+        }
+    }
+
     pub fn rename(&mut self, from: &str, to: &str) {
         if !project_name(to) || self.exists(to) {
             self.note(format!("{to:?} is taken or not a project name."), true);
@@ -1201,6 +1245,13 @@ fn render(
     .to_string()
 }
 
+/// Whether project `name` with `files` may be kept in the store: what
+/// [`parse`] takes back. Anything written quietly is held to it too.
+#[must_use]
+pub fn storable(name: &str, files: &Files) -> bool {
+    project_name(name) && files.check_buildable().is_ok()
+}
+
 /// What [`render`] wrote, each project held to the rules (one that breaks
 /// them is dropped, not trusted).
 type Parsed = (
@@ -1230,7 +1281,7 @@ fn parse(text: &str) -> Option<(Parsed, usize)> {
                 .filter_map(|(f, t)| Some((f.clone(), t.as_str()?.to_string())))
                 .collect(),
         );
-        if project_name(name) && read.0.len() == files.len() && read.check_buildable().is_ok() {
+        if read.0.len() == files.len() && storable(name, &read) {
             out.insert(name.clone(), read);
         } else {
             left_out += 1;
