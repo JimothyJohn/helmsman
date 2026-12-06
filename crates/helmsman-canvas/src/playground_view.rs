@@ -67,11 +67,16 @@ pub struct Link {
     last: Option<(u64, Request)>,
     /// A turn refused `ticket_expired`, held while a new ticket comes.
     held: Option<crate::claude::Incoming>,
+    /// Since when (page time, s) the turn has been held.
+    held_since: Option<f64>,
     /// The turn already sent again (a turn is retried once).
     retried: Option<u64>,
     /// A held refusal let through after all.
     released: Vec<crate::claude::Incoming>,
 }
+
+/// The longest a turn waits for a new chat ticket, s.
+const HELD_FOR_S: f64 = 20.0;
 
 /// Whether `url` is a free-chat turn (the free chat's or the design
 /// entry's), which carries the account ticket.
@@ -179,6 +184,27 @@ impl Link {
         out
     }
 
+    /// A turn held longer than [`HELD_FOR_S`] at page time `t` is let go,
+    /// failed as timed out: it was not sent again.
+    fn time_out(&mut self, t: f64) {
+        if self.held.is_none() {
+            self.held_since = None;
+            return;
+        }
+        let since = *self.held_since.get_or_insert(t);
+        if t - since < HELD_FOR_S {
+            return;
+        }
+        self.held_since = None;
+        if let Some(crate::claude::Incoming::Status { seq, .. }) = self.held.take() {
+            self.released.push(crate::claude::Incoming::Status {
+                seq,
+                status: 401,
+                body: serde_json::json!({"error": {"type": crate::claude::TICKET_TIMEOUT}}).to_string(),
+            });
+        }
+    }
+
     /// A turn is waiting for a new ticket: the one it was sent with.
     fn expired(&self) -> Option<&str> {
         self.held.as_ref().and(self.ticket.as_deref())
@@ -215,14 +241,17 @@ fn sign_in_ui(ui: &mut egui::Ui, chrome: &mut Chrome) {
         .tip("Describe writes and changes programs for you. A daily allowance of it comes with an account.");
     chrome.hit("describe sign in text", r.rect);
     ui.add_space(4.0);
-    ui.label(
-        RichText::new(
-            "Signing in takes your email address and a code we send to it. \
-             The editor, the diagram and the simulation work without it. \
-             With your own API key, Describe works without an account too.",
-        )
-        .color(t.muted),
-    );
+    // Only a build that can hold a key (natively, from the environment)
+    // says the own key is a way in; the browser's page holds none.
+    let text = if cfg!(target_arch = "wasm32") {
+        "Signing in takes your email address and a code we send to it. \
+         The editor, the diagram and the simulation work without it."
+    } else {
+        "Signing in takes your email address and a code we send to it. \
+         The editor, the diagram and the simulation work without it. \
+         With your own API key, Describe works without an account too."
+    };
+    ui.label(RichText::new(text).color(t.muted));
     ui.add_space(8.0);
     let b = ui
         .button("Sign in")
@@ -4046,9 +4075,11 @@ impl PlaygroundView {
         self.chat.account = match &self.accounts.who {
             Who::Off => Gate::Off,
             Who::SignedOut => Gate::SignedOut,
-            Who::Unreachable(_) => Gate::Unreachable,
+            Who::Unreachable(_) => Gate::trouble(self.accounts.trouble_status),
             Who::SignedIn(_) if ticket.is_some() => Gate::Ready,
-            Who::SignedIn(_) if self.accounts.ticket_trouble.is_some() => Gate::Unreachable,
+            Who::SignedIn(_) if self.accounts.ticket_trouble.is_some() => {
+                Gate::trouble(self.accounts.trouble_status)
+            }
             Who::Unknown | Who::SignedIn(_) => Gate::Checking,
         };
         for l in [
@@ -4059,6 +4090,7 @@ impl PlaygroundView {
             &mut self.design_link,
         ] {
             l.renew(ticket.as_deref(), signed_in, ctx);
+            l.time_out(self.acc_t);
         }
         // Timers (a ticket to renew, a list to re-read) run without input.
         ctx.request_repaint_after(std::time::Duration::from_secs(2));
@@ -4180,10 +4212,10 @@ impl PlaygroundView {
         let _ = now;
         match e {
             crate::accounts::Event::SignedIn(me) => {
-                self.sync.begin(me);
                 if let Some(st) = &mut self.settings {
-                    st.signed_in();
+                    st.signed_in_as(&me.id);
                 }
+                self.sync.begin(me);
                 self.habits_next_ms = 0;
             }
             crate::accounts::Event::SignedOut => {
@@ -4251,14 +4283,16 @@ impl PlaygroundView {
     /// none: made from the preference line `chrome` was restored with).
     pub fn settings_frame(&mut self, chrome: &mut Chrome, stored: &mut Option<String>) {
         let now = self.wall_ms();
-        let signed_in = self.accounts.me().is_some();
+        let signed_in = self.accounts.me().map(|m| m.id.clone());
         let st = self.settings.get_or_insert_with(|| {
             let st = crate::settings::SettingsSync::load(stored.take().as_deref(), chrome);
             st.local.apply(chrome);
             st
         });
-        if signed_in && !st.has_home() {
-            st.signed_in();
+        if let Some(id) = signed_in
+            && !st.has_home()
+        {
+            st.signed_in_as(&id);
         }
         st.frame(chrome, now);
     }

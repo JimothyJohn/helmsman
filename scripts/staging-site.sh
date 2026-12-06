@@ -143,7 +143,7 @@ check() {
       echo "FAIL  the playground on the site is not built for ${free%/} (publish again)"; bad=1
     fi
   fi
-  accounts=$(out "$RELAY_STACK" AccountsUrl)
+  accounts=${HELMSMAN_ACCOUNTS_URL-$(out "$RELAY_STACK" AccountsUrl)}
   if [ -z "$accounts" ]; then
     echo "      no accounts service on $RELAY_STACK (no AccountsUrl): not checked"
   else

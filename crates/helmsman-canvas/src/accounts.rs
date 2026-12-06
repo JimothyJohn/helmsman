@@ -113,7 +113,7 @@ pub enum Call {
 }
 
 /// One HTTP request to the accounts service, ready for a transport.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Req {
     pub call: Call,
     pub method: &'static str,
@@ -136,8 +136,29 @@ impl Req {
     }
 }
 
+/// The session cookie and the chat ticket never reach a log: what Debug
+/// shows of a secret.
+const REDACTED: &str = "<redacted>";
+
+impl std::fmt::Debug for Req {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let headers: Vec<(&str, &str)> = self
+            .headers
+            .iter()
+            .map(|(n, v)| (*n, if *n == "cookie" { REDACTED } else { v.as_str() }))
+            .collect();
+        f.debug_struct("Req")
+            .field("call", &self.call)
+            .field("method", &self.method)
+            .field("url", &self.url)
+            .field("headers", &headers)
+            .field("body", &self.body.as_ref().map(Vec::len))
+            .finish()
+    }
+}
+
 /// A reply. `status` 0: no answer at all, and `body` says why.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct Reply {
     pub status: u16,
     /// `etag` (a program's version, quoted).
@@ -147,6 +168,19 @@ pub struct Reply {
     /// `Set-Cookie` (natively; a browser never shows it to a script).
     pub set_cookie: Option<String>,
     pub body: Vec<u8>,
+}
+
+impl std::fmt::Debug for Reply {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // The body may hold a ticket: its size only.
+        f.debug_struct("Reply")
+            .field("status", &self.status)
+            .field("etag", &self.etag)
+            .field("name", &self.name)
+            .field("set_cookie", &self.set_cookie.as_ref().map(|_| REDACTED))
+            .field("body", &format_args!("{} bytes", self.body.len()))
+            .finish()
+    }
 }
 
 impl Reply {
@@ -309,13 +343,25 @@ pub enum Who {
 }
 
 /// A chat ticket and what it allows.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Ticket {
     pub text: String,
     pub expires_at_ms: u64,
     pub turns_per_day: Option<u64>,
     pub turns_today: Option<u64>,
     pub resets_at_ms: Option<u64>,
+}
+
+impl std::fmt::Debug for Ticket {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Ticket")
+            .field("text", &REDACTED)
+            .field("expires_at_ms", &self.expires_at_ms)
+            .field("turns_per_day", &self.turns_per_day)
+            .field("turns_today", &self.turns_today)
+            .field("resets_at_ms", &self.resets_at_ms)
+            .finish()
+    }
 }
 
 /// What changed, for whoever keeps things per person.
@@ -329,7 +375,6 @@ pub enum Event {
 
 /// The accounts client: who is signed in, the session (natively), the
 /// chat ticket, and the requests waiting to go.
-#[derive(Debug)]
 pub struct Accounts {
     base: Option<String>,
     origin: Option<String>,
@@ -342,12 +387,27 @@ pub struct Accounts {
     pub want_ticket: bool,
     /// Why the last ticket could not be had (shown on the Describe tab).
     pub ticket_trouble: Option<String>,
+    /// The status of the last request that failed (0: it got no answer),
+    /// for what the Describe tab says.
+    pub trouble_status: u16,
     me_out: bool,
     ticket_out: bool,
     next_me_ms: u64,
     next_ticket_ms: u64,
     outbox: Vec<Req>,
     events: Vec<Event>,
+}
+
+impl std::fmt::Debug for Accounts {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Accounts")
+            .field("base", &self.base)
+            .field("who", &self.who)
+            .field("cookie", &self.cookie.as_ref().map(|_| REDACTED))
+            .field("ticket", &self.ticket)
+            .field("ticket_trouble", &self.ticket_trouble)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Default for Accounts {
@@ -379,6 +439,7 @@ impl Accounts {
             ticket_until_ms: 0,
             want_ticket: false,
             ticket_trouble: None,
+            trouble_status: 0,
             me_out: false,
             ticket_out: false,
             next_me_ms: 0,
@@ -587,6 +648,7 @@ impl Accounts {
                 } else {
                     self.next_me_ms = now_ms + RETRY_MS;
                     if !matches!(self.who, Who::SignedIn(_)) {
+                        self.trouble_status = reply.status;
                         self.who = Who::Unreachable(unreachable_line(&reply));
                     }
                 }
@@ -613,6 +675,7 @@ impl Accounts {
                     self.ticket_trouble = None;
                 } else {
                     self.next_ticket_ms = now_ms + RETRY_MS;
+                    self.trouble_status = reply.status;
                     self.ticket_trouble = Some(unreachable_line(&reply));
                 }
                 None
@@ -639,16 +702,22 @@ impl Accounts {
     }
 }
 
-/// Why the service could not be used, in a line.
+/// Why the service could not be used, in a line: the network only when
+/// the request got no answer; the service's own words for a refusal it
+/// explained; else what its status means.
 fn unreachable_line(reply: &Reply) -> String {
     if reply.status == 0 {
-        "The account service did not answer. Check this computer's network connection, then try again in a moment.".into()
-    } else if let Some(m) = error_message(&reply.body) {
-        m
-    } else {
-        "The account service could not check who is signed in just now. Nothing was changed; try again in a moment."
-            .into()
+        return "The account service did not answer. Check this computer's network connection, then try again in a moment.".into();
     }
+    if let Some(m) = error_message(&reply.body) {
+        return m;
+    }
+    match reply.status {
+        429 => "Too many requests went to the account service just now. Nothing was changed; wait a minute, then try again.",
+        200..=299 | 500.. => "The account service has a problem on its side. Nothing was changed; try again in a moment.",
+        _ => "The account service refused the request. Nothing was changed; sign out, then sign in again.",
+    }
+    .into()
 }
 
 /// Minutes to add to UTC for the person's local time, and whether that is

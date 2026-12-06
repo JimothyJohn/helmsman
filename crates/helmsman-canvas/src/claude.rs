@@ -199,7 +199,7 @@ impl fmt::Debug for Request {
             .map(|(n, v)| {
                 (
                     *n,
-                    if *n == "x-api-key" {
+                    if *n == "x-api-key" || *n == "x-account-ticket" {
                         "<redacted>"
                     } else {
                         v.as_str()
@@ -698,6 +698,11 @@ impl Answer {
                 "Describe needs you signed in. Sign in at the top right, then try again. Nothing was changed"
                     .into()
             }
+            _ if kind == TICKET_TIMEOUT => {
+                "the wait for the account service timed out, so the instruction was not sent again. \
+                 Nothing was changed; try again in a moment"
+                    .into()
+            }
             _ if kind == "ticket_expired" => {
                 "the sign-in for Describe ran out before the answer came. Try again. Nothing was changed"
                     .into()
@@ -1064,6 +1069,10 @@ pub const FREE_CLOSED: &str = "free_chat_closed";
 /// What the Agent tab says then.
 pub const FREE_CLOSED_TEXT: &str = "The free chat is closed for now.";
 
+/// The error type a turn held for a new chat ticket is let go with when
+/// none came in time (made here, never by the service).
+pub const TICKET_TIMEOUT: &str = "ticket_timeout";
+
 /// Said when the free chat needs someone signed in and nobody is
 /// (`crate::accounts`).
 pub const SIGN_IN_TEXT: &str = "Sign in to use Describe.";
@@ -1079,11 +1088,30 @@ pub enum Gate {
     SignedOut,
     /// The account service did not answer.
     Unreachable,
+    /// It answered: too many requests (429).
+    Busy,
+    /// It answered: a fault on its side (5xx).
+    Fault,
+    /// It answered with a refusal.
+    Refused,
     /// Signed in with a ticket in hand.
     Ready,
 }
 
 impl Gate {
+    /// What a failed request to the account service with `status` (0:
+    /// no answer) closes Describe as.
+    #[must_use]
+    pub const fn trouble(status: u16) -> Self {
+        match status {
+            0 => Self::Unreachable,
+            429 => Self::Busy,
+            // An answer that could not be read is the service's fault too.
+            200..=299 | 500.. => Self::Fault,
+            _ => Self::Refused,
+        }
+    }
+
     /// Why a free-chat turn cannot go now, as far as accounts go.
     #[must_use]
     pub const fn blocks(self) -> Option<&'static str> {
@@ -1093,6 +1121,15 @@ impl Gate {
             Self::SignedOut => Some(SIGN_IN_TEXT),
             Self::Unreachable => Some(
                 "The account service did not answer, so Describe cannot be used now. Check this computer's network connection, then try again in a moment.",
+            ),
+            Self::Busy => Some(
+                "Too many requests went to the account service just now, so Describe cannot be used yet. Nothing was changed; wait a minute, then try again.",
+            ),
+            Self::Fault => Some(
+                "The account service has a problem on its side, so Describe cannot be used now. Nothing was changed; try again in a moment.",
+            ),
+            Self::Refused => Some(
+                "The account service refused Describe for this sign-in. Nothing was changed; sign out, then sign in again.",
             ),
         }
     }

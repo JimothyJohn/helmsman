@@ -655,8 +655,11 @@ impl App {
         hotkeys::swallow_text(&ctx);
         glyphs::set_hotkeys(&ctx, self.chrome.hotkeys);
         let now = ctx.input(|i| i.time);
+        // The settings record exists only where an account can keep it;
+        // a build without accounts keeps the preference line alone.
         if self.source == Source::Sim
             && let Some(sim) = self.sim.as_mut()
+            && sim.accounts.enabled()
         {
             sim.settings_frame(&mut self.chrome, &mut self.settings_copy);
         }
@@ -3207,8 +3210,16 @@ impl eframe::App for App {
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         storage.set_string(CHROME_KEY, self.chrome.saved());
         storage.set_string(crate::pane_layout::LAYOUTS_KEY, self.layouts.saved());
-        if let Some(copy) = self.sim.as_ref().and_then(PlaygroundView::settings_copy) {
-            storage.set_string(crate::settings::SETTINGS_KEY, copy);
+        // The browser's settings copy is written only while it is what is
+        // on screen (the simulation, with accounts); otherwise it is
+        // emptied, so a stale copy never lands over newer preferences.
+        if let Some(sim) = self.sim.as_ref().filter(|s| s.accounts.enabled()) {
+            let copy = if self.source == Source::Sim {
+                sim.settings_copy()
+            } else {
+                None
+            };
+            storage.set_string(crate::settings::SETTINGS_KEY, copy.unwrap_or_default());
         }
     }
 

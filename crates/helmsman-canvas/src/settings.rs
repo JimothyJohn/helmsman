@@ -10,7 +10,9 @@
 //! preference line) and uses it from the first frame; a record kept
 //! somewhere else (its **home**: today the account, `GET`/`PUT
 //! /accounts/v1/me/settings`; a box's `/api/settings` later) wins when it
-//! is newer, by `saved_at_ms`. [`SettingsSync`] only says what to ask its
+//! is newer, by `saved_at_ms`. The copy carries the person it was last in
+//! step with: for anyone else the account's record wins whatever its date,
+//! and the browser's copy only seeds an account that has none. [`SettingsSync`] only says what to ask its
 //! home for ([`Out`]); the caller carries that to whichever home there is.
 
 use serde_json::{Value as Json, json};
@@ -140,6 +142,11 @@ pub struct SettingsSync {
     pub saved_at_ms: u64,
     /// A home is there (someone signed in).
     home: bool,
+    /// Who the browser's copy was last in step with (an account's person
+    /// id); `None`: nobody yet.
+    pub person: Option<String>,
+    /// Who is signed in now, when known.
+    signing: Option<String>,
     asked: bool,
     answered: bool,
     /// A change waits to go, from this time (ms).
@@ -159,6 +166,7 @@ impl SettingsSync {
             Some(v) if v.is_object() => Self {
                 local: Settings::from_json(&v["settings"]),
                 saved_at_ms: v["saved_at_ms"].as_u64().unwrap_or(0),
+                person: v["person"].as_str().map(str::to_string),
                 ..Self::default()
             },
             _ => Self {
@@ -171,7 +179,8 @@ impl SettingsSync {
     /// The browser's copy, as text.
     #[must_use]
     pub fn browser_copy(&self) -> String {
-        json!({"settings": self.local.to_json(), "saved_at_ms": self.saved_at_ms}).to_string()
+        json!({"settings": self.local.to_json(), "saved_at_ms": self.saved_at_ms, "person": self.person})
+            .to_string()
     }
 
     /// One frame: what is on screen (`chrome`) is compared with the
@@ -191,8 +200,16 @@ impl SettingsSync {
         }
     }
 
+    /// Person `id` signed in: their record is asked for, and newest wins
+    /// only if the browser's copy was last theirs.
+    pub fn signed_in_as(&mut self, id: &str) {
+        self.signed_in();
+        self.signing = Some(id.to_string());
+    }
+
     /// A home is there now: its record is asked for.
     pub fn signed_in(&mut self) {
+        self.signing = None;
         self.home = true;
         self.asked = false;
         self.answered = false;
@@ -261,7 +278,13 @@ impl SettingsSync {
         self.answered = true;
         let theirs = body["saved_at_ms"].as_u64().unwrap_or(0);
         let empty = body["settings"].as_object().is_none_or(serde_json::Map::is_empty);
-        if !empty && theirs > self.saved_at_ms {
+        // The browser's copy is someone else's (or nobody's known): the
+        // account's record wins whatever its date.
+        let stranger = self.signing.is_some() && self.signing != self.person;
+        if self.signing.is_some() {
+            self.person.clone_from(&self.signing);
+        }
+        if !empty && (stranger || theirs > self.saved_at_ms) {
             let s = Settings::from_json(&body["settings"]);
             self.local = s.clone();
             self.saved_at_ms = theirs;
