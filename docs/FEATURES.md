@@ -733,3 +733,39 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   the file on screen there never shows one. Tests: `box_projects_tests`
   (`kept`, `deleting_the_shown_file`), `ui_tests::files_tab`
   (`playground`).
+
+## The Account page (the site)
+
+A page of the site (docs/account/, reached from the Account entry of the
+site menu), the browser client of the accounts service. It has no route of
+the box, tab or profile, so it has no row above and no parity journey: the
+walk is `make account-smoke` (scripts/account-smoke.py), which drives it in
+headless Chromium against a real accounts server given by
+`HELMSMAN_ACCOUNTS_RELAY_BIN` and is skipped, with a printed line, without
+it. What needs no browser is helmsman-canvas `tests/account_page.rs`: the
+menus, Voice, the Content-Security-Policy, the script's markup rules and
+scripts/account-page.sh.
+
+- **Sign in.** Account in the menu, type an address, Send code (or Enter),
+  type the six-digit code from the email, Sign in. A wrong code says how many
+  tries are left. The emailed link (`#email=&code=`) signs in and leaves
+  nothing of it in the address bar. Tab and Enter alone do all of it.
+- **Your name and what is kept.** Name, Save name: kept over a reload. The
+  habits Helmsman has noted are listed, each can be cleared, or all.
+- **An organization.** Create an organization (you are its owner); invite by
+  address as Guest or Member; the invitee opens the emailed link
+  (`#invitation=`), signs in and Accepts; opened by another address it says
+  the invitation is meant for another address. Owners and admins change a
+  role and Remove a member; a person removed from a claimed domain is listed
+  under Removed addresses and Restore brings them back.
+- **A domain.** Claim a domain by DNS record or from a mailbox at it; the
+  mailbox link (`#confirm=`) confirms it, once. Everyone with an address
+  there is then a member at their next sign-in. A guest sees only the
+  organization's name and their role.
+- **Sign out, here or everywhere, and delete the account** (the button stays
+  off until the address is typed).
+- **Failures read as words.** A service that does not answer says it could
+  not be reached and that nothing was changed; a sixth code in an hour says
+  to wait. Names are shown as text, never as markup. The `?accounts=`
+  address is honoured only on a localhost page. At 360 px no screen scrolls
+  sideways.
