@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Helmsman · Account</title>
+<meta name="description" content="Sign in to Helmsman, keep your programs and settings with you, and manage your organization.">
+<meta name="robots" content="noindex">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-WaZsODoe+myJlsIFTmoz0rcKW9nWAOAFSTe0wbrFwXI='; style-src 'self' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self' https://api.helmsman.advin.io http://127.0.0.1:* http://localhost:*; base-uri 'none'; form-action 'none'; object-src 'none'">
+<meta name="helmsman-accounts" content="https://api.helmsman.advin.io">
+<link rel="icon" type="image/svg+xml" href="../brand/helmsman-mark-16-yellow.svg">
+<script>(function(){try{if(localStorage.getItem('helmsman-theme')==='light'){document.documentElement.dataset.theme='light'}}catch(e){}})();</script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;700;800&amp;family=IBM+Plex+Mono:wght@400;600&amp;family=IBM+Plex+Sans:wght@400;600&amp;family=Saira+Stencil+One&amp;display=swap">
+<link rel="stylesheet" href="../site.css">
+<link rel="stylesheet" href="account.css">
+</head>
+<body>
+<header class="top">
+  <div class="wrap">
+    <a class="brand" href=".././"><img src="../brand/helmsman-mark-20-yellow.svg" alt="" width="28" height="28">HELMSMAN</a>
+    <button class="ic theme" type="button" aria-pressed="false" aria-label="Switch to light" title="Switch to light"><svg class="sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4.5"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M4.9 4.9l1.8 1.8M17.3 17.3l1.8 1.8M4.9 19.1l1.8-1.8M17.3 6.7l1.8-1.8"/></svg><svg class="moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M20.5 14.5A8.5 8.5 0 0 1 9.5 3.5a8.5 8.5 0 1 0 11 11z"/></svg></button>
+    <a class="ic" href="../help/" aria-label="Help and documentation" title="Help and documentation"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9.5"/><path d="M9.3 9.2a2.8 2.8 0 0 1 5.4 1c0 1.9-2.7 2.4-2.7 4.3"/><circle cx="12" cy="17.6" r=".6" fill="currentColor"/></svg></a>
+    <details class="menu">
+      <summary class="ic" aria-label="Menu" title="Menu"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="square" aria-hidden="true"><path d="M3 6.5h18M3 12h18M3 17.5h18"/></svg></summary>
+      <nav aria-label="Site"><div class="wrap">
+        <a href="../programming/">Programming<span>Describe it, watch it run, approve it.</span></a>
+        <a href="../skipper/">Skipper<span>The edge node that runs your machine.</span></a>
+        <a href="../find/">Device library<span>Every device Helmsman already knows how to talk to.</span></a>
+        <a href="../security/">Security<span>Who can see and change what, and how it is checked.</span></a>
+        <a href="../help/">Docs<span>How to use Helmsman, screen by screen.</span></a>
+      </div></nav>
+    </details>
+  </div>
+</header>
+<main class="acct">
+<div class="page-head">
+  <div class="wrap">
+    <p class="kicker">Your account</p>
+    <h1>Account</h1>
+    <p id="intro">Sign in with your email address to keep your programs and settings with you on any computer, and to work together with your colleagues.</p>
+  </div>
+</div>
+
+<section>
+  <div class="wrap">
+    <div id="banner"></div>
+    <div id="app"><p class="muted">Loading your account.</p></div>
+    <noscript><p>The account page needs JavaScript to be turned on in your browser.</p></noscript>
+  </div>
+</section>
+
+<section class="keep">
+  <div class="wrap">
+    <h2>What we keep</h2>
+    <p>Helmsman keeps your email address, your name, the programs you save to your account and your settings. Nothing else about you is needed to sign in, and there is no password.</p>
+    <p>Programs saved to an organization belong to it: its owners and admins can see every one of them, and its members see what the organization shares. Nobody else can see your settings or the way you work, whatever their role. The page on <a href="../security/">security</a> says how it is protected.</p>
+    <p>If you delete your account, your own programs and settings are removed after 30 days. Signing in again within that time brings the account back.</p>
+  </div>
+</section>
+</main>
+<footer>
+  <div class="wrap">
+    <span>Helmsman Factory Automation · open source (Apache 2.0)</span>
+    <nav aria-label="Footer">
+      <a href="../programming/">Programming</a>
+      <a href="../skipper/">Skipper</a>
+      <a href="../find/">Device library</a>
+      <a href="../security/">Security</a>
+      <a href="../help/">Docs</a>
+      <a href="https://github.com/JimothyJohn/helmsman">Source code</a>
+    </nav>
+  </div>
+</footer>
+<script src="../site.js"></script>
+<script src="account.js"></script>
+</body>
+</html>

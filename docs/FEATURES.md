@@ -733,3 +733,94 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   the file on screen there never shows one. Tests: `box_projects_tests`
   (`kept`, `deleting_the_shown_file`), `ui_tests::files_tab`
   (`playground`).
+
+## The Account page (the site)
+
+A page of the site (docs/account/, reached from the Account entry of the
+site menu once accounts are switched on, below), the browser client of the accounts service. It has no route of
+the box, tab or profile, so it has no row above and no parity journey: the
+walk is `make account-smoke` (scripts/account-smoke.py), which drives it in
+headless Chromium against a real accounts server given by
+`HELMSMAN_ACCOUNTS_RELAY_BIN` and is skipped, with a printed line, without
+it. What needs no browser is helmsman-canvas `tests/account_page.rs`: the
+menus, Voice, the Content-Security-Policy, the script's markup rules and
+scripts/account-page.sh.
+
+- **The accounts switch.** `window.HELMSMAN_ACCOUNTS` in docs/site.js is the
+  one switch, and the committed site has it `false`. Off: no Account entry in
+  any site menu or footer (home, programming, skipper, security, account), and
+  /account/ sends no request to any service and shows one line, "Accounts are
+  not available on this site.", with no form and no status, roadmap or
+  "coming soon". On: `scripts/account-page.sh <docs dir> <https url>` (run on
+  the copy that is published) points the page at the service and sets the line
+  to `true`, and every site page then lists Account beside Docs in its menu
+  and its footer, with `aria-current="page"` on the account page's entry. A
+  page served from localhost with `?accounts=http://127.0.0.1:<port>` points
+  the account page itself at that service and nothing else: the menus and
+  footers follow the switch in site.js alone, so on a committed (off) site no
+  page gains an Account entry. The script run again with the same address changes nothing,
+  and if it cannot do all of it (no site.js, no switch line, no meta tag, no
+  matching connect-src) it exits non-zero and leaves both files as they were.
+- **Sign in.** Account in the menu, type an address, Send code (or Enter),
+  type the eight-digit code from the email, Sign in. A code that is not
+  eight digits is refused by the page itself, with nothing sent. A wrong code
+  says how many tries are left. A code works only in the browser that asked for it: the
+  emailed link (`#email=&code=`) fills the two fields and waits, sending
+  nothing until Sign in is pressed, and leaves nothing of itself in the
+  address bar. Opened in another browser, with someone else's address and
+  code, it does not sign anyone in and says the code was asked for in a
+  different browser, with Send a new code as the way on. An address such as
+  `o'brien@acme.com` goes through the emailed link like any other. An address or
+  code in a link that is not one (markup, control characters, thousands of
+  characters) is left out and never shown. Tab and Enter alone do all of it.
+- **Your name and what is kept.** Name, Save name: kept over a reload. The
+  habits Helmsman has noted are listed, each can be cleared, or all.
+- **An organization.** Create an organization (you are its owner); invite by
+  address as Guest, Member or Admin; the invitee opens the emailed link
+  (`#invitation=`), signs in and Accepts; opened by another address it says
+  the invitation is meant for another address. Owners change a role; an
+  owner or admin Removes a member. An admin is offered Remove on admins,
+  members and guests and never on an owner; only an owner removes an
+  owner. Changing your own role away from owner, and Merge, ask a second
+  time (Yes, change my role / Yes, merge) and send nothing on the first
+  press. A person removed from a claimed domain is listed under Removed
+  addresses and Restore brings them back.
+- **Leave, delete, release.** Leave asks once and ends on "You left ..."
+  (the sign-in screen, no error: leaving ends the person's sign-ins). The
+  standing line under Leave says the only owner cannot leave, and the
+  only owner, with others there or alone, is told to hand
+  ownership on or to delete the organization. Delete organization asks
+  once. Release (a verified domain) asks once.
+- **A domain.** Claim a domain by DNS record or from a mailbox at it. The
+  mailbox link (`#confirm=`) writes nothing when opened: it shows who asked, which
+  organization would take which domain and what that means, and confirms
+  only on Confirm. Do not confirm changes nothing. The link works once; a
+  second opening says it was used. Everyone with an address there is then a
+  member at their next sign-in; the page says so: people who already have an
+  account there join at once, people at the domain who sign in later join when
+  they first sign in. On a confirmation link the card's heading holds the
+  keyboard focus. "Require organization sign-in" can be
+  switched on once a domain is verified, and off again. A guest sees only
+  the organization's name and their role.
+- **Sign out, here or everywhere, and delete the account** (the button stays
+  off until the address is typed).
+- **Failures read as words.** A read the service does not answer (the
+  confirmation preview) says it could not be reached and that nothing was
+  changed; a write it does not answer says it may or may not have gone
+  through, and keeps what was typed (a name, an eight-digit code). A Confirm
+  that gets no answer says to press Confirm again and that if it then says the
+  link has been used, the first press went through. A sign-in that gets no
+  answer keeps the code and says to press Sign in again. A request still
+  unanswered after 30 s stops and says it timed out (a read: nothing was
+  changed; a write: it may or may not have gone through). A session that ends
+  while an organization page's reads are in flight raises no page error: the
+  sign-in card shows and the late replies are ignored. A sixth code in an hour, the sixth organization in a day, the 51st
+  invitation and the 11th confirmation in an hour each say to wait and
+  for how long, each naming what was limited ("You have made as many
+  organizations today as one person may. Nothing was made."), never showing a
+  code. Names and addresses are shown as text, never as markup, and one that
+  sits inside a sentence is its own text-direction run (a `bdi` element), so
+  a hostile or very long one does not reorder or widen the words around it.
+  Changing your own role from admin to member asks a second time, like owner
+  to admin. The `?accounts=` address is honoured
+  only on a localhost page. At 360 px no screen scrolls sideways.
