@@ -38,10 +38,13 @@ in that proposal stand.
 
 ## Choices taken without asking (reversible, `decided:` on the cards)
 
-- **Sign-in code.** Six digits, ten minutes, five tries, one live code per
-  address, rate-limited per address and per client. The email also
-  carries a link that fills the code in, for the same device. Only the
-  code's hash is stored.
+- **Sign-in code.** Eight digits, ten minutes, five tries, one live code
+  per browser that asked (a code works only in the browser it was asked
+  from), rate-limited per address and per client. The email also carries
+  a link that fills the code in, for the same browser. Only the code's
+  hash is stored. (Built 2026-12-06; six digits and one code per address
+  were the first plan, changed in review. The contract is agent-relay's
+  docs/accounts-protocol.md.)
 - **Session.** A 32-byte token in an `HttpOnly`, `Secure`, `SameSite=Lax`
   cookie on the API host, held server-side as its SHA-256 (as a box's
   sessions are). Thirty days rolling. Removal from an org, a role change
