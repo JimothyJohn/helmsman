@@ -841,7 +841,7 @@ impl Monitor {
     /// The breadcrumbs of the level shown: (text, where a tap goes).
     #[must_use]
     pub fn crumbs(&self) -> Vec<(String, Option<(String, String)>)> {
-        let mut out = vec![("Overview".to_string(), None)];
+        let mut out = vec![("All programs".to_string(), None)];
         let Some((prog, prefix)) = &self.at else {
             return out;
         };
@@ -917,15 +917,9 @@ impl Monitor {
                             );
                             ui.add_space(12.0 * k);
                             monitor_view::cards(ui, &health.cards, k, chrome);
-                            if !devices.is_empty() {
-                                monitor_view::heading(ui, "Devices", k);
-                                monitor_view::devices(ui, &devices, trouble.is_some(), k, chrome);
-                                ui.add_space(8.0 * k);
-                            }
                         }
-                        // Right after the health block (Nick asked on
-                        // 2026-11-26 for the choice of what to watch at
-                        // the top; health is the first question now).
+                        // The choice of what to watch leads the outputs (Nick,
+                        // 2026-11-26), under the verdict and the cards.
                         if let Some(rows) = feed.signals() {
                             monitor_view::heading(ui, "Watch more signals", k);
                             self.signals_ui(ui, chrome, rows, map);
@@ -943,6 +937,11 @@ impl Monitor {
                             }
                             self.grid(ui, &g.tiles, k, chrome);
                             ui.add_space(6.0 * k);
+                        }
+                        if top_level && !devices.is_empty() {
+                            monitor_view::heading(ui, "Devices", k);
+                            monitor_view::devices(ui, &devices, trouble.is_some(), k, chrome);
+                            ui.add_space(8.0 * k);
                         }
                     });
             });
@@ -1115,7 +1114,9 @@ impl Monitor {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     // Right to left: the toggle is the rightmost, so it is
                     // laid first; the group sits left of it.
-                    ui.horizontal(|ui| controls(self, ui, chrome));
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        controls(self, ui, chrome)
+                    });
                 });
             });
         }
@@ -1256,11 +1257,13 @@ impl Monitor {
     fn grid(&mut self, ui: &mut egui::Ui, tiles: &[Tile], k: f32, chrome: &mut Chrome) {
         let gap = 12.0 * k;
         let width = ui.available_width();
-        // Tiles of a sensible width, 280 to 420 pt, from the left: never
-        // one tile across the whole screen.
-        let min = (280.0 * k).min(width);
-        let cols = (((width + gap) / (min + gap)).floor() as usize).max(1);
-        let w = ((width - gap * (cols - 1) as f32) / cols as f32).min(420.0 * k);
+        let min = (260.0 * k).min(width);
+        // No more columns than tiles: two tiles on a wide screen take the
+        // width between them, each up to twice the least width, where a
+        // four-column grid left half the screen empty.
+        let cols = (((width + gap) / (min + gap)).floor() as usize).clamp(1, tiles.len().max(1));
+        let w = (width - gap * (cols - 1) as f32) / cols as f32;
+        let w = if tiles.len() > cols { w.min(min * 2.0) } else { w };
         for row in tiles.chunks(cols) {
             let laid: Vec<Laid> = row.iter().map(|t| layout_tile(ui, t, k, w)).collect();
             let h = laid.iter().map(|l| l.height).fold(TAP * 2.0 * k, f32::max);
@@ -1442,14 +1445,16 @@ pub fn layout_tile(ui: &egui::Ui, t: &Tile, k: f32, w: f32) -> Laid {
                 let size = (18.0 * k).max(crate::theme::MIN_TEXT);
                 // A lamp says ON or OFF in words too, never by colour alone.
                 let value = match (lamp.value, value) {
-                    (Some(Value::Bool(on)), _) => Some(if stale {
-                        "no data"
-                    } else if on {
-                        "ON"
-                    } else {
-                        "OFF"
-                    }
-                    .to_string()),
+                    (Some(Value::Bool(on)), _) => Some(
+                        if stale {
+                            "no data"
+                        } else if on {
+                            "ON"
+                        } else {
+                            "OFF"
+                        }
+                        .to_string(),
+                    ),
                     (_, v) => v,
                 };
                 let word = matches!(lamp.value, Some(Value::Bool(_)));

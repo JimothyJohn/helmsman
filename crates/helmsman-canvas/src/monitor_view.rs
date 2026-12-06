@@ -81,7 +81,7 @@ fn mark(p: &egui::Painter, c: Pos2, r: f32, level: Level, t: Theme) {
 
 fn galley(ui: &egui::Ui, text: &str, size: f32, color: Color32, wrap: f32) -> Arc<Galley> {
     let mut job = LayoutJob::simple(text.to_string(), FontId::proportional(size), color, wrap.max(1.0));
-    job.wrap.break_anywhere = true;
+    job.wrap.break_anywhere = false;
     ui.fonts_mut(|f| f.layout_job(job))
 }
 
@@ -105,18 +105,18 @@ pub fn heading(ui: &mut egui::Ui, text: &str, k: f32) {
 pub fn verdict(ui: &mut egui::Ui, h: &Health, link_down: bool, open: &mut bool, k: f32, chrome: &mut Chrome) {
     let t = theme(ui);
     let width = ui.available_width();
-    let (pad, stripe, r_mark) = (16.0 * k, 6.0 * k, 24.0 * k);
+    let (pad, stripe, r_mark) = (12.0 * k, 5.0 * k, 18.0 * k);
     let text_x = stripe + pad + 2.0 * r_mark + pad;
     let inner = (width - text_x - pad).max(60.0);
     let color = ink(t, h.level);
-    let word = galley(ui, h.level.word(), text_size(k, 30.0), color, inner);
-    let head = galley(ui, &h.headline, text_size(k, 22.0), t.fg, inner);
-    let sub = (!h.sub.is_empty()).then(|| galley(ui, &h.sub, text_size(k, 16.0), t.muted, inner));
+    let word = galley(ui, h.level.word(), text_size(k, 24.0), color, inner);
+    let head = galley(ui, &h.headline, text_size(k, 19.0), t.fg, inner);
+    let sub = (!h.sub.is_empty()).then(|| galley(ui, &h.sub, text_size(k, 15.0), t.muted, inner));
     let chip = h.simulated.then(|| {
         galley(
             ui,
             "Simulation in this browser, no machine connected",
-            text_size(k, 15.0),
+            text_size(k, 14.0),
             t.muted,
             inner - 20.0 * k,
         )
@@ -132,8 +132,8 @@ pub fn verdict(ui: &mut egui::Ui, h: &Health, link_down: bool, open: &mut bool, 
     }
     let chip_rect = chip.as_ref().map(|c| {
         let r = Rect::from_min_size(
-            Pos2::new(text_x, y + 8.0 * k),
-            c.size() + Vec2::new(20.0 * k, 8.0 * k),
+            Pos2::new(text_x, y + 6.0 * k),
+            c.size() + Vec2::new(20.0 * k, 6.0 * k),
         );
         y = r.max.y;
         r
@@ -225,7 +225,7 @@ pub fn verdict(ui: &mut egui::Ui, h: &Health, link_down: bool, open: &mut bool, 
     if let (Some(r), Some(c)) = (chip_rect, chip) {
         let r = r.translate(o);
         p.rect(r, CornerRadius::same(6), t.rule, Stroke::NONE, StrokeKind::Inside);
-        p.galley(r.min + Vec2::new(10.0 * k, 4.0 * k), c, t.muted);
+        p.galley(r.min + Vec2::new(10.0 * k, 3.0 * k), c, t.muted);
     }
     if shown > 0 {
         let x0 = text_x + o.x;
@@ -276,10 +276,10 @@ pub fn cards(ui: &mut egui::Ui, cards: &[Card], k: f32, chrome: &mut Chrome) {
     let t = theme(ui);
     let gap = 12.0 * k;
     let width = ui.available_width();
-    let min = 220.0 * k;
+    let min = 170.0 * k;
     let cols = (((width + gap) / (min + gap)).floor() as usize).clamp(1, cards.len().max(1));
     let w = (width - gap * (cols - 1) as f32) / cols as f32;
-    let pad = 14.0 * k;
+    let pad = 12.0 * k;
     for row in cards.chunks(cols) {
         struct Laid {
             title: Arc<Galley>,
@@ -295,12 +295,12 @@ pub fn cards(ui: &mut egui::Ui, cards: &[Card], k: f32, chrome: &mut Chrome) {
                 let lvl = c.level;
                 let color = lvl.map_or(t.muted, |l| ink(t, l));
                 let inner = w - 2.0 * pad;
-                let title = galley(ui, c.kind.title(), text_size(k, 16.0), t.muted, inner);
-                let word = galley(ui, &c.word, text_size(k, 16.0), color, inner * 0.6);
+                let title = galley(ui, c.kind.title(), text_size(k, 15.0), t.muted, inner);
+                let word = galley(ui, &c.word, text_size(k, 15.0), color, inner * 0.6);
                 let value = galley(
                     ui,
                     &c.value,
-                    text_size(k, 22.0),
+                    text_size(k, 20.0),
                     if lvl == Some(Level::NoData) { t.muted } else { t.fg },
                     inner,
                 );
@@ -363,7 +363,11 @@ pub fn cards(ui: &mut egui::Ui, cards: &[Card], k: f32, chrome: &mut Chrome) {
                 );
             }
             let _ = ui
-                .interact(r, ui.scope_id().with(("monitor-card", c.kind.key())), Sense::hover())
+                .interact(
+                    r,
+                    ui.scope_id().with(("monitor-card", c.kind.key())),
+                    Sense::hover(),
+                )
                 .tip(&c.tip);
             chrome.hit(format!("monitor card {}", c.kind.key()), r);
         }
@@ -398,7 +402,7 @@ pub fn devices(ui: &mut egui::Ui, list: &[Device], link_down: bool, k: f32, chro
             let size = text_size(k, 18.0);
             let mut job = LayoutJob::default();
             job.wrap.max_width = inner;
-            job.wrap.break_anywhere = true;
+            job.wrap.break_anywhere = false;
             job.append(&d.name, 0.0, TextFormat::simple(FontId::proportional(size), t.fg));
             let (word, color) = if link_down {
                 ("No current data", t.muted)

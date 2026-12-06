@@ -386,7 +386,7 @@ pub fn health(feed: &dyn Feed, now: f64, unconfirmed: &[String], alarm: &[String
         issues.push(Issue {
             level: Level::Problem,
             what: format!(
-                "The stop sent to {} is not confirmed: the machine has not said it stopped.",
+                "The stop sent to {} is not confirmed: the machine has not answered it.",
                 list(unconfirmed)
             ),
             check: "Use the machine's own stop and look at how it stands.".into(),
@@ -394,7 +394,7 @@ pub fn health(feed: &dyn Feed, now: f64, unconfirmed: &[String], alarm: &[String
     } else if !alarm.is_empty() {
         issues.push(Issue {
             level: Level::Problem,
-            what: "A stop that was sent is not confirmed: the machine has not said it stopped.".into(),
+            what: "A stop that was sent is not confirmed: the machine has not answered it.".into(),
             check: "Use the machine's own stop and look at how it stands.".into(),
         });
     }
