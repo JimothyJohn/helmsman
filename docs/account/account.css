@@ -56,3 +56,4 @@
 .acct #app>div>button.btn:first-child{margin:0 0 20px}
 .acct .blk h3+h3,.acct .blk form+h3,.acct .blk p+h3,.acct .blk ul+h3{margin-top:28px}
 .acct .blk form button.btn[type=submit]{margin-top:4px}
+.acct h2:focus-visible,.acct h3:focus-visible{width:fit-content;max-width:100%}

@@ -26,6 +26,7 @@
   var BASE = apiBase();
 
   var me = null;
+  var wantedInvitation = null;
 
   // ---- small helpers -------------------------------------------------
 
@@ -274,10 +275,18 @@
       })));
 
     // invitations
-    if ((me.invitations || []).length) {
+    var wanted = wantedInvitation;
+    wantedInvitation = null;
+    var invList = (me.invitations || []).slice();
+    if (wanted) {
+      var hit = invList.filter(function (i) { return i.id === wanted; })[0];
+      if (hit) { invList.splice(invList.indexOf(hit), 1); invList.unshift(hit); }
+      else { banner('The invitation in your link is not waiting for ' + person.email + '. It is meant for another address, or it has expired or been answered. Sign out and sign in with the address that was invited to see it.', true); }
+    }
+    if (invList.length) {
       var invMsg = note();
       var ul = h('ul', { class: 'plain' });
-      me.invitations.forEach(function (inv) {
+      invList.forEach(function (inv) {
         var acc = button('Accept', null, 'primary small');
         var dec = button('Decline', null, 'small');
         acc.setAttribute('aria-label', 'Accept the invitation to ' + inv.org.name);
@@ -286,7 +295,7 @@
           acc.disabled = dec.disabled = true;
           api('POST', '/invitations/' + enc(inv.id) + '/accept').then(function (res) {
             if (res.gone) { return; }
-            if (res.ok) { me = res.data; home('You joined ' + inv.org.name + ' as ' + role(inv.role).toLowerCase() + '.'); }
+            if (res.ok) { me = res.data; banner(''); home('You joined ' + inv.org.name + ' as ' + role(inv.role).toLowerCase() + '.'); }
             else { acc.disabled = dec.disabled = false; say(invMsg, res.err.message, true); }
           });
         });
@@ -294,7 +303,7 @@
           acc.disabled = dec.disabled = true;
           api('POST', '/invitations/' + enc(inv.id) + '/decline').then(function (res) {
             if (res.gone) { return; }
-            if (res.ok) { return refreshMe().then(function () { home('Invitation to ' + inv.org.name + ' declined.'); }); }
+            if (res.ok) { banner(''); return refreshMe().then(function () { home('Invitation to ' + inv.org.name + ' declined.'); }); }
             acc.disabled = dec.disabled = false; say(invMsg, res.err.message, true);
           });
         });
@@ -304,6 +313,9 @@
       });
       root.appendChild(h('div', { class: 'blk' }, h('h3', { text: 'Invitations waiting' }), ul, invMsg));
     }
+
+    // what Helmsman has learned
+    habitsBlock(root);
 
     // organizations
     var orgUl = h('ul', { class: 'plain' });
@@ -364,6 +376,41 @@
 
     if (msg) { var top = note(); root.insertBefore(top, root.children[1]); say(top, msg); }
     focusHeading(root);
+  }
+
+  function habitsBlock(root) {
+    var s = section(root, 'What Helmsman has learned about how you work', function (body, s) {
+      return api('GET', '/me/habits').then(function (res) {
+        clear(body);
+        if (res.gone) { return; }
+        body.appendChild(h('p', { text: 'Only you can see these. Not even the owners of your organizations can. You can clear one, or all of them, at any time.' }));
+        if (!res.ok) { body.appendChild(failP(res)); return; }
+        var list = res.data.habits || [];
+        if (!list.length) { body.appendChild(h('p', { class: 'hint', text: 'Nothing yet. What Helmsman notices about how you work will be listed here.' })); return; }
+        var ul = h('ul', { class: 'plain' });
+        list.forEach(function (x) {
+          var b = button('Clear', function () {
+            b.disabled = true;
+            api('DELETE', '/me/habits/' + enc(x.id)).then(function (r) {
+              if (r.gone) { return; }
+              if (r.ok) { s.reload('Cleared.'); } else { b.disabled = false; s.say(r.err.message, true); }
+            });
+          }, 'small', { 'aria-label': 'Clear: ' + x.text });
+          ul.appendChild(h('li', null,
+            h('p', null, h('strong', { text: x.kind }), ': ' + x.text),
+            h('p', { class: 'hint', text: 'Seen ' + x.count + ' ' + (x.count === 1 ? 'time' : 'times') + ', last on ' + date(x.last_at_ms) + '.' }),
+            b));
+        });
+        body.appendChild(ul);
+        body.appendChild(h('div', { class: 'row' }, askButton('Clear all', 'Clear everything listed here?', 'Yes, clear all', function () {
+          api('DELETE', '/me/habits').then(function (r) {
+            if (r.gone) { return; }
+            if (r.ok) { s.reload('All cleared.'); } else { s.reload(r.err.message, true); }
+          });
+        })));
+      });
+    });
+    s.load();
   }
 
   function signOut(everywhere, btn, msg) {
@@ -456,7 +503,7 @@
       return api('GET', '/orgs/' + enc(orgId)).then(function (res) {
         if (res.gone) { return res; }
         if (res.ok && res.data) {
-          ctx.org = Object.assign({}, ctx.org, res.data.org || res.data);
+          ctx.org = Object.assign({}, ctx.org, res.data);
           clear(title); title.textContent = ctx.org.name;
           drawSub();
         } else if (!res.ok) { say(topMsg, res.err.message, true); }
@@ -482,8 +529,10 @@
           var canChange = isAdmin && (isOwner || p.role === 'member' || p.role === 'admin');
           if (canChange) {
             var opts = [];
-            if (domains.indexOf(domainOf(p.email)) >= 0) { opts = (isOwner ? ['owner'] : []).concat(['admin', 'member']); }
-            else { opts = ['guest'].concat(domains.length === 0 ? ['member'] : []); }
+            if (!isOwner) { opts = ['admin', 'member']; }
+            else if (domains.length === 0) { opts = ['owner', 'admin', 'member', 'guest']; }
+            else if (domains.indexOf(domainOf(p.email)) >= 0) { opts = ['owner', 'admin', 'member']; }
+            else { opts = ['guest']; }
             if (opts.indexOf(p.role) < 0) { opts.unshift(p.role); }
             var sel = h('select', { 'aria-label': 'Role of ' + who });
             opts.forEach(function (o) { var op = h('option', { value: o, text: role(o) }); if (o === p.role) { op.selected = true; } sel.appendChild(op); });
@@ -503,7 +552,7 @@
           var act = h('td', { class: 'act' });
           if (isAdmin && !self && (isOwner || p.role === 'member' || p.role === 'guest')) {
             var byDom = domains.indexOf(domainOf(p.email)) >= 0;
-            act.appendChild(askButton('Remove', 'Remove ' + who + '?' + (byDom ? ' They cannot sign in until you restore them.' : ''), 'Yes, remove', function () {
+            act.appendChild(askButton('Remove', 'Remove ' + who + '?' + (byDom ? ' They cannot sign in until you restore them.' : ' They lose their place in this organization.'), 'Yes, remove', function () {
               api('DELETE', '/orgs/' + enc(orgId) + '/members/' + enc(p.person_id)).then(function (r) {
                 if (r.gone) { return; }
                 if (r.ok) { s.reload(who + ' was removed. Their sign-ins ended.'); } else { s.reload(r.err.message, true); }
@@ -675,7 +724,7 @@
         li.appendChild(h('div', { class: 'row' }, chk));
         li.appendChild(cm); li.appendChild(result);
       } else if (!verified && c.method === 'mailbox') {
-        li.appendChild(h('p', { text: 'A confirmation went to ' + (c.mailbox ? c.mailbox + '@' + c.domain : 'a mailbox at ' + c.domain) + '. Open the link in it to finish. To send it again, release this claim and start a new one.' }));
+        li.appendChild(h('p', { text: 'A confirmation went to ' + c.mailbox + '@' + c.domain + '. Open the link in it to finish. To send it again, release this claim and start a new one.' }));
       }
       if (isOwner) {
         li.appendChild(askButton(verified ? 'Release' : 'Cancel claim', (verified ? 'Release ' : 'Cancel the claim on ') + c.domain + '?' + (verified ? ' Members stay, and later sign-ins no longer join.' : ''),
@@ -725,6 +774,20 @@
         });
       }));
 
+      var others = (me.memberships || []).filter(function (x) { return x.role === 'owner' && x.org.id !== orgId && !(x.org.domains || []).length; });
+      if (isOwner && hasDomain && others.length) {
+        var mSel = h('select');
+        others.forEach(function (x) { mSel.appendChild(h('option', { value: x.org.id, text: x.org.name })); });
+        var mBtn = button('Merge into ' + ctx.org.name, null, 'small', { type: 'submit' });
+        body.appendChild(h('h3', { text: 'Fold in another organization' }));
+        body.appendChild(form([field('An organization you own', mSel, 'Its programs move here and it is deleted. This works only when every one of its members has an address at one of your domains.'), mBtn], function () {
+          busy(mBtn, 'Merging', function () { return api('POST', '/orgs/' + enc(orgId) + '/merge', { from: mSel.value }); }).then(function (r) {
+            if (r.gone) { return; }
+            if (r.ok) { refreshMe().then(function () { orgPage(orgId, 'The organization was folded into ' + ctx.org.name + '.'); }); }
+            else { s.say(r.err.message, true); }
+          });
+        }));
+      }
       if (isOwner) {
         body.appendChild(h('h3', { text: 'Delete this organization' }));
         body.appendChild(h('p', { text: 'You can delete an organization when you are its only member and it holds no programs.' }));
@@ -778,7 +841,9 @@
   }
 
   function start() {
+    banner('');
     var frag = fragment();
+    if (frag.invitation && /^i_[0-9a-f]{32}$/.test(frag.invitation)) { wantedInvitation = frag.invitation; }
     var pending = frag.confirm ? confirmDomain(frag.confirm) : Promise.resolve();
     frag.confirm = null;
     pending.then(function () { return api('GET', '/me'); }).then(function (res) {
@@ -790,6 +855,7 @@
         }
       } else if (res.status === 401 || (res.err && res.err.type === 'signed_out')) {
         me = null;
+        if (wantedInvitation) { banner('Sign in with the address that was invited, and the invitation is shown first.'); }
         signedOut({ email: frag.email ? cleanEmail(frag.email) : '', code: frag.code || '', noFocus: !!frag.email });
       } else {
         var card = h('div', { class: 'card' }, h('h2', { text: 'Account' }), h('p', { class: 'note bad', text: res.err.message }),
