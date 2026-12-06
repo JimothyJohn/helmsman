@@ -244,6 +244,9 @@ pub struct App {
     /// This browser's named pane layouts and their popup (View › Pane
     /// layouts…).
     pub layouts: crate::pane_layout::Layouts,
+    /// The browser's copy of the person's settings (`crate::settings`), as
+    /// read at start, until the simulation takes it.
+    settings_copy: Option<String>,
     /// The page fell back to the simulation by itself (no box answered);
     /// once, so ⋯ › Back to this box is not undone.
     fell_back: bool,
@@ -445,6 +448,11 @@ impl App {
         {
             app.layouts = crate::pane_layout::Layouts::restored(&saved);
         }
+        // The settings that follow the person (`crate::settings`): the
+        // simulation takes the browser's copy at its first frame.
+        app.settings_copy = cc
+            .storage
+            .and_then(|s| s.get_string(crate::settings::SETTINGS_KEY));
         // Dark by default; the light mode this browser chose, from the
         // first frame.
         theme::apply(&cc.egui_ctx, app.chrome.light);
@@ -479,6 +487,7 @@ impl App {
             routed: false,
             about: false,
             layouts: crate::pane_layout::Layouts::default(),
+            settings_copy: None,
             fell_back: false,
             asking: crate::box_popup::Asking::None,
             found_shown: false,
@@ -646,6 +655,14 @@ impl App {
         hotkeys::swallow_text(&ctx);
         glyphs::set_hotkeys(&ctx, self.chrome.hotkeys);
         let now = ctx.input(|i| i.time);
+        // The settings record exists only where an account can keep it;
+        // a build without accounts keeps the preference line alone.
+        if self.source == Source::Sim
+            && let Some(sim) = self.sim.as_mut()
+            && sim.accounts.enabled()
+        {
+            sim.settings_frame(&mut self.chrome, &mut self.settings_copy);
+        }
         theme::apply(&ctx, self.chrome.light);
         if self.source == Source::Sim && self.screen == Screen::Proposals {
             self.screen = Screen::Editor;
@@ -2997,6 +3014,9 @@ impl App {
     /// user glyph leads the name, the same for every role (Nick,
     /// 2026-11-25; the role is in the tip).
     fn login_button(&mut self, ui: &mut egui::Ui, hits: &mut Vec<(String, Rect)>) {
+        if self.source == Source::Sim {
+            self.account_spot(ui, hits);
+        }
         if self.source != Source::Box {
             return;
         }
@@ -3035,6 +3055,99 @@ impl App {
         hits.push(("sign in".to_string(), b.rect));
         if clicked || b.clicked() {
             self.login = !self.login;
+        }
+    }
+
+    /// The simulation's account (`crate::accounts`), in a build that has
+    /// accounts: Sign in (the site's account page), or who is signed in and
+    /// their organization, with Account and Sign out under it.
+    fn account_spot(&mut self, ui: &mut egui::Ui, hits: &mut Vec<(String, Rect)>) {
+        use crate::accounts::Who;
+        let Some(view) = self.sim.as_mut() else { return };
+        let narrow = ui.ctx().content_rect().width() < NARROW;
+        match &view.accounts.who {
+            Who::Off | Who::Unknown => {}
+            Who::SignedOut | Who::Unreachable(_) => {
+                let tip = match &view.accounts.who {
+                    Who::Unreachable(why) => format!("{why} Click to open the sign-in page."),
+                    _ => "Sign in with your email address to use Describe and keep your programs \
+                          and settings with you on any computer."
+                        .to_string(),
+                };
+                let b = ui.button(RichText::new("Sign in").strong()).tip(tip);
+                hits.push(("account sign in".to_string(), b.rect));
+                if b.clicked() {
+                    ui.ctx()
+                        .open_url(egui::OpenUrl::same_tab(crate::accounts::ACCOUNT_PAGE));
+                }
+            }
+            Who::SignedIn(_) if view.signing_out() => {
+                let r = ui
+                    .add_enabled(false, egui::Button::new(RichText::new("Signing out…").strong()))
+                    .tip("Your last changes are being saved to your account first, then you are signed out.");
+                hits.push(("account signing out".to_string(), r.rect));
+            }
+            Who::SignedIn(me) => {
+                let cut = |s: &str, n: usize| {
+                    if s.chars().count() > n {
+                        format!("{}…", s.chars().take(n - 1).collect::<String>())
+                    } else {
+                        s.to_string()
+                    }
+                };
+                let org = me.home_org().map(|m| m.name.clone());
+                let text = match (&org, narrow) {
+                    (_, true) => cut(me.shown(), 10),
+                    (Some(o), false) => format!("{} · {}", cut(me.shown(), 20), cut(o, 16)),
+                    (None, false) => cut(me.shown(), 24),
+                };
+                let tip = match &org {
+                    Some(o) => format!(
+                        "Signed in as {} ({}). Programs are kept in {o}. Click for your account or to sign out.",
+                        me.shown(),
+                        me.email
+                    ),
+                    None => format!(
+                        "Signed in as {}. Programs are kept in your account. Click for your account or to sign out.",
+                        me.email
+                    ),
+                };
+                let mut sign_out = false;
+                let m = ui.menu_button(RichText::new(text).strong(), |ui| {
+                    let a = ui.button("Account").tip("Opens your account page.");
+                    if a.clicked() {
+                        ui.ctx()
+                            .open_url(egui::OpenUrl::same_tab(crate::accounts::ACCOUNT_PAGE));
+                        ui.close();
+                    }
+                    let o = ui.button("Sign out").tip(
+                        "Signs you out here. Programs saved to your account leave this browser; one not saved stays, kept for you.",
+                    );
+                    if o.clicked() {
+                        sign_out = true;
+                        ui.close();
+                    }
+                    (a.rect, o.rect)
+                });
+                hits.push(("account menu".to_string(), m.response.rect));
+                m.response.clone().tip(tip);
+                if let Some((a, o)) = m.inner {
+                    hits.push(("account page".to_string(), a));
+                    hits.push(("account sign out".to_string(), o));
+                }
+                let side = ui.spacing().interact_size.y;
+                let (at, _) = ui.allocate_exact_size(Vec2::splat(side), egui::Sense::hover());
+                glyphs::paint(
+                    ui.painter(),
+                    at.shrink(side * 0.12),
+                    glyphs::Icon::User,
+                    theme(ui).fg,
+                );
+                hits.push(("account glyph".to_string(), at));
+                if sign_out {
+                    view.account_sign_out();
+                }
+            }
         }
     }
 
@@ -3103,6 +3216,17 @@ impl eframe::App for App {
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         storage.set_string(CHROME_KEY, self.chrome.saved());
         storage.set_string(crate::pane_layout::LAYOUTS_KEY, self.layouts.saved());
+        // The browser's settings copy is written only while it is what is
+        // on screen (the simulation, with accounts); otherwise it is
+        // emptied, so a stale copy never lands over newer preferences.
+        if let Some(sim) = self.sim.as_ref().filter(|s| s.accounts.enabled()) {
+            let copy = if self.source == Source::Sim {
+                sim.settings_copy()
+            } else {
+                None
+            };
+            storage.set_string(crate::settings::SETTINGS_KEY, copy.unwrap_or_default());
+        }
     }
 
     /// The layout string above is all that is kept per browser. egui's

@@ -306,7 +306,7 @@ impl Card {
         let text = match answer {
             Ok(text) => text,
             Err(why) => {
-                self.line = Some(format!("No answer: {}.", quoted_plain(why, 80)));
+                self.line = Some(format!("No answer: {}.", quoted_plain(why, 240)));
                 return;
             }
         };
