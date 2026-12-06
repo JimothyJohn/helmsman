@@ -744,9 +744,12 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
     simulation, editing and the browser's projects are all there. The
     Describe tab says Describe needs sign-in (`describe sign in text`)
     with its own Sign in (`describe sign in`, the same page) and sends no
-    turn. On the visitor's own key Describe works signed out, the turn
-    sent with no ticket (decisions: "Describe and the Agent need an
-    account (or the visitor's own key)"). With the service not
+    turn; the card names the other way in, the visitor's own API key on
+    a page served from their own computer. On the visitor's own key
+    Describe works signed out, the turn going straight to the API on the
+    key with no ticket (decisions: "Describe and the Agent need an
+    account (or the visitor's own key)"); signed in, the own key wins
+    (docs/demo.md "Own key wins") and no ticket is asked for. With the service not
     answering it says the account service cannot be reached and what to
     check, sends nothing, and the simulation and the
     browser's projects are as they were.
@@ -769,7 +772,8 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
     the programs. Changed on both sides, both are kept: the account's
     copy under its name and this browser's beside it as `<name>
     (conflict, <date>, <who>)`, here and in the account, and the page
-    says so. Saves made with the service out of reach stay here marked
+    says so as information, naming both: the project here that now holds
+    the account's version and the one holding this browser's changes. Saves made with the service out of reach stay here marked
     "not saved to your account yet" and go up when it answers. A program
     deleted elsewhere keeps the copy here, and the page says it is no
     longer in the account. At the first sign-in in a browser its
@@ -778,11 +782,19 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
     Keep them in this browser only (`account offer keep`) sends none, and
     projects made later go up. In an organization's space a program's
     author may tick Only me (`account only me`), and untick it; the
-    account then holds it as private, which the organization's admins
-    still see (decisions: "Admins still see it, and sign-in says so"),
-    so the control says so too. A program in the account the page cannot
-    open is named in plain words, without file-format terms, and nothing
-    here changes. Program names from the
+    account then holds it as private, which the organization's owners
+    and admins still see (decisions: "Admins still see it, and sign-in
+    says so"), and its tooltip says so. A program in the account the page
+    cannot open is named in plain words, without file-format terms, once
+    for each version and not at every list, and nothing here changes.
+    The Files rows show a program by the account's own name, cut short
+    on one line (never wrapped) at the panel's default width, with a
+    tooltip giving the whole name and the name it is kept under here.
+    A gateway's garbled reply to a save leaves the project here marked
+    not saved to the account yet; one asking who is signed in is said
+    in plain words with nothing changed. A computer whose clock runs
+    ahead of the service's still asks for chat tickets at a sane pace.
+    Program names from the
     account (up to 120 characters, any markup) arrive as projects whose
     rows stay inside the Files pane, and a name never becomes a path.
   - *Sign-out and an ended session.* Signing out keeps the person's own

@@ -24,7 +24,7 @@ use eframe::egui::{Event, Key, Modifiers, Rect};
 use serde_json::{Value as Json, json};
 
 use super::{App, Harness, all_text};
-use crate::accounts::{Accounts, Reply, Req};
+use crate::accounts::{Accounts, Call, Reply, Req};
 use crate::claude::{Free, Incoming, Takes};
 use crate::playground_view::PlaygroundView;
 use crate::sim_projects::Storage;
@@ -612,6 +612,67 @@ fn widths(h: &Harness) -> (f32, f32) {
     )
 }
 
+/// Rests the pointer on `key`'s widget until its tooltip shows: the text
+/// then on screen.
+fn hover_text(h: &mut Harness, key: &str) -> String {
+    let at = h.rect(key).center();
+    h.frame(vec![Event::PointerMoved(at)]);
+    h.wait(1.2);
+    h.frame(vec![Event::PointerMoved(at)]);
+    all_text(h)
+}
+
+/// The colours of every piece of text drawn containing `needle`.
+fn text_colors(h: &Harness, needle: &str) -> Vec<eframe::egui::Color32> {
+    fn walk(s: &eframe::egui::Shape, needle: &str, out: &mut Vec<eframe::egui::Color32>) {
+        match s {
+            eframe::egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, needle, out)),
+            eframe::egui::Shape::Text(t) if t.galley.job.text.contains(needle) => {
+                if let Some(c) = t.override_text_color {
+                    out.push(c);
+                }
+                for sec in &t.galley.job.sections {
+                    out.push(sec.format.color);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    for c in &h.shapes {
+        walk(&c.shape, needle, &mut out);
+    }
+    out
+}
+
+/// Frames until the page is quiet, every accounts request answered with
+/// `status` and a body that is not the service's (a proxy or a gateway in
+/// the way): the one fault the real service cannot be made to give.
+fn settle_failing(h: &mut Harness, status: u16) {
+    let mut quiet = 0;
+    let mut frames = 0;
+    while quiet < 60 && frames < 3600 {
+        let now = sim(h).wall_ms();
+        sim(h).clock_ms = Some(now + 100);
+        h.frame(vec![]);
+        frames += 1;
+        let sent = std::mem::take(&mut sim(h).acc_link.sent);
+        if sent.is_empty() {
+            quiet += 1;
+            continue;
+        }
+        quiet = 0;
+        for r in sent {
+            let reply = Reply {
+                status,
+                body: b"<html>Bad gateway</html>".to_vec(),
+                ..Reply::default()
+            };
+            sim(h).acc_link.inbox.push((r.call.clone(), reply));
+        }
+    }
+}
+
 // ---- signed out ----------------------------------------------------------
 
 /// Signed out with accounts on (decisions: "Signed out in the playground:
@@ -656,6 +717,10 @@ fn signed_out_the_header_offers_sign_in_and_describe_sends_nothing() {
         "Describe says it needs sign-in: {text}"
     );
     assert!(h.has("describe sign in"), "with a way to sign in from the tab");
+    assert!(
+        text.contains("own API key"),
+        "the card names the other way in, the visitor's own key: {text}"
+    );
     h.opened.clear();
     h.press("describe sign in");
     assert!(
@@ -675,14 +740,55 @@ fn signed_out_the_header_offers_sign_in_and_describe_sends_nothing() {
 fn signed_out_on_your_own_key_describe_still_sends() {
     let Some(relay) = Relay::start(&[]) else { return };
     let mut h = load(&relay, &Browser::default());
-    sim(&mut h).chat.take_env(Some("sk-ant-api03-test-key".into()));
+    sim(&mut h).chat.take_env(Some(KEY.into()));
     h.wait(0.2);
     let before = sim(&mut h).link.sent.len();
     describe(&mut h, "keep the lamp on");
     let sent = &sim(&mut h).link.sent;
     assert_eq!(sent.len(), before + 1, "the turn went on the visitor's key");
-    assert!(sent.last().unwrap().1.header("x-account-ticket").is_none());
+    let req = &sent.last().unwrap().1;
+    assert!(req.header("x-account-ticket").is_none());
+    assert_eq!(req.header("x-api-key"), Some(KEY), "on the visitor's key");
+    assert!(
+        !req.url.contains("/demo/"),
+        "straight to the API, not the free chat: {}",
+        req.url
+    );
     assert!(!h.has("describe sign in"), "no sign-in asked for on an own key");
+}
+
+const KEY: &str = "sk-ant-api03-test-key";
+
+/// Signed in with a key of the visitor's own held, the own key wins
+/// (docs/demo.md "Own key wins"): the turn goes on the key, with no ticket
+/// asked for or sent.
+#[test]
+fn signed_in_your_own_key_wins() {
+    let Some(relay) = Relay::start(&[]) else { return };
+    let cookie = relay.sign_in("alice@acme.com");
+    let mut h = load(
+        &relay,
+        &Browser {
+            cookie: Some(cookie),
+            ..Browser::default()
+        },
+    );
+    assert!(signed_in(&h));
+    sim(&mut h).chat.take_env(Some(KEY.into()));
+    h.wait(0.2);
+    let before = sim(&mut h).link.sent.len();
+    describe(&mut h, "keep the lamp on");
+    let asked = settle(&mut h, Net::Up);
+    let sent = &sim(&mut h).link.sent;
+    assert_eq!(sent.len(), before + 1, "one turn");
+    let req = &sent.last().unwrap().1;
+    assert_eq!(req.header("x-api-key"), Some(KEY), "on the visitor's key");
+    assert!(req.header("x-account-ticket").is_none(), "no ticket rides along");
+    assert!(!req.url.contains("/demo/"), "not the free chat: {}", req.url);
+    assert!(
+        !asked.iter().any(|r| matches!(r.call, Call::Ticket)),
+        "no ticket asked for"
+    );
 }
 
 // ---- the badge -----------------------------------------------------------
@@ -1116,9 +1222,44 @@ fn changed_here_and_elsewhere_both_copies_are_kept() {
         "both copies are in this browser: {here:?}"
     );
     let told = all_text(&mut h);
+    let line = told
+        .lines()
+        .find(|l| l.contains("Both are kept"))
+        .unwrap_or_else(|| panic!("the person is told: {told}"))
+        .to_string();
+    let between = |a: &str, b: &str| -> String {
+        let from = line.find(a).unwrap_or_else(|| panic!("{a:?} in {line}")) + a.len();
+        let to = line[from..].find(b).unwrap_or_else(|| panic!("{b:?} in {line}")) + from;
+        line[from..to].to_string()
+    };
     assert!(
-        told.contains("Both are kept") || told.contains("conflict"),
-        "the person is told: {told}"
+        line.starts_with("line_two was changed in your account by alice@acme.com while you changed it here."),
+        "{line}"
+    );
+    let local = between("Both are kept: ", " now holds the account's version");
+    let copy = between("your changes are in ", ", saved to your account as");
+    let quoted = between("saved to your account as \"", "\"");
+    let saved = &sim(&mut h).proj.saved;
+    assert_eq!(
+        saved.get(&local).and_then(|f| f.get("main.st")),
+        Some(theirs.as_str()),
+        "{local} holds the account's version, as it says: {line}"
+    );
+    assert_eq!(
+        saved.get(&copy).and_then(|f| f.get("main.st")),
+        Some(mine.as_str()),
+        "{copy} holds this browser's changes, as it says: {line}"
+    );
+    assert_eq!(
+        Some(quoted.as_str()),
+        conflict["name"].as_str(),
+        "the name it gives is the account's: {line}"
+    );
+    let error = h.ctx.global_style().visuals.error_fg_color;
+    let colors = text_colors(&h, "Both are kept");
+    assert!(
+        !colors.is_empty() && !colors.contains(&error),
+        "information, not an error: {colors:?}"
     );
 }
 
@@ -1429,10 +1570,14 @@ fn hostile_program_names_from_the_account_move_no_pane() {
 }
 
 /// A program in the account this page cannot open is named in plain
-/// words: what was not done, that nothing here changed, and what to do.
-/// No file-format internals (Errors a user meets).
+/// words: what was not done, that nothing here changed, and what to do
+/// (Errors a user meets). It is said once for each version, not again at
+/// every list.
 #[test]
-fn a_program_the_page_cannot_open_is_told_in_plain_words() {
+fn a_program_the_page_cannot_open_is_told_in_plain_words_once_per_version() {
+    const SAID: &str = "line_three in your account is not a program this page can open, so it \
+                        was not brought into this browser. Nothing here was changed. Save it to \
+                        your account again from the page where it was made.";
     let Some(relay) = Relay::start(&[]) else { return };
     let cookie = relay.sign_in("alice@acme.com");
     let home = relay.home(&cookie);
@@ -1443,9 +1588,25 @@ fn a_program_the_page_cannot_open_is_told_in_plain_words() {
             ..Browser::default()
         },
     );
+    h.messages();
     let before: Vec<String> = sim(&mut h).proj.saved.keys().cloned().collect();
     let garbage = relay.create(&cookie, &home, "line_three", b"this is not a zip file");
     assert_eq!(garbage.status, 201);
+    let id = String::from_utf8_lossy(&garbage.body).to_string();
+    let id: Json = serde_json::from_str(&id).unwrap();
+    let id = id["id"].as_str().unwrap().to_string();
+    // Entries in the Messages log: each is drawn after its time ("1.5s").
+    let count = |h: &mut Harness| {
+        let text = all_text(h);
+        let lines: Vec<&str> = text.lines().collect();
+        lines
+            .windows(2)
+            .filter(|w| {
+                let t = w[0].trim();
+                t.ends_with('s') && t[..t.len() - 1].parse::<f64>().is_ok() && w[1] == SAID
+            })
+            .count()
+    };
     later(&mut h, 2 * 60_000);
     settle(&mut h, Net::Up);
     h.wait(0.5);
@@ -1453,13 +1614,26 @@ fn a_program_the_page_cannot_open_is_told_in_plain_words() {
     assert_eq!(before, after, "nothing in this browser changed");
     assert!(signed_in(&h), "still signed in");
     let text = all_text(&mut h);
-    let line = text
-        .lines()
-        .find(|l| l.contains("line_three"))
-        .unwrap_or_else(|| panic!("the person is told about line_three: {text}"));
-    for jargon in ["ZIP", "zip", "central directory", "archive", "record"] {
-        assert!(!line.contains(jargon), "plain words, no {jargon:?}: {line}");
+    assert_eq!(count(&mut h), 1, "said, in these words: {text}");
+    for _ in 0..3 {
+        later(&mut h, 2 * 60_000);
+        settle(&mut h, Net::Up);
     }
+    h.wait(0.3);
+    assert_eq!(
+        count(&mut h),
+        1,
+        "not said again at each list: {}",
+        all_text(&mut h)
+    );
+    // A new version that still cannot be opened is said once more.
+    assert_eq!(relay.put(&cookie, &home, &id, 1, b"still not a zip").status, 200);
+    later(&mut h, 2 * 60_000);
+    settle(&mut h, Net::Up);
+    later(&mut h, 2 * 60_000);
+    settle(&mut h, Net::Up);
+    h.wait(0.3);
+    assert_eq!(count(&mut h), 2, "a new version is said: {}", all_text(&mut h));
 }
 
 /// Settings follow the person, newer wins: one browser's change reaches
@@ -1569,8 +1743,11 @@ fn an_unreachable_account_service_closes_describe_and_nothing_else() {
     assert_eq!(sim(&mut h).link.sent.len(), before, "no turn");
     let text = all_text(&mut h);
     assert!(
-        text.contains("cannot be reached") || text.contains("did not answer"),
-        "Describe says the account service cannot be reached: {text}"
+        text.contains(
+            "The account service did not answer, so Describe cannot be used now. Check this \
+             computer's network connection, then try again in a moment."
+        ),
+        "Describe says the service did not answer and what to check: {text}"
     );
     assert!(
         !text.contains("status 0") && !text.contains("Failed to fetch"),
@@ -1643,6 +1820,14 @@ fn only_me_makes_an_organizations_program_private_and_back() {
     );
     h.wait(0.3);
     assert!(h.has("account only me"), "the author is offered Only me");
+    let tip = hover_text(&mut h, "account only me");
+    assert!(
+        tip.contains(
+            "Ticked: only you, your organization's owners and admins, and people you share it with see it."
+        ),
+        "the tooltip is true to who can read a private program (decisions: \"Admins still see it\"): {tip}"
+    );
+    h.frame(vec![Event::PointerGone]);
     h.press("account only me");
     settle(&mut h, Net::Up);
     assert_eq!(visibility(&relay), "private");
@@ -1652,4 +1837,180 @@ fn only_me_makes_an_organizations_program_private_and_back() {
     h.frame(key(Key::Space));
     settle(&mut h, Net::Up);
     assert_eq!(visibility(&relay), "org", "Space unticks it");
+}
+
+/// The Files tab shows a program by the account's own name; the row is cut
+/// short, never wrapped, and its tooltip gives the whole name and the name
+/// it is kept under here. A long name moves no panel at the panels' default
+/// widths (CLAUDE.md: new panel content is tested at the default width).
+#[test]
+fn files_rows_show_the_accounts_name_cut_short_at_the_default_width() {
+    let Some(relay) = Relay::start(&[]) else { return };
+    let cookie = relay.sign_in("alice@acme.com");
+    let home = relay.home(&cookie);
+    let long = format!("Press line {} end", "two station ".repeat(8))
+        .trim()
+        .to_string();
+    assert!(long.chars().count() <= 120, "{}", long.len());
+    assert_eq!(relay.create(&cookie, &home, &long, &zip_with(LAMP)).status, 201);
+    assert_eq!(
+        relay.create(&cookie, &home, "Short one", &zip_with(LAMP)).status,
+        201
+    );
+    let mut h = load(
+        &relay,
+        &Browser {
+            cookie: Some(cookie.clone()),
+            ..Browser::default()
+        },
+    );
+    let fresh = Harness::new(App::sim());
+    let default = (
+        fresh.rect("left").width(),
+        fresh.app.chrome.rect("right").map_or(0.0, |r| r.width()),
+    );
+    h.press("pane files");
+    later(&mut h, 2 * 60_000);
+    settle(&mut h, Net::Up);
+    h.wait(0.5);
+    assert_eq!(widths(&h), default, "the panels keep their default widths");
+    let saved: Vec<String> = sim(&mut h).proj.saved.keys().cloned().collect();
+    let local = saved
+        .iter()
+        .find(|k| k.to_lowercase().starts_with("press"))
+        .unwrap_or_else(|| panic!("the long one arrived: {saved:?}"))
+        .clone();
+    let short = saved
+        .iter()
+        .find(|k| k.to_lowercase().starts_with("short"))
+        .unwrap_or_else(|| panic!("the short one arrived: {saved:?}"))
+        .clone();
+    assert!(h.drew("Short one"), "the account's own name is shown");
+    assert!(h.elided("Press line two station"), "the long name is cut short");
+    let row = h.rect(&format!("project {local}"));
+    let other = h.rect(&format!("project {short}"));
+    assert!(
+        (row.height() - other.height()).abs() < 1.0,
+        "one line, not wrapped: {row:?} vs {other:?}"
+    );
+    let pane = h.rect("left");
+    assert!(
+        row.right() <= pane.right() + 0.5,
+        "inside the pane: {row:?} {pane:?}"
+    );
+    let tip = hover_text(&mut h, &format!("project {local}"));
+    assert!(
+        tip.contains(&format!("{long}, kept in this browser as {local}.")),
+        "the tooltip names both: {tip}"
+    );
+}
+
+/// A reply that is not the service's (a gateway's 502) while asking who is
+/// signed in: said in plain words, nothing changed, and the page's own
+/// work goes on.
+#[test]
+fn a_garbled_reply_asking_who_is_signed_in_is_said_plainly() {
+    let Some(relay) = Relay::start(&[]) else { return };
+    let mut v = PlaygroundView::new();
+    v.accounts = Accounts::with_base(Some(&relay.accounts));
+    v.accounts.set_origin(ORIGIN);
+    v.chat.set_free_base(&relay.chat);
+    let mut app = App::sim();
+    app.sim = Some(v);
+    let mut h = Harness::new(app);
+    h.wait(0.2);
+    sim(&mut h).chat.receive(Incoming::Proxy(false));
+    sim(&mut h).chat.receive(Incoming::Free(Free::Open));
+    settle_failing(&mut h, 502);
+    show_describe(&mut h);
+    h.messages();
+    let mut text = all_text(&mut h);
+    for key in ["account sign in", "account menu", "describe sign in text"] {
+        if h.has(key) {
+            text.push_str(&hover_text(&mut h, key));
+        }
+    }
+    assert!(
+        text.contains(
+            "The account service could not check who is signed in just now. Nothing was changed; \
+             try again in a moment."
+        ),
+        "{text}"
+    );
+    assert!(!text.contains("502") && !text.contains("Bad gateway"), "{text}");
+    assert!(sim(&mut h).session.running, "the simulation runs");
+}
+
+/// A computer whose clock runs ahead of the service's (here by 11 minutes,
+/// past a ticket's 10) still asks for chat tickets at a sane pace: the
+/// service's `expires_at_ms` is its own clock, and a page that judged it by
+/// the computer's would ask again on every frame.
+#[test]
+fn a_clock_ahead_of_the_service_does_not_flood_it_with_ticket_requests() {
+    let Some(relay) = Relay::start(&[]) else { return };
+    let cookie = relay.sign_in("alice@acme.com");
+    let mut h = load(
+        &relay,
+        &Browser {
+            cookie: Some(cookie),
+            ..Browser::default()
+        },
+    );
+    later(&mut h, 11 * 60_000);
+    // Thirty seconds of the page, every request answered by the service.
+    let mut tickets = 0;
+    for _ in 0..300 {
+        let now = sim(&mut h).wall_ms();
+        sim(&mut h).clock_ms = Some(now + 100);
+        h.frame(vec![]);
+        for r in std::mem::take(&mut sim(&mut h).acc_link.sent) {
+            if matches!(r.call, Call::Ticket) {
+                tickets += 1;
+            }
+            let reply = carry(&r);
+            sim(&mut h).acc_link.inbox.push((r.call.clone(), reply));
+        }
+    }
+    assert!(
+        tickets <= 3,
+        "{tickets} ticket requests in 30 s with the computer's clock 11 minutes ahead"
+    );
+    assert!(signed_in(&h), "still signed in");
+}
+
+/// A save the account answers with something that is not the service's
+/// (a gateway's 502): said in plain words, nothing changed there, and the
+/// project is still saved here.
+#[test]
+fn a_garbled_reply_to_a_save_is_said_plainly_and_the_project_stays() {
+    let Some(relay) = Relay::start(&[]) else { return };
+    let cookie = relay.sign_in("alice@acme.com");
+    let home = relay.home(&cookie);
+    let mut h = load(
+        &relay,
+        &Browser {
+            cookie: Some(cookie.clone()),
+            ..Browser::default()
+        },
+    );
+    h.messages();
+    save_project(&mut h, "line_two", LAMP);
+    settle_failing(&mut h, 502);
+    h.press("pane files");
+    h.wait(0.3);
+    let mut text = all_text(&mut h);
+    if h.has("project line_two") {
+        text.push_str(&hover_text(&mut h, "project line_two"));
+    }
+    // Either is the truth told: the fault said, or the save marked as not
+    // in the account yet (as with the service out of reach).
+    assert!(
+        text.contains(
+            "The account service could not do it just now; nothing was changed there. Try again in a moment."
+        ) || text.contains("not saved to your account yet"),
+        "{text}"
+    );
+    assert!(!text.contains("502") && !text.contains("Bad gateway"), "{text}");
+    assert!(sim(&mut h).proj.saved.contains_key("line_two"), "kept here");
+    assert!(named(&relay.programs(&cookie, &home), "line_two").is_none());
 }
