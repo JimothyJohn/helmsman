@@ -676,6 +676,8 @@ fn deployed(committed: &str) -> String {
     committed
         .replace(" http://127.0.0.1:*", "")
         .replace(" http://localhost:*", "")
+        // and the committed page's noindex line, which the script takes out
+        .replace("<meta name=\"robots\" content=\"noindex\">\n", "")
 }
 const PROD: &str = "https://api.helmsman.advin.io";
 
@@ -930,4 +932,82 @@ fn the_script_leaves_no_temporary_file_behind() {
     assert!(left.is_empty(), "left behind: {left:?}");
     let _ = std::fs::remove_dir_all(dir);
     let _ = std::fs::remove_dir_all(tmp);
+}
+
+#[test]
+fn the_script_refuses_a_url_that_is_not_one_whole_https_host_string() {
+    let (dir, file) = staged("whole");
+    let page_before = std::fs::read(&file).unwrap();
+    let js_before = std::fs::read(dir.join("site.js")).unwrap();
+    let d = dir.to_str().unwrap();
+    for bad in [
+        "https://a.example\nx",
+        "https://a.example\nhttps://b.example",
+        "https://a.example\n",
+        "x\nhttps://a.example",
+        "https://a.example ",
+        " https://a.example",
+        "https://a.example\t",
+        "https://a.example/path",
+        "https://-a.example",
+        "https://a.example-",
+        "https://.a.example",
+        "https://a.example.",
+        "https://a.example:80:80",
+        "https://a.example:",
+    ] {
+        let (ok, said) = run_sh(&[d, bad]);
+        assert!(!ok, "{bad:?} was accepted: {said}");
+        assert!(!said.trim().is_empty(), "{bad:?} was refused without a word");
+        assert_eq!(
+            std::fs::read(&file).unwrap(),
+            page_before,
+            "{bad:?} changed the page"
+        );
+        assert_eq!(
+            std::fs::read(dir.join("site.js")).unwrap(),
+            js_before,
+            "{bad:?} changed site.js"
+        );
+    }
+    // a good one still works afterwards, with a port
+    assert!(run_sh(&[d, "https://ok-host.example:8443"]).0);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn the_committed_page_is_noindex_and_a_copy_switched_on_is_not() {
+    let noindex = "<meta name=\"robots\" content=\"noindex\">";
+    let committed = page();
+    assert_eq!(
+        committed.matches(noindex).count(),
+        1,
+        "the committed account page must carry the noindex meta tag once"
+    );
+    let (dir, file) = staged("noindex");
+    let d = dir.to_str().unwrap();
+    assert!(run_sh(&[d, PROD]).0);
+    let once = std::fs::read(&file).unwrap();
+    assert!(
+        !read(&file).contains("noindex") && !read(&file).contains("name=\"robots\""),
+        "a switched-on copy still says noindex"
+    );
+    assert!(run_sh(&[d, PROD]).0);
+    assert_eq!(
+        std::fs::read(&file).unwrap(),
+        once,
+        "a second run changed the bytes"
+    );
+    assert!(run_sh(&[d, "https://b.example"]).0);
+    assert!(
+        !read(&file).contains("noindex"),
+        "a run to another host brought it back"
+    );
+    assert!(run_sh(&[d, PROD]).0);
+    assert_eq!(
+        std::fs::read(&file).unwrap(),
+        once,
+        "back at the first host the bytes are not stable"
+    );
+    let _ = std::fs::remove_dir_all(dir);
 }
