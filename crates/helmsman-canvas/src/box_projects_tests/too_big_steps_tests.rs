@@ -1281,20 +1281,30 @@ fn gap_focused_on(h: &Harness, key: &str) -> bool {
 }
 
 fn gap_tab_onto(h: &mut Harness, key: &str) {
+    // Shift+Tab from nothing focused, the path the box's keyboard tests
+    // pin: forward Tab is kept by the page's code editor.
     h.ctx
         .memory_mut(|m| m.surrender_focus(m.focused().unwrap_or(egui::Id::NULL)));
     h.frame(vec![]);
-    for _ in 0..120 {
+    let shift = |pressed| Event::Key {
+        key: egui::Key::Tab,
+        physical_key: None,
+        pressed,
+        repeat: false,
+        modifiers: Modifiers::SHIFT,
+    };
+    for _ in 0..60 {
         if gap_focused_on(h, key) {
             break;
         }
-        h.frame(vec![
-            gap_key(egui::Key::Tab, true),
-            gap_key(egui::Key::Tab, false),
-        ]);
+        h.frame(vec![shift(true), shift(false)]);
         h.frame(vec![]);
     }
-    assert!(gap_focused_on(h, key), "Tab reached {key}: {}", screen_text(h));
+    assert!(
+        gap_focused_on(h, key),
+        "Shift+Tab reached {key}: {}",
+        screen_text(h)
+    );
 }
 
 /// The row's one button is Stop, never the arrow or Send.

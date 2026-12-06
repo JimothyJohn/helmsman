@@ -748,6 +748,29 @@ fn with_nothing_described_enter_in_the_empty_box_opens_no_sheet() {
 
 // ---- A held change can always be applied (docs/UI.md "One button") ----
 
+/// Shift+Tab from nothing focused until the keyboard is on `key` (forward
+/// Tab is kept by the page's code editor).
+fn shift_tab_onto(h: &mut Harness, key: &str) {
+    h.ctx
+        .memory_mut(|m| m.surrender_focus(m.focused().unwrap_or(egui::Id::NULL)));
+    h.frame(vec![]);
+    let shift = |pressed| Event::Key {
+        key: egui::Key::Tab,
+        physical_key: None,
+        pressed,
+        repeat: false,
+        modifiers: Modifiers::SHIFT,
+    };
+    for _ in 0..60 {
+        if focused_on(h, key) {
+            break;
+        }
+        h.frame(vec![shift(true), shift(false)]);
+        h.frame(vec![]);
+    }
+    assert!(focused_on(h, key), "Shift+Tab reached {key}");
+}
+
 /// With the box empty the green arrow applies the held change and there is
 /// no Apply tick; with any other text in it the button is Send, and the
 /// held change shows its Apply tick, which a click, or Tab then Enter or
@@ -778,11 +801,11 @@ fn on_a_box_with_other_text_in_the_box_a_held_change_shows_an_apply_tick_that_ap
         match how {
             "a click" => h.press("agent apply"),
             "Tab, Enter" => {
-                tab_onto(&mut h, "agent apply");
+                shift_tab_onto(&mut h, "agent apply");
                 tap(&mut h, egui::Key::Enter);
             }
             _ => {
-                tab_onto(&mut h, "agent apply");
+                shift_tab_onto(&mut h, "agent apply");
                 tap(&mut h, egui::Key::Space);
             }
         }

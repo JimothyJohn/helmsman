@@ -472,17 +472,33 @@ fn a_design_build_after_a_stopped_follow_up_applies() {
             "{way}: the batch is held: {:?}",
             v.instruct.outcome
         );
-        // What Stop or Discard gave back is still in the box, so the row's
-        // button is Send and the held batch shows its Apply tick: the
-        // engineer takes that (docs/UI.md "One button"), not clearing
-        // the box first.
-        assert!(!v.instruct.draft.is_empty(), "{way}: the box holds text");
-        crate::instruct_tests::press_on_page(&mut v, "agent apply");
+        // What Stop or Discard gave back is still in the box, and the
+        // engineer leaves it there. Exactly one control applies the held
+        // batch (docs/UI.md "One button"): the green arrow when the box
+        // holds only the instruction put back, else Send's Apply tick.
+        let (tick, arrow) = {
+            let p = crate::instruct_tests::OnPage::new(&mut v);
+            let r = (
+                p.app.chrome.rect("agent apply").is_some(),
+                p.app.chrome.rect("agent deploy").is_some(),
+            );
+            p.done(&mut v);
+            r
+        };
         assert!(
-            v.instruct.pending.is_none(),
-            "{way}: Apply took the held batch: {:?}",
-            v.instruct.outcome
+            tick != arrow,
+            "{way}: one apply control, not two or none: tick {tick}, arrow {arrow}"
         );
+        if tick {
+            crate::instruct_tests::press_on_page(&mut v, "agent apply");
+            assert!(
+                v.instruct.pending.is_none(),
+                "{way}: Apply took the held batch: {:?}",
+                v.instruct.outcome
+            );
+        } else {
+            crate::instruct_tests::apply(&mut v);
+        }
         assert_eq!(
             v.proj.files["main.st"],
             horn_latched(),
