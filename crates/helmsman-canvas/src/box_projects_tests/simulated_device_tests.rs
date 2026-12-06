@@ -240,3 +240,67 @@ fn on_a_box_an_operator_sees_assign_off_on_a_simulated_point_and_nothing_is_writ
         h.wait(0.2);
     }
 }
+
+/// ASSIGN_MAP with `beacon`, an output declared as a `sim` line.
+fn with_beacon() -> String {
+    format!("{ASSIGN_MAP}out beacon bool sim\n")
+}
+
+#[test]
+fn on_a_box_a_point_declared_as_a_sim_line_keeps_remove_rename_and_wired() {
+    let b = Bench::new();
+    let jar = Jar::default();
+    let mut h = opened(&b, &jar, &with_beacon());
+    assert!(
+        top(&h, "point beacon") > top(&h, "device sim"),
+        "setup: under Simulated"
+    );
+    h.right_click(h.rect("point beacon").center());
+    for item in ["menu remove point", "menu rename point", "menu wired point"] {
+        assert!(has(&h, item), "{item} on beacon, a point declared as a sim line");
+    }
+    h.key(egui::Key::Escape);
+    h.wait(0.2);
+    h.right_click(h.rect("point jog").center());
+    for gone in ["menu remove point", "menu rename point", "menu wired point"] {
+        assert!(!has(&h, gone), "{gone} on jog, which has no line");
+    }
+}
+
+#[test]
+fn on_a_box_a_double_click_on_a_sim_line_point_starts_a_rename() {
+    let b = Bench::new();
+    let jar = Jar::default();
+    let mut h = opened(&b, &jar, &with_beacon());
+    let at = h.rect("point beacon").center();
+    let button = |pressed| egui::Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    h.frame(vec![egui::Event::PointerMoved(at)]);
+    for _ in 0..2 {
+        h.frame(vec![button(true)]);
+        h.frame(vec![button(false)]);
+    }
+    h.frame(vec![]);
+    h.wait(0.3);
+    assert!(
+        has(&h, "rename form"),
+        "beacon has a line: the rename question opens"
+    );
+}
+
+#[test]
+fn on_a_box_removing_a_point_under_simulated_names_the_device_as_the_user_sees_it() {
+    let b = Bench::new();
+    let jar = Jar::default();
+    let mut h = opened(&b, &jar, ASSIGN_MAP);
+    h.right_click(h.rect("point start").center());
+    h.press("menu remove point");
+    h.wait(0.2);
+    assert!(has(&h, "remove io form"), "the question opens");
+    assert!(h.drew("Remove start from Simulated?"), "names Simulated");
+    assert!(!h.drew("from sim?"), "not the internal id");
+}

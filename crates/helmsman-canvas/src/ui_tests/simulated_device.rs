@@ -576,3 +576,67 @@ fn an_examples_ports_are_under_simulated_and_assigning_says_it_is_read_only() {
     h.wait(0.2);
     assert!(!h.has("assign form"));
 }
+
+/// A point whose io.map line is itself a `sim` line (`out beacon bool sim`)
+/// has a line: it keeps Remove, Rename and What is wired here (docs/FEATURES.md,
+/// "A point with an io.map line also keeps Remove…, Rename… and What is
+/// wired here…"). A port with no line at all (`jog`) does not.
+#[test]
+fn a_point_declared_as_a_sim_line_keeps_remove_rename_and_wired() {
+    let mut h = project(MAP);
+    assert!(
+        top(&h, "point beacon") > top(&h, "device sim"),
+        "setup: under Simulated"
+    );
+    h.right_click(h.rect("point beacon").center());
+    for item in ["menu remove point", "menu rename point", "menu wired point"] {
+        assert!(h.has(item), "{item} on beacon, a point declared as a sim line");
+    }
+    h.key(Modifiers::NONE, egui::Key::Escape);
+    h.wait(0.2);
+    // The contrast: a port with no line at all keeps only the assignment.
+    h.right_click(h.rect("point jog").center());
+    assert!(h.has("menu assign port"));
+    for gone in ["menu remove point", "menu rename point", "menu wired point"] {
+        assert!(!h.has(gone), "{gone} on jog, which has no line");
+    }
+}
+
+#[test]
+fn a_double_click_on_a_point_declared_as_a_sim_line_starts_a_rename() {
+    let mut h = project(MAP);
+    let at = h.rect("point beacon").center();
+    double_click(&mut h, at);
+    h.wait(0.3);
+    assert!(
+        h.has("rename form"),
+        "beacon has a line: the rename question opens"
+    );
+    assert_eq!(map(&h), MAP, "nothing written until Rename is pressed");
+}
+
+#[test]
+fn the_tooltip_of_a_sim_line_point_does_not_say_it_has_no_line() {
+    let mut h = project(MAP);
+    assert!(
+        says(&mut h, "point jog", "with no line in io.map"),
+        "jog, a port with no line, says so"
+    );
+    h.frame(vec![Event::PointerMoved(Pos2::new(5.0, 5.0))]);
+    h.wait(0.5);
+    assert!(
+        !says(&mut h, "point beacon", "with no line in io.map"),
+        "beacon is declared in io.map: its tooltip must not claim otherwise"
+    );
+}
+
+#[test]
+fn removing_a_point_under_simulated_names_the_device_as_the_user_sees_it() {
+    let mut h = project(MAP);
+    h.right_click(h.rect("point spare").center());
+    h.press("menu remove point");
+    h.wait(0.2);
+    assert!(h.has("remove io form"), "the question opens");
+    assert!(h.drew("Remove spare from Simulated?"), "names Simulated");
+    assert!(!h.drew("from sim?"), "not the internal id");
+}
