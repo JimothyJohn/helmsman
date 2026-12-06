@@ -416,14 +416,18 @@ impl FilesUi {
             let tip = if p.example() {
                 let title = example_title(&p.name).unwrap_or(&p.name);
                 format!("{title}: click to make your own copy of this example, under a name you choose.")
+            } else if p.group == Group::Shared {
+                "Shared with you: open it to change it. Right-click to copy it.".into()
             } else if open {
                 "Your program, open. Right-click to copy, rename or delete it.".into()
             } else {
                 "Your program: click to open it. Right-click to copy, rename or delete it.".into()
             };
+            // A cut row's whole name is always in its tip.
             let tip = match title {
                 Some(title) => format!("{title}, kept in this browser as {}. {tip}", p.name),
-                None => tip,
+                None if p.example() => tip,
+                None => format!("{}. {tip}", p.name),
             };
             let r = if p.running && open {
                 // The running program, open: an arrow beside it deploys
@@ -500,10 +504,16 @@ impl FilesUi {
             // (Nick, 2026-11-02).
             let can_write = l.write.is_ok();
             let mine = !p.example();
-            let or_why = |tip: &str| match (&l.write, mine) {
-                (Err(why), _) => why.clone(),
-                (Ok(()), false) => "A built-in example stays as it is: copy it first.".to_string(),
-                (Ok(()), true) => tip.to_string(),
+            // A program shared with the person is theirs to change, not to
+            // rename or delete.
+            let own = p.group == Group::Mine;
+            let or_why = |tip: &str| match (&l.write, mine, own) {
+                (Err(why), _, _) => why.clone(),
+                (Ok(()), false, _) => "A built-in example stays as it is: copy it first.".to_string(),
+                (Ok(()), true, false) => {
+                    "Shared with you: only its organization renames or deletes it.".to_string()
+                }
+                (Ok(()), true, true) => tip.to_string(),
             };
             r.context_menu(|ui| {
                 if menu_item(
@@ -524,7 +534,7 @@ impl FilesUi {
                     chrome,
                     "menu rename project",
                     "Rename project…",
-                    can_write && mine,
+                    can_write && own,
                     &or_why("Gives the project a new name."),
                 ) {
                     self.ask(Naming::RenameProject(p.name.clone()), &p.name);
@@ -534,7 +544,7 @@ impl FilesUi {
                     chrome,
                     "menu delete project",
                     "Delete project…",
-                    can_write && mine,
+                    can_write && own,
                     &or_why("Deletes the project and all its files, asked first."),
                 ) {
                     self.naming = None;
@@ -802,13 +812,19 @@ impl FilesUi {
         }
         let mine = |name: &str| l.projects.iter().any(|p| p.name == name && !p.example());
         let open_mine = l.open.filter(|o| mine(o));
+        // A shared program is not the person's to delete.
+        let own = |name: &str| {
+            l.projects
+                .iter()
+                .any(|p| p.name == name && p.group == Group::Mine)
+        };
         match &self.picked {
             Some(Picked::File { project, file }) => (open_mine == Some(project.as_str())
                 && l.files.iter().any(|(n, _)| n == file))
             .then(|| Act::DeleteFile(file.clone())),
-            Some(Picked::Project(p)) => mine(p).then(|| Act::DeleteProject(p.clone())),
+            Some(Picked::Project(p)) => own(p).then(|| Act::DeleteProject(p.clone())),
             Some(Picked::Gone) => None,
-            None => open_mine.map(|o| Act::DeleteProject(o.into())),
+            None => l.open.filter(|o| own(o)).map(|o| Act::DeleteProject(o.into())),
         }
     }
 

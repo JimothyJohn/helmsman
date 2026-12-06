@@ -78,6 +78,9 @@ pub struct Link {
 /// The longest a turn waits for a new chat ticket, s.
 const HELD_FOR_S: f64 = 20.0;
 
+/// The longest a sign-out waits for the last saves to the account, ms.
+const LEAVE_MS: u64 = 8_000;
+
 /// Whether `url` is a free-chat turn (the free chat's or the design
 /// entry's), which carries the account ticket.
 fn chat_turn(url: &str) -> bool {
@@ -474,6 +477,8 @@ pub struct PlaygroundView {
     pub sync: crate::account_sync::AccountSync,
     /// The page time of the accounts' last turn, s.
     acc_t: f64,
+    /// Signing out once the last saves are back, or by this wall time.
+    leaving: Option<u64>,
     /// The person's settings, the browser's copy and the account's
     /// (`crate::settings`).
     /// `None` until the first frame reads the browser's copy.
@@ -593,6 +598,7 @@ impl PlaygroundView {
             acc_link: AccLink::default(),
             sync: crate::account_sync::AccountSync::new(),
             acc_t: 0.0,
+            leaving: None,
             settings: None,
             habits_next_ms: 0,
             habit_first: std::collections::BTreeMap::new(),
@@ -913,14 +919,17 @@ impl PlaygroundView {
                     .map(SimRevision::view);
             }
             Act::NewProject(p) => {
+                self.typed_as(&p);
                 self.proj.create(&p, None);
                 self.reload();
             }
             Act::CopyProject { from, to } | Act::FromStarter { from, to } => {
+                self.typed_as(&to);
                 self.proj.create(&to, Some(&from));
                 self.reload();
             }
             Act::RenameProject { from, to } => {
+                self.typed_as(&to);
                 self.proj.rename(&from, &to);
                 if self.proj.saved.contains_key(&to) && !self.proj.saved.contains_key(&from) {
                     self.sync.renamed(&from, &to, &mut self.accounts);
@@ -4050,6 +4059,20 @@ impl PlaygroundView {
         for e in self.accounts.take_events() {
             self.account_event(e, now);
         }
+        if let Who::SignedIn(me) = &self.accounts.who {
+            self.sync.refresh(me);
+        }
+        if matches!(self.accounts.who, Who::SignedIn(_) | Who::SignedOut) {
+            let dirty = self.proj.dirty();
+            self.sync.settle(&mut self.proj, dirty);
+            self.sync_settled();
+        }
+        if let Some(by) = self.leaving
+            && (self.sync.leave_ready() || now >= by)
+        {
+            self.leaving = None;
+            self.accounts.sign_out();
+        }
         // A turn refused for its ticket: a new one is fetched for it.
         let current = self.accounts.ticket(now).map(|t| t.text.clone());
         let links = [
@@ -4159,9 +4182,24 @@ impl PlaygroundView {
         }
     }
 
-    /// Sign out, from the header's menu.
+    /// Sign out, from the header's menu: programs with changes not in the
+    /// account are given one more try to save first (up to [`LEAVE_MS`]).
     pub fn account_sign_out(&mut self) {
-        self.accounts.sign_out();
+        if self.sync.me().is_none() {
+            self.accounts.sign_out();
+            return;
+        }
+        self.sync.prepare_leave(&mut self.accounts, &self.proj);
+        self.leaving = Some(self.wall_ms() + LEAVE_MS);
+    }
+
+    /// The account name of project `name`, when the name dialog just
+    /// gave it: what the person typed, before it was made a file name.
+    fn typed_as(&mut self, name: &str) {
+        let typed = &self.files_ui.input;
+        if self.sync.me().is_some() && crate::projects::typed_name(typed, true) == name {
+            self.sync.set_typed(name, typed);
+        }
     }
 
     /// The page time messages are stamped with (the last frame's).

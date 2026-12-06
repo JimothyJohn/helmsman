@@ -14,15 +14,21 @@
 //! - **Never lose work.** A download never lands on an open project with
 //!   edits not saved, nor on a copy changed since it was last in step;
 //!   a failed upload stays marked "not saved to your account yet" and is
-//!   tried again; signing out keeps an organization's program that has
-//!   changes not saved to the account (unlinked, the person's own copy).
-//! - **First sign-in.** Projects already in this browser are offered once:
-//!   bring them in (uploaded to home; nothing is removed from the browser)
-//!   or keep them in this browser only. Projects made later while signed
-//!   in go to the account.
-//! - **Signing out** removes the organization's programs that are in step
-//!   from this browser (they belong to the organization); a person's own
-//!   stay.
+//!   tried again.
+//! - **At a sign-in** the projects found in this browser that are not the
+//!   account's are offered, each once: bring them in (uploaded to home;
+//!   nothing is removed from the browser) or keep them in this browser
+//!   only. None is uploaded unasked. Only a project made while the person
+//!   is signed in goes to the account by itself.
+//! - **Signing out empties the cache.** Every program in step with the
+//!   account leaves this browser, the person's own and an organization's
+//!   alike, with its link and its author's name. One with changes not in
+//!   the account (after one more try to save it) stays, **kept for** its
+//!   person ([`Kept`]): never uploaded, offered or linked for anyone else,
+//!   and matched to its program again at that person's next sign-in. A
+//!   session this browser still holds for someone who is no longer signed
+//!   in (it ran out while the page was shut) is ended the same way
+//!   ([`AccountSync::settle`]).
 //!
 //! Plain data: requests go out through [`Accounts::queue`], replies come
 //! back through [`AccountSync::receive`]; the store is injected
@@ -65,21 +71,44 @@ pub struct Linked {
     pub hash: u64,
 }
 
-/// One person's links in this browser.
+/// One person's links in this browser, while their session lasts.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 struct Person {
     links: BTreeMap<String, Linked>,
-    /// The first sign-in's offer was answered.
-    decided: bool,
-    /// The projects kept in this browser only.
+    /// The projects the person chose to keep in this browser only.
     declined: BTreeSet<String>,
+    /// A session of theirs is under way in this browser.
+    session: bool,
+    /// How they are shown, while their session lasts.
+    shown: String,
+    /// The projects found in this browser when the session began: offered,
+    /// never uploaded unasked.
+    found: BTreeSet<String>,
+}
+
+/// A project left in this browser at a sign-out with changes not in the
+/// account: whose it is, and the program it came from.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Kept {
+    /// The person's id.
+    pub person: String,
+    /// How they were shown.
+    pub shown: String,
+    /// The program in their account it is a copy of (`None`: one made
+    /// signed in that never reached it).
+    pub link: Option<Linked>,
+    /// The name it was to have in the account.
+    pub name: Option<String>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 struct Stored {
     people: BTreeMap<String, Person>,
+    /// Local project → whose it is ([`Kept`]).
+    kept: BTreeMap<String, Kept>,
 }
 
 /// A program as the account lists it.
@@ -148,7 +177,37 @@ pub fn hash(files: &Files) -> u64 {
 /// A local project name for a program named `name` in the account.
 #[must_use]
 pub fn local_name(name: &str) -> String {
-    crate::projects::slug(&name.replace('.', "-"))
+    let s = crate::projects::slug(&name.replace('.', "-"));
+    // A project name starts with a letter or a digit.
+    let s = s.trim_start_matches(['_', '-']);
+    if s.is_empty() { "program".into() } else { s.into() }
+}
+
+/// `base` with `suffix`, the base cut so the whole fits a project name.
+#[must_use]
+pub fn fit(base: &str, suffix: &str) -> String {
+    let room = helmsman_project::NAME_LEN.saturating_sub(suffix.len());
+    let mut b = base.to_string();
+    b.truncate(room);
+    let b = b.trim_end_matches(['-', '_']);
+    let b = if b.is_empty() { "program" } else { b };
+    format!("{b}{suffix}")
+}
+
+/// The first of `base`, `base-2`, `base-3`, … that `taken` does not
+/// hold, each cut to a project name's length (`base` is a project name).
+#[must_use]
+pub fn free_local(base: &str, taken: &dyn Fn(&str) -> bool) -> String {
+    (1..1000u32)
+        .map(|k| {
+            if k == 1 {
+                fit(base, "")
+            } else {
+                fit(base, &format!("-{k}"))
+            }
+        })
+        .find(|n| !taken(n))
+        .unwrap_or_else(|| fit(base, "-1000"))
 }
 
 /// What happened that the page shows the person.
@@ -184,6 +243,15 @@ pub struct AccountSync {
     /// The name a local project is made with in the account (a conflict's
     /// copy); such a project is uploaded whatever the offer said.
     names: BTreeMap<String, String>,
+    /// The name a local project is to have in the account, as typed.
+    typed: BTreeMap<String, String>,
+    /// Local projects renamed while a reply about them was on its way:
+    /// old name → new.
+    aliases: BTreeMap<String, String>,
+    /// Projects the person chose to bring in at this session's offer.
+    brought: BTreeSet<String>,
+    /// Sessions this browser holds are to be looked at ([`Self::settle`]).
+    unsettled: bool,
     /// Programs the page could not open: id → the version that was read.
     /// Not downloaded again until a newer one is listed.
     unreadable: BTreeMap<String, u64>,
@@ -245,6 +313,10 @@ impl AccountSync {
             stopped: BTreeMap::new(),
             retry_at_ms: 0,
             names: BTreeMap::new(),
+            typed: BTreeMap::new(),
+            aliases: BTreeMap::new(),
+            brought: BTreeSet::new(),
+            unsettled: true,
             unreadable: BTreeMap::new(),
             offer: Vec::new(),
             notes: Vec::new(),
@@ -265,14 +337,30 @@ impl AccountSync {
         self.failing.clear();
         self.stopped.clear();
         self.names.clear();
+        self.typed.clear();
+        self.aliases.clear();
+        self.brought.clear();
         self.unreadable.clear();
         self.offer.clear();
+        self.unsettled = true;
     }
 
     /// Who this is kept for.
     #[must_use]
     pub const fn me(&self) -> Option<&Me> {
         self.me.as_ref()
+    }
+
+    /// The same person, read again (`/me`): a domain claim may have moved
+    /// their home into an organization, so the next list goes there.
+    pub fn refresh(&mut self, me: &Me) {
+        if let Some(m) = &mut self.me
+            && m.id == me.id
+            && *m != *me
+        {
+            m.clone_from(me);
+            self.next_list_ms = 0;
+        }
     }
 
     /// The link of local project `name`.
@@ -296,32 +384,79 @@ impl AccountSync {
     }
 
     fn save(&mut self) {
-        let Some(me) = &self.me else { return };
-        self.stored.people.insert(me.id.clone(), self.person.clone());
+        if let Some(me) = &self.me {
+            self.stored.people.insert(me.id.clone(), self.person.clone());
+        }
         if let Ok(t) = serde_json::to_string(&self.stored) {
             let _ = self.store.save(&t);
         }
     }
 
-    /// The session ended. An organization's programs in step leave this
-    /// browser; one with changes not in the account stays as the person's
-    /// own copy (unlinked), and they are told. `open_dirty`: the open
-    /// project has edits not saved.
+    /// The session ended (signed out here or elsewhere): the cache is
+    /// emptied (see the module). `open_dirty`: the open project has edits
+    /// not saved.
     pub fn end(&mut self, proj: &mut SimProjects, open_dirty: bool) {
-        let Some(me) = self.me.clone() else { return };
-        let org: Vec<(String, Linked)> = self
-            .person
-            .links
-            .iter()
-            .filter(|(_, l)| l.space != me.id)
-            .map(|(n, l)| (n.clone(), l.clone()))
+        let Some(me) = self.me.take() else { return };
+        let mut person = std::mem::take(&mut self.person);
+        // Made signed in and never in the account: theirs too.
+        let made: Vec<(String, Option<String>)> = proj
+            .saved
+            .keys()
+            .filter(|n| {
+                !person.links.contains_key(*n)
+                    && !person.found.contains(*n)
+                    && !person.declined.contains(*n)
+                    && !self.stored.kept.contains_key(*n)
+            })
+            .map(|n| {
+                (
+                    n.clone(),
+                    self.names.get(n).or_else(|| self.typed.get(n)).cloned(),
+                )
+            })
             .collect();
+        let kept = self.leave(&me.id, me.shown(), &mut person, made, proj, open_dirty);
+        self.stored.people.insert(me.id.clone(), person);
+        self.inflight.clear();
+        self.downloading.clear();
+        self.failing.clear();
+        self.stopped.clear();
+        self.names.clear();
+        self.typed.clear();
+        self.aliases.clear();
+        self.brought.clear();
+        self.offer.clear();
+        self.say_kept(&kept, me.shown());
+        self.save();
+    }
+
+    /// Person `id`'s session ends in this browser: their programs in step
+    /// leave it; one with changes not in the account, and `made` (theirs,
+    /// never in it, with the name it was to have), stay kept for them.
+    /// The names kept.
+    fn leave(
+        &mut self,
+        id: &str,
+        shown: &str,
+        person: &mut Person,
+        made: Vec<(String, Option<String>)>,
+        proj: &mut SimProjects,
+        open_dirty: bool,
+    ) -> Vec<String> {
         let mut kept = Vec::new();
-        for (name, l) in org {
-            self.person.links.remove(&name);
-            let changed =
-                proj.saved.get(&name).is_some_and(|f| hash(f) != l.hash) || (proj.open == name && open_dirty);
+        for (name, l) in std::mem::take(&mut person.links) {
+            let Some(f) = proj.saved.get(&name) else { continue };
+            let changed = hash(f) != l.hash || (proj.open == name && open_dirty);
             if changed {
+                self.stored.kept.insert(
+                    name.clone(),
+                    Kept {
+                        person: id.to_string(),
+                        shown: shown.to_string(),
+                        name: Some(l.name.clone()),
+                        link: Some(l),
+                    },
+                );
                 kept.push(name);
             } else {
                 let was_open = proj.open == name;
@@ -329,18 +464,186 @@ impl AccountSync {
                 self.reload |= was_open;
             }
         }
-        if !kept.is_empty() {
-            self.note(
-                format!(
-                    "Signed out. {} had changes not saved to your account, so they stay in this browser as your own copies.",
-                    kept.join(", ")
-                ),
-                true,
+        for (name, as_named) in made {
+            self.stored.kept.insert(
+                name.clone(),
+                Kept {
+                    person: id.to_string(),
+                    shown: shown.to_string(),
+                    link: None,
+                    name: as_named,
+                },
             );
+            kept.push(name);
+        }
+        person.session = false;
+        person.shown.clear();
+        person.found.clear();
+        kept
+    }
+
+    fn say_kept(&mut self, kept: &[String], shown: &str) {
+        if kept.is_empty() {
+            return;
+        }
+        let one = kept.len() == 1;
+        self.note(
+            format!(
+                "Signed out. {} had changes not saved to the account of {shown}, so {} in this browser, \
+                 kept for {shown}: {} back to that account at its next sign-in here.",
+                kept.join(", "),
+                if one { "it stays" } else { "they stay" },
+                if one { "it goes" } else { "they go" },
+            ),
+            true,
+        );
+    }
+
+    /// Looks at the sessions this browser holds, once the page knows who
+    /// is signed in (someone, or nobody; not while it asks): one of
+    /// someone no longer signed in is ended ([`Self::end`]'s way); one
+    /// just begun takes back its kept programs and notes what it found.
+    pub fn settle(&mut self, proj: &mut SimProjects, open_dirty: bool) {
+        if !std::mem::take(&mut self.unsettled) {
+            return;
+        }
+        let me_id = self.me.as_ref().map(|m| m.id.clone());
+        let stale: Vec<String> = self
+            .stored
+            .people
+            .iter()
+            .filter(|(id, p)| p.session && me_id.as_ref() != Some(*id))
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in stale {
+            let mut p = self.stored.people.remove(&id).unwrap_or_default();
+            let shown = p.shown.clone();
+            let made: Vec<(String, Option<String>)> = proj
+                .saved
+                .keys()
+                .filter(|n| {
+                    !p.links.contains_key(*n)
+                        && !p.found.contains(*n)
+                        && !p.declined.contains(*n)
+                        && !self.stored.kept.contains_key(*n)
+                })
+                .map(|n| (n.clone(), None))
+                .collect();
+            let kept = self.leave(&id, &shown, &mut p, made, proj, open_dirty);
+            self.stored.people.insert(id, p);
+            self.say_kept(&kept, &shown);
+        }
+        if let Some(me) = self.me.clone()
+            && !self.person.session
+        {
+            self.person.session = true;
+            me.shown().clone_into(&mut self.person.shown);
+            let theirs: Vec<String> = self
+                .stored
+                .kept
+                .iter()
+                .filter(|(_, k)| k.person == me.id)
+                .map(|(n, _)| n.clone())
+                .collect();
+            for n in &theirs {
+                let Some(k) = self.stored.kept.remove(n) else {
+                    continue;
+                };
+                if !proj.saved.contains_key(n) {
+                    continue;
+                }
+                match (k.link, k.name) {
+                    // Its program again: saved over it, or both kept.
+                    (Some(l), _) => {
+                        self.person.links.insert(n.clone(), l);
+                    }
+                    (None, Some(name)) => {
+                        self.names.insert(n.clone(), name);
+                    }
+                    (None, None) => {}
+                }
+            }
+            self.person.found = proj
+                .saved
+                .keys()
+                .filter(|n| {
+                    !self.person.links.contains_key(*n) && !theirs.contains(*n) && !self.tagged_other(n)
+                })
+                .cloned()
+                .collect();
         }
         self.save();
-        self.me = None;
-        self.offer.clear();
+    }
+
+    /// One more try to save each program with changes not in the account,
+    /// before signing out ([`Self::leave_ready`] says when they are back).
+    pub fn prepare_leave(&mut self, acc: &mut Accounts, proj: &SimProjects) {
+        if self.me.is_none() {
+            return;
+        }
+        let due: Vec<(String, Linked)> = self
+            .person
+            .links
+            .iter()
+            .filter(|(n, l)| {
+                !self.inflight.contains_key(*n)
+                    && proj.saved.get(*n).is_some_and(|f| {
+                        let h = hash(f);
+                        h != l.hash && self.stopped.get(*n).is_none_or(|(sh, _)| *sh != h)
+                    })
+            })
+            .map(|(n, l)| (n.clone(), l.clone()))
+            .collect();
+        for (n, l) in due {
+            if let Some(f) = proj.saved.get(&n) {
+                let h = hash(f);
+                self.upload(acc, &n, f, Some(&l), h);
+            }
+        }
+    }
+
+    /// Nothing is on its way to the account.
+    #[must_use]
+    pub fn leave_ready(&self) -> bool {
+        self.inflight.is_empty()
+    }
+
+    /// Local project `name` is kept for someone not signed in now.
+    #[must_use]
+    pub fn tagged_other(&self, name: &str) -> bool {
+        let me = self.me.as_ref().map(|m| m.id.as_str());
+        self.stored
+            .kept
+            .get(name)
+            .is_some_and(|k| Some(k.person.as_str()) != me)
+    }
+
+    /// Who local project `name` is kept for, if anyone ([`Kept`]).
+    #[must_use]
+    #[allow(dead_code)] // what a test reads
+    pub fn kept_for(&self, name: &str) -> Option<&Kept> {
+        self.stored.kept.get(name)
+    }
+
+    /// A reply's local name, after any rename while it was on its way.
+    fn follow(&self, local: &str) -> String {
+        let mut n = local.to_string();
+        for _ in 0..16 {
+            match self.aliases.get(&n) {
+                Some(next) => n.clone_from(next),
+                None => break,
+            }
+        }
+        n
+    }
+
+    /// The name local project `name` is to have in the account, as the
+    /// person typed it.
+    pub fn set_typed(&mut self, name: &str, typed: &str) {
+        let typed = typed.trim();
+        if !typed.is_empty() && typed != name {
+            self.typed.insert(name.to_string(), typed.to_string());
+        }
     }
 
     /// Whether the person may rename, delete or hide program `l`.
@@ -359,19 +662,14 @@ impl AccountSync {
             .is_some_and(|me| me.role_in(space) == Some("guest"))
     }
 
-    /// Local project `name` is linked for another person in this browser.
-    fn others(&self, name: &str) -> bool {
-        let me = self.me.as_ref().map(|m| m.id.as_str());
-        self.stored
-            .people
-            .iter()
-            .any(|(id, p)| Some(id.as_str()) != me && p.links.contains_key(name))
-    }
-
     /// Queues what is due at `now_ms`: the list, and uploads of saved
     /// changes.
     pub fn tick(&mut self, now_ms: u64, acc: &mut Accounts, proj: &SimProjects) {
         let Some(me) = self.me.clone() else { return };
+        if !self.person.session {
+            // Not settled yet: nothing goes before what was found is known.
+            return;
+        }
         if self.lists_out == 0 && now_ms >= self.next_list_ms {
             self.next_list_ms = now_ms + LIST_EVERY_MS;
             let r = acc.req(
@@ -412,14 +710,27 @@ impl AccountSync {
                 Some(l) if l.hash != h => self.upload(acc, &name, files, Some(&l), h),
                 Some(_) => {}
                 None => {
-                    let forced = self.names.contains_key(&name);
-                    let wanted = self.person.decided && !self.person.declined.contains(&name);
-                    if (forced || wanted) && !self.others(&name) {
+                    if self.wanted(&name) {
                         self.upload(acc, &name, files, None, h);
                     }
                 }
             }
         }
+    }
+
+    /// Whether unlinked local project `name` goes to the account by
+    /// itself: made while the person is signed in (or a conflict's copy),
+    /// or brought in at the offer; never one kept for someone else, one
+    /// found at the sign-in and not brought, or one they keep here.
+    fn wanted(&self, name: &str) -> bool {
+        if self.tagged_other(name) {
+            return false;
+        }
+        self.names.contains_key(name)
+            || self.brought.contains(name)
+            || (!self.person.found.contains(name)
+                && !self.person.declined.contains(name)
+                && !self.offer.iter().any(|o| o == name))
     }
 
     fn upload(&mut self, acc: &mut Accounts, name: &str, files: &Files, link: Option<&Linked>, h: u64) {
@@ -452,7 +763,12 @@ impl AccountSync {
                 r
             })
         } else {
-            let shown = self.names.get(name).cloned().unwrap_or_else(|| name.to_string());
+            let shown = self
+                .names
+                .get(name)
+                .or_else(|| self.typed.get(name))
+                .cloned()
+                .unwrap_or_else(|| name.to_string());
             acc.req(
                 Call::Create {
                     local: name.to_string(),
@@ -527,8 +843,9 @@ impl AccountSync {
                     );
                 }
             }
-            Call::Download { local, id, .. } => {
-                let Some((_, meta)) = self.downloading.remove(&id) else {
+            Call::Download { id, .. } => {
+                // Under the name it has now (renamed while it came).
+                let Some((local, meta)) = self.downloading.remove(&id) else {
                     return;
                 };
                 if !reply.ok() {
@@ -576,16 +893,29 @@ impl AccountSync {
                 }
                 let h = hash(&files);
                 let reload = proj.open == local;
-                proj.put_quiet(&local, files);
+                if !proj.put_quiet(&local, files) {
+                    self.unreadable.insert(meta.id.clone(), meta.version);
+                    self.note(
+                        format!(
+                            "{} in your account cannot be kept in this browser: it is not a program this \
+                             page can store. Nothing here was changed.",
+                            meta.name
+                        ),
+                        true,
+                    );
+                    return;
+                }
                 self.reload |= reload;
                 self.person.links.insert(local, meta.linked(h));
                 self.save();
             }
             Call::Create { local, .. } | Call::Save { local, .. } => {
+                let local = self.follow(&local);
                 let sent = self.inflight.remove(&local);
                 self.settle_upload(&local, sent, reply, now_ms, acc, proj);
             }
             Call::Patch { local, .. } => {
+                let local = self.follow(&local);
                 if reply.ok() {
                     if let (Some(m), Some(l)) =
                         (Meta::parse(&reply.json()), self.person.links.get_mut(&local))
@@ -623,10 +953,34 @@ impl AccountSync {
         acc: &mut Accounts,
         proj: &mut SimProjects,
     ) {
+        // Not sent in this session (a reply from before a sign-out).
+        let Some(h) = sent else { return };
         let kind = error_type(&reply.body);
         if reply.ok() {
-            if let (Some(m), Some(h)) = (Meta::parse(&reply.json()), sent) {
-                self.person.links.insert(local.to_string(), m.linked(h));
+            if let Some(m) = Meta::parse(&reply.json()) {
+                let l = m.linked(h);
+                // Renamed while it went: the account's name follows.
+                let moved = self.aliases.values().any(|v| v == local);
+                self.aliases.retain(|_, v| v != local);
+                let want = self
+                    .typed
+                    .get(local)
+                    .cloned()
+                    .unwrap_or_else(|| local.to_string());
+                if moved && l.name != want && self.can_manage(&l) {
+                    let r = acc.json_req(
+                        Call::Patch {
+                            local: local.to_string(),
+                            space: l.space.clone(),
+                            id: l.id.clone(),
+                        },
+                        "PATCH",
+                        &format!("/spaces/{}/programs/{}", l.space, l.id),
+                        &json!({"name": want}),
+                    );
+                    acc.queue(r);
+                }
+                self.person.links.insert(local.to_string(), l);
                 self.names.remove(local);
                 self.failing.remove(local);
                 self.stopped.remove(local);
@@ -668,9 +1022,7 @@ impl AccountSync {
             }
             _ => {
                 let why = refusal(reply);
-                if let Some(h) = sent {
-                    self.stopped.insert(local.to_string(), (h, why.clone()));
-                }
+                self.stopped.insert(local.to_string(), (h, why.clone()));
                 self.failing.remove(local);
                 self.note(format!("{local} was not saved to your account. {why}"), true);
             }
@@ -697,20 +1049,17 @@ impl AccountSync {
             .as_ref()
             .map_or_else(String::new, |m| m.shown().to_string());
         let date = crate::accounts::date_text(now_ms, crate::accounts::local_offset_min());
-        let mut stem = local.to_string();
-        stem.truncate(48 - "-conflict-0000-00-00-99".len());
-        let base = format!("{stem}-conflict-{date}");
-        let copy = std::iter::once(base.clone())
-            .chain((2..400).map(|k| format!("{base}-{k}")))
-            .find(|n| !proj.exists(n))
-            .unwrap_or(base);
+        let base = fit(local, &format!("-conflict-{date}"));
+        let copy = free_local(&base, &|n| proj.exists(n));
         let shown = self
             .person
             .links
             .get(local)
             .map_or(local, |l| l.name.as_str())
             .to_string();
-        proj.put_quiet(&copy, files.clone());
+        if !proj.put_quiet(&copy, files.clone()) {
+            return;
+        }
         self.names
             .insert(copy.clone(), conflict_name(&shown, &date, &who));
         // The local copy is safe: the account's may land on it.
@@ -768,6 +1117,18 @@ impl AccountSync {
         open_dirty: bool,
         now_ms: u64,
     ) {
+        // A link whose project is gone from this browser: the program comes
+        // down again as new.
+        let missing: Vec<String> = self
+            .person
+            .links
+            .keys()
+            .filter(|n| !proj.saved.contains_key(*n) && !self.downloading.values().any(|(d, _)| d == *n))
+            .cloned()
+            .collect();
+        for n in &missing {
+            self.person.links.remove(n);
+        }
         let by_id: BTreeMap<String, String> = self
             .person
             .links
@@ -782,11 +1143,7 @@ impl AccountSync {
             }
             match by_id.get(&m.id) {
                 None => {
-                    let want = local_name(&m.name);
-                    let name = std::iter::once(want.clone())
-                        .chain((2..400).map(|k| format!("{want}-{k}")))
-                        .find(|n| !proj.exists(n) && !reserved.contains(n) && !self.others(n))
-                        .unwrap_or(want);
+                    let name = free_local(&local_name(&m.name), &|n| proj.exists(n) || reserved.contains(n));
                     reserved.insert(name.clone());
                     work.push((name, m.clone(), false));
                 }
@@ -794,6 +1151,9 @@ impl AccountSync {
                     let Some(l) = self.person.links.get_mut(local) else {
                         continue;
                     };
+                    // A program moves with a domain claim (same id, the
+                    // organization's space): the link follows it.
+                    l.space.clone_from(&m.space);
                     l.name.clone_from(&m.name);
                     l.author.clone_from(&m.author);
                     l.author_id.clone_from(&m.author_id);
@@ -843,36 +1203,32 @@ impl AccountSync {
         self.save();
     }
 
-    /// After the first list: the projects only in this browser are offered
-    /// once (none: the question is not asked, and new ones go to the
-    /// account).
+    /// After the session's first list: the projects found in this browser
+    /// at the sign-in that are not the account's are offered, each once
+    /// (one the person keeps here is not asked about again).
     fn make_offer(&mut self, proj: &SimProjects) {
-        if self.person.decided {
-            return;
-        }
         let local: Vec<String> = proj
             .saved
             .keys()
             .filter(|n| {
-                !self.person.links.contains_key(*n)
-                    && !self.others(n)
+                self.person.found.contains(*n)
+                    && !self.person.links.contains_key(*n)
+                    && !self.person.declined.contains(*n)
+                    && !self.brought.contains(*n)
+                    && !self.tagged_other(n)
                     && !self.downloading.values().any(|(d, _)| d == *n)
             })
             .cloned()
             .collect();
-        if local.is_empty() {
-            self.person.decided = true;
-            self.save();
-        } else {
-            self.offer = local;
-        }
+        self.offer = local;
     }
 
     /// The offer answered: bring them in (`true`; uploaded to home, nothing
     /// removed here) or keep them in this browser only.
     pub fn answer_offer(&mut self, bring: bool) {
-        self.person.decided = true;
-        if !bring {
+        if bring {
+            self.brought.extend(self.offer.iter().cloned());
+        } else {
             self.person.declined.extend(self.offer.iter().cloned());
         }
         self.offer.clear();
@@ -881,22 +1237,44 @@ impl AccountSync {
     }
 
     /// Local project `from` was renamed `to`: the link follows, and the
-    /// account's program is renamed when the person may.
+    /// account's program is renamed (to what the person typed,
+    /// [`Self::set_typed`]) when the person may.
     pub fn renamed(&mut self, from: &str, to: &str, acc: &mut Accounts) {
-        if let Some(v) = self.failing.remove(from) {
-            self.failing.insert(to.to_string(), v);
+        for m in [&mut self.failing, &mut self.names] {
+            if let Some(v) = m.remove(from) {
+                m.insert(to.to_string(), v);
+            }
         }
         if let Some(v) = self.stopped.remove(from) {
             self.stopped.insert(to.to_string(), v);
         }
-        if self.person.declined.remove(from) {
-            self.person.declined.insert(to.to_string());
+        if let Some(v) = self.stored.kept.remove(from) {
+            self.stored.kept.insert(to.to_string(), v);
         }
-        let Some(l) = self.person.links.remove(from) else {
+        for set in [
+            &mut self.person.declined,
+            &mut self.person.found,
+            &mut self.brought,
+        ] {
+            if set.remove(from) {
+                set.insert(to.to_string());
+            }
+        }
+        if let Some(v) = self.inflight.remove(from) {
+            self.inflight.insert(to.to_string(), v);
+            self.aliases.insert(from.to_string(), to.to_string());
+        }
+        for (d, _) in self.downloading.values_mut() {
+            if d == from {
+                to.clone_into(d);
+            }
+        }
+        let account_name = self.typed.get(to).cloned().unwrap_or_else(|| to.to_string());
+        let Some(mut l) = self.person.links.remove(from) else {
             self.save();
             return;
         };
-        if self.can_manage(&l) {
+        if self.me.is_some() && self.can_manage(&l) {
             let r = acc.json_req(
                 Call::Patch {
                     local: to.to_string(),
@@ -905,9 +1283,10 @@ impl AccountSync {
                 },
                 "PATCH",
                 &format!("/spaces/{}/programs/{}", l.space, l.id),
-                &json!({"name": to}),
+                &json!({"name": account_name}),
             );
             acc.queue(r);
+            l.name = account_name;
         }
         self.person.links.insert(to.to_string(), l);
         self.save();
@@ -919,8 +1298,14 @@ impl AccountSync {
     pub fn deleted(&mut self, name: &str, acc: &mut Accounts) {
         self.failing.remove(name);
         self.stopped.remove(name);
+        self.names.remove(name);
+        self.typed.remove(name);
+        self.brought.remove(name);
         self.person.declined.remove(name);
-        let Some(l) = self.person.links.remove(name) else {
+        self.person.found.remove(name);
+        // One kept for a person: it was only ever in this browser.
+        self.stored.kept.remove(name);
+        let Some(l) = self.person.links.remove(name).filter(|_| self.me.is_some()) else {
             self.save();
             return;
         };
@@ -936,12 +1321,15 @@ impl AccountSync {
             );
             acc.queue(r);
         } else {
-            let org = self
+            let Some(org) = self
                 .me
                 .as_ref()
                 .and_then(|m| m.org_name(&l.space))
-                .unwrap_or("the organization")
-                .to_string();
+                .map(str::to_string)
+            else {
+                self.save();
+                return;
+            };
             self.note(
                 format!(
                     "{name} was removed from this browser. It stays in {org}'s programs: only its author or an admin can delete it there."
@@ -1025,9 +1413,13 @@ impl AccountSync {
                     parts.push("only you".into());
                 }
             }
-            None if self.names.contains_key(name) => {}
-            None if self.person.decided && !self.person.declined.contains(name) && !self.others(name) => {}
-            None => parts.push("only in this browser".into()),
+            None => match self.stored.kept.get(name) {
+                Some(k) if k.person != me.id => {
+                    parts.push(format!("kept for {}: not in your account", k.shown));
+                }
+                _ if self.wanted(name) => {}
+                _ => parts.push("only in this browser".into()),
+            },
         }
         if self.failing.contains_key(name) {
             parts.push(NOT_SAVED.into());

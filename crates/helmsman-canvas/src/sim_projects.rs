@@ -899,7 +899,12 @@ impl SimProjects {
     /// Puts `files` in as project `name`, quietly (a copy the account
     /// sent, `crate::account_sync`): replacing what was stored under it.
     /// The open project's editor takes it only when it holds no edits.
-    pub fn put_quiet(&mut self, name: &str, files: Files) {
+    /// Refused (`false`, nothing changed) when the store could not take
+    /// it back ([`storable`]).
+    pub fn put_quiet(&mut self, name: &str, files: Files) -> bool {
+        if !storable(name, &files) {
+            return false;
+        }
         if self.saved.contains_key(name) {
             self.gens.done(&[name], &format!("replace {name}"));
         }
@@ -910,8 +915,9 @@ impl SimProjects {
             }
         }
         self.saved.insert(name.to_string(), files);
-        self.held = false;
+        // A held store stays as it was until the person saves.
         self.persist();
+        true
     }
 
     /// Removes project `name` from this browser, quietly (an
@@ -923,7 +929,6 @@ impl SimProjects {
         }
         self.history.remove(name);
         self.gens.done(&[name], &format!("delete {name}"));
-        self.held = false;
         if self.running.as_deref() == Some(name) {
             self.running = None;
         }
@@ -1240,6 +1245,13 @@ fn render(
     .to_string()
 }
 
+/// Whether project `name` with `files` may be kept in the store: what
+/// [`parse`] takes back. Anything written quietly is held to it too.
+#[must_use]
+pub fn storable(name: &str, files: &Files) -> bool {
+    project_name(name) && files.check_buildable().is_ok()
+}
+
 /// What [`render`] wrote, each project held to the rules (one that breaks
 /// them is dropped, not trusted).
 type Parsed = (
@@ -1269,7 +1281,7 @@ fn parse(text: &str) -> Option<(Parsed, usize)> {
                 .filter_map(|(f, t)| Some((f.clone(), t.as_str()?.to_string())))
                 .collect(),
         );
-        if project_name(name) && read.0.len() == files.len() && read.check_buildable().is_ok() {
+        if read.0.len() == files.len() && storable(name, &read) {
             out.insert(name.clone(), read);
         } else {
             left_out += 1;
