@@ -329,10 +329,17 @@ fn on_a_box_the_waiting_line_moves_on_every_four_seconds_and_starts_the_same_eac
         seen.push(words);
     }
     let starts: std::collections::HashSet<String> = [
-        "invert the lamp", "comment it", "start the pump", "stop the belt", "add a timer",
+        "invert the lamp",
+        "comment it",
+        "start the pump",
+        "stop the belt",
+        "add a timer",
     ]
     .iter()
     .map(|i| first_line(i).0)
     .collect();
-    assert!(starts.len() > 1, "different instructions start differently: {starts:?}");
+    assert!(
+        starts.len() > 1,
+        "different instructions start differently: {starts:?}"
+    );
 }

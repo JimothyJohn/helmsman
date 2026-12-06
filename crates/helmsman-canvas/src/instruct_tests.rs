@@ -15,7 +15,8 @@ use crate::verify_tests::{answer_with, commented, off};
 
 use crate::claude::Incoming;
 use crate::instruct::{
-    self, HISTORY_TOKENS, INSPIRED, INSPIRED_SECS, Kind, fit, history, inspired, reason, record, status, tokens,
+    self, HISTORY_TOKENS, INSPIRED, INSPIRED_SECS, Kind, fit, history, inspired, reason, record, status,
+    tokens,
 };
 use crate::playground_view::PlaygroundView;
 use crate::verify::{Check, Ran};
@@ -1676,12 +1677,20 @@ fn the_waiting_line_names_the_step_and_carries_the_clock() {
     // plan's step says it with the step; the clock follows as before.
     for (run, tail) in [
         (run_in(Mode::Direct, 0), ""),
-        (run_in(steps(plan_of(3, 0, PlanState::Running)), 0), ", step 1 of 3"),
-        (run_in(steps(plan_of(3, 2, PlanState::Running)), 0), ", step 3 of 3"),
+        (
+            run_in(steps(plan_of(3, 0, PlanState::Running)), 0),
+            ", step 1 of 3",
+        ),
+        (
+            run_in(steps(plan_of(3, 2, PlanState::Running)), 0),
+            ", step 3 of 3",
+        ),
     ] {
         let with = waiting(&run, c);
         assert!(
-            INSPIRED.iter().any(|l| with == format!("{l}{tail} · 4 s · up to 30 s")),
+            INSPIRED
+                .iter()
+                .any(|l| with == format!("{l}{tail} · 4 s · up to 30 s")),
             "{with:?} for {tail:?}"
         );
         let without = waiting(&run, None);
@@ -1716,12 +1725,27 @@ fn the_inspired_lines_are_sixteen_distinct_plain_phrases() {
     for l in INSPIRED {
         assert!(seen.insert(l), "{l:?} twice");
         assert!(!l.trim().is_empty() && l.trim() == l, "{l:?}");
-        assert!(!l.contains(['…', '·', '\n']) && !l.ends_with(['.', '!', ',']), "{l:?}");
+        assert!(
+            !l.contains(['…', '·', '\n']) && !l.ends_with(['.', '!', ',']),
+            "{l:?}"
+        );
         assert!(l.len() < 60, "short enough for the panel: {l:?}");
         let low = l.to_lowercase();
         for banned in [
-            "agent", "claude", "anthropic", "openai", "deepseek", "gpt", "model", "rust",
-            "cargo", "crate", "ladder", "rung", "raspberry", "working on it",
+            "agent",
+            "claude",
+            "anthropic",
+            "openai",
+            "deepseek",
+            "gpt",
+            "model",
+            "rust",
+            "cargo",
+            "crate",
+            "ladder",
+            "rung",
+            "raspberry",
+            "working on it",
         ] {
             assert!(!low.contains(banned), "{l:?} says {banned:?}");
         }
@@ -1753,8 +1777,14 @@ fn the_inspired_line_moves_every_four_seconds_and_is_fixed_by_the_instruction() 
     }
     // Two different instructions do not all start on the same line.
     let starts: std::collections::HashSet<_> = [
-        "invert the lamp", "comment it", "start the pump", "stop the belt",
-        "add a timer", "sound the horn", "count the boxes", "open the gate",
+        "invert the lamp",
+        "comment it",
+        "start the pump",
+        "stop the belt",
+        "add a timer",
+        "sound the horn",
+        "count the boxes",
+        "open the gate",
     ]
     .iter()
     .map(|i| inspired(i, 0.0))
@@ -1785,7 +1815,10 @@ fn the_waiting_line_moves_with_the_time_and_keeps_the_step() {
     let fix = run_in(Mode::Direct, 1);
     assert_eq!(waiting_at(&fix, None, 0.0), waiting_at(&fix, None, 40.0));
     let planning = run_in(Mode::Planning { cut_off: false }, 0);
-    assert_eq!(waiting_at(&planning, None, 0.0), waiting_at(&planning, None, 40.0));
+    assert_eq!(
+        waiting_at(&planning, None, 0.0),
+        waiting_at(&planning, None, 40.0)
+    );
     assert_eq!(waiting_at(&planning, None, 9.0), "Working out the steps…");
 }
 

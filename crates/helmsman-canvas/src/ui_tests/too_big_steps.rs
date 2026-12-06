@@ -529,7 +529,9 @@ fn assert_one_line_no_steps(h: &Harness, words: &str, when: &str) {
     );
     let line = text_of(h, "agent working");
     let ok = if words.starts_with(", step") || words.is_empty() {
-        crate::instruct::INSPIRED.iter().any(|l| line.starts_with(&format!("{l}{words} · ")))
+        crate::instruct::INSPIRED
+            .iter()
+            .any(|l| line.starts_with(&format!("{l}{words} · ")))
     } else {
         line.starts_with(&format!("{words} · "))
     };
@@ -750,10 +752,7 @@ fn a_plan_applied_by_step_starts_the_clock_again_with_each_step() {
     h.press("agent apply");
     h.wait(0.2);
     let (secs, most2, line) = clock_of(&h);
-    assert!(
-        starts_inspired(&line, ", step 2 of 3"),
-        "step 2's line: {line:?}"
-    );
+    assert!(starts_inspired(&line, ", step 2 of 3"), "step 2's line: {line:?}");
     assert!(
         secs <= 1,
         "the clock starts again with the step Apply asked for: {line:?}"
