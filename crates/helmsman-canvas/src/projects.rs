@@ -118,7 +118,7 @@ impl ProjectRow {
     /// A built-in project: read-only, copied to edit.
     #[must_use]
     pub fn example(&self) -> bool {
-        self.group != Group::Mine
+        self.group == Group::FirstSteps
     }
 }
 
@@ -127,6 +127,10 @@ impl ProjectRow {
 pub enum Group {
     /// The person's own.
     Mine,
+    /// Programs an organization shared with the person as its guest
+    /// (`crate::account_sync`): theirs to open and change, not to rename
+    /// or delete.
+    Shared,
     /// The built-in examples, always in view: a click asks for a name and
     /// makes the person's own copy.
     FirstSteps,
@@ -282,6 +286,9 @@ pub struct FilesUi {
     pub clipboard: Option<(String, String)>,
     /// The name popup just opened: its field takes the keyboard.
     pub focus_name: bool,
+    /// A line under a project's row, by project (the simulation signed in
+    /// to an account: whose it is, whether it is saved there).
+    pub notes: std::collections::BTreeMap<String, String>,
 }
 
 /// The name the popup uses for what was typed (Nick, 2026-11-24: "let
@@ -436,6 +443,14 @@ impl FilesUi {
                 ui.selectable_label(open, text).tip(tip.as_str())
             };
             chrome.hit(format!("project {}", p.name), r.rect);
+            if let Some(note) = self.notes.get(&p.name) {
+                ui.indent(("note-of", &p.name), |ui| {
+                    let n = ui
+                        .add(egui::Label::new(RichText::new(note).color(t.muted)).truncate())
+                        .tip(note.as_str());
+                    chrome.hit(format!("project note {}", p.name), n.rect);
+                });
+            }
             if p.example() {
                 if r.clicked() {
                     let name = free_name(l, &p.name);
@@ -1230,6 +1245,11 @@ fn group_header(ui: &mut egui::Ui, chrome: &mut Chrome, g: Group, count: usize) 
             "files head mine",
             "The programs you made or copied. Right-click one to copy, rename or delete it.",
         ),
+        Group::Shared => (
+            "Shared with you",
+            "files head shared",
+            "Programs an organization shared with you. Changes you save go to that organization's copy.",
+        ),
         Group::FirstSteps => (
             "Examples",
             "files head examples",
@@ -1237,7 +1257,7 @@ fn group_header(ui: &mut egui::Ui, chrome: &mut Chrome, g: Group, count: usize) 
         ),
     };
     let folded = chrome.files_folded(g);
-    if g == Group::FirstSteps {
+    if g != Group::Mine {
         ui.add_space(4.0);
     }
     let arrow = if folded { "▸" } else { "▾" };

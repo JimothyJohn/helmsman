@@ -244,6 +244,9 @@ pub struct App {
     /// This browser's named pane layouts and their popup (View › Pane
     /// layouts…).
     pub layouts: crate::pane_layout::Layouts,
+    /// The browser's copy of the person's settings (`crate::settings`), as
+    /// read at start, until the simulation takes it.
+    settings_copy: Option<String>,
     /// The page fell back to the simulation by itself (no box answered);
     /// once, so ⋯ › Back to this box is not undone.
     fell_back: bool,
@@ -445,6 +448,11 @@ impl App {
         {
             app.layouts = crate::pane_layout::Layouts::restored(&saved);
         }
+        // The settings that follow the person (`crate::settings`): the
+        // simulation takes the browser's copy at its first frame.
+        app.settings_copy = cc
+            .storage
+            .and_then(|s| s.get_string(crate::settings::SETTINGS_KEY));
         // Dark by default; the light mode this browser chose, from the
         // first frame.
         theme::apply(&cc.egui_ctx, app.chrome.light);
@@ -479,6 +487,7 @@ impl App {
             routed: false,
             about: false,
             layouts: crate::pane_layout::Layouts::default(),
+            settings_copy: None,
             fell_back: false,
             asking: crate::box_popup::Asking::None,
             found_shown: false,
@@ -646,6 +655,11 @@ impl App {
         hotkeys::swallow_text(&ctx);
         glyphs::set_hotkeys(&ctx, self.chrome.hotkeys);
         let now = ctx.input(|i| i.time);
+        if self.source == Source::Sim
+            && let Some(sim) = self.sim.as_mut()
+        {
+            sim.settings_frame(&mut self.chrome, &mut self.settings_copy);
+        }
         theme::apply(&ctx, self.chrome.light);
         if self.source == Source::Sim && self.screen == Screen::Proposals {
             self.screen = Screen::Editor;
@@ -3193,6 +3207,9 @@ impl eframe::App for App {
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         storage.set_string(CHROME_KEY, self.chrome.saved());
         storage.set_string(crate::pane_layout::LAYOUTS_KEY, self.layouts.saved());
+        if let Some(copy) = self.sim.as_ref().and_then(PlaygroundView::settings_copy) {
+            storage.set_string(crate::settings::SETTINGS_KEY, copy);
+        }
     }
 
     /// The layout string above is all that is kept per browser. egui's

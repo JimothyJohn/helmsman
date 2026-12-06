@@ -58,7 +58,6 @@ pub fn error_message(body: &[u8]) -> Option<String> {
 
 /// What a request is for, handed back with its reply.
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[allow(dead_code)] // M2
 pub enum Call {
     /// `GET /me`.
     Me,
@@ -153,7 +152,6 @@ impl Reply {
 
     /// The version an `etag` names (`"7"` → 7).
     #[must_use]
-    #[allow(dead_code)] // M2
     pub fn version(&self) -> Option<u64> {
         self.etag
             .as_deref()
@@ -164,7 +162,7 @@ impl Reply {
 
 /// `%XX` escapes decoded (`x-program-name`); bad escapes are kept as typed.
 #[must_use]
-#[allow(dead_code)] // M2
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 pub fn percent_decode(s: &str) -> String {
     let hex = |c: u8| char::from(c).to_digit(16).and_then(|d| u8::try_from(d).ok());
     let b = s.as_bytes();
@@ -187,7 +185,6 @@ pub fn percent_decode(s: &str) -> String {
 
 /// Text percent-encoded for a query string (`?name=`).
 #[must_use]
-#[allow(dead_code)] // M2
 pub fn percent_encode(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for b in s.bytes() {
@@ -270,21 +267,18 @@ impl Me {
 
     /// The person's role in organization `org`.
     #[must_use]
-    #[allow(dead_code)] // M2
     pub fn role_in(&self, org: &str) -> Option<&str> {
         self.orgs.iter().find(|m| m.id == org).map(|m| m.role.as_str())
     }
 
     /// The person is a guest somewhere (`GET /shared` has something).
     #[must_use]
-    #[allow(dead_code)] // M2
     pub fn guest_anywhere(&self) -> bool {
         self.orgs.iter().any(|m| m.role == "guest")
     }
 
     /// The organization's name for a space (`None`: a person's space).
     #[must_use]
-    #[allow(dead_code)] // M2
     pub fn org_name(&self, space: &str) -> Option<&str> {
         self.orgs.iter().find(|m| m.id == space).map(|m| m.name.as_str())
     }
@@ -694,5 +688,38 @@ pub fn allowance_spent_text(resets_at_ms: Option<u64>, now_ms: u64) -> String {
                 reset_text(r, now_ms, local_offset_min())
             )
         },
+    )
+}
+
+/// The day `ms` falls on in the person's time (UTC when the offset is not
+/// known), `yyyy-mm-dd`.
+#[must_use]
+pub fn date_text(ms: u64, offset_min: Option<i64>) -> String {
+    let t = i64::try_from(ms).unwrap_or(0) + offset_min.unwrap_or(0) * 60_000;
+    // Days since 1970-01-01 to a civil date (Howard Hinnant's algorithm).
+    let z = t.div_euclid(86_400_000) + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+/// The account's id for the habit of kind `kind`: `h_` and 32 hex digits,
+/// the same for the same kind on every page.
+#[must_use]
+pub fn habit_id(kind: &str) -> String {
+    let fnv = |seed: u64| {
+        kind.bytes()
+            .fold(seed, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3))
+    };
+    format!(
+        "h_{:016x}{:016x}",
+        fnv(0xcbf2_9ce4_8422_2325),
+        fnv(0x8422_2325_cbf2_9ce4)
     )
 }

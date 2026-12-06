@@ -440,6 +440,18 @@ pub struct PlaygroundView {
     pub accounts: crate::accounts::Accounts,
     /// Its transport.
     pub acc_link: AccLink,
+    /// The projects kept in the account (`crate::account_sync`).
+    pub sync: crate::account_sync::AccountSync,
+    /// The page time of the accounts' last turn, s.
+    acc_t: f64,
+    /// The person's settings, the browser's copy and the account's
+    /// (`crate::settings`).
+    /// `None` until the first frame reads the browser's copy.
+    pub settings: Option<crate::settings::SettingsSync>,
+    /// When the account's habits are read again, ms.
+    habits_next_ms: u64,
+    /// When each habit the account holds was first seen, by kind, ms.
+    habit_first: std::collections::BTreeMap<String, u64>,
     /// The wall clock the accounts use, ms since the epoch: `None` reads
     /// the real one (tests set it).
     pub clock_ms: Option<u64>,
@@ -549,6 +561,11 @@ impl PlaygroundView {
             downloads: Vec::new(),
             accounts: crate::accounts::Accounts::new(),
             acc_link: AccLink::default(),
+            sync: crate::account_sync::AccountSync::new(),
+            acc_t: 0.0,
+            settings: None,
+            habits_next_ms: 0,
+            habit_first: std::collections::BTreeMap::new(),
             clock_ms: None,
         };
         v.session.set_running(true);
@@ -873,10 +890,19 @@ impl PlaygroundView {
                 self.proj.create(&to, Some(&from));
                 self.reload();
             }
-            Act::RenameProject { from, to } => self.proj.rename(&from, &to),
+            Act::RenameProject { from, to } => {
+                self.proj.rename(&from, &to);
+                if self.proj.saved.contains_key(&to) && !self.proj.saved.contains_key(&from) {
+                    self.sync.renamed(&from, &to, &mut self.accounts);
+                }
+            }
             Act::DeleteProject(p) => {
                 let open = self.proj.open == p;
                 self.proj.delete(&p);
+                if !self.proj.saved.contains_key(&p) {
+                    self.sync.deleted(&p, &mut self.accounts);
+                    self.sync_settled();
+                }
                 if open {
                     self.reload();
                 }
@@ -3984,10 +4010,11 @@ impl PlaygroundView {
             return;
         }
         let now = self.wall_ms();
+        self.acc_t = ctx.input(|i| i.time);
         self.accounts.want_ticket = self.chat.free_base().is_some();
         for (call, reply) in self.acc_link.drain() {
             if let Some((call, reply)) = self.accounts.receive(call, reply, now) {
-                self.account_reply(call, reply, now);
+                self.account_reply(call, &reply, now);
             }
         }
         for e in self.accounts.take_events() {
@@ -4036,27 +4063,228 @@ impl PlaygroundView {
         ctx.request_repaint_after(std::time::Duration::from_secs(2));
     }
 
+    /// Above the project list, signed in: the first sign-in's offer to
+    /// bring this browser's projects into the account, and the open
+    /// project's "Only me" switch.
+    fn account_files_ui(&mut self, ui: &mut egui::Ui, chrome: &mut Chrome) {
+        let t = theme(ui);
+        if !self.sync.offer.is_empty() {
+            let place = self
+                .sync
+                .me()
+                .and_then(|m| m.home_org().map(|o| o.name.clone()))
+                .map_or_else(|| "your account".to_string(), |o| format!("{o}'s programs"));
+            let n = self.sync.offer.len();
+            let what = if n == 1 {
+                "1 project is".to_string()
+            } else {
+                format!("{n} projects are")
+            };
+            egui::Frame::group(ui.style()).show(ui, |ui| {
+                let r = ui.add(
+                    egui::Label::new(RichText::new(format!("{what} only in this browser.")).strong()).wrap(),
+                );
+                chrome.hit("account offer", r.rect);
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(format!(
+                            "Bring them into {place} to have them on any computer you sign in on. \
+                             Nothing is removed from this browser."
+                        ))
+                        .color(t.muted),
+                    )
+                    .wrap(),
+                );
+                ui.horizontal_wrapped(|ui| {
+                    let b = ui
+                        .button("Bring them in")
+                        .tip(format!("Saves {} to {place}.", self.sync.offer.join(", ")));
+                    chrome.hit("account offer bring", b.rect);
+                    if b.clicked() {
+                        self.sync.answer_offer(true);
+                    }
+                    let k = ui
+                        .button("Keep them in this browser only")
+                        .tip("They stay here and are not saved to your account. Projects you make from now on are.");
+                    chrome.hit("account offer keep", k.rect);
+                    if k.clicked() {
+                        self.sync.answer_offer(false);
+                    }
+                });
+            });
+            ui.add_space(4.0);
+        }
+        let open = self.proj.open.clone();
+        if let Some(mut on) = self.sync.only_me(&open) {
+            let r = ui.checkbox(&mut on, "Only me").tip(format!(
+                "When ticked, only you can see {open}; otherwise everyone in your organization can."
+            ));
+            chrome.hit("account only me", r.rect);
+            if r.changed() {
+                self.sync.set_only_me(&open, on, &mut self.accounts);
+            }
+        }
+    }
+
     /// Sign out, from the header's menu.
     pub fn account_sign_out(&mut self) {
         self.accounts.sign_out();
     }
 
+    /// The page time messages are stamped with (the last frame's).
+    const fn log_time(&self) -> f64 {
+        self.acc_t
+    }
+
     /// A reply for programs, settings or habits.
-    #[allow(clippy::unused_self, clippy::needless_pass_by_value)]
-    fn account_reply(&mut self, call: crate::accounts::Call, reply: crate::accounts::Reply, now: u64) {
-        let _ = (call, reply, now);
+    fn account_reply(&mut self, call: crate::accounts::Call, reply: &crate::accounts::Reply, now: u64) {
+        use crate::accounts::Call;
+        match call {
+            Call::Settings | Call::SaveSettings => {
+                if let Some(st) = &mut self.settings {
+                    st.receive(reply.status, &reply.json(), now);
+                }
+                return;
+            }
+            Call::Habits => {
+                if reply.ok() {
+                    let v = reply.json();
+                    let mut held = Vec::new();
+                    self.habit_first.clear();
+                    for h in v["habits"].as_array().into_iter().flatten() {
+                        let Some(kind) = h["kind"].as_str() else { continue };
+                        let count = h["count"]
+                            .as_u64()
+                            .and_then(|c| u32::try_from(c).ok())
+                            .unwrap_or(0);
+                        held.push((kind.to_string(), count));
+                        self.habit_first
+                            .insert(kind.to_string(), h["first_at_ms"].as_u64().unwrap_or(now));
+                    }
+                    self.watching.keep(&held);
+                }
+                return;
+            }
+            Call::SaveHabit(_) => return,
+            _ => {}
+        }
+        let dirty = self.proj.dirty();
+        self.sync
+            .receive(call, reply, now, &mut self.accounts, &mut self.proj, dirty);
+        self.sync_settled();
     }
 
     /// Someone signed in or out.
-    #[allow(clippy::unused_self, clippy::needless_pass_by_value)]
     fn account_event(&mut self, e: crate::accounts::Event, now: u64) {
-        let _ = (e, now);
+        let _ = now;
+        match e {
+            crate::accounts::Event::SignedIn(me) => {
+                self.sync.begin(me);
+                if let Some(st) = &mut self.settings {
+                    st.signed_in();
+                }
+                self.habits_next_ms = 0;
+            }
+            crate::accounts::Event::SignedOut => {
+                if let Some(st) = &mut self.settings {
+                    st.signed_out();
+                }
+                self.watching.forget();
+                self.habit_first.clear();
+                let dirty = self.proj.dirty();
+                self.sync.end(&mut self.proj, dirty);
+                self.sync_settled();
+            }
+        }
     }
 
     /// What the account needs sent at `now` besides who is signed in.
-    #[allow(clippy::unused_self)]
     fn account_due(&mut self, now: u64) {
-        let _ = now;
+        use crate::accounts::Call;
+        self.sync.tick(now, &mut self.accounts, &self.proj);
+        if self.accounts.me().is_none() {
+            return;
+        }
+        match self.settings.as_mut().and_then(|st| st.due(now)) {
+            Some(crate::settings::Out::Ask) => {
+                let r = self.accounts.req(Call::Settings, "GET", "/me/settings", None);
+                self.accounts.queue(r);
+            }
+            Some(crate::settings::Out::Put(body)) => {
+                let r = self
+                    .accounts
+                    .json_req(Call::SaveSettings, "PUT", "/me/settings", &body);
+                self.accounts.queue(r);
+            }
+            None => {}
+        }
+        if now >= self.habits_next_ms {
+            self.habits_next_ms = now + crate::account_sync::LIST_EVERY_MS;
+            let r = self.accounts.req(Call::Habits, "GET", "/me/habits", None);
+            self.accounts.queue(r);
+        }
+        for (kind, text, count) in self.watching.take_found() {
+            let id = crate::accounts::habit_id(&kind);
+            let first = *self.habit_first.entry(kind.clone()).or_insert(now);
+            let mut text = text;
+            crate::claude::truncate_at_boundary(&mut text, 500);
+            let r = self.accounts.json_req(
+                Call::SaveHabit(id.clone()),
+                "PUT",
+                &format!("/me/habits/{id}"),
+                &serde_json::json!({
+                    "kind": kind,
+                    "text": text,
+                    "count": count,
+                    "first_at_ms": first,
+                    "last_at_ms": now,
+                }),
+            );
+            self.accounts.queue(r);
+        }
+    }
+
+    /// One frame of the person's settings: what `chrome` shows against the
+    /// record, and a newer record from the account put on screen.
+    /// The first frame takes the browser's copy (`stored`, read at start;
+    /// none: made from the preference line `chrome` was restored with).
+    pub fn settings_frame(&mut self, chrome: &mut Chrome, stored: &mut Option<String>) {
+        let now = self.wall_ms();
+        let signed_in = self.accounts.me().is_some();
+        let st = self.settings.get_or_insert_with(|| {
+            let st = crate::settings::SettingsSync::load(stored.take().as_deref(), chrome);
+            st.local.apply(chrome);
+            st
+        });
+        if signed_in && !st.has_home() {
+            st.signed_in();
+        }
+        st.frame(chrome, now);
+    }
+
+    /// The browser's copy of the settings to keep, once there is one.
+    #[must_use]
+    pub fn settings_copy(&self) -> Option<String> {
+        self.settings
+            .as_ref()
+            .map(crate::settings::SettingsSync::browser_copy)
+    }
+
+    /// What the projects' sync left to show: its notes, and the open
+    /// project reloaded when the account's copy replaced it.
+    fn sync_settled(&mut self) {
+        let t = self.log_time();
+        for n in self.sync.take_notes() {
+            if n.bad {
+                self.log.warning(t, n.text.clone());
+            } else {
+                self.log.info(t, n.text.clone());
+            }
+            self.proj.notice = Some((n.text, n.bad));
+        }
+        if std::mem::take(&mut self.sync.reload) {
+            self.reload();
+        }
     }
 
     /// The simulation's state and clock as the label beside the run
@@ -4549,7 +4777,23 @@ impl Body for PlaygroundView {
     /// files, and under them the program's outline: every block instance
     /// it calls, nested; a click shows that one's diagram.
     fn files(&mut self, ui: &mut egui::Ui, chrome: &mut Chrome) {
-        let rows = self.proj.rows();
+        let mut rows = self.proj.rows();
+        // Signed in: the account's view of each project.
+        self.files_ui.notes.clear();
+        if self.sync.me().is_some() {
+            for r in &mut rows {
+                if r.group == projects::Group::Mine && self.sync.shared(&r.name) {
+                    r.group = projects::Group::Shared;
+                }
+                if r.group != projects::Group::FirstSteps
+                    && let Some(n) = self.sync.row_note(&r.name)
+                {
+                    self.files_ui.notes.insert(r.name.clone(), n);
+                }
+            }
+            rows.sort_by_key(|r| r.group);
+            self.account_files_ui(ui, chrome);
+        }
         let files: Vec<(String, bool)> = self
             .proj
             .files
