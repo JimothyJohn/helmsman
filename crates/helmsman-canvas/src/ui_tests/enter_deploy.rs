@@ -1436,3 +1436,52 @@ fn the_code_headers_deploy_is_gray_with_nothing_new_and_green_after_any_edit() {
     let c = fill_of(&h.shapes, h.rect("code deploy"));
     assert!(c.is_none_or(|c| !is_green(c)), "gray once it runs: {c:?}");
 }
+
+// ======================================================================
+// A held change can always be applied
+// ======================================================================
+
+/// With the box empty the green arrow applies the held change and there is
+/// no Apply tick; with any other text in it the button is Send, and the
+/// held change shows its Apply tick, which a click, or Tab then Enter or
+/// Space, takes (docs/UI.md "One button").
+#[test]
+fn with_other_text_in_the_box_a_held_change_shows_an_apply_tick_that_applies_it() {
+    {
+        let h = held(ARM + 0.2);
+        assert!(
+            h.has("agent deploy") && !h.has("agent apply") && !h.has("agent send"),
+            "the box empty: the arrow alone applies"
+        );
+    }
+    for how in ["a click", "Tab, Enter", "Tab, Space"] {
+        let mut h = held(ARM + 0.2);
+        let before = versions(&mut h);
+        sim(&mut h).instruct.draft = "and make the horn blow".into();
+        h.frame(vec![]);
+        h.wait(0.1);
+        assert!(h.has("agent send"), "{how}: other text, so Send");
+        assert!(
+            h.has("agent apply"),
+            "{how}: an Apply control shows for the held change"
+        );
+        match how {
+            "a click" => h.press("agent apply"),
+            "Tab, Enter" => {
+                tab_onto(&mut h, "agent apply");
+                tap_key(&mut h, Key::Enter);
+            }
+            _ => {
+                tab_onto(&mut h, "agent apply");
+                tap_key(&mut h, Key::Space);
+            }
+        }
+        h.wait(0.3);
+        assert!(
+            sim(&mut h).instruct.pending.is_none(),
+            "{how}: the change was applied"
+        );
+        assert_eq!(versions(&mut h), before + 1, "{how}: a version in History");
+        assert_eq!(main_st(&mut h), latched(), "{how}: main.st is the change");
+    }
+}

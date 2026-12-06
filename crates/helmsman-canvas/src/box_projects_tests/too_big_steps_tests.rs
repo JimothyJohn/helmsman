@@ -1244,3 +1244,180 @@ fn on_a_box_a_split_that_stops_any_other_way_gives_the_stop_or_the_boxs_why() {
         assert_eq!(saves(&sent), 2, "{reason}: saved whole");
     }
 }
+
+// ---- Stop stays Stop for the whole plan (docs/UI.md "One button") ----
+//
+// Between a step's save going out and the box answering it, nothing is
+// asked and nothing is held; the row's one button is still Stop, and a
+// click, an Enter or a Tab-then-Enter/Space meant for it never opens
+// "What changes on the machine".
+
+fn gap_key(key: egui::Key, pressed: bool) -> Event {
+    Event::Key {
+        key,
+        physical_key: None,
+        pressed,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    }
+}
+
+fn gap_tap(h: &mut Harness, key: egui::Key) {
+    h.frame(vec![gap_key(key, true)]);
+    h.frame(vec![gap_key(key, false)]);
+}
+
+fn gap_focused_on(h: &Harness, key: &str) -> bool {
+    let Some(id) = h.ctx.memory(egui::Memory::focused) else {
+        return false;
+    };
+    let Some(r) = h.ctx.read_response(id).map(|r| r.rect) else {
+        return false;
+    };
+    h.app
+        .chrome
+        .rect(key)
+        .is_some_and(|k| k.contains(r.center()) && r.contains(k.center()))
+}
+
+fn gap_tab_onto(h: &mut Harness, key: &str) {
+    h.ctx
+        .memory_mut(|m| m.surrender_focus(m.focused().unwrap_or(egui::Id::NULL)));
+    h.frame(vec![]);
+    for _ in 0..120 {
+        if gap_focused_on(h, key) {
+            break;
+        }
+        h.frame(vec![
+            gap_key(egui::Key::Tab, true),
+            gap_key(egui::Key::Tab, false),
+        ]);
+        h.frame(vec![]);
+    }
+    assert!(gap_focused_on(h, key), "Tab reached {key}: {}", screen_text(h));
+}
+
+/// The row's one button is Stop, never the arrow or Send.
+fn assert_stop_only(h: &Harness, when: &str) {
+    assert!(
+        has(h, "agent stop") && !has(h, "agent deploy") && !has(h, "agent send"),
+        "{when}: the row's one button is Stop (stop {}, arrow {}, send {}): {}",
+        has(h, "agent stop"),
+        has(h, "agent deploy"),
+        has(h, "agent send"),
+        screen_text(h)
+    );
+}
+
+/// Step 1 answered and its save taken off the wire, the box not having
+/// answered it: the page's calls so far, the save, and where Stop was.
+fn in_the_save_gap(b: &Bench, jar: &Jar, h: &mut Harness) -> (Vec<PReq>, Vec<PReq>, Rect) {
+    let mut sent = Vec::new();
+    box_step_one_asked(b, jar, h, &mut sent);
+    assert_stop_only(h, "step 1 asked");
+    let stop_at = h.rect("agent stop");
+    let held = answer_and_hold_the_save(b, jar, h, &answer(&noted(10)));
+    (sent, held, stop_at)
+}
+
+/// The held save reaches the box, and the page goes on until quiet.
+fn gap_ends(b: &Bench, jar: &Jar, h: &mut Harness, sent: &mut Vec<PReq>, held: Vec<PReq>) {
+    sent.extend(held.iter().cloned());
+    deliver(b, jar, h, held);
+    sent.extend(settle_box(b, jar, h));
+    h.wait(0.6);
+    sent.extend(settle_box(b, jar, h));
+    h.wait(0.6);
+    sent.extend(settle_box(b, jar, h));
+}
+
+fn assert_stopped_without_a_sheet(h: &mut Harness, sent: &[PReq], n: usize, how: &str) {
+    assert!(
+        h.app.chrome.rect("deploy sheet").is_none(),
+        "{how}: What changes on the machine did not open: {}",
+        screen_text(h)
+    );
+    assert_eq!(deploys(sent), 0, "{how}: nothing deployed");
+    assert_eq!(asked(h), n, "{how}: the plan asked for nothing more");
+    assert!(
+        screen_text(h).to_lowercase().contains("stopped"),
+        "{how}: the page says the plan stopped: {}",
+        screen_text(h)
+    );
+}
+
+/// Every frame from the first step until the plan ends, while a step's
+/// save waits for the box's reply, the row's one button is Stop.
+#[test]
+fn on_a_box_the_button_is_stop_at_every_frame_while_a_steps_save_waits_for_its_reply() {
+    let b = Bench::new();
+    let jar = Jar::default();
+    let mut h = box_page(&b, &jar);
+    let mut sent = Vec::new();
+    box_step_one_asked(&b, &jar, &mut h, &mut sent);
+    let files = [noted(10), noted(20)];
+    for (k, file) in files.iter().enumerate() {
+        assert_stop_only(&h, &format!("step {} asked", k + 1));
+        let held = answer_and_hold_the_save(&b, &jar, &mut h, &answer(file));
+        assert_stop_only(&h, &format!("step {} save sent", k + 1));
+        for f in 0..10 {
+            h.frame(vec![]);
+            assert_stop_only(&h, &format!("step {} save waiting, frame {f}", k + 1));
+        }
+        gap_ends(&b, &jar, &mut h, &mut sent, held);
+        assert_stop_only(&h, &format!("step {} saved, step {} asked", k + 1, k + 2));
+    }
+}
+
+/// A click on Stop where it was, in the gap, stops the plan.
+#[test]
+fn on_a_box_a_click_on_stop_while_a_steps_save_waits_stops_the_plan_and_opens_no_sheet() {
+    let b = Bench::new();
+    let jar = Jar::default();
+    let mut h = box_page(&b, &jar);
+    let (mut sent, held, stop_at) = in_the_save_gap(&b, &jar, &mut h);
+    let n = asked(&mut h);
+    h.click(stop_at.center());
+    h.frame(vec![]);
+    gap_ends(&b, &jar, &mut h, &mut sent, held);
+    assert_stopped_without_a_sheet(&mut h, &sent, n, "a click on Stop");
+}
+
+/// Enter in the box in the gap is not the deploy arrow's.
+#[test]
+fn on_a_box_enter_while_a_steps_save_waits_opens_no_sheet() {
+    let b = Bench::new();
+    let jar = Jar::default();
+    let mut h = box_page(&b, &jar);
+    let (mut sent, held, _) = in_the_save_gap(&b, &jar, &mut h);
+    let n = asked(&mut h);
+    let at = h.rect("agent instruction").center();
+    h.click(at);
+    h.frame(vec![]);
+    gap_tap(&mut h, egui::Key::Enter);
+    gap_ends(&b, &jar, &mut h, &mut sent, held);
+    assert!(
+        h.app.chrome.rect("deploy sheet").is_none(),
+        "Enter in the gap: What changes on the machine did not open: {}",
+        screen_text(&h)
+    );
+    assert_eq!(deploys(&sent), 0, "Enter in the gap: nothing deployed");
+    assert!(asked(&mut h) <= n + 1, "Enter in the gap asked for nothing odd");
+}
+
+/// Tab to the button, then Enter or Space, in the gap: Stop.
+#[test]
+fn on_a_box_tab_then_enter_or_space_on_the_button_while_a_steps_save_waits_stops_the_plan() {
+    for key in [egui::Key::Enter, egui::Key::Space] {
+        let b = Bench::new();
+        let jar = Jar::default();
+        let mut h = box_page(&b, &jar);
+        let (mut sent, held, _) = in_the_save_gap(&b, &jar, &mut h);
+        let n = asked(&mut h);
+        assert_stop_only(&h, "the save waiting");
+        gap_tab_onto(&mut h, "agent stop");
+        gap_tap(&mut h, key);
+        gap_ends(&b, &jar, &mut h, &mut sent, held);
+        assert_stopped_without_a_sheet(&mut h, &sent, n, &format!("Tab then {key:?}"));
+    }
+}

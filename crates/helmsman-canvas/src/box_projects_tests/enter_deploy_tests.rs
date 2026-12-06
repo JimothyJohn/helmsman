@@ -745,3 +745,56 @@ fn with_nothing_described_enter_in_the_empty_box_opens_no_sheet() {
     assert!(!up, "Enter with nothing described opened the sheet: {sent:?}");
     assert_eq!(deploys(&sent), 0, "{sent:?}");
 }
+
+// ---- A held change can always be applied (docs/UI.md "One button") ----
+
+/// With the box empty the green arrow applies the held change and there is
+/// no Apply tick; with any other text in it the button is Send, and the
+/// held change shows its Apply tick, which a click, or Tab then Enter or
+/// Space, takes: the change is saved to the box and no sheet opens.
+#[test]
+fn on_a_box_with_other_text_in_the_box_a_held_change_shows_an_apply_tick_that_applies_it() {
+    {
+        let b = Bench::new();
+        let jar = Jar::default();
+        let (h, _) = held(&b, &jar, ARM + 0.3);
+        assert!(
+            h.has("agent deploy") && !h.has("agent apply") && !h.has("agent send"),
+            "the box empty: the arrow alone applies"
+        );
+    }
+    for how in ["a click", "Tab, Enter", "Tab, Space"] {
+        let b = Bench::new();
+        let jar = Jar::default();
+        let (mut h, inverted) = held(&b, &jar, ARM + 0.3);
+        h.bv().instruct.draft = "and make the horn blow".into();
+        h.frame(vec![]);
+        h.wait(0.1);
+        assert!(h.has("agent send"), "{how}: other text, so Send");
+        assert!(
+            h.has("agent apply"),
+            "{how}: an Apply control shows for the held change"
+        );
+        match how {
+            "a click" => h.press("agent apply"),
+            "Tab, Enter" => {
+                tab_onto(&mut h, "agent apply");
+                tap(&mut h, egui::Key::Enter);
+            }
+            _ => {
+                tab_onto(&mut h, "agent apply");
+                tap(&mut h, egui::Key::Space);
+            }
+        }
+        let mut sent = settle_box(&b, &jar, &mut h);
+        h.wait(0.3);
+        sent.extend(settle_box(&b, &jar, &mut h));
+        assert!(h.bv().instruct.pending.is_none(), "{how}: the change was applied");
+        assert_eq!(puts_of_main(&sent), 1, "{how}: saved once: {sent:?}");
+        assert_eq!(
+            b.json("/api/projects/line/files/main.st")["text"],
+            inverted.as_str(),
+            "{how}: the box has the change"
+        );
+    }
+}

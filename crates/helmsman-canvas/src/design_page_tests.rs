@@ -472,10 +472,17 @@ fn a_design_build_after_a_stopped_follow_up_applies() {
             "{way}: the batch is held: {:?}",
             v.instruct.outcome
         );
-        // What Stop or Discard gave back is still in the box; the engineer
-        // clears it, so the row's button is the arrow again.
-        v.instruct.draft.clear();
-        crate::instruct_tests::apply(&mut v);
+        // What Stop or Discard gave back is still in the box, so the row's
+        // button is Send and the held batch shows its Apply tick: the
+        // engineer takes that (docs/UI.md "One button"), not clearing
+        // the box first.
+        assert!(!v.instruct.draft.is_empty(), "{way}: the box holds text");
+        crate::instruct_tests::press_on_page(&mut v, "agent apply");
+        assert!(
+            v.instruct.pending.is_none(),
+            "{way}: Apply took the held batch: {:?}",
+            v.instruct.outcome
+        );
         assert_eq!(
             v.proj.files["main.st"],
             horn_latched(),
