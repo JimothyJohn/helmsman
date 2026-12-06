@@ -1430,8 +1430,9 @@ def t_accounts_on_by_script(r):
     not_body_says(pg, OFF_LINE)
 
 
-def t_accounts_on_by_local_override(r):
-    """On localhost, ?accounts= to a local service is the other way on."""
+def t_override_is_for_the_account_page_only(r):
+    """?accounts= on localhost points the account page at a local service. It does not switch the
+    site on: the menus and footers follow the committed switch in site.js alone."""
     env = r.env
     c = r.ctx()
     for path in SITE_PAGES:
@@ -1439,16 +1440,17 @@ def t_accounts_on_by_local_override(r):
         pg.goto(env.base + path + "?accounts=" + env.api)
         e = entries(pg)
         where = path or "home"
-        r.expect(len(e["menu"]) == 1 and e["foot"] == ["Account"], f"{where}: with ?accounts= on localhost, the entries are: {e}")
+        assert e["switch"] is False, f"{where}: the override flipped the switch: {e}"
+        assert e["any"] == 0, f"{where}: with accounts off, ?accounts= added an Account entry: {e}"
         if path == "account/":
-            r.expect(e["menu"] and e["menu"][0][1] == "page", f"{where}: {e}")
-            say(pg, r"Send code")
+            say(pg, r"Send code")  # the page itself works against the override
+            not_say(pg, re.escape(OFF_LINE))
         pg.close()
-    # and without it, or with a non-local address, they are not there
+    # without it, or with a non-local address, the account page is off
     for q in ("", "?accounts=https://evil.example", "?accounts=http://evil.example:1"):
         pg = c.newpage()
-        pg.goto(env.base + q)
-        assert entries(pg)["any"] == 0, f"{q!r}: {entries(pg)}"
+        pg.goto(env.base + "account/" + q)
+        body_says(pg, OFF_LINE)
         pg.close()
 
 
@@ -1804,6 +1806,52 @@ def t_401_between_org_and_settings(r):
     assert len(t.strip()) > 20, f"the page is blank:\n{t!r}"
 
 
+def t_401_with_reads_in_flight(r):
+    """Three reads of the organization page are in flight; one is answered 401 at once and the others are
+    held until the sign-in card shows, then answered 200 (and, in a second run, 401). No page error."""
+    env = r.env
+    for variant in ("200", "401"):
+        oc = r.ctx()
+        api_login(env, oc, f"flight{variant}@session.test")
+        org = api_org(env, oc, "Flight Works")
+        pg = oc.newpage()
+        problems = []
+        pg.on("console", lambda m: problems.append(m.text) if m.type == "error" and not m.text.startswith("Failed to load resource") else None)
+        cors = lambda route: {"access-control-allow-origin": route.request.headers.get("origin", ""),
+                              "access-control-allow-credentials": "true"}
+        signed_out = '{"type":"error","error":{"type":"signed_out","message":"You are signed out.","retryable":false}}'
+        parked = []
+        reads = re.compile(r".*/accounts/v1/orgs/" + org + r"(/members|/invitations|/domains)?$")
+        first = []
+
+        def read(route):
+            if route.request.method != "GET":
+                route.continue_()
+            elif route.request.url.endswith("/orgs/" + org) and not first:
+                first.append(1)  # the first answer: the session is gone
+                route.fulfill(status=401, content_type="application/json", headers=cors(route), body=signed_out)
+            else:
+                parked.append(route)  # held until the sign-in card shows
+        pg.route(reads, read)
+        pg.goto(env.url)
+        say(pg, r"Signed in as flight")
+        pg.get_by_role("button", name=re.compile("Flight Works")).first.click()
+        until("the first read to be answered 401 and the others held", lambda: first and len(parked) >= 2)
+        say(pg, r"Send code")
+        assert not problems, f"{variant}: a console error before the late replies: {problems}"
+        for rt in parked:
+            if variant == "200":
+                rt.fulfill(response=rt.fetch())  # the service's real answer, arriving late
+            else:
+                rt.fulfill(status=401, content_type="application/json", headers=cors(rt), body=signed_out)
+        pg.wait_for_load_state("networkidle")
+        t = app_text(pg)
+        assert re.search(r"Send code", t) and not re.search(r"TypeError|undefined|Cannot read|\[object", t), f"{variant}: after the late replies:\n{t}"
+        assert pg.get_by_label("Email address").count() == 1, f"{variant}: the sign-in card is gone:\n{t}"
+        assert not problems, f"{variant}: console errors: {problems}"
+        assert not oc.page_errors, f"{variant}: uncaught page error: {oc.page_errors}"
+
+
 CHECKS = [
     ("sign in by code: wrong code shows the tries left", t_sign_in_code),
     ("eight digits fit the code field at 360 px", t_eight_digits),
@@ -1834,7 +1882,7 @@ CHECKS = [
     ("a sign-in the service does not answer keeps the typed code", t_unreachable_keeps_the_code),
     ("accounts off (the committed site): no Account entry, and /account/ asks nothing", t_accounts_off),
     ("accounts on by scripts/account-page.sh: Account in every menu and footer", t_accounts_on_by_script),
-    ("accounts on by ?accounts= on localhost: Account in every menu and footer", t_accounts_on_by_local_override),
+    ("?accounts= on localhost works the account page only, and adds no menu entry", t_override_is_for_the_account_page_only),
     ("an address with an apostrophe signs in through the emailed link", t_obrien_link),
     ("a preview nobody answers is a read: nothing was changed", t_texts_no_answer_read),
     ("a Confirm nobody answers says to press it again and what a used link would mean", t_texts_failed_confirm),
@@ -1846,6 +1894,7 @@ CHECKS = [
     ("names in sentences are isolated, hostile ones render as text", t_names_in_sentences_are_isolated),
     ("the confirmation card isolates a hostile organization and asker", t_confirm_card_isolates_names),
     ("a 401 between an organization's load and its Settings read raises no page error", t_401_between_org_and_settings),
+    ("a 401 on one read, the other two answered after the sign-in card shows: no page error", t_401_with_reads_in_flight),
 ]
 
 

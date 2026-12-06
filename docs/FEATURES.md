@@ -754,9 +754,11 @@ scripts/account-page.sh.
   "coming soon". On: `scripts/account-page.sh <docs dir> <https url>` (run on
   the copy that is published) points the page at the service and sets the line
   to `true`, and every site page then lists Account beside Docs in its menu
-  and its footer, with `aria-current="page"` on the account page's entry; a
-  page served from localhost with `?accounts=http://127.0.0.1:<port>` is on in
-  the same way. The script run again with the same address changes nothing,
+  and its footer, with `aria-current="page"` on the account page's entry. A
+  page served from localhost with `?accounts=http://127.0.0.1:<port>` points
+  the account page itself at that service and nothing else: the menus and
+  footers follow the switch in site.js alone, so on a committed (off) site no
+  page gains an Account entry. The script run again with the same address changes nothing,
   and if it cannot do all of it (no site.js, no switch line, no meta tag, no
   matching connect-src) it exits non-zero and leaves both files as they were.
 - **Sign in.** Account in the menu, type an address, Send code (or Enter),
@@ -811,7 +813,8 @@ scripts/account-page.sh.
   answer keeps the code and says to press Sign in again. A request still
   unanswered after 30 s stops and says it timed out (a read: nothing was
   changed; a write: it may or may not have gone through). A session that ends
-  between an organization page and its Settings raises no page error. A sixth code in an hour, the sixth organization in a day, the 51st
+  while an organization page's reads are in flight raises no page error: the
+  sign-in card shows and the late replies are ignored. A sixth code in an hour, the sixth organization in a day, the 51st
   invitation and the 11th confirmation in an hour each say to wait and
   for how long, each naming what was limited ("You have made as many
   organizations today as one person may. Nothing was made."), never showing a
