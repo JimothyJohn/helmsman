@@ -44,9 +44,9 @@
 //! - **Points**: `in|out NAME bool|int|real DEVICE ADDRESS [unit=.. min=.. max=.. warn=.. alarm=.. decimals=.. wired=..]`;
 //!   names are ST identifiers, unique without regard to case. Further
 //!   `poll_ms=` and `safe=` options are read and ignored, as they always
-//!   were here. `unit=U` (1 to 16 printable characters) is kept, with the
-//!   display options, each at most once and for `int` and `real` points
-//!   only: `min=X max=Y` (the range, min below max), `warn=LO..HI` and
+//!   were here. `unit=U` (1 to 16 printable characters) is kept; any other unit
+//!   is ignored, as before. The display options are each at most once
+//!   and for `int` and `real` points only: `min=X max=Y` (the range, min below max), `warn=LO..HI` and
 //!   `alarm=LO..HI` (either side may be empty, not both; the set limits
 //!   rise from the low alarm through the low warning and the high warning
 //!   to the high alarm) and `decimals=N` (0 to 3). The node does nothing
@@ -1090,12 +1090,11 @@ fn display_options(name: &str, ty: Ty, options: &[&str], n: usize) -> Result<(Op
         }
         match k {
             "unit" => {
+                // Read as it always was: a unit the box would refuse, or a
+                // second one, is not an error here, the point has no unit.
                 let ok = (1..=16).contains(&v.len()) && v.bytes().all(|b| b.is_ascii_graphic() && b != b'#');
-                if !ok {
-                    return Err(at(alloc::format!("unit={v}: 1 to 16 printable characters")));
-                }
-                if unit.replace(v.to_string()).is_some() {
-                    return Err(twice());
+                if ok && unit.is_none() {
+                    unit = Some(v.to_string());
                 }
             }
             "min" => {
