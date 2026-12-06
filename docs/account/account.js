@@ -4,10 +4,28 @@
 (function () {
   'use strict';
 
+  // Accounts are on for a copy of the site when site.js says so (the one
+  // switch, HELMSMAN_ACCOUNTS near its top), or when this page is served from
+  // this machine with a local ?accounts= address. Otherwise the page says
+  // so and asks the service nothing.
+  var localHost = /^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname);
+  var localOverride = localHost && /^http:\/\/(127\.0\.0\.1|localhost)(:[0-9]{1,5})?$/.test(new URLSearchParams(location.search).get('accounts') || '');
+  if (window.HELMSMAN_ACCOUNTS !== true && !localOverride) {
+    var intro = document.getElementById('intro');
+    if (intro) { intro.textContent = 'Accounts are not available on this site.'; }
+    var offApp = document.getElementById('app');
+    if (offApp) { offApp.textContent = ''; }
+    var keep = document.querySelector('section.keep');
+    if (keep) { keep.hidden = true; }
+    return;
+  }
+
   var app = document.getElementById('app');
   var bannerHost = document.getElementById('banner');
   var NET = 'Could not reach the Helmsman service. Nothing was changed. Check your connection and try again.';
   var NET_WRITE = 'The Helmsman service did not answer, so this may or may not have gone through. Reload the page to see where things stand, then try again.';
+  var SLOW = 'The Helmsman service took too long to answer, so the request timed out. Nothing was changed. Try again.';
+  var SLOW_WRITE = 'The Helmsman service took too long to answer, so the request timed out and may or may not have gone through. Reload the page to see where things stand, then try again.';
   var ROLES = { owner: 'Owner', admin: 'Admin', member: 'Member', guest: 'Guest' };
   var MAILBOXES = ['admin', 'administrator', 'webmaster', 'hostmaster', 'postmaster'];
 
@@ -31,15 +49,38 @@
 
   // ---- small helpers -------------------------------------------------
 
+  // A name, address or domain that came from the service and sits inside a
+  // sentence is wrapped with B(). fillText turns each wrapped value into a
+  // <bdi> element, so a direction control inside a name cannot reorder the
+  // words around it. The markers are private-use characters; attributes get
+  // the text without them.
+  var B0 = '\uE000', B1 = '\uE001';
+  function B(x) { return B0 + String(x === null || x === undefined ? '' : x).replace(/[\uE000\uE001]/g, '') + B1; }
+  function plain(t) { return String(t).replace(/[\uE000\uE001]/g, ''); }
+  function fillText(el, t) {
+    while (el.firstChild) { el.removeChild(el.firstChild); }
+    var parts = String(t === null || t === undefined ? '' : t).split(B0);
+    if (parts[0]) { el.appendChild(document.createTextNode(plain(parts[0]))); }
+    for (var i = 1; i < parts.length; i++) {
+      var j = parts[i].indexOf(B1);
+      if (j < 0) { el.appendChild(document.createTextNode(plain(parts[i]))); continue; }
+      var b = document.createElement('bdi');
+      b.textContent = parts[i].slice(0, j);
+      el.appendChild(b);
+      var rest = plain(parts[i].slice(j + 1));
+      if (rest) { el.appendChild(document.createTextNode(rest)); }
+    }
+  }
+
   function h(tag, props) {
     var el = document.createElement(tag);
     var p = props || {};
     Object.keys(p).forEach(function (k) {
       var v = p[k];
       if (v === null || v === undefined || v === false) { return; }
-      if (k === 'text') { el.textContent = v; }
+      if (k === 'text') { fillText(el, v); }
       else if (k === 'on') { Object.keys(v).forEach(function (ev) { el.addEventListener(ev, v[ev]); }); }
-      else { el.setAttribute(k, v === true ? '' : v); }
+      else { el.setAttribute(k, v === true ? '' : plain(v)); }
     });
     for (var i = 2; i < arguments.length; i++) {
       var kid = arguments[i];
@@ -56,7 +97,7 @@
   function domainOf(addr) { return String(addr || '').split('@').pop().toLowerCase(); }
   // An address read from a link is shown only when it looks like one.
   function looksLikeEmail(s) {
-    return typeof s === 'string' && s.length <= 254 && /^[^@\s<>"'\\]+@[^@\s<>"'\\]+\.[^@\s<>"'\\]+$/.test(s) && !/[\u0000-\u001f\u007f-\u009f]/.test(s);
+    return typeof s === 'string' && s.length <= 254 && /^[^@\s<>,;"\\]+@[^@\s<>,;"\\]+\.[^@\s<>,;"\\]+$/.test(s) && !/[\u0000-\u001f\u007f-\u009f]/.test(s);
   }
   function cleanEmail(s) { return String(s || '').trim().toLowerCase(); }
   function wait(s) {
@@ -82,7 +123,7 @@
   function note() { return h('p', { class: 'note', role: 'status', 'aria-live': 'polite' }); }
   function say(el, text, bad) {
     el.setAttribute('aria-live', bad ? 'assertive' : 'polite');
-    el.textContent = text || '';
+    fillText(el, text || '');
     el.className = 'note' + (text ? (bad ? ' bad' : ' good') : '');
   }
   function busy(btn, label, work) {
@@ -143,10 +184,11 @@
   function api(method, path, body) {
     var opt = { method: method, credentials: 'include', headers: {} };
     var timer = null;
+    var timedOut = false;
     if (typeof AbortController === 'function') {
       var ac = new AbortController();
       opt.signal = ac.signal;
-      timer = setTimeout(function () { ac.abort(); }, 30000);
+      timer = setTimeout(function () { timedOut = true; ac.abort(); }, 30000);
     }
     if (body !== undefined) { opt.headers['content-type'] = 'application/json'; opt.body = JSON.stringify(body); }
     return fetch(BASE + '/accounts/v1' + path, opt).then(function (r) {
@@ -157,7 +199,8 @@
       });
     }, function () {
       if (timer) { clearTimeout(timer); }
-      return { ok: false, status: 0, err: { type: 'network', message: method === 'GET' ? NET : NET_WRITE } };
+      var read = method === 'GET';
+      return { ok: false, status: 0, err: { type: timedOut ? 'timeout' : 'network', message: timedOut ? (read ? SLOW : SLOW_WRITE) : (read ? NET : NET_WRITE) } };
     }).then(function (res) {
       if (!res.ok && res.err.type === 'signed_out' && me) {
         me = null;
@@ -167,6 +210,7 @@
       return res;
     });
   }
+  function noAnswer(err) { return !!err && (err.type === 'network' || err.type === 'timeout'); }
   function enc(s) { return encodeURIComponent(s); }
 
   function setView(node) {
@@ -179,9 +223,13 @@
     bannerHost.appendChild(h('div', { class: 'banner ' + (bad ? 'bad' : 'good'), role: bad ? 'alert' : 'status' },
       h('p', { text: text })));
   }
+  // A confirmation card that is open keeps the focus: whatever else finishes
+  // loading must not take it away.
+  function cardOpen() { return !!confirmHost.querySelector('h2'); }
+  function focusUnlessCard(el) { if (!cardOpen()) { el.focus(); } }
   function focusHeading(root) {
     var t = root.querySelector('h2');
-    if (t) { t.setAttribute('tabindex', '-1'); t.focus(); }
+    if (t) { t.setAttribute('tabindex', '-1'); focusUnlessCard(t); }
   }
 
   // ---- signed out ------------------------------------------------------
@@ -204,7 +252,7 @@
         say(msg, '');
         busy(send, 'Sending', function () { return api('POST', '/signin/start', { email: addr }); }).then(function (res) {
           if (res.gone) { return; }
-          if (res.ok) { stepCode(addr, 'We sent an eight-digit code to ' + addr + '. It works for 10 minutes.', false); }
+          if (res.ok) { stepCode(addr, 'We sent an eight-digit code to ' + B(addr) + '. It works for 10 minutes.', false); }
           else { say(msg, res.err.message, true); input.focus(); }
         });
       }));
@@ -221,13 +269,13 @@
         say(msg, '');
         busy(again, 'Sending', function () { return api('POST', '/signin/start', { email: email }); }).then(function (res) {
           if (res.gone) { return; }
-          if (res.ok) { input.value = ''; say(msg, 'We sent a new code to ' + email + '. The earlier one no longer works.'); input.focus(); }
+          if (res.ok) { input.value = ''; say(msg, 'We sent a new code to ' + B(email) + '. The earlier one no longer works.'); input.focus(); }
           else { say(msg, res.err.message, true); }
         });
       }, 'small');
       var other = button('Use a different address', function () { stepEmail(email, '', false); }, 'small');
       card.appendChild(h('h2', { text: 'Enter your code' }));
-      card.appendChild(h('p', { text: 'The code was sent to ' + email + '.' }));
+      card.appendChild(h('p', { text: 'The code was sent to ' + B(email) + '.' }));
       function verify() {
         var c = input.value.replace(/\s+/g, '');
         if (!/^[0-9]{8}$/.test(c)) { say(msg, 'The code is eight digits. Check the email and type it again.', true); input.focus(); return; }
@@ -238,11 +286,14 @@
           else {
             var m = res.err.message;
             if (res.err.type === 'code_expired') { m += ' Use "Send a new code".'; }
+            if (noAnswer(res.err)) {
+              m = (res.err.type === 'timeout' ? 'The Helmsman service took too long to answer, so you may or may not be signed in.' : 'The Helmsman service did not answer, so you may or may not be signed in.') + ' Your code is still filled in: press Sign in again. If it then says the code has been used, reload the page, because you may already be signed in.';
+            }
             if (res.err.type === 'other_browser') {
               m = 'This code was asked for in a different browser, or that request has run out, so it does not work here. Nothing was changed. Press "Send a new code" to get one for this browser.';
             }
             // a code that was refused is cleared; one that never reached the service stays for a retry
-            if (res.err.type !== 'network') { input.value = ''; }
+            if (!noAnswer(res.err)) { input.value = ''; }
             say(msg, m, true);
             if (res.err.type === 'other_browser') { again.focus(); } else { input.focus(); }
           }
@@ -250,7 +301,7 @@
       }
       card.appendChild(form([field('Eight-digit code', input), h('div', { class: 'row' }, go, again, other), msg], verify));
       if (notice) { say(msg, notice, bad); }
-      input.focus();
+      focusUnlessCard(input);
     }
 
     if (opts.email && opts.code && /^[0-9]{8}$/.test(opts.code)) {
@@ -302,7 +353,7 @@
     var person = me.person;
 
     root.appendChild(h('h2', { text: 'You' }));
-    root.appendChild(h('p', { text: 'Signed in as ' + person.email + '.' }));
+    root.appendChild(h('p', { text: 'Signed in as ' + B(person.email) + '.' }));
 
     // name
     var nameIn = h('input', { type: 'text', maxlength: '80', autocomplete: 'name', value: person.name || '' });
@@ -326,7 +377,7 @@
     if (wanted) {
       var hit = invList.filter(function (i) { return i.id === wanted; })[0];
       if (hit) { invList.splice(invList.indexOf(hit), 1); invList.unshift(hit); }
-      else { banner('The invitation in your link is not waiting for ' + person.email + '. It is meant for another address, or it has expired or been answered. Sign out and sign in with the address that was invited to see it.', true); }
+      else { banner('The invitation in your link is not waiting for ' + B(person.email) + '. It is meant for another address, or it has expired or been answered. Sign out and sign in with the address that was invited to see it.', true); }
     }
     if (invList.length) {
       var invMsg = note();
@@ -340,7 +391,7 @@
           acc.disabled = dec.disabled = true;
           api('POST', '/invitations/' + enc(inv.id) + '/accept').then(function (res) {
             if (res.gone) { return; }
-            if (res.ok) { me = res.data; banner(''); home('You joined ' + inv.org.name + ' as ' + role(inv.role).toLowerCase() + '.'); }
+            if (res.ok) { me = res.data; banner(''); home('You joined ' + B(inv.org.name) + ' as ' + role(inv.role).toLowerCase() + '.'); }
             else { acc.disabled = dec.disabled = false; say(invMsg, res.err.message, true); }
           });
         });
@@ -348,12 +399,12 @@
           acc.disabled = dec.disabled = true;
           api('POST', '/invitations/' + enc(inv.id) + '/decline').then(function (res) {
             if (res.gone) { return; }
-            if (res.ok) { banner(''); return afterRefresh(function () { home('Invitation to ' + inv.org.name + ' declined.'); }); }
+            if (res.ok) { banner(''); return afterRefresh(function () { home('Invitation to ' + B(inv.org.name) + ' declined.'); }); }
             acc.disabled = dec.disabled = false; say(invMsg, res.err.message, true);
           });
         });
         ul.appendChild(h('li', null,
-          h('p', { text: inv.org.name + ' invites you as ' + role(inv.role).toLowerCase() + (inv.invited_by ? ' (from ' + inv.invited_by + ')' : '') + '. Open until ' + date(inv.expires_at_ms) + '.' }),
+          h('p', { text: B(inv.org.name) + ' invites you as ' + role(inv.role).toLowerCase() + (inv.invited_by ? ' (from ' + B(inv.invited_by) + ')' : '') + '. Open until ' + date(inv.expires_at_ms) + '.' }),
           h('div', { class: 'row' }, acc, dec)));
       });
       root.appendChild(h('div', { class: 'blk' }, h('h3', { text: 'Invitations waiting' }), ul, invMsg));
@@ -389,7 +440,7 @@
           if (res.gone) { return; }
           if (!res.ok) { say(orgMsg, res.err.message, true); return; }
           var id = res.data && res.data.id;
-          afterRefresh(function () { if (id) { orgPage(id, n + ' created. You are its owner.'); } else { home(); } });
+          afterRefresh(function () { if (id) { orgPage(id, B(n) + ' created. You are its owner.'); } else { home(); } });
         });
       })));
 
@@ -410,7 +461,7 @@
     root.appendChild(h('div', { class: 'blk' },
       h('h3', { text: 'Delete your account' }),
       h('p', { text: 'This signs you out everywhere. Your own programs, settings and history with Helmsman are removed after 30 days, and signing in again before then brings them back. Programs you saved to an organization stay with it.' }),
-      form([field('To confirm, type your email address (' + person.email + ')', delIn), delGo, delMsg], function () {
+      form([field('To confirm, type your email address (' + B(person.email) + ')', delIn), delGo, delMsg], function () {
         if (cleanEmail(delIn.value) !== cleanEmail(person.email)) { return; }
         busy(delGo, 'Deleting', function () { return api('DELETE', '/me'); }).then(function (res) {
           if (res.gone) { return; }
@@ -518,11 +569,11 @@
     var topMsg = note();
     root.appendChild(topMsg);
     if (msg) { say(topMsg, msg); }
-    title.focus();
+    focusUnlessCard(title);
 
     function drawSub() {
       var d = ctx.org.domains || [];
-      sub.textContent = 'Your role: ' + role(myRole).toLowerCase() + '.' + (d.length ? ' Domains: ' + d.join(', ') + '.' : '');
+      fillText(sub, 'Your role: ' + role(myRole).toLowerCase() + '.' + (d.length ? ' Domains: ' + d.map(B).join(', ') + '.' : ''));
     }
     drawSub();
 
@@ -531,14 +582,14 @@
       var s = section(root, 'Leave', function (body) {
         clear(body);
         if (byDomain) {
-          body.appendChild(h('p', { text: 'You belong to ' + ctx.org.name + ' through your address at ' + domainOf(me.person.email) + ', so you cannot leave it. An owner or admin can remove you.' }));
+          body.appendChild(h('p', { text: 'You belong to ' + B(ctx.org.name) + ' through your address at ' + B(domainOf(me.person.email)) + ', so you cannot leave it. An owner or admin can remove you.' }));
           return;
         }
         body.appendChild(h('p', { text: 'You lose access to what this organization shares with you. The only owner cannot leave. Make someone else an owner first, or, if you are the only person here, delete the organization.' }));
         body.appendChild(askButton('Leave ' + ctx.org.name, 'Leave this organization?', 'Yes, leave', function () {
           api('DELETE', '/orgs/' + enc(orgId) + '/members/' + enc(me.person.id)).then(function (res) {
             if (res.gone) { return; }
-            if (res.ok) { afterLeaving(ctx.org.name); }
+            if (res.ok) { afterLeaving(B(ctx.org.name)); }
             else if (res.err.type === 'sole_owner') {
               s.reload('You are the only owner, so you cannot leave. If other people are members, make one of them an owner first. If you are the only person here, delete the organization instead. Nothing was changed.', true);
             } else { s.reload(res.err.message, true); }
@@ -599,16 +650,16 @@
                 if (r.gone) { return; }
                 if (!r.ok) { setb.disabled = false; s.reload(r.err.message, true); return; }
                 if (self) { afterRefresh(function () { orgPage(orgId, 'Your role is now ' + role(sel.value).toLowerCase() + '.'); }); }
-                else { s.reload(who + ' is now ' + role(sel.value).toLowerCase() + '.'); }
+                else { s.reload(B(who) + ' is now ' + role(sel.value).toLowerCase() + '.'); }
               });
             };
             setb.addEventListener('click', function () {
-              if (sel.value === p.role) { s.say('That is already ' + who + '\u2019s role.'); return; }
-              if (self && p.role === 'owner') {
+              if (sel.value === p.role) { s.say('That is already ' + B(who) + '\u2019s role.'); return; }
+              if (self && (p.role === 'owner' || p.role === 'admin')) {
                 var yes = button('Yes, change my role', function () { yes.disabled = true; no.disabled = true; doChange(); }, 'danger go small');
                 var no = button('Cancel', function () { s.reload(); }, 'small');
-                var q = h('span', { role: 'group', 'aria-label': 'Give up ownership' },
-                  h('span', { text: 'You will no longer be an owner and cannot undo this yourself. Change your role to ' + role(sel.value).toLowerCase() + '? ' }),
+                var q = h('span', { role: 'group', 'aria-label': p.role === 'owner' ? 'Give up ownership' : 'Give up your admin role' },
+                  h('span', { text: 'You will no longer be ' + (p.role === 'owner' ? 'an owner' : 'an admin') + ' and cannot undo this yourself. Change your role to ' + role(sel.value).toLowerCase() + '? ' }),
                   yes, document.createTextNode(' '), no);
                 clear(roleCell); roleCell.appendChild(q); no.focus();
                 return;
@@ -620,10 +671,10 @@
           var act = h('td', { class: 'act' });
           if (isAdmin && !self && (isOwner || p.role !== 'owner')) {
             var byDom = domains.indexOf(domainOf(p.email)) >= 0;
-            act.appendChild(askButton('Remove', 'Remove ' + who + '?' + (byDom ? ' They cannot sign in until you restore them.' : ' They lose their place in this organization.'), 'Yes, remove', function () {
+            act.appendChild(askButton('Remove', 'Remove ' + B(who) + '?' + (byDom ? ' They cannot sign in until you restore them.' : ' They lose their place in this organization.'), 'Yes, remove', function () {
               api('DELETE', '/orgs/' + enc(orgId) + '/members/' + enc(p.person_id)).then(function (r) {
                 if (r.gone) { return; }
-                if (r.ok) { s.reload(who + ' was removed. Their sign-ins ended.'); } else { s.reload(r.err.message, true); }
+                if (r.ok) { s.reload(B(who) + ' was removed. Their sign-ins ended.'); } else { s.reload(r.err.message, true); }
               });
             }, 'Remove ' + who));
           }
@@ -645,10 +696,10 @@
               rb.disabled = true;
               api('POST', '/orgs/' + enc(orgId) + '/members/' + enc(p.person_id) + '/restore').then(function (r) {
                 if (r.gone) { return; }
-                if (r.ok) { s.reload(p.email + ' can sign in again.'); } else { rb.disabled = false; s.say(r.err.message, true); }
+                if (r.ok) { s.reload(B(p.email) + ' can sign in again.'); } else { rb.disabled = false; s.say(r.err.message, true); }
               });
             }, 'small', { 'aria-label': 'Restore ' + p.email });
-            ul.appendChild(h('li', null, h('span', { text: p.email + ' ' }), rb));
+            ul.appendChild(h('li', null, h('span', { text: B(p.email) + ' ' }), rb));
           });
           body.appendChild(ul);
         }
@@ -681,7 +732,7 @@
           if (!addr) { s.say('Enter an address first.', true); emailIn.focus(); return; }
           busy(send, 'Sending', function () { return api('POST', '/orgs/' + enc(orgId) + '/invitations', { email: addr, role: sel.value }); }).then(function (r) {
             if (r.gone) { return; }
-            if (r.ok) { s.reload('Invitation sent to ' + addr + '.'); } else { s.say(r.err.message, true); }
+            if (r.ok) { s.reload('Invitation sent to ' + B(addr) + '.'); } else { s.say(r.err.message, true); }
           });
         }));
         if (!res.ok) { body.appendChild(failP(res)); return; }
@@ -694,10 +745,10 @@
             wb.disabled = true;
             api('DELETE', '/orgs/' + enc(orgId) + '/invitations/' + enc(inv.id)).then(function (r) {
               if (r.gone) { return; }
-              if (r.ok) { s.reload('Invitation to ' + inv.email + ' withdrawn.'); } else { wb.disabled = false; s.say(r.err.message, true); }
+              if (r.ok) { s.reload('Invitation to ' + B(inv.email) + ' withdrawn.'); } else { wb.disabled = false; s.say(r.err.message, true); }
             });
           }, 'small', { 'aria-label': 'Withdraw the invitation to ' + inv.email });
-          ul.appendChild(h('li', null, h('span', { text: inv.email + ', ' + role(inv.role).toLowerCase() + ', open until ' + date(inv.expires_at_ms) + '. ' }), wb));
+          ul.appendChild(h('li', null, h('span', { text: B(inv.email) + ', ' + role(inv.role).toLowerCase() + ', open until ' + date(inv.expires_at_ms) + '. ' }), wb));
         });
         body.appendChild(ul);
       });
@@ -709,7 +760,7 @@
       return api('GET', '/orgs/' + enc(orgId) + '/domains').then(function (res) {
         clear(body);
         if (res.gone) { return; }
-        body.appendChild(h('p', { text: 'When you prove your organization holds a domain, everyone with an address there joins it at their next sign-in, and the programs in their personal spaces move into it. Each of them is told by email.' }));
+        body.appendChild(h('p', { text: 'When you prove your organization holds a domain, everyone who already has an account with an address there becomes a member at once, and the programs in their personal spaces move into it. People at the domain who sign in later join when they first sign in. Each person already there is told by email.' }));
         var claims = res.ok ? (res.data.domains || []) : [];
         if (!res.ok) { body.appendChild(failP(res)); }
         var ul = h('ul', { class: 'plain' });
@@ -781,7 +832,7 @@
             if (r.gone) { return; }
             if (!r.ok) { say(result, r.err.message, true); return; }
             if (r.data.status === 'verified') {
-              loadOrg().then(function () { s.reload(c.domain + ' is verified. Everyone with an address there joins ' + ctx.org.name + ' at their next sign-in.'); if (settings) { settings.load(); } });
+              loadOrg().then(function (lo) { if (lo && lo.gone) { return; } s.reload(B(c.domain) + ' is verified. Everyone who already has an account with an address there is now a member of ' + B(ctx.org.name) + ', and their personal programs have moved into it. People who sign in later join when they first sign in.'); if (settings) { settings.load(); } });
               return;
             }
             var seen = r.data.seen || [];
@@ -792,15 +843,16 @@
         li.appendChild(h('div', { class: 'row' }, chk));
         li.appendChild(cm); li.appendChild(result);
       } else if (!verified && c.method === 'mailbox') {
-        li.appendChild(h('p', { text: 'A confirmation went to ' + c.mailbox + '@' + c.domain + '. Open the link in it to finish. To send it again, release this claim and start a new one.' }));
+        li.appendChild(h('p', { text: 'A confirmation went to ' + B(c.mailbox + '@' + c.domain) + '. Open the link in it to finish. To send it again, release this claim and start a new one.' }));
       }
       if (isOwner) {
-        li.appendChild(askButton(verified ? 'Release' : 'Cancel claim', (verified ? 'Release ' : 'Cancel the claim on ') + c.domain + '?' + (verified ? ' Members stay, and later sign-ins no longer join.' : ''),
+        li.appendChild(askButton(verified ? 'Release' : 'Cancel claim', (verified ? 'Release ' : 'Cancel the claim on ') + B(c.domain) + '?' + (verified ? ' Members stay, and later sign-ins no longer join.' : ''),
           verified ? 'Yes, release' : 'Yes, cancel it', function () {
             api('DELETE', '/orgs/' + enc(orgId) + '/domains/' + enc(c.domain)).then(function (r) {
               if (r.gone) { return; }
-              loadOrg().then(function () {
-                s.reload(r.ok ? c.domain + ' released.' : r.err.message, !r.ok);
+              loadOrg().then(function (lo) {
+                if (lo && lo.gone) { return; }
+                s.reload(r.ok ? B(c.domain) + ' released.' : r.err.message, !r.ok);
                 if (settings) { settings.load(); }
               });
             });
@@ -812,6 +864,7 @@
     // settings: sign-in switch, rename, delete
     settings = isAdmin ? section(root, 'Settings', function (body, s) {
       clear(body);
+      if (!me) { return; }
       var hasDomain = (ctx.org.domains || []).length > 0;
       var sw = h('input', { type: 'checkbox', role: 'switch', id: nextId('sw'), checked: !!ctx.org.require_org_sign_in, disabled: !hasDomain });
       sw.checked = !!ctx.org.require_org_sign_in;
@@ -837,7 +890,7 @@
         if (!n) { s.say('Enter a name first.', true); nameIn.focus(); return; }
         busy(nameBtn, 'Saving', function () { return api('PATCH', '/orgs/' + enc(orgId), { name: n }); }).then(function (r) {
           if (r.gone) { return; }
-          if (r.ok) { loadOrg().then(function () { return refreshMe(); }).then(function (rr) { if (rr && rr.gone) { return; } s.reload('Renamed to ' + n + '.'); }); }
+          if (r.ok) { loadOrg().then(function () { return refreshMe(); }).then(function (rr) { if (rr && rr.gone) { return; } s.reload('Renamed to ' + B(n) + '.'); }); }
           else { s.say(r.err.message, true); }
         });
       }));
@@ -850,10 +903,10 @@
         var drawMerge = function () {
           clear(mHost);
           var from = mSel.options[mSel.selectedIndex].text;
-          mHost.appendChild(askButton('Merge into ' + ctx.org.name, 'Fold ' + from + ' into ' + ctx.org.name + '? Its programs move here and it is deleted.', 'Yes, merge', function () {
+          mHost.appendChild(askButton('Merge into ' + ctx.org.name, 'Fold ' + B(from) + ' into ' + B(ctx.org.name) + '? Its programs move here and it is deleted.', 'Yes, merge', function () {
             api('POST', '/orgs/' + enc(orgId) + '/merge', { from: mSel.value }).then(function (r) {
               if (r.gone) { return; }
-              if (r.ok) { afterRefresh(function () { orgPage(orgId, 'The organization was folded into ' + ctx.org.name + '.'); }); }
+              if (r.ok) { afterRefresh(function () { orgPage(orgId, 'The organization was folded into ' + B(ctx.org.name) + '.'); }); }
               else { s.reload(r.err.message, true); }
             });
           }));
@@ -867,10 +920,10 @@
       if (isOwner) {
         body.appendChild(h('h3', { text: 'Delete this organization' }));
         body.appendChild(h('p', { text: 'You can delete an organization when you are its only member and it holds no programs.' }));
-        body.appendChild(askButton('Delete organization', 'Delete ' + ctx.org.name + ' for good?', 'Yes, delete it', function () {
+        body.appendChild(askButton('Delete organization', 'Delete ' + B(ctx.org.name) + ' for good?', 'Yes, delete it', function () {
           api('DELETE', '/orgs/' + enc(orgId)).then(function (r) {
             if (r.gone) { return; }
-            if (r.ok) { afterRefresh(function () { home(ctx.org.name + ' was deleted.'); }); }
+            if (r.ok) { afterRefresh(function () { home(B(ctx.org.name) + ' was deleted.'); }); }
             else { s.reload(r.err.message, true); }
           });
         }));
@@ -882,7 +935,7 @@
     if (invites) { invites.load(); }
     if (domainsBlock) { domainsBlock.load(); }
     var first = loadOrg();
-    if (settings) { first.then(function () { settings.load(); }); }
+    if (settings) { first.then(function (lo) { if (lo && lo.gone) { return; } settings.load(); }); }
     return first;
   }
 
@@ -917,7 +970,10 @@
         if (res.err.type === 'not_found') { token = null; failed(DEAD_LINK); return; }
         clear(card);
         card.className = 'banner bad';
-        card.appendChild(h('p', { text: res.err.message + ' Nothing was changed by opening the link.', role: 'alert' }));
+        var why = res.err.type === 'timeout' ? 'The Helmsman service took too long to answer, so the request timed out. Nothing was changed by opening the link. Try again.'
+          : res.err.type === 'network' ? 'Could not reach the Helmsman service to check this link. Nothing was changed by opening it. Check your connection and try again.'
+          : res.err.message + ' Nothing was changed by opening the link.';
+        card.appendChild(h('p', { text: why, role: 'alert' }));
         card.appendChild(h('div', { class: 'row' }, button('Try again', look, 'small'), button('Close', function () { clear(confirmHost); }, 'small')));
       });
     }
@@ -926,9 +982,9 @@
       var dom = d.domain || 'the domain';
       clear(card);
       card.className = 'banner';
-      card.appendChild(h('h2', { text: 'Confirm ' + dom, tabindex: '-1' }));
-      card.appendChild(h('p', { text: (d.asked_by ? d.asked_by + ' at ' + org : org) + ' asked to take ' + dom + ', and this confirmation was sent to the mailbox ' + (d.mailbox ? d.mailbox + '@' + dom : 'at that domain') + '.' }));
-      card.appendChild(h('p', { text: 'If you confirm, every address at ' + dom + ' joins ' + org + ' at its next sign-in, and the programs in their personal spaces move into it. Each of them is told by email. Nothing has been changed yet.' }));
+      card.appendChild(h('h2', { text: 'Confirm ' + B(dom), tabindex: '-1' }));
+      card.appendChild(h('p', { text: (d.asked_by ? B(d.asked_by) + ' at ' + B(org) : B(org)) + ' asked to take ' + B(dom) + ', and this confirmation was sent to the mailbox ' + (d.mailbox ? B(d.mailbox + '@' + dom) : 'at that domain') + '.' }));
+      card.appendChild(h('p', { text: 'If you confirm, everyone who already has an account with an address at ' + B(dom) + ' becomes a member of ' + B(org) + ' at once, and the programs in their personal spaces move into it. People at ' + B(dom) + ' who sign in later join when they first sign in. Each person already there is told by email. Nothing has been changed yet.' }));
       var yes = button('Confirm ' + dom, null, 'primary');
       var no = button('Do not confirm', function () { clear(confirmHost); }, 'small');
       yes.addEventListener('click', function () {
@@ -939,12 +995,14 @@
           if (res.ok) {
             clear(confirmHost);
             var r = res.data || {};
-            banner((r.domain || dom) + ' now belongs to ' + ((r.org && r.org.name) || org) + '. Everyone with an address there joins it at their next sign-in.');
+            banner(B(r.domain || dom) + ' now belongs to ' + B((r.org && r.org.name) || org) + '. Everyone who already has an account with an address there is a member now, and their personal programs have moved into it. People who sign in later join when they first sign in.');
             return;
           }
           if (res.err.type === 'not_found') { token = null; failed(DEAD_LINK); return; }
           yes.disabled = no.disabled = false;
-          say(msg, res.err.message, true);
+          if (noAnswer(res.err)) {
+            say(msg, (res.err.type === 'timeout' ? 'The Helmsman service took too long to answer.' : 'The Helmsman service did not answer.') + ' The domain may or may not be confirmed. Press Confirm again. If it then says the link has been used, the first press went through.', true);
+          } else { say(msg, res.err.message, true); }
         });
       });
       card.appendChild(h('div', { class: 'row' }, yes, no));
@@ -984,7 +1042,7 @@
         me = res.data;
         home();
         if (linkEmail && linkEmail !== cleanEmail(me.person.email)) {
-          banner('You are signed in as ' + me.person.email + '. To use ' + linkEmail + ', sign out first.');
+          banner('You are signed in as ' + B(me.person.email) + '. To use ' + B(linkEmail) + ', sign out first.');
         }
       } else if (res.status === 401 || (res.err && res.err.type === 'signed_out')) {
         me = null;
