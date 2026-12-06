@@ -1547,6 +1547,13 @@ impl BoxView {
 
     /// Stop: the answer under way is dropped and nothing is written.
     pub fn stop_run(&mut self) {
+        if self.instruct.between_steps() {
+            // A step is written and its save not yet answered: the next
+            // step is not asked for once it is.
+            self.next_after_save = None;
+            self.instruct.stop_between_steps();
+            return self.log_agent();
+        }
         self.agent.stop();
         #[cfg(target_arch = "wasm32")]
         self.chat.abort();

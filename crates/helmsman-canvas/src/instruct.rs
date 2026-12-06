@@ -834,6 +834,48 @@ impl Instruct {
         self.run.is_some()
     }
 
+    /// A plan's step was written and its save has not been answered, so
+    /// the next step is not yet asked for: nothing runs, nothing is held,
+    /// and the plan is still going.
+    #[must_use]
+    pub fn between_steps(&self) -> bool {
+        self.run.is_none() && self.pending.is_none() && self.ahead.as_deref().is_some_and(per_step)
+    }
+
+    /// The row's one button is Stop: from the first step until the plan
+    /// ends, pauses or is stopped, saves included. Between two steps a
+    /// new instruction typed in the box makes it Send (it takes the
+    /// plan's place).
+    #[must_use]
+    pub fn stoppable(&self) -> bool {
+        self.busy() || (self.between_steps() && self.box_blank())
+    }
+
+    /// The box is empty, or holds only the instruction put back: the green
+    /// arrow may take the button.
+    #[must_use]
+    pub fn box_blank(&self) -> bool {
+        self.draft.trim().is_empty() || (!self.last.is_empty() && self.draft == self.last)
+    }
+
+    /// Stop between two steps: the steps after the written one are not
+    /// asked for. Says so, and that the step is in the file.
+    pub fn stop_between_steps(&mut self) {
+        let Some(run) = self.ahead.take() else { return };
+        let Mode::Steps(plan) = &run.mode else { return };
+        let mut o = Outcome::new(
+            Kind::Failed,
+            format!(
+                "Stopped after step {} of {}: it was applied and sent to the box to save, and the steps after it were not asked for.",
+                plan.done + 1,
+                plan.steps.len()
+            ),
+        );
+        o.problems.clone_from(&self.step_notes);
+        self.outcome = Some(o);
+        self.recall_held(&run.instruction, &run.project);
+    }
+
     /// Puts the instruction last sent back in the box, to change and send
     /// again. Only into an empty box: what the engineer has typed since
     /// is theirs. Says whether it did.
@@ -4066,7 +4108,7 @@ fn enter_pick(ui: &egui::Ui, s: &Instruct, v: &View) -> Option<usize> {
     // The box holds nothing, or only the instruction put back after a run
     // that ended, untouched: that Enter is the answer's. Any other text is
     // the engineer's, and Enter in the box sends it.
-    let text_ok = s.draft.trim().is_empty() || (!s.last.is_empty() && s.draft == s.last);
+    let text_ok = s.box_blank();
     let ours = match watch.focus {
         None => text_ok,
         Some(f) => Some(f) == field && text_ok,
@@ -4116,7 +4158,7 @@ fn enter_deploy(ui: &egui::Ui, s: &Instruct, v: &View) -> Option<Act> {
         .as_ref()
         .is_some_and(|c| c.state == crate::ask::State::Open && c.picked.is_none() && c.shown().is_some());
     let act = deploy_act(s, v).ok().filter(|a| {
-        !asked && !s.busy() && (*a == Act::ApplyDeploy || v.deploy.as_ref().is_some_and(|d| d.waiting))
+        !asked && !s.stoppable() && (*a == Act::ApplyDeploy || v.deploy.as_ref().is_some_and(|d| d.waiting))
     });
     let button = ctx.data(|d| d.get_temp::<egui::Id>(deploy_id_key()));
     let on_button = watch.focus.is_some() && watch.focus == button && !watch.covered && !v.menu_open;
@@ -4126,7 +4168,7 @@ fn enter_deploy(ui: &egui::Ui, s: &Instruct, v: &View) -> Option<Act> {
         // the button is on (a box's always is): a new press is its click.
         return deploy_act(s, v)
             .ok()
-            .filter(|_| on_button && !asked && !s.busy() && (watch.press || watch.space));
+            .filter(|_| on_button && !asked && !s.stoppable() && (watch.press || watch.space));
     };
     let time = ui.input(|i| i.time);
     if watch.ready.is_none_or(|at| at > time) {
@@ -4151,7 +4193,7 @@ fn enter_deploy(ui: &egui::Ui, s: &Instruct, v: &View) -> Option<Act> {
         return None;
     }
     let field = ctx.data(|d| d.get_temp::<egui::Id>(egui::Id::unique("agent-field-id")));
-    let text_ok = s.draft.trim().is_empty() || (!s.last.is_empty() && s.draft == s.last);
+    let text_ok = s.box_blank();
     let ours = match watch.focus {
         None => text_ok,
         Some(f) => Some(f) == field && text_ok,
@@ -4459,14 +4501,14 @@ fn buttons_ui(
         // while an answer is under way; with nothing typed and a change
         // held or a version not yet running, the green arrow, which does
         // what Enter would; otherwise Send.
-        let blank = empty || (!s.last.is_empty() && s.draft == s.last);
+        let blank = s.box_blank();
         let ready = go
             .as_ref()
             .ok()
             .filter(|a| **a == Act::ApplyDeploy || v.deploy.as_ref().is_some_and(|d| d.waiting))
             .copied();
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if s.busy() {
+            if s.stoppable() {
                 ui.data_mut(|m| m.remove::<egui::Id>(deploy_id_key()));
                 let r = crate::glyphs::action_wide(ui, crate::glyphs::Icon::Stop, true, false, wide)
                     .tip(stop_tip(s.run.as_ref()));
@@ -4685,7 +4727,9 @@ fn answer_area(
     }
     // The green arrow beside the box applies the held change: no Apply
     // of its own under it (Nick, 2026-12-05).
-    let arrow = matches!(deploy_act(s, v), Ok(Act::ApplyDeploy));
+    // Only while it shows: with other text typed the button is Send, and
+    // the tick is the way to apply.
+    let arrow = s.box_blank() && matches!(deploy_act(s, v), Ok(Act::ApplyDeploy));
     if let Some(run) = &s.run {
         progress_ui(ui, chrome, run, v.progress.as_ref());
         // A change held beside the request: Apply waits, Discard does not.
