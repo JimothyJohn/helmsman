@@ -123,6 +123,10 @@ pub struct PointNode {
     /// The map line's `wired=VENDOR/MODEL`: the sensor or actuator on
     /// the point, by its folder in the device library.
     pub wired: Option<String>,
+    /// io.map has a line for it. False only for a program port the map
+    /// does not name, which the Simulated entry lists too. A `sim` line
+    /// has no point text and is a line all the same.
+    pub mapped: bool,
 }
 
 /// What the device library knows of a sensor or actuator a point is
@@ -306,6 +310,7 @@ pub fn tree(
             quality: l.quality,
             forced: l.forced,
             wired: s.wired().map(str::to_string),
+            mapped: true,
         });
     }
     nodes
@@ -367,6 +372,7 @@ pub fn group_simulated(
             quality: l.quality,
             forced: l.forced,
             wired: None,
+            mapped: false,
         });
     }
     if !points.is_empty() {
@@ -1490,7 +1496,7 @@ impl DevicesUi {
                 let value = p.value.map_or(String::new(), |v| format!(" = {}", show(Some(v))));
                 // A simulated port io.map has no line for: its name alone,
                 // and only the assignment on its menu.
-                let line = !(sim && p.point.is_empty());
+                let line = p.mapped;
                 let text = if line {
                     format!("{:<3} {}  {}{value}", p.dir, p.signal, p.point)
                 } else {
