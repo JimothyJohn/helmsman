@@ -134,6 +134,8 @@
     }
     if (e.type === 'rate_limited' && typeof e.retry_after_s === 'number' && !/second|minute|hour/.test(msg)) {
       msg += ' Try again in ' + wait(e.retry_after_s) + '.';
+    } else if (e.type === 'rate_limited' && !/try again|wait/i.test(msg)) {
+      msg += ' Wait a while and try again.';
     }
     return { type: e.type || 'error', message: msg, tries_left: e.tries_left, retry_after_s: e.retry_after_s };
   }
@@ -532,7 +534,7 @@
           body.appendChild(h('p', { text: 'You belong to ' + ctx.org.name + ' through your address at ' + domainOf(me.person.email) + ', so you cannot leave it. An owner or admin can remove you.' }));
           return;
         }
-        body.appendChild(h('p', { text: 'You lose access to what this organization shares with you. The only owner cannot leave while others are members.' }));
+        body.appendChild(h('p', { text: 'You lose access to what this organization shares with you. The only owner cannot leave. Make someone else an owner first, or, if you are the only person here, delete the organization.' }));
         body.appendChild(askButton('Leave ' + ctx.org.name, 'Leave this organization?', 'Yes, leave', function () {
           api('DELETE', '/orgs/' + enc(orgId) + '/members/' + enc(me.person.id)).then(function (res) {
             if (res.gone) { return; }
@@ -925,7 +927,7 @@
       clear(card);
       card.className = 'banner';
       card.appendChild(h('h2', { text: 'Confirm ' + dom, tabindex: '-1' }));
-      card.appendChild(h('p', { text: org + ' asked to take ' + dom + ', and this confirmation was sent to the mailbox ' + (d.mailbox ? d.mailbox + '@' + dom : 'at that domain') + '.' }));
+      card.appendChild(h('p', { text: (d.asked_by ? d.asked_by + ' at ' + org : org) + ' asked to take ' + dom + ', and this confirmation was sent to the mailbox ' + (d.mailbox ? d.mailbox + '@' + dom : 'at that domain') + '.' }));
       card.appendChild(h('p', { text: 'If you confirm, every address at ' + dom + ' joins ' + org + ' at its next sign-in, and the programs in their personal spaces move into it. Each of them is told by email. Nothing has been changed yet.' }));
       var yes = button('Confirm ' + dom, null, 'primary');
       var no = button('Do not confirm', function () { clear(confirmHost); }, 'small');
