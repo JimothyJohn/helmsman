@@ -4,6 +4,28 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
 
 ## Open questions for Nick
 
+- [ ] **Relay PR #80 (accounts on AWS) is a draft: mark it ready?** — JimothyJohn/agent-relay#80 holds the whole accounts service with its template and IAM, so it is a draft by the global rule and the session was refused when it tried `gh pr ready`. Production is unchanged with the accounts parameters empty (two empty env vars on the demo functions). Reviewer: five rounds, ready for dev and for a staging deploy at 50/20/20 mails an hour. Staging cannot get accounts until it is in the relay's dev: `make staging` deploys the staging relay from its `staging` branch.
+  options: gh pr ready 80 --repo JimothyJohn/agent-relay | read it first | hold
+  result: accounts merge into the relay's dev, then `make staging` puts them on staging.helmsman.advin.io
+  id: accounts-relay-pr-ready
+  asked: 2026-12-06
+  by: session 18eea7e8
+- [ ] **After sign-out, what stays in the browser?** — Built as: sign-out empties the cache (programs in step with the account leave the browser); one with a change that could not be saved stays as a local project "kept for" its person, never uploaded for anyone else, and goes back to that account at the person's next sign-in. A signed-out reader on the same PC sees a kept project as a plain project, and their edit to it would reach the first person's account at that sign-in (one programmer per browser).
+  options: keep as built | also offer "remove everything of mine from this browser" at sign-out | never keep unsaved work
+  result: the shared-PC rule is yours, not the session's
+  id: accounts-signout-cache
+  asked: 2026-12-06
+  by: session 18eea7e8
+- [ ] **Can an admin remove an owner?** — Built as no: only an owner removes or demotes an owner (accounts-protocol.md, "Organizations").
+  options: no, as built | yes
+  id: accounts-admin-removes-owner
+  asked: 2026-12-06
+  by: session 18eea7e8
+- [ ] **`it@` as a role mailbox for a domain claim?** — Left out: the five names certificate authorities accept are in (admin, administrator, webmaster, hostmaster, postmaster); `it@` was in your interview answer but is on no such list.
+  options: leave out | add it
+  id: accounts-it-mailbox
+  asked: 2026-12-06
+  by: session 18eea7e8
 - [x] **Add a "no video in git" line to the global CLAUDE.md?** — You said 2026-11-26 "I don't want to commit videos of any kind anywhere, they'll be stored on a file server somewhere". Today that rule lives only in Claude's memory and storyboard's CLAUDE.md (generated media), so a session in another repo can miss it. Proposed line under Code and tests: "Media (video especially) never goes in git; it lives on the file server, ~/Movies/<project> until that exists." Related: helmsman render.sh depends on untracked assets (assets/product/plug.mp4, assets/bench/tune.wav, assets/app/*.mp4) whose sources are only in .claude/handoff.md; say if you want them listed in marketing/helmsman-benefits/README.md too.
   options: add the line | memory is enough | add it and list the assets
   result: the rule holds in every repo and session
@@ -1771,6 +1793,38 @@ The decisions and the shape: docs/decisions/accounts-and-orgs.md. The service li
   asked: 2026-12-05
   by: session 18eea7e8
   decided: 2026-12-05 Nick, interview: progress = the Agent's habits; only the person sees them
+- [ ] **Accounts before production: a per-client limit in front of the accounts API** — the API stage throttle (10 requests a second, burst 20) is shared by every caller, so one client can crowd out everyone's sign-in (relay reviewer, round 4 I3). A WAF rate-based rule, or stage limits raised with reserved concurrency behind them. Also before production: the production relay deployed with its accounts parameters, then `window.HELMSMAN_ACCOUNTS = true` in docs/site.js.
+  result: production accounts cannot be switched off by one noisy client
+  depends: accounts-identity
+  est: 4h
+  difficulty: med
+  id: accounts-per-client-limit
+  asked: 2026-12-06
+  by: session 18eea7e8
+- [ ] **Accounts: the relay follow-ups the last review left** — in ../agent-relay: an organization delete answers an error after it completed when the member sweep fails (store.rs remove_org/dissolve: log and answer deleted, the Org due entry finishes it); a removed address's kept mark (with the address) outlives a deleted organization; the sweep's schedule has no `MaximumRetryAttempts: 0`, so one bad entry runs it three times a day; a person removed from about 24 or more organizations never purges (too many writes in the last transaction); a session begun while a domain claim was released survives the next claim (documented, unpinned on DynamoDB).
+  result: no personal data outlives its 30 days by accident, and the sweep alarm means one thing
+  depends: accounts-identity
+  est: 1d
+  difficulty: med
+  id: accounts-relay-followups
+  asked: 2026-12-06
+  by: session 18eea7e8
+- [ ] **Accounts: the browser journeys in CI** — `make account-smoke` and scripts/playground-accounts-smoke.py need the private agent-relay-local binary and Playwright, so CI runs neither; the canvas's `ui_tests::accounts` (real service) skips there too. CI does run `tests/account_page.rs` and `ui_tests::accounts_offline`. Build the relay binary in a job with a deploy key, or publish it as an artifact from agent-relay's CI.
+  result: a change that breaks sign-in or sync against the real service fails its PR
+  depends: accounts-identity
+  est: 4h
+  difficulty: med
+  id: accounts-smoke-in-ci
+  asked: 2026-12-06
+  by: session 18eea7e8
+- [ ] **Accounts: what no test reaches yet** — pushing habits from the playground; a guest's shared list, rename and delete from the playground against the real service; a domain claim's move of personal programs driven end to end from the canvas; old deleted programs blocking an organization delete; two people accepting one invitation at once; IPv6 clients once the API is dual-stack (grouped by /48 in code, the API is IPv4-only today); six copies of `ui_tests::accounts_offline` at once.
+  result: each is pinned or struck
+  depends: accounts-identity
+  est: 1d
+  difficulty: med
+  id: accounts-test-gaps
+  asked: 2026-12-06
+  by: session 18eea7e8
 - [ ] **Later: an org claims a Skipper, and its people sign in there offline** — not in v1 (Nick, 2026-12-05). Pairing gains an org; org people sign in on the box with a credential it keeps for when it has no internet, mapped to operator / engineer / integrator. Also later: the admin's audit log download, SSO and SCIM (WorkOS for those alone, Nick's OK first), org billing.
   depends: accounts-orgs, first-run-and-accounts
   est: 3w
