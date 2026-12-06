@@ -277,6 +277,10 @@ pub struct AccLink {
     pub sent: Vec<crate::accounts::Req>,
     #[cfg(not(target_arch = "wasm32"))]
     pub inbox: Vec<(crate::accounts::Call, crate::accounts::Reply)>,
+    /// The sign-out a page going away sends at once (in the browser, on
+    /// `pagehide`); natively only held, for the tests.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub armed: Option<crate::accounts::Req>,
 }
 
 impl AccLink {
@@ -295,6 +299,17 @@ impl AccLink {
         return self.web.drain();
         #[cfg(not(target_arch = "wasm32"))]
         std::mem::take(&mut self.inbox)
+    }
+
+    /// `req` (a sign-out) goes at once if the page is shut or left before
+    /// it is disarmed (`None`).
+    fn arm_leave(&mut self, req: Option<crate::accounts::Req>) {
+        #[cfg(target_arch = "wasm32")]
+        self.web.arm_leave(req);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.armed = req;
+        }
     }
 }
 
@@ -936,14 +951,17 @@ impl PlaygroundView {
             Act::RenameProject { from, to } => {
                 self.typed_as(&to);
                 self.proj.rename(&from, &to);
-                if self.proj.saved.contains_key(&to) && !self.proj.saved.contains_key(&from) {
+                if self.accounts.enabled()
+                    && self.proj.saved.contains_key(&to)
+                    && !self.proj.saved.contains_key(&from)
+                {
                     self.sync.renamed(&from, &to, &mut self.accounts);
                 }
             }
             Act::DeleteProject(p) => {
                 let open = self.proj.open == p;
                 self.proj.delete(&p);
-                if !self.proj.saved.contains_key(&p) {
+                if self.accounts.enabled() && !self.proj.saved.contains_key(&p) {
                     self.sync.deleted(&p, &mut self.accounts);
                     self.sync_settled();
                 }
@@ -4061,6 +4079,11 @@ impl PlaygroundView {
                 self.account_reply(call, &reply, now);
             }
         }
+        // A sign-out begun before the page was shut is finished before
+        // anyone is shown signed in.
+        if self.leaving.is_none() && self.sync.me().is_none() && self.sync.leaving_begun() {
+            self.accounts.sign_out();
+        }
         for e in self.accounts.take_events() {
             self.account_event(e, now);
         }
@@ -4076,6 +4099,7 @@ impl PlaygroundView {
             && (self.sync.leave_ready() || now >= by)
         {
             self.leaving = None;
+            self.acc_link.arm_leave(None);
             self.accounts.sign_out();
         }
         // A turn refused for its ticket: a new one is fetched for it.
@@ -4211,12 +4235,24 @@ impl PlaygroundView {
     /// Sign out, from the header's menu: programs with changes not in the
     /// account are given one more try to save first (up to [`LEAVE_MS`]).
     pub fn account_sign_out(&mut self) {
+        if self.leaving.is_some() {
+            return;
+        }
         if self.sync.me().is_none() {
             self.accounts.sign_out();
             return;
         }
         self.sync.prepare_leave(&mut self.accounts, &self.proj);
         self.leaving = Some(self.wall_ms() + LEAVE_MS);
+        // A page shut in the wait still ends the session.
+        let r = self.accounts.sign_out_req();
+        self.acc_link.arm_leave(r);
+    }
+
+    /// A sign-out is waiting for the last saves.
+    #[must_use]
+    pub const fn signing_out(&self) -> bool {
+        self.leaving.is_some()
     }
 
     /// The account name of project `name`, when the name dialog just

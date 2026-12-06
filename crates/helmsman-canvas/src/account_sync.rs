@@ -109,6 +109,9 @@ struct Stored {
     people: BTreeMap<String, Person>,
     /// Local project → whose it is ([`Kept`]).
     kept: BTreeMap<String, Kept>,
+    /// A sign-out was begun and has not finished: a page that loads with
+    /// it set finishes it before anyone is shown signed in.
+    leaving: bool,
 }
 
 /// A program as the account lists it.
@@ -427,6 +430,7 @@ impl AccountSync {
         self.brought.clear();
         self.offer.clear();
         self.say_kept(&kept, me.shown());
+        self.stored.leaving = false;
         self.save();
     }
 
@@ -533,6 +537,10 @@ impl AccountSync {
             self.stored.people.insert(id, p);
             self.say_kept(&kept, &shown);
         }
+        if self.me.is_none() {
+            // Any sign-out begun here is finished now.
+            self.stored.leaving = false;
+        }
         if let Some(me) = self.me.clone()
             && !self.person.session
         {
@@ -577,10 +585,14 @@ impl AccountSync {
 
     /// One more try to save each program with changes not in the account,
     /// before signing out ([`Self::leave_ready`] says when they are back).
+    /// The sign-out is remembered first, so a page shut meanwhile finishes
+    /// it at its next load ([`Self::leaving_begun`]).
     pub fn prepare_leave(&mut self, acc: &mut Accounts, proj: &SimProjects) {
         if self.me.is_none() {
             return;
         }
+        self.stored.leaving = true;
+        self.save();
         let due: Vec<(String, Linked)> = self
             .person
             .links
@@ -600,6 +612,12 @@ impl AccountSync {
                 self.upload(acc, &n, f, Some(&l), h);
             }
         }
+    }
+
+    /// A sign-out begun here has not finished (the page was shut in it).
+    #[must_use]
+    pub const fn leaving_begun(&self) -> bool {
+        self.stored.leaving
     }
 
     /// Nothing is on its way to the account.
@@ -808,14 +826,7 @@ impl AccountSync {
                 self.lists_out = self.lists_out.saturating_sub(1);
                 if reply.ok() {
                     let metas = metas(&reply.json());
-                    self.reconcile(
-                        &metas,
-                        &|l: &Linked| l.space == space,
-                        acc,
-                        proj,
-                        open_dirty,
-                        now_ms,
-                    );
+                    self.reconcile(&metas, &|l: &Linked| l.space == space, acc, proj, open_dirty);
                     self.listed_once = true;
                     self.make_offer(proj);
                 } else {
@@ -839,7 +850,6 @@ impl AccountSync {
                         acc,
                         proj,
                         open_dirty,
-                        now_ms,
                     );
                 }
             }
@@ -849,8 +859,9 @@ impl AccountSync {
                     return;
                 };
                 if !reply.ok() {
-                    if reply.status == 404 {
-                        self.person.links.remove(&local);
+                    if reply.status == 404 && self.person.links.remove(&local).is_some() {
+                        // Not uploaded again by itself.
+                        self.person.declined.insert(local);
                         self.save();
                     }
                     return;
@@ -873,6 +884,20 @@ impl AccountSync {
                     });
                     return;
                 };
+                let mut meta = meta;
+                if let Some(v) = reply.version() {
+                    meta.version = v;
+                }
+                // The account holds what is here already (a save whose
+                // answer was lost): in step, no copy, nothing to say.
+                let h = hash(&files);
+                if proj.saved.get(&local).is_some_and(|f| hash(f) == h) {
+                    self.person.links.insert(local.clone(), meta.linked(h));
+                    self.failing.remove(&local);
+                    self.stopped.remove(&local);
+                    self.save();
+                    return;
+                }
                 // The local copy changed while this came: keep both.
                 let base = self.person.links.get(&local).map(|l| l.hash);
                 if let Some(f) = proj.saved.get(&local)
@@ -887,11 +912,6 @@ impl AccountSync {
                     // Tried again at the next list, once it is saved.
                     return;
                 }
-                let mut meta = meta;
-                if let Some(v) = reply.version() {
-                    meta.version = v;
-                }
-                let h = hash(&files);
                 let reload = proj.open == local;
                 if !proj.put_quiet(&local, files) {
                     self.unreadable.insert(meta.id.clone(), meta.version);
@@ -912,7 +932,7 @@ impl AccountSync {
             Call::Create { local, .. } | Call::Save { local, .. } => {
                 let local = self.follow(&local);
                 let sent = self.inflight.remove(&local);
-                self.settle_upload(&local, sent, reply, now_ms, acc, proj);
+                self.settle_upload(&local, sent, reply, now_ms, acc);
             }
             Call::Patch { local, .. } => {
                 let local = self.follow(&local);
@@ -951,7 +971,6 @@ impl AccountSync {
         reply: &Reply,
         now_ms: u64,
         acc: &mut Accounts,
-        proj: &mut SimProjects,
     ) {
         // Not sent in this session (a reply from before a sign-out).
         let Some(h) = sent else { return };
@@ -1005,14 +1024,19 @@ impl AccountSync {
                     author_id: l.author_id.clone(),
                     author: l.author.clone(),
                 };
-                self.conflict(local, &meta, acc, proj, now_ms);
+                // Its bytes decide: the same as here, in step; else both kept.
+                self.download(acc, local, &meta);
             }
             (404, _) => {
                 self.person.links.remove(local);
                 self.failing.remove(local);
+                self.names.remove(local);
+                self.brought.remove(local);
+                // Deleted elsewhere: it does not come back by itself.
+                self.person.declined.insert(local.to_string());
                 self.save();
                 self.note(
-                    format!("{local} is no longer in your account. The copy in this browser is kept."),
+                    format!("{local} is no longer in your account. It stays in this browser only."),
                     false,
                 );
             }
@@ -1113,9 +1137,8 @@ impl AccountSync {
         metas: &[Meta],
         covers: &dyn Fn(&Linked) -> bool,
         acc: &mut Accounts,
-        proj: &mut SimProjects,
+        proj: &SimProjects,
         open_dirty: bool,
-        now_ms: u64,
     ) {
         // A link whose project is gone from this browser: the program comes
         // down again as new.
@@ -1145,7 +1168,7 @@ impl AccountSync {
                 None => {
                     let name = free_local(&local_name(&m.name), &|n| proj.exists(n) || reserved.contains(n));
                     reserved.insert(name.clone());
-                    work.push((name, m.clone(), false));
+                    work.push((name, m.clone()));
                 }
                 Some(local) => {
                     let Some(l) = self.person.links.get_mut(local) else {
@@ -1161,21 +1184,18 @@ impl AccountSync {
                     if m.version <= l.version {
                         continue;
                     }
-                    let changed = proj.saved.get(local).is_some_and(|f| hash(f) != l.hash);
                     let busy = proj.open == *local && open_dirty;
                     if self.inflight.contains_key(local) || busy {
                         continue;
                     }
-                    work.push((local.clone(), m.clone(), changed));
+                    work.push((local.clone(), m.clone()));
                 }
             }
         }
-        for (local, m, changed) in work {
-            if changed {
-                self.conflict(&local, &m, acc, proj, now_ms);
-            } else {
-                self.download(acc, &local, &m);
-            }
+        // A copy changed on both sides comes down first: its bytes decide
+        // (the same as here: in step; else both are kept).
+        for (local, m) in work {
+            self.download(acc, &local, &m);
         }
         // A program gone from the account: the local copy stays, unlinked.
         let ids: BTreeSet<&str> = metas.iter().map(|m| m.id.as_str()).collect();

@@ -843,9 +843,34 @@ impl ProjHttp {
 #[derive(Default)]
 pub struct AccountsHttp {
     inbox: Rc<RefCell<Vec<(crate::accounts::Call, crate::accounts::Reply)>>>,
+    /// The sign-out sent at once if the page is shut or left.
+    leave: Rc<RefCell<Option<crate::accounts::Req>>>,
+    /// The `pagehide` listener is in place.
+    hooked: bool,
 }
 
 impl AccountsHttp {
+    /// `req` goes out, `keepalive`, the moment the page is hidden for
+    /// good (`pagehide`: shut, reloaded or left) while it is armed.
+    pub fn arm_leave(&mut self, req: Option<crate::accounts::Req>) {
+        *self.leave.borrow_mut() = req;
+        if self.hooked {
+            return;
+        }
+        let Some(window) = web_sys::window() else { return };
+        let leave = Rc::clone(&self.leave);
+        let on_hide = Closure::<dyn FnMut()>::new(move || {
+            if let Some(req) = leave.borrow_mut().take() {
+                send_keepalive(&req);
+            }
+        });
+        self.hooked = window
+            .add_event_listener_with_callback("pagehide", on_hide.as_ref().unchecked_ref())
+            .is_ok();
+        // It lives as long as the page.
+        on_hide.forget();
+    }
+
     /// What arrived since the last call.
     pub fn drain(&mut self) -> Vec<(crate::accounts::Call, crate::accounts::Reply)> {
         std::mem::take(&mut *self.inbox.borrow_mut())
@@ -866,6 +891,31 @@ impl AccountsHttp {
             ctx.request_repaint();
         });
     }
+}
+
+/// Sends `req` with `keepalive`, so it outlives the page; its answer is
+/// not read.
+fn send_keepalive(req: &crate::accounts::Req) {
+    let Some(window) = web_sys::window() else { return };
+    let init = web_sys::RequestInit::new();
+    init.set_method(req.method);
+    init.set_mode(web_sys::RequestMode::Cors);
+    init.set_credentials(web_sys::RequestCredentials::Include);
+    // web-sys has no setter for `keepalive`; the field is plain JS.
+    let _ = web_sys::js_sys::Reflect::set(&init, &JsValue::from_str("keepalive"), &JsValue::TRUE);
+    let Ok(headers) = web_sys::Headers::new() else {
+        return;
+    };
+    for (n, v) in &req.headers {
+        if !matches!(*n, "origin" | "cookie") {
+            let _ = headers.set(n, v);
+        }
+    }
+    init.set_headers(&headers);
+    if let Some(b) = &req.body {
+        init.set_body(&JsValue::from(web_sys::js_sys::Uint8Array::from(b.as_slice())));
+    }
+    let _ = window.fetch_with_str_and_init(&req.url, &init);
 }
 
 async fn accounts_fetch(req: crate::accounts::Req) -> Result<crate::accounts::Reply, String> {

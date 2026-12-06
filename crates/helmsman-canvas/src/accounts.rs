@@ -35,6 +35,9 @@ const SIGNED_OUT_RECHECK_MS: u64 = 60_000;
 /// Between two asks while signed in, ms: a sign-out elsewhere shows up.
 const SIGNED_IN_RECHECK_MS: u64 = 5 * 60_000;
 /// After no answer, ms.
+/// How soon `/me` is asked again while a sign-out is on its way, ms.
+const SIGNING_OUT_RECHECK_MS: u64 = 1_000;
+
 pub const RETRY_MS: u64 = 30_000;
 /// A ticket is renewed this long before it runs out, ms.
 const TICKET_MARGIN_MS: u64 = 2 * 60_000;
@@ -375,6 +378,9 @@ pub enum Event {
 
 /// The accounts client: who is signed in, the session (natively), the
 /// chat ticket, and the requests waiting to go.
+// Four flags of separate requests (one each in flight, a ticket wanted, a
+// sign-out on its way), not one state spread over booleans.
+#[allow(clippy::struct_excessive_bools)]
 pub struct Accounts {
     base: Option<String>,
     origin: Option<String>,
@@ -392,6 +398,9 @@ pub struct Accounts {
     pub trouble_status: u16,
     me_out: bool,
     ticket_out: bool,
+    /// `POST /signout` is on its way: an answer to `/me` that still names
+    /// someone is not believed until it is back.
+    signing_out: bool,
     next_me_ms: u64,
     next_ticket_ms: u64,
     outbox: Vec<Req>,
@@ -442,6 +451,7 @@ impl Accounts {
             trouble_status: 0,
             me_out: false,
             ticket_out: false,
+            signing_out: false,
             next_me_ms: 0,
             next_ticket_ms: 0,
             outbox: Vec::new(),
@@ -581,9 +591,17 @@ impl Accounts {
     /// Ends the session (`POST /signout`); the page treats the person as
     /// signed out at once.
     pub fn sign_out(&mut self) {
-        let r = self.json_req(Call::SignOut, "POST", "/signout", &json!({}));
+        let r = self.sign_out_req();
         self.queue(r);
+        self.signing_out = true;
         self.end();
+    }
+
+    /// The `POST /signout` request itself, for a page that is going away
+    /// to send on its own ([`Self::sign_out`] queues it).
+    #[must_use]
+    pub fn sign_out_req(&self) -> Option<Req> {
+        self.json_req(Call::SignOut, "POST", "/signout", &json!({}))
     }
 
     fn end(&mut self) {
@@ -625,6 +643,11 @@ impl Accounts {
         if let Some(c) = &reply.set_cookie {
             self.take_cookie(c);
         }
+        if matches!(call, Call::SignOut) {
+            self.signing_out = false;
+            // Who is signed in is asked again, now the session is ended.
+            self.next_me_ms = 0;
+        }
         if reply.status == 401 && error_type(&reply.body).as_deref() == Some("signed_out") {
             match call {
                 Call::Me => {
@@ -639,6 +662,12 @@ impl Accounts {
             return None;
         }
         match call {
+            Call::Me if self.signing_out => {
+                // Asked before the sign-out reached the service.
+                self.me_out = false;
+                self.next_me_ms = now_ms + SIGNING_OUT_RECHECK_MS;
+                None
+            }
             Call::Me => {
                 self.me_out = false;
                 if reply.ok()

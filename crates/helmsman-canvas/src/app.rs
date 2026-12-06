@@ -3081,6 +3081,12 @@ impl App {
                         .open_url(egui::OpenUrl::same_tab(crate::accounts::ACCOUNT_PAGE));
                 }
             }
+            Who::SignedIn(_) if view.signing_out() => {
+                let r = ui
+                    .add_enabled(false, egui::Button::new(RichText::new("Signing out…").strong()))
+                    .tip("Your last changes are being saved to your account first, then you are signed out.");
+                hits.push(("account signing out".to_string(), r.rect));
+            }
             Who::SignedIn(me) => {
                 let cut = |s: &str, n: usize| {
                     if s.chars().count() > n {
@@ -3115,7 +3121,7 @@ impl App {
                         ui.close();
                     }
                     let o = ui.button("Sign out").tip(
-                        "Signs you out in this browser. Programs of your organization are removed from it.",
+                        "Signs you out here. Programs saved to your account leave this browser; one not saved stays, kept for you.",
                     );
                     if o.clicked() {
                         sign_out = true;
