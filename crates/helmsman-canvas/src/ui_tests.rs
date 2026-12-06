@@ -27,6 +27,8 @@ struct Harness {
     cursor: egui::CursorIcon,
     /// Text the app put on the clipboard, newest last.
     copied: Vec<String>,
+    /// Addresses the app asked the browser to open, newest last.
+    opened: Vec<String>,
 }
 
 impl Harness {
@@ -40,6 +42,7 @@ impl Harness {
             repaint_in: std::time::Duration::MAX,
             cursor: egui::CursorIcon::Default,
             copied: Vec::new(),
+            opened: Vec::new(),
         };
         // The bottom panel opens on the Trend (Nick, 2026-11-26); the tests
         // of the Messages bring them up (`h.messages()`).
@@ -97,8 +100,10 @@ impl Harness {
             .map_or(std::time::Duration::MAX, |v| v.repaint_delay);
         self.cursor = out.platform_output.cursor_icon;
         for c in out.platform_output.commands {
-            if let egui::OutputCommand::CopyText(t) = c {
-                self.copied.push(t);
+            match c {
+                egui::OutputCommand::CopyText(t) => self.copied.push(t),
+                egui::OutputCommand::OpenUrl(u) => self.opened.push(u.url),
+                _ => {}
             }
         }
     }
@@ -8246,6 +8251,8 @@ mod devconf {
     }
 }
 
+mod accounts;
+mod accounts_offline;
 mod ask_enter;
 mod assign;
 mod box_trend;
