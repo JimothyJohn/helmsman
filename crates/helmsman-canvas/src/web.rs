@@ -835,6 +835,125 @@ impl ProjHttp {
     }
 }
 
+/// The accounts service's transport (`crate::accounts`): CORS to its
+/// origin with the session cookie (`credentials: include`; the cookie is
+/// `HttpOnly`, this code never sees it), nothing cached. The status,
+/// `etag`, `x-program-name` and body bytes come back whatever the status;
+/// status 0 when there was no answer, the browser's words in the body.
+#[derive(Default)]
+pub struct AccountsHttp {
+    inbox: Rc<RefCell<Vec<(crate::accounts::Call, crate::accounts::Reply)>>>,
+    /// The sign-out sent at once if the page is shut or left.
+    leave: Rc<RefCell<Option<crate::accounts::Req>>>,
+    /// The `pagehide` listener is in place.
+    hooked: bool,
+}
+
+impl AccountsHttp {
+    /// `req` goes out, `keepalive`, the moment the page is hidden for
+    /// good (`pagehide`: shut, reloaded or left) while it is armed.
+    pub fn arm_leave(&mut self, req: Option<crate::accounts::Req>) {
+        *self.leave.borrow_mut() = req;
+        if self.hooked {
+            return;
+        }
+        let Some(window) = web_sys::window() else { return };
+        let leave = Rc::clone(&self.leave);
+        let on_hide = Closure::<dyn FnMut()>::new(move || {
+            if let Some(req) = leave.borrow_mut().take() {
+                send_keepalive(&req);
+            }
+        });
+        self.hooked = window
+            .add_event_listener_with_callback("pagehide", on_hide.as_ref().unchecked_ref())
+            .is_ok();
+        // It lives as long as the page.
+        on_hide.forget();
+    }
+
+    /// What arrived since the last call.
+    pub fn drain(&mut self) -> Vec<(crate::accounts::Call, crate::accounts::Reply)> {
+        std::mem::take(&mut *self.inbox.borrow_mut())
+    }
+
+    pub fn send(&mut self, req: crate::accounts::Req, ctx: &egui::Context) {
+        let (inbox, ctx) = (Rc::clone(&self.inbox), ctx.clone());
+        wasm_bindgen_futures::spawn_local(async move {
+            let call = req.call.clone();
+            let reply = accounts_fetch(req)
+                .await
+                .unwrap_or_else(|why| crate::accounts::Reply {
+                    status: 0,
+                    body: why.into_bytes(),
+                    ..crate::accounts::Reply::default()
+                });
+            inbox.borrow_mut().push((call, reply));
+            ctx.request_repaint();
+        });
+    }
+}
+
+/// Sends `req` with `keepalive`, so it outlives the page; its answer is
+/// not read.
+fn send_keepalive(req: &crate::accounts::Req) {
+    let Some(window) = web_sys::window() else { return };
+    let init = web_sys::RequestInit::new();
+    init.set_method(req.method);
+    init.set_mode(web_sys::RequestMode::Cors);
+    init.set_credentials(web_sys::RequestCredentials::Include);
+    // web-sys has no setter for `keepalive`; the field is plain JS.
+    let _ = web_sys::js_sys::Reflect::set(&init, &JsValue::from_str("keepalive"), &JsValue::TRUE);
+    let Ok(headers) = web_sys::Headers::new() else {
+        return;
+    };
+    for (n, v) in &req.headers {
+        if !matches!(*n, "origin" | "cookie") {
+            let _ = headers.set(n, v);
+        }
+    }
+    init.set_headers(&headers);
+    if let Some(b) = &req.body {
+        init.set_body(&JsValue::from(web_sys::js_sys::Uint8Array::from(b.as_slice())));
+    }
+    let _ = window.fetch_with_str_and_init(&req.url, &init);
+}
+
+async fn accounts_fetch(req: crate::accounts::Req) -> Result<crate::accounts::Reply, String> {
+    let window = web_sys::window().ok_or("no window")?;
+    let init = web_sys::RequestInit::new();
+    init.set_method(req.method);
+    init.set_mode(web_sys::RequestMode::Cors);
+    init.set_credentials(web_sys::RequestCredentials::Include);
+    init.set_cache(web_sys::RequestCache::NoStore);
+    let headers = web_sys::Headers::new().map_err(|e| text(&e))?;
+    for (n, v) in &req.headers {
+        // The browser sends its own origin and cookie.
+        if !matches!(*n, "origin" | "cookie") {
+            headers.set(n, v).map_err(|_| format!("bad header {n}"))?;
+        }
+    }
+    init.set_headers(&headers);
+    if let Some(b) = &req.body {
+        init.set_body(&JsValue::from(web_sys::js_sys::Uint8Array::from(b.as_slice())));
+    }
+    let resp: web_sys::Response = JsFuture::from(window.fetch_with_str_and_init(&req.url, &init))
+        .await
+        .map_err(|e| text(&e))?
+        .dyn_into()
+        .map_err(|e| text(&e))?;
+    let head = |n: &str| resp.headers().get(n).ok().flatten();
+    let buf = JsFuture::from(resp.array_buffer().map_err(|e| text(&e))?)
+        .await
+        .map_err(|e| text(&e))?;
+    Ok(crate::accounts::Reply {
+        status: resp.status(),
+        etag: head("etag"),
+        name: head("x-program-name").map(|n| crate::accounts::percent_decode(&n)),
+        set_cookie: None,
+        body: web_sys::js_sys::Uint8Array::new(&buf).to_vec(),
+    })
+}
+
 /// One cross-origin `GET` of a public text file (the device library's
 /// index on raw.githubusercontent.com): no credentials, CORS, the
 /// browser's cache as it likes. Nothing from it is run; the caller parses

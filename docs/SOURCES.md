@@ -1044,6 +1044,25 @@ into the code.
   entries rather than interpret them.
 - **How to cite:** `APPNOTE 6.3.10 §<n>`.
 
+### Regulation (EU) 2023/1230 on machinery, Annex III 1.1.9 and 1.2.1(a), (f), by the Commission's page and the findings that read the text (2026-11-23)
+
+- **Where:** the regulation's full text on EUR-Lex
+  (https://eur-lex.europa.eu/legal-content/EN/TXT/HTML/?uri=CELEX:32023R1230),
+  Annex III 1.1.9 (identification of, and protection against corruption of,
+  safety-critical software; the information available at all times in an
+  easily accessible form; evidence of interventions) and 1.2.1(f) (the
+  tracing log kept five years after an upload); Articles 20(9) and 25 and
+  Annex I Part A item 17 for where third-party assessment applies. The
+  application date is from the European Commission's machinery page
+  (https://single-market-economy.ec.europa.eu/sectors/mechanical-engineering/machinery_en),
+  which says 20 January 2027; the Official Journal text read 14 January 2027
+  before a corrigendum for a clerical error. Read by a Wayfinder research
+  run on 2026-11-23, not re-read by the author of docs/TRUST.md: the
+  clause wording there is that run's quotation. Confidence: medium.
+- **Leaned on by** docs/TRUST.md (what a box records against these two
+  clauses). Nothing in the code depends on it.
+- **How to cite:** `Reg. (EU) 2023/1230 Annex III 1.1.9`.
+
 ## Device sources
 
 ### supervictor (Nick's ESP32-POE-ISO fleet firmware) and ph-esp32-mac
