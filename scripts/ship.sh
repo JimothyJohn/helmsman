@@ -193,11 +193,14 @@ elif [ "$LIVE_ONLY" = 0 ]; then
     command -v trunk >/dev/null || die "the playground rebuild needs trunk (cargo install trunk --locked)"
     free=${HELMSMAN_FREE_CHAT_URL-$(stack_out DemoUrl)}
     design=${HELMSMAN_DESIGN_URL-$(stack_out DemoDesignUrl)}
+    # None until the production relay serves accounts: the page is then
+    # built without them, as before.
+    accounts=${HELMSMAN_ACCOUNTS_URL-$(stack_out AccountsUrl)}
     [ -n "$free" ] || die "no free chat address (the relay stack's DemoUrl, or HELMSMAN_FREE_CHAT_URL): the page would ask visitors for a key"
     br=site/playground-$(date -u +%Y%m%d%H%M); wt=$MAIN/.claude/worktrees/$(echo "$br" | tr '/' '-')
     git -C "$MAIN" worktree add -q -b "$br" "$wt" origin/dev || die "a worktree for $br failed"
-    echo "  build at $(git -C "$wt" rev-parse --short=12 HEAD) (free chat ${free%/}${design:+, design ${design%/}}; $OUT/playground.log)"
-    (cd "$wt" && HELMSMAN_FREE_CHAT_URL=$free HELMSMAN_DESIGN_URL=$design scripts/build-playground.sh) >"$OUT/playground.log" 2>&1 ||
+    echo "  build at $(git -C "$wt" rev-parse --short=12 HEAD) (free chat ${free%/}${design:+, design ${design%/}}${accounts:+, accounts ${accounts%/}}; $OUT/playground.log)"
+    (cd "$wt" && HELMSMAN_FREE_CHAT_URL=$free HELMSMAN_DESIGN_URL=$design HELMSMAN_ACCOUNTS_URL=$accounts scripts/build-playground.sh) >"$OUT/playground.log" 2>&1 ||
       { tail -20 "$OUT/playground.log" >&2; die "the playground build failed ($OUT/playground.log); worktree left at $wt"; }
     git -C "$wt" add docs/playground
     if git -C "$wt" diff --cached --quiet; then
