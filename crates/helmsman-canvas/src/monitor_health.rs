@@ -279,8 +279,8 @@ fn program_issues(p: &Program<'_>, unconfirmed: &[String], sim: bool, out: &mut 
         out.push(Issue {
             level: Level::Attention,
             what: format!(
-                "{name} ran late {} ago: a scan started after its deadline.",
-                age_text(ago)
+                "{name} ran late {}: a scan started after its deadline.",
+                if ago < 1.0 { "just now".to_string() } else { format!("{} ago", age_text(ago)) }
             ),
             check: "Once is harmless; if it repeats, the box is too busy.".into(),
         });
@@ -490,8 +490,8 @@ pub fn health(feed: &dyn Feed, now: f64, unconfirmed: &[String], alarm: &[String
             kind: CardKind::Devices,
             level: None,
             word: "Simulated".into(),
-            value: "Simulated".into(),
-            detail: "No machine is connected.".into(),
+            value: "None connected".into(),
+            detail: String::new(),
             tip: "This is a simulation in your browser. No device is connected.".into(),
         });
     } else {

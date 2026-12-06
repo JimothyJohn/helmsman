@@ -121,9 +121,21 @@ pub fn verdict(ui: &mut egui::Ui, h: &Health, link_down: bool, open: &mut bool, 
     let sub = (!sub_text.is_empty()).then(|| galley(ui, &sub_text, text_size(k, 15.0), t.muted, inner));
     let mut y = pad;
     let word_at = Pos2::new(text_x, y);
-    y += word.size().y;
-    let head_at = Pos2::new(text_x, y);
-    y += head.size().y;
+    // The level and its headline share a line when both fit.
+    let one_line = word.size().x + 16.0 * k + head.size().x <= inner;
+    let head_at = if one_line {
+        Pos2::new(
+            text_x + word.size().x + 16.0 * k,
+            y + (word.size().y - head.size().y).max(0.0) / 2.0,
+        )
+    } else {
+        Pos2::new(text_x, y + word.size().y)
+    };
+    y += if one_line {
+        word.size().y.max(head.size().y)
+    } else {
+        word.size().y + head.size().y
+    };
     let sub_at = Pos2::new(text_x, y + 2.0 * k);
     if let Some(s) = &sub {
         y += s.size().y + 2.0 * k;
@@ -146,7 +158,7 @@ pub fn verdict(ui: &mut egui::Ui, h: &Health, link_down: bool, open: &mut bool, 
         let what = galley(ui, &is.what, text_size(k, 18.0), t.fg, inner - icon_w);
         let check = galley(
             ui,
-            &format!("Check: {}", is.check),
+            &if is.check.starts_with("Check") { is.check.clone() } else { format!("Check: {}", is.check) },
             text_size(k, 16.0),
             t.muted,
             inner - icon_w,
@@ -272,6 +284,7 @@ pub fn cards(ui: &mut egui::Ui, cards: &[Card], k: f32, chrome: &mut Chrome) {
             value: Arc<Galley>,
             detail: Option<Arc<Galley>>,
             top: f32,
+            stack: bool,
             height: f32,
         }
         let laid: Vec<Laid> = row
@@ -291,7 +304,14 @@ pub fn cards(ui: &mut egui::Ui, cards: &[Card], k: f32, chrome: &mut Chrome) {
                 );
                 let detail =
                     (!c.detail.is_empty()).then(|| galley(ui, &c.detail, text_size(k, 15.0), t.muted, inner));
-                let top = title.size().y.max(word.size().y);
+                // The word and its lamp go under the title when both
+                // cannot share a line at this width.
+                let stack = title.size().x + word.size().x + 8.0 * k + 12.0 * k + 8.0 * k > inner;
+                let top = if stack {
+                    title.size().y + 2.0 * k + word.size().y
+                } else {
+                    title.size().y.max(word.size().y)
+                };
                 let height = pad
                     + top
                     + 6.0 * k
@@ -304,6 +324,7 @@ pub fn cards(ui: &mut egui::Ui, cards: &[Card], k: f32, chrome: &mut Chrome) {
                     value,
                     detail,
                     top,
+                    stack,
                     height,
                 }
             })
@@ -326,8 +347,12 @@ pub fn cards(ui: &mut egui::Ui, cards: &[Card], k: f32, chrome: &mut Chrome) {
             p.galley(r.min + Vec2::new(pad, pad), l.title.clone(), t.muted);
             let lamp_r = 6.0 * k;
             let word_w = l.word.size().x;
-            let wx = r.max.x - pad - word_w;
-            let mid = r.min.y + pad + l.top / 2.0;
+            let (wx, mid) = if l.stack {
+                let y = r.min.y + pad + l.title.size().y + 2.0 * k + l.word.size().y / 2.0;
+                (r.min.x + pad + 2.0 * lamp_r + 8.0 * k, y)
+            } else {
+                (r.max.x - pad - word_w, r.min.y + pad + l.top / 2.0)
+            };
             p.galley(Pos2::new(wx, mid - l.word.size().y / 2.0), l.word.clone(), t.fg);
             let lamp = Pos2::new(wx - 8.0 * k - lamp_r, mid);
             match c.level {
