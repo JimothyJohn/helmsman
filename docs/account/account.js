@@ -197,14 +197,14 @@
       var msg = note();
       var send = button('Send code', null, 'primary', { type: 'submit' });
       card.appendChild(h('h2', { text: 'Sign in' }));
-      card.appendChild(h('p', { text: 'Enter your email address and we send you a six-digit code. There is no password, and the first sign-in makes your account.' }));
+      card.appendChild(h('p', { text: 'Enter your email address and we send you a eight-digit code. There is no password, and the first sign-in makes your account.' }));
       card.appendChild(form([field('Email address', input), send, msg], function () {
         var addr = cleanEmail(input.value);
         if (!addr) { say(msg, 'Enter your email address first.', true); input.focus(); return; }
         say(msg, '');
         busy(send, 'Sending', function () { return api('POST', '/signin/start', { email: addr }); }).then(function (res) {
           if (res.gone) { return; }
-          if (res.ok) { stepCode(addr, 'We sent a six-digit code to ' + addr + '. It works for 10 minutes.', false); }
+          if (res.ok) { stepCode(addr, 'We sent a eight-digit code to ' + addr + '. It works for 10 minutes.', false); }
           else { say(msg, res.err.message, true); input.focus(); }
         });
       }));
@@ -230,7 +230,7 @@
       card.appendChild(h('p', { text: 'The code was sent to ' + email + '.' }));
       function verify() {
         var c = input.value.replace(/\s+/g, '');
-        if (!/^[0-9]{6}$/.test(c)) { say(msg, 'The code is six digits. Check the email and type it again.', true); input.focus(); return; }
+        if (!/^[0-9]{8}$/.test(c)) { say(msg, 'The code is eight digits. Check the email and type it again.', true); input.focus(); return; }
         say(msg, '');
         busy(go, 'Checking', function () { return api('POST', '/signin/verify', { email: email, code: c }); }).then(function (res) {
           if (res.gone) { return; }
@@ -248,12 +248,12 @@
           }
         });
       }
-      card.appendChild(form([field('Six-digit code', input), h('div', { class: 'row' }, go, again, other), msg], verify));
+      card.appendChild(form([field('Eight-digit code', input), h('div', { class: 'row' }, go, again, other), msg], verify));
       if (notice) { say(msg, notice, bad); }
       input.focus();
     }
 
-    if (opts.email && opts.code && /^[0-9]{6}$/.test(opts.code)) {
+    if (opts.email && opts.code && /^[0-9]{8}$/.test(opts.code)) {
       stepCode(opts.email, 'The link filled in your address and code. Press Sign in to finish.', false, opts.code);
     } else if (opts.email) {
       stepEmail(opts.email, opts.notice, !!opts.bad);
@@ -976,7 +976,7 @@
     if (frag.invitation && /^i_[0-9a-f]{32}$/.test(frag.invitation)) { wantedInvitation = frag.invitation; }
     var linkEmail = looksLikeEmail(cleanEmail(frag.email)) ? cleanEmail(frag.email) : '';
     var linkBad = !!frag.email && !linkEmail;
-    var linkCode = /^[0-9]{6}$/.test(frag.code || '') ? frag.code : '';
+    var linkCode = /^[0-9]{8}$/.test(frag.code || '') ? frag.code : '';
     if (frag.confirm) { confirmDomain(frag.confirm); }
     frag.confirm = null;
     api('GET', '/me').then(function (res) {
