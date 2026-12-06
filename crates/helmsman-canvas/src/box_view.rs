@@ -4299,7 +4299,8 @@ impl Body for BoxView {
                     _ => LinkState::Unknown,
                 })
         };
-        let nodes = tree(&map, &live, &state);
+        let ports = self.program_ports();
+        let nodes = crate::devices::group_simulated(tree(&map, &live, &state), &ports, &live);
         let write = if self.has_projects() {
             self.writable()
         } else {
@@ -4331,7 +4332,7 @@ impl Body for BoxView {
         let program = crate::device_form::program_file(refs.iter().copied())
             .and_then(|f| files.iter().find(|(n, _)| *n == f).map(|(_, t)| t.clone()))
             .unwrap_or_default();
-        self.devices_ui.program = self.program_ports();
+        self.devices_ui.program = ports;
         self.devices_ui.can_declare = !program.is_empty();
         self.devices_ui.set_profiles(
             refs.iter()
