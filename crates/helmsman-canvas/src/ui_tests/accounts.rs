@@ -1453,10 +1453,12 @@ fn keeping_this_browsers_projects_sends_none_of_them() {
     assert!(!again.has("account offer"), "not offered again");
 }
 
-/// Signing out keeps the person's own projects in this browser and stops
-/// syncing: a save afterwards makes no request to the account.
+/// Signing out empties this browser's cache of the account (the ruling R1:
+/// the account is the true copy): a program in step with the account
+/// leaves the Files list, nothing goes to the account signed out, and at
+/// the next sign-in it comes back from the account.
 #[test]
-fn signing_out_keeps_your_projects_here_and_stops_syncing() {
+fn signing_out_takes_the_accounts_programs_out_of_this_browser() {
     let Some(relay) = Relay::start(&[]) else { return };
     let cookie = relay.sign_in("alice@acme.com");
     let home = relay.home(&cookie);
@@ -1469,18 +1471,24 @@ fn signing_out_keeps_your_projects_here_and_stops_syncing() {
     );
     save_project(&mut h, "line_two", LAMP);
     settle(&mut h, Net::Up);
+    assert_eq!(
+        named(&relay.programs(&cookie, &home), "line_two").map(|p| p["version"].clone()),
+        Some(serde_json::json!(1)),
+        "in the account"
+    );
     h.press("account menu");
     h.wait(0.2);
     h.press("account sign out");
     settle(&mut h, Net::Up);
     assert!(h.has("account sign in"));
-    let local = sim(&mut h)
-        .proj
-        .saved
-        .get("line_two")
-        .and_then(|f| f.get("main.st").map(str::to_string));
-    assert_eq!(local.as_deref(), Some(LAMP), "the project stays here");
-    save_project(&mut h, "line_two", &LAMP.replace("TRUE", "FALSE"));
+    assert!(
+        !sim(&mut h).proj.saved.contains_key("line_two"),
+        "in step with the account: gone from this browser"
+    );
+    assert!(sim(&mut h).sync.link("line_two").is_none(), "and its link");
+    h.press("pane files");
+    h.wait(0.3);
+    assert!(!h.has("project line_two"), "not in the Files list");
     save_project(&mut h, "signed_out_new", LAMP);
     later(&mut h, 2 * 60_000);
     let sent = settle(&mut h, Net::Up);
@@ -1489,11 +1497,29 @@ fn signing_out_keeps_your_projects_here_and_stops_syncing() {
         "nothing goes to the account signed out: {:?}",
         sent.iter().map(|r| (r.method, r.url.clone())).collect::<Vec<_>>()
     );
-    // (The account still holds what it had; read with a new session.)
+    // Signed in again (the account page, then back): it returns.
     let again = relay.sign_in("alice@acme.com");
+    sim(&mut h).accounts.set_cookie(Some(&again));
+    sim(&mut h).accounts.recheck();
+    settle(&mut h, Net::Up);
+    later(&mut h, 2 * 60_000);
+    settle(&mut h, Net::Up);
+    let back = sim(&mut h)
+        .proj
+        .saved
+        .get("line_two")
+        .and_then(|f| f.get("main.st").map(str::to_string));
+    assert_eq!(back.as_deref(), Some(LAMP), "back from the account");
     let list = relay.programs(&again, &home);
-    assert_eq!(named(&list, "line_two").unwrap()["version"], 1);
-    assert!(named(&list, "signed_out_new").is_none());
+    assert_eq!(
+        named(&list, "line_two").unwrap()["version"],
+        1,
+        "no save on the way"
+    );
+    assert!(
+        named(&list, "signed_out_new").is_none(),
+        "made signed out: not uploaded unasked"
+    );
 }
 
 /// A session that ends under the page (`401 signed_out` mid-session, here
@@ -1951,8 +1977,8 @@ fn files_rows_show_the_accounts_name_cut_short_at_the_default_width() {
 }
 
 /// A reply that is not the service's (a gateway's 502) while asking who is
-/// signed in: said in plain words, nothing changed, and the page's own
-/// work goes on.
+/// signed in: told by its cause (an answer came, so not the network line),
+/// in plain words with nothing changed, and the page's own work goes on.
 #[test]
 fn a_garbled_reply_asking_who_is_signed_in_is_said_plainly() {
     let Some(relay) = Relay::start(&[]) else { return };
@@ -1977,11 +2003,12 @@ fn a_garbled_reply_asking_who_is_signed_in_is_said_plainly() {
     }
     assert!(
         text.contains(
-            "The account service could not check who is signed in just now. Nothing was changed; \
-             try again in a moment."
+            "The account service has a problem on its side, so Describe cannot be used now. \
+             Nothing was changed; try again in a moment."
         ),
         "{text}"
     );
+    assert!(!text.contains("did not answer"), "an answer came: {text}");
     assert!(!text.contains("502") && !text.contains("Bad gateway"), "{text}");
     assert!(sim(&mut h).session.running, "the simulation runs");
 }
@@ -2129,15 +2156,36 @@ fn a_clock_behind_the_service_keeps_a_good_ticket_at_a_sane_pace() {
     assert!(signed_in(&h));
 }
 
-/// A service that answers every ticket ask with an error (a gateway in the
-/// way): the page keeps asking at least 30 s apart, sends no turn without
-/// a ticket, and Describe says the service did not answer.
+/// A service that answers every ticket ask with an error (a gateway's
+/// 503), or a network that carries none (no answer): the page keeps asking
+/// at least 30 s apart and sends no turn without a ticket; Describe tells
+/// the 503 as the service's own problem and only the unanswered ask as
+/// the network.
 #[test]
 fn a_failing_ticket_service_is_asked_at_a_pace_and_describe_says_so() {
     let Some(relay) = Relay::start(&[]) else { return };
+    for (status, want, not) in [
+        (
+            503,
+            "The account service has a problem on its side, so Describe cannot be used now. \
+             Nothing was changed; try again in a moment.",
+            "did not answer",
+        ),
+        (
+            0,
+            "The account service did not answer, so Describe cannot be used now. Check this \
+             computer's network connection, then try again in a moment.",
+            "problem on its side",
+        ),
+    ] {
+        failing_ticket_service(&relay, status, want, not);
+    }
+}
+
+fn failing_ticket_service(relay: &Relay, status: u16, want: &str, not: &str) {
     let cookie = relay.sign_in("alice@acme.com");
     let mut h = load(
-        &relay,
+        relay,
         &Browser {
             cookie: Some(cookie),
             ..Browser::default()
@@ -2145,7 +2193,7 @@ fn a_failing_ticket_service_is_asked_at_a_pace_and_describe_says_so() {
     );
     // Twelve minutes of the page, a second a frame: past the renewal and
     // the end of the ticket the page held from its load.
-    let asked = run_page(&mut h, 720, 1000, Some(503));
+    let asked = run_page(&mut h, 720, 1000, Some(status));
     assert!(asked >= 1, "a ticket was asked for");
     assert!(
         asked <= 25,
@@ -2154,7 +2202,7 @@ fn a_failing_ticket_service_is_asked_at_a_pace_and_describe_says_so() {
     let before = sim(&mut h).link.sent.len();
     describe(&mut h, "keep the lamp on");
     // A minute more, a tenth of a second a frame.
-    let then = run_page(&mut h, 600, 100, Some(503));
+    let then = run_page(&mut h, 600, 100, Some(status));
     assert!(then <= 3, "{then} ticket requests in the minute after a turn");
     assert!(
         sim(&mut h)
@@ -2167,10 +2215,8 @@ fn a_failing_ticket_service_is_asked_at_a_pace_and_describe_says_so() {
     );
     show_describe(&mut h);
     let text = all_text(&mut h);
-    assert!(
-        text.contains("did not answer"),
-        "Describe says the service did not answer: {text}"
-    );
+    assert!(text.contains(want), "{status}: Describe says {want:?}: {text}");
+    assert!(!text.contains(not), "{status}: {text}");
     assert!(
         !text.contains("503") && !text.contains("Service Unavailable"),
         "{text}"

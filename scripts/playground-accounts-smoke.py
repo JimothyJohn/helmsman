@@ -21,7 +21,8 @@ The journey: signed out, Describe says sign-in is needed; sign in through
 made in the playground appears in the account's program list; a reload
 brings it back from the account (a fresh browser profile signed in the
 same way gets it too); another browser changes it and the first sees the
-newer copy; another change on both sides at once keeps both; sign out.
+newer copy; another change on both sides at once keeps both; sign out
+(the account's programs leave this browser); sign in again (they return).
 
 Exit status: 1 when a check failed (printed, with its screenshot), else 0.
 """
@@ -420,10 +421,32 @@ def journey(env, browser, out):
     a.shot("signed-out-again")
     me = a.api("GET", "/me")
     a.expect(me["status"] == 401, f"signed out at the service after Sign out ({me['status']})")
-    a.expect("traffic-2" in stored_text(a), "this browser's projects stay after Sign out")
+    # The account is the true copy and this browser a cache: what was in
+    # step with the account leaves this browser at Sign out, and comes back
+    # at the next sign-in (FEATURES.md, the playground's account, R1).
+    gone = None
+    try:
+        gone = until("the account's program to leave this browser", lambda: name not in stored_text(a), 30)
+    except AssertionError as e:
+        print(f"     {e}")
+    a.click(*TAB_FILES)
+    a.page.wait_for_timeout(800)
+    a.shot("files-after-sign-out")
+    a.expect(bool(gone), f"the saved program {name!r} leaves this browser at Sign out")
+    print("     stored after sign-out: " + stored_text(a).replace("\n", " | ")[:600])
     a.click(*TAB_DESCRIBE)
     a.page.wait_for_timeout(800)
     a.shot("describe-after-sign-out")
+    a.sign_in("alice@acme.com")
+    a.open_playground(layout("files"))
+    back = None
+    try:
+        back = until("the program back in this browser", lambda: name in stored_text(a), 60)
+    except AssertionError as e:
+        print(f"     {e}")
+    a.page.wait_for_timeout(800)
+    a.shot("files-signed-in-again")
+    a.expect(bool(back), f"signed in again, {name!r} comes back from the account")
     b.close()
     return a.failed + [f"[a] turns sent: {turns}"] if turns else a.failed
 

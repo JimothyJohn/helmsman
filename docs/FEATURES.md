@@ -738,91 +738,129 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   docs/accounts-protocol.md). A playground built with
   `HELMSMAN_ACCOUNTS_URL` (scripts/build-playground.sh; `make staging`
   and `make ship` pass the relay stack's `AccountsUrl`) asks the service
-  who is signed in; a build without it is the page as before.
+  who is signed in. A build without it behaves exactly as dev: nothing is
+  asked, and no settings copy is written or applied (Simulate, Back to
+  this box, light mode, reload, Simulate: light mode stays, and word
+  wrap, the trend's colours and the I/O tiles do not revert).
   - *Signed out.* The header's right group shows Sign in (`account sign
     in`); it opens the site's `/account/` page in the same tab. The
     simulation, editing and the browser's projects are all there. The
     Describe tab says Describe needs sign-in (`describe sign in text`)
     with its own Sign in (`describe sign in`, the same page) and sends no
-    turn; the card says "With your own API key, Describe works without
-    an account too." On the visitor's own key
+    turn. In the browser the card ends "The editor, the diagram and the
+    simulation work without it."; natively it adds "With your own API
+    key, Describe works without an account too." On the visitor's own key
     Describe works signed out, the turn going straight to the API on the
     key with no ticket (decisions: "Describe and the Agent need an
     account (or the visitor's own key)"); signed in, the own key wins
-    (docs/demo.md "Own key wins") and no ticket is asked for. With the service not
-    answering it says the account service cannot be reached and what to
-    check, sends nothing, and the simulation and the
-    browser's projects are as they were.
+    (docs/demo.md "Own key wins") and no ticket is asked for. Deleting a
+    project signed out says nothing about an organization.
+  - *When the service cannot be used,* Describe says why by cause, sends
+    nothing, and the simulation and the browser's projects are as they
+    were. No answer at all: the service did not answer, check this
+    computer's network connection. 429: "Too many requests went to the
+    account service just now, so Describe cannot be used yet. Nothing was
+    changed; wait a minute, then try again." 5xx: "The account service
+    has a problem on its side, so Describe cannot be used now. Nothing was
+    changed; try again in a moment." Refused: "The account service
+    refused Describe for this sign-in. Nothing was changed; sign out, then
+    sign in again." No status code or gateway text is shown.
   - *Signed in.* The badge (`account menu`) shows the person's name, or
     the address while they have none, cut short so the header and the
     panes keep their widths whatever the name holds (markup is drawn as
     text). Its menu has Account (`account page`, the `/account/` page)
-    and Sign out (`account sign out`: the service ends the session, the
-    badge is Sign in again). Each Describe turn carries the person's
-    chat ticket (`x-account-ticket`); a turn refused `ticket_expired`
-    gets a new ticket and goes once more, and refused again says in
-    plain words that nothing was changed. `allowance_spent` says today's
-    turns are used up and when they come back, and is not retried. Every
-    control here is reached with Tab and pressed with Enter or Space.
-  - *Programs.* The person's home space holds the true copy and the
-    browser is a cache. A project saved while signed in is a program
-    there (its `.zip`), each save naming the version it started from. A
-    change made in another browser replaces the copy here when this one
-    has none of its own; a new browser signed in as the same person gets
-    the programs. Changed on both sides, both are kept: the account's
-    copy under its name and this browser's beside it as `<name>
-    (conflict, <date>, <who>)`, here and in the account, and the page
-    says so as information, naming both: the project here that now holds
-    the account's version and the one holding this browser's changes. Saves made with the service out of reach stay here marked
-    "not saved to your account yet" and go up when it answers. A program
-    deleted elsewhere keeps the copy here, and the page says it is no
-    longer in the account. At the first sign-in in a browser its
-    projects are offered once (`account offer`): Bring them in (`account
-    offer bring`) puts each in the account and removes nothing here;
-    Keep them in this browser only (`account offer keep`) sends none, and
-    projects made later go up. In an organization's space a program's
-    author may tick Only me (`account only me`), and untick it; the
-    account then holds it as private, which the organization's owners
-    and admins still see (decisions: "Admins still see it, and sign-in
-    says so"), and its tooltip says so. A program in the account the page
-    cannot open is named in plain words, without file-format terms, and
-    nothing here changes; it is logged once as an error, and a newer
-    version gets its own entry (its detail ends "This was its version
-    N."). The conflict notice is logged once as information and neither
-    turns the Messages tab red nor raises its error count. The conflict
-    copy's account name is cut to the service's 120 characters (the
-    program's name first, then the address to at most 60, each cut
-    marked "…"), so a long name by a long address still keeps both.
-    The Files rows show a program by the account's own name, cut short
-    on one line (never wrapped) at the panel's default width, with a
-    tooltip giving the whole name and the name it is kept under here.
-    A gateway's garbled reply to a save leaves the project here marked
-    not saved to the account yet; one asking who is signed in is said
-    in plain words with nothing changed. A chat ticket's life is counted
+    and Sign out (`account sign out`). Each Describe turn carries the
+    person's chat ticket (`x-account-ticket`). A ticket's life is counted
     from its arrival on this computer's clock (the service's expiry only
-    shortens it), so a clock ahead of or behind the service's still asks
-    for tickets at a sane pace, at least 30 s apart, and a ticket service
-    that answers with errors leaves Describe saying the service did not
-    answer.
-    Program names from the
-    account (up to 120 characters, any markup) arrive as projects whose
-    rows stay inside the Files pane, and a name never becomes a path.
-  - *Sign-out and an ended session.* Signing out keeps the person's own
-    projects here and stops syncing: a save afterwards sends nothing to
-    the account. A session ended elsewhere (signed out everywhere) turns
-    the badge back to Sign in at the page's next look, with every saved
-    project and the open edit still here.
+    shortens it), held between 5 and 10 minutes and renewed 2 minutes
+    before it runs out, and tickets are asked for at least 30 s apart
+    whatever the clocks say. A turn refused `ticket_expired` fetches one
+    new ticket and goes once more; refused again, it says in plain words
+    that nothing was changed and is not retried. A turn held for a ticket
+    that does not come in 20 s says the wait for the account service
+    timed out, the instruction was not sent, and nothing was changed.
+    `allowance_spent` says today's turns are used up and when they come
+    back, and is not retried. Every control here is reached with Tab and
+    pressed with Enter or Space.
+  - *Programs.* The account is the true copy and this browser a cache. A
+    project made while the person is signed in is a program in their
+    home space (its `.zip`), each save naming the version it started
+    from; so is a conflict copy, and a project the person chose to bring
+    in. Nothing else goes up by itself: at a sign-in every project found
+    in this browser that is not the account's is offered (`account
+    offer`), once per project per person, even to a person who answered
+    an earlier offer. Bring them in (`account offer bring`) puts each in
+    the account and removes nothing here; Keep them in this browser only
+    (`account offer keep`) sends none and is remembered for that person.
+    A change made in another browser replaces the copy here when this one
+    has none of its own; a new browser signed in as the same person gets
+    the programs, and a linked program whose copy here is gone comes down
+    again. Changed on both sides, both are kept: the account's copy under
+    its name and this browser's beside it as `<name> (conflict, <date>,
+    <who>)`, here and in the account, and the page says so as information,
+    naming both: the project here that now holds the account's version and
+    the one holding this browser's changes. The conflict notice is logged
+    once as information and neither turns the Messages tab red nor raises
+    its error count. The conflict copy's account name is cut to the
+    service's 120 characters (the program's name first, then the address
+    to at most 60, each cut marked "…"), so a long name by a long address
+    still keeps both. Two account programs whose names make the same
+    local name both arrive (the second under a suffixed name that fits a
+    project name) and both survive a reload. Saves made with the service
+    out of reach stay here marked "not saved to your account yet" and go
+    up when it answers; a gateway's garbled reply to a save does the
+    same. A program deleted elsewhere keeps the copy here, and the page
+    says it is no longer in the account. A personal program moved into an
+    organization by a domain claim is followed to its new space: the next
+    save lands there, nothing says it is no longer in the account, and no
+    duplicate is made. Renamed while an upload is under way, it is one
+    program under the new name, and its account name is the name as
+    typed. In an organization's space a program's author may tick Only me
+    (`account only me`), and untick it; the account then holds it as
+    private, which the organization's owners and admins still see
+    (decisions: "Admins still see it, and sign-in says so"), and its
+    tooltip says so. A "Shared with you" row offers rename and delete
+    disabled, each saying why. A program in the account the page cannot
+    open is named in plain words, without file-format terms, and nothing
+    here changes; it is logged once as an error, and a newer version gets
+    its own entry (its detail ends "This was its version N."); a download
+    never leaves the browser's store unreadable. The Files rows show a
+    program by the account's own name, cut short on one line (never
+    wrapped) at the panel's default width, with a tooltip giving the
+    whole name and the name it is kept under here (a cut row's tooltip
+    names the whole project in a build without accounts too). Program
+    names from the account (up to 120 characters, any markup) arrive as
+    projects whose rows stay inside the Files pane, and a name never
+    becomes a path.
+  - *Sign-out and an ended session.* Signing out empties the cache: every
+    linked program in step with the account leaves this browser (the
+    project, its link and its author's name), the person's own and an
+    organization's alike. One that differs from the account gets one save
+    attempt first, and sign-out waits for it, 8 s at most. What still
+    differs, and anything made while signed in that never reached the
+    account, stays here as a project kept for that person, and the
+    sign-out note names it. A kept project is never uploaded to, offered
+    to or linked for anyone else: their row reads "kept for {shown}: not
+    in your account". At its own person's next sign-in it is matched to
+    its account program again (saved, or kept as a conflict copy), never
+    duplicated. A session ended elsewhere, or one that ran out while the
+    page was shut, ends the same way at the page's next look, and the
+    badge is Sign in again.
   - *Settings* (light mode, word wrap and the rest of the typed record)
-    follow the person: a change goes to the account, another browser
-    takes the account's newer copy, an older one never replaces it, and
-    nobody else sees them. A kind of slip the Agent calls a habit (said
-    three times) is written to the account, where only the person sees
-    it and clears it (the site's `/account/` page); a habit the account
-    already holds counts on the next page. No test reaches this yet:
-    which slips have a kind is not written down here.
+    follow the person. The browser's copy carries the person it was last
+    in step with: for that person the newer copy wins; for anyone else
+    the account's record wins when there is one, and the browser's copy
+    seeds the account only when it has none. Nobody else sees them. A
+    kind of slip the Agent calls a habit (said three times) is written to
+    the account, where only the person sees it and clears it (the site's
+    `/account/` page); a habit the account already holds counts on the
+    next page. No test reaches this yet: which slips have a kind is not
+    written down here.
   Tests: `ui_tests::accounts` (each starts its own `agent-relay-local`
-  from `HELMSMAN_ACCOUNTS_RELAY_BIN` and is skipped without it); in the
-  browser, `scripts/playground-accounts-smoke.py`.
+  from `HELMSMAN_ACCOUNTS_RELAY_BIN` and is skipped without it: the proof
+  of the wire), `ui_tests::accounts_offline` (no relay and no network:
+  the same rules against replies shaped after docs/accounts-protocol.md,
+  run in CI); in the browser, `scripts/playground-accounts-smoke.py`.
 
 ## The Account page (the site)
 
