@@ -22,7 +22,9 @@
 # Environment: STAGING_SITE_DOMAIN (staging.helmsman.advin.io),
 # STAGING_SITE_STACK (helmsman-staging-site), STAGING_RELAY_STACK
 # (agent-relay-staging), HELMSMAN_FREE_CHAT_URL (default: the staging relay
-# stack's DemoUrl). Needs the aws CLI signed in; publish also needs trunk.
+# stack's DemoUrl), HELMSMAN_ACCOUNTS_URL (default: that stack's AccountsUrl;
+# none, and the site is published without accounts). Needs the aws CLI
+# signed in; publish also needs trunk.
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 MAIN=$(dirname "$(git -C "$ROOT" rev-parse --path-format=absolute --git-common-dir)")
@@ -80,11 +82,12 @@ deploy() {
 }
 
 publish() {
-  local ref=${1:-origin/staging} bucket dist free sha wt
+  local ref=${1:-origin/staging} bucket dist free accounts sha wt
   bucket=$(out "$STACK" Bucket); dist=$(out "$STACK" DistributionId)
   [ -n "$bucket" ] && [ -n "$dist" ] || die "stack $STACK is not deployed (scripts/staging-site.sh deploy); nothing published"
   free=${HELMSMAN_FREE_CHAT_URL-$(out "$RELAY_STACK" DemoUrl)}
   [ -n "$free" ] || die "no staging relay address (stack $RELAY_STACK has no DemoUrl; in the relay repository: make deploy-staging); nothing published"
+  accounts=${HELMSMAN_ACCOUNTS_URL-$(out "$RELAY_STACK" AccountsUrl)}
   command -v trunk >/dev/null || die "the playground build needs trunk (cargo install trunk --locked); nothing published"
   case "$ref" in origin/*) git -C "$MAIN" fetch -q origin "${ref#origin/}" || die "fetching $ref failed; nothing published" ;; esac
   sha=$(git -C "$MAIN" rev-parse --short=12 "$ref^{commit}") || die "no commit $ref; nothing published"
@@ -92,16 +95,23 @@ publish() {
   [ ! -e "$wt" ] || git -C "$MAIN" worktree remove --force "$wt"
   git -C "$MAIN" worktree add -q --detach "$wt" "$sha" || die "a worktree at $sha failed; nothing published"
   mkdir -p "$OUT"; rm -rf "$OUT/site"
-  echo "building the playground at $sha against ${free%/} ($OUT/build.log)"
+  echo "building the playground at $sha against ${free%/}${accounts:+, accounts ${accounts%/}} ($OUT/build.log)"
   # One cargo target for every publish, kept here, so the second build is
   # short. Only this wasm build uses it; no test binary ever comes from it.
   (cd "$wt" && CARGO_TARGET_DIR=$OUT/cargo HELMSMAN_FREE_CHAT_URL=$free HELMSMAN_DESIGN_URL='' \
-    scripts/build-playground.sh "$OUT/playground" /playground/) >"$OUT/build.log" 2>&1 ||
+    HELMSMAN_ACCOUNTS_URL=$accounts scripts/build-playground.sh "$OUT/playground" /playground/) >"$OUT/build.log" 2>&1 ||
     { tail -20 "$OUT/build.log" >&2; git -C "$MAIN" worktree remove --force "$wt"; die "the playground build failed ($OUT/build.log); the site is unchanged"; }
   cp -R "$wt/docs" "$OUT/site"
   rm -rf "$OUT/site/playground" "$OUT/site/CNAME"
   mv "$OUT/playground" "$OUT/site/playground"
   printf '%s\n' "$sha" >"$OUT/site/staging-commit.txt"
+  # The committed account page names the production service; the staging
+  # copy is pointed at the staging one (a commit from before the page has
+  # neither file, and is published as it is).
+  if [ -n "$accounts" ] && [ -f "$OUT/site/account/index.html" ] && [ -x "$wt/scripts/account-page.sh" ]; then
+    "$wt/scripts/account-page.sh" "$OUT/site" "${accounts%/}" ||
+      { git -C "$MAIN" worktree remove --force "$wt"; die "the account page could not be pointed at ${accounts%/}; the site is unchanged"; }
+  fi
   git -C "$MAIN" worktree remove --force "$wt"
   aws s3 sync "$OUT/site" "s3://$bucket" --delete --only-show-errors || die "the upload stopped part way; the site may hold a mix of old and new files. Run publish again."
   # The browser compiles the wasm as it downloads only with this type.
@@ -113,7 +123,7 @@ publish() {
 }
 
 check() {
-  local code free bad=0
+  local code free accounts bad=0
   code=$(curl -s -o /dev/null -m 20 -w '%{http_code}' "https://$DOMAIN/") || true
   [ "$code" = 401 ] && echo "ok    no password: 401" || { echo "FAIL  no password: $code (expected 401)"; bad=1; }
   for path in / /playground/; do
@@ -131,6 +141,28 @@ check() {
       echo "ok    the playground is built for the staging relay"
     else
       echo "FAIL  the playground on the site is not built for ${free%/} (publish again)"; bad=1
+    fi
+  fi
+  accounts=${HELMSMAN_ACCOUNTS_URL-$(out "$RELAY_STACK" AccountsUrl)}
+  if [ -z "$accounts" ]; then
+    echo "      no accounts service on $RELAY_STACK (no AccountsUrl): not checked"
+  else
+    # Signed out, the service says so: 401 from the service itself, with
+    # the site's origin allowed.
+    code=$(curl -s -o /dev/null -m 20 -w '%{http_code}' -H "Origin: https://$DOMAIN" "${accounts%/}/accounts/v1/me") || true
+    [ "$code" = 401 ] && echo "ok    the accounts service answers the site signed out: 401" || { echo "FAIL  the accounts service answers $code to a signed-out /accounts/v1/me (expected 401)"; bad=1; }
+    code=$(curl -s -o /dev/null -m 20 -w '%{http_code}' -H "Authorization: $(auth_header)" "https://$DOMAIN/account/") || true
+    if [ "$code" != 200 ]; then
+      echo "FAIL  with the password, /account/: $code (expected 200)"; bad=1
+    elif curl -s -m 20 -H "Authorization: $(auth_header)" "https://$DOMAIN/account/" | grep -qF "content=\"${accounts%/}\""; then
+      echo "ok    the account page uses the staging accounts service"
+    else
+      echo "FAIL  the account page on the site does not use ${accounts%/} (publish again)"; bad=1
+    fi
+    if curl -s -m 20 -H "Authorization: $(auth_header)" "https://$DOMAIN/playground/index.html" | grep -qF "${accounts%/}"; then
+      echo "ok    the playground is built for the staging accounts service"
+    else
+      echo "FAIL  the playground on the site is not built for ${accounts%/} (publish again)"; bad=1
     fi
   fi
   return $bad

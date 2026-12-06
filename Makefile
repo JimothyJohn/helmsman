@@ -2,7 +2,7 @@
 # Each target is a thin wrapper over a script in ./scripts/ so CI and humans run
 # the same thing.
 
-.PHONY: help staging staging-site ship install-dev lint fmt test-unit test-integration test-all live-state live-smoke compat help-site help-site-check help-shots test-interop opener-up opener-down opener-logs rusty-image test-oracle test-plcopen-corpus canvas canvas-web canvas-smoke canvas-serve playground playground-serve node-build node-clippy node-bench node-bench-check reclaim
+.PHONY: help staging staging-site ship install-dev lint fmt test-unit test-integration test-all live-state live-smoke compat help-site help-site-check help-shots test-interop opener-up opener-down opener-logs rusty-image test-oracle test-plcopen-corpus canvas canvas-web canvas-smoke account-smoke canvas-serve playground playground-serve node-build node-clippy node-bench node-bench-check reclaim
 
 help:  ## Show this help.
 	@awk 'BEGIN{FS=":.*##"} /^[a-zA-Z_-]+:.*##/ { printf "  \033[1m%-18s\033[0m %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
@@ -101,6 +101,9 @@ playground:  ## Build the public ST playground into docs/playground (commit it; 
 
 playground-serve:  ## The playground on 127.0.0.1:8791 with Claude through a local proxy (needs ANTHROPIC_API_KEY).
 	./scripts/playground-serve.sh
+
+account-smoke:  ## Drive docs/account/ headless against a real accounts server (HELMSMAN_ACCOUNTS_RELAY_BIN=path to agent-relay-local; skipped with a printed line when unset; needs Playwright's Chromium for python3).
+	python3 -I scripts/account-smoke.py
 
 canvas-serve:  ## Serve the canvas on :8790 (all interfaces) with live rebuild.
 	./scripts/canvas-serve.sh
