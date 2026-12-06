@@ -8,7 +8,9 @@
 # switch, it makes the menus show Account and the page talk to the service).
 # Run it on a copy of docs/ that is about to be published (staging); the
 # committed site keeps accounts off until that line is changed in a commit.
-# Safe to run again with the same URL. Exits non-zero, and leaves both files
+# It also removes the page's `<meta name="robots" content="noindex">` line,
+# which keeps the committed page (accounts off) out of search. Safe to run
+# again with the same URL. Exits non-zero, and leaves both files
 # as they were, if any replacement did not happen.
 #
 # The committed page keeps the loopback hosts in its CSP on purpose: local
@@ -22,7 +24,7 @@ set -euo pipefail
 page="${1%/}/account/index.html"
 url="${2%/}"
 [ -f "$page" ] || { echo "no account page at $page" >&2; exit 1; }
-printf '%s' "$url" | grep -Eq '^https://[A-Za-z0-9.-]+(:[0-9]+)?$' ||
+[[ $url =~ ^https://[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(:[0-9]+)?$ ]] ||
     { echo "the accounts url must be https://host (no path): got '$2'" >&2; exit 2; }
 tmp=$(mktemp "${TMPDIR:-/tmp}/account-page.XXXXXX")
 trap 'rm -f "$tmp"' EXIT
@@ -32,9 +34,11 @@ old=$(sed -n 's|.*<meta name="helmsman-accounts" content="\([^"]*\)".*|\1|p' "$p
 grep -qE "connect-src 'self' $(printf '%s' "$old" | sed 's/[.[\*^$/]/\\&/g')[ ;]" "$page" || { echo "$page's connect-src does not name $old" >&2; exit 1; }
 sed -e "s|<meta name=\"helmsman-accounts\" content=\"$old\"|<meta name=\"helmsman-accounts\" content=\"$url\"|" \
     -e "s|connect-src 'self' $old\([ ;]\)|connect-src 'self' $url\1|" \
-    -e 's| http://127\.0\.0\.1:\*||' -e 's| http://localhost:\*||' "$page" >"$tmp"
+    -e 's| http://127\.0\.0\.1:\*||' -e 's| http://localhost:\*||' \
+    -e '/^<meta name="robots" content="noindex">$/d' "$page" >"$tmp"
 grep -qF "<meta name=\"helmsman-accounts\" content=\"$url\"" "$tmp" || { echo "the meta tag was not changed" >&2; exit 1; }
 grep -qF "connect-src 'self' $url" "$tmp" || { echo "the connect-src was not changed" >&2; exit 1; }
+! grep -q 'name="robots"' "$tmp" || { echo "the noindex line is still in the page" >&2; exit 1; }
 ! grep -qE 'http://(127\.0\.0\.1|localhost):\*' "$tmp" || { echo "the loopback hosts are still in the connect-src" >&2; exit 1; }
 js="${1%/}/site.js"
 [ -f "$js" ] || { echo "no site.js at $js" >&2; exit 1; }
