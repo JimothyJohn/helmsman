@@ -819,7 +819,11 @@
         var d = res.data || {};
         banner((d.domain || 'The domain') + ' now belongs to ' + ((d.org && d.org.name) || 'the organization') + '. Everyone with an address there joins it at their next sign-in.');
       } else {
-        banner(res.err.message + (res.err.type === 'network' ? '' : ' Ask an admin of the organization to start the confirmation again.'), true);
+        if (res.err.type === 'not_found') {
+          banner('This confirmation link has already been used or has run out. Nothing was changed by opening it. An admin of the organization can look in its Domains list to see whether the domain is already confirmed, or start the claim again.', true);
+        } else {
+          banner(res.err.message + (res.err.type === 'network' ? '' : ' Nothing was changed by opening the link. An admin of the organization can start the confirmation again.'), true);
+        }
       }
     });
   }

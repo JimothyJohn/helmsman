@@ -57,3 +57,10 @@
 .acct .blk h3+h3,.acct .blk form+h3,.acct .blk p+h3,.acct .blk ul+h3{margin-top:28px}
 .acct .blk form button.btn[type=submit]{margin-top:4px}
 .acct h2:focus-visible,.acct h3:focus-visible{width:fit-content;max-width:100%}
+/* long addresses, names, domains and DNS values wrap instead of widening the page */
+.acct{overflow-wrap:anywhere}
+.acct .wrap,.acct .card,.acct .blk,.acct .row,.acct .field,.acct li,.acct .banner,.acct form,.acct td,.acct p,.acct span{min-width:0}
+.acct .wrap{max-width:1040px}
+.acct input,.acct select{max-width:100%}
+.acct .val,.acct code{word-break:break-all}
+.acct .tag{overflow-wrap:normal}
