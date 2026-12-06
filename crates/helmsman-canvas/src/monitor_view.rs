@@ -1,0 +1,471 @@
+//! What the Monitor draws for its health ([`crate::monitor_health`]): the
+//! verdict card, the summary cards and the device list. Painted, not
+//! glyphs from a font, so a mark never turns into a missing-character
+//! box in the browser build. Nothing here writes anything.
+
+use std::sync::Arc;
+
+use eframe::egui::text::{LayoutJob, TextFormat};
+use eframe::egui::{
+    self, Color32, CornerRadius, FontId, Galley, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Vec2,
+};
+
+use crate::editor::Chrome;
+use crate::monitor::{GREEN, RED};
+use crate::monitor_health::{Card, Device, DeviceState, Health, Issue, Level};
+use crate::theme::{MIN_TEXT, Theme, mix, theme};
+use crate::tips::Tip;
+
+/// The fill of a level's lamp, mark and stripe.
+fn fill(t: Theme, level: Level) -> Color32 {
+    match level {
+        Level::Good => GREEN,
+        Level::Problem => RED,
+        Level::Attention => t.accent,
+        Level::NoData => t.muted,
+    }
+}
+
+/// The level as text: a colour that reads on the page.
+fn ink(t: Theme, level: Level) -> Color32 {
+    match level {
+        Level::Good => t.ink(GREEN),
+        Level::Problem => t.ink(RED),
+        Level::Attention => t.accent,
+        Level::NoData => t.muted,
+    }
+}
+
+/// A status mark in a circle: a tick, an exclamation mark, a cross or a
+/// question mark, drawn from strokes.
+fn mark(p: &egui::Painter, c: Pos2, r: f32, level: Level, t: Theme) {
+    p.circle_filled(c, r, fill(t, level));
+    let glyph = if level == Level::Attention && t.dark {
+        Color32::BLACK
+    } else {
+        Color32::WHITE
+    };
+    let w = (r * 0.17).max(1.5);
+    let s = Stroke::new(w, glyph);
+    let at = |x: f32, y: f32| Pos2::new(c.x + x * r, c.y + y * r);
+    match level {
+        Level::Good => {
+            p.add(Shape::line(
+                vec![at(-0.42, 0.02), at(-0.1, 0.34), at(0.46, -0.32)],
+                s,
+            ));
+        }
+        Level::Problem => {
+            p.line_segment([at(-0.34, -0.34), at(0.34, 0.34)], s);
+            p.line_segment([at(-0.34, 0.34), at(0.34, -0.34)], s);
+        }
+        Level::Attention => {
+            p.line_segment([at(0.0, -0.46), at(0.0, 0.1)], s);
+            p.circle_filled(at(0.0, 0.43), w * 0.62, glyph);
+        }
+        Level::NoData => {
+            // A hook from the left over the top and down to the centre,
+            // a short stem and a dot.
+            let arc: Vec<Pos2> = (0..=14)
+                .map(|i| {
+                    let a = std::f32::consts::PI * (1.05 + 1.45 * i as f32 / 14.0);
+                    at(0.3 * a.cos(), -0.2 + 0.3 * a.sin())
+                })
+                .collect();
+            p.add(Shape::line(arc, s));
+            p.line_segment([at(0.0, 0.1), at(0.0, 0.17)], s);
+            p.circle_filled(at(0.0, 0.5), w * 0.62, glyph);
+        }
+    }
+}
+
+fn galley(ui: &egui::Ui, text: &str, size: f32, color: Color32, wrap: f32) -> Arc<Galley> {
+    let mut job = LayoutJob::simple(text.to_string(), FontId::proportional(size), color, wrap.max(1.0));
+    job.wrap.break_anywhere = true;
+    ui.fonts_mut(|f| f.layout_job(job))
+}
+
+fn text_size(k: f32, base: f32) -> f32 {
+    (base * k).max(MIN_TEXT)
+}
+
+/// A section's heading.
+pub fn heading(ui: &mut egui::Ui, text: &str, k: f32) {
+    let t = theme(ui);
+    ui.add_space(8.0 * k);
+    ui.label(egui::RichText::new(text).size(text_size(k, 20.0)).color(t.fg));
+    ui.add_space(4.0 * k);
+}
+
+/// The verdict: a full-width card with a coloured stripe, the status mark,
+/// the level word and the headline, and up to three issues (the rest
+/// behind "+N more"). `link_down`: the box cannot be reached, which also
+/// answers to the `monitor banner` hit. Hits: `monitor health`,
+/// `monitor issue {i}`.
+pub fn verdict(ui: &mut egui::Ui, h: &Health, link_down: bool, open: &mut bool, k: f32, chrome: &mut Chrome) {
+    let t = theme(ui);
+    let width = ui.available_width();
+    let (pad, stripe, r_mark) = (16.0 * k, 6.0 * k, 24.0 * k);
+    let text_x = stripe + pad + 2.0 * r_mark + pad;
+    let inner = (width - text_x - pad).max(60.0);
+    let color = ink(t, h.level);
+    let word = galley(ui, h.level.word(), text_size(k, 30.0), color, inner);
+    let head = galley(ui, &h.headline, text_size(k, 22.0), t.fg, inner);
+    let sub = (!h.sub.is_empty()).then(|| galley(ui, &h.sub, text_size(k, 16.0), t.muted, inner));
+    let chip = h.simulated.then(|| {
+        galley(
+            ui,
+            "Simulation in this browser, no machine connected",
+            text_size(k, 15.0),
+            t.muted,
+            inner - 20.0 * k,
+        )
+    });
+    let mut y = pad;
+    let word_at = Pos2::new(text_x, y);
+    y += word.size().y;
+    let head_at = Pos2::new(text_x, y);
+    y += head.size().y;
+    let sub_at = Pos2::new(text_x, y + 2.0 * k);
+    if let Some(s) = &sub {
+        y += s.size().y + 2.0 * k;
+    }
+    let chip_rect = chip.as_ref().map(|c| {
+        let r = Rect::from_min_size(
+            Pos2::new(text_x, y + 8.0 * k),
+            c.size() + Vec2::new(20.0 * k, 8.0 * k),
+        );
+        y = r.max.y;
+        r
+    });
+    y = y.max(pad + 2.0 * r_mark);
+
+    // The issues, under a hairline, indented under the text.
+    let shown = if *open {
+        h.issues.len()
+    } else {
+        h.issues.len().min(3)
+    };
+    let icon_w = 30.0 * k;
+    let mut rows: Vec<(usize, f32, Arc<Galley>, Arc<Galley>)> = Vec::new();
+    if shown > 0 {
+        y += 12.0 * k;
+    }
+    let rule_y = y - 6.0 * k;
+    for (i, is) in h.issues.iter().take(shown).enumerate() {
+        let what = galley(ui, &is.what, text_size(k, 18.0), t.fg, inner - icon_w);
+        let check = galley(
+            ui,
+            &format!("Check: {}", is.check),
+            text_size(k, 16.0),
+            t.muted,
+            inner - icon_w,
+        );
+        rows.push((i, y, what.clone(), check.clone()));
+        y += what.size().y + 2.0 * k + check.size().y + 12.0 * k;
+    }
+    let more_rect = (h.issues.len() > 3).then(|| {
+        let label = if *open {
+            "Show fewer".to_string()
+        } else {
+            format!("+{} more", h.issues.len() - 3)
+        };
+        let g = galley(ui, &label, text_size(k, 17.0), t.accent, inner);
+        let r = Rect::from_min_size(
+            Pos2::new(text_x + icon_w, y - 4.0 * k),
+            Vec2::new(g.size().x + 8.0 * k, crate::st_view::TAP.min(36.0 * k)),
+        );
+        y = r.max.y + 4.0 * k;
+        (r, g)
+    });
+    let height = y + pad
+        - if shown > 0 && more_rect.is_none() {
+            8.0 * k
+        } else {
+            0.0
+        };
+
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
+    chrome.hit("monitor health", rect);
+    if link_down {
+        chrome.hit("monitor banner", rect);
+    }
+    let p = ui.painter_at(rect);
+    let o = rect.min.to_vec2();
+    p.rect(
+        rect,
+        CornerRadius::same(10),
+        mix(t.panel, fill(t, h.level), 0.07),
+        Stroke::new(1.5 * k.min(2.0), t.rule),
+        StrokeKind::Inside,
+    );
+    let band = Rect::from_min_size(rect.min, Vec2::new(stripe, rect.height()));
+    p.rect_filled(
+        band,
+        CornerRadius {
+            nw: 10,
+            sw: 10,
+            ne: 0,
+            se: 0,
+        },
+        fill(t, h.level),
+    );
+    mark(
+        &p,
+        Pos2::new(stripe + pad + r_mark, pad + r_mark) + o,
+        r_mark,
+        h.level,
+        t,
+    );
+    p.galley(word_at + o, word, color);
+    p.galley(head_at + o, head, t.fg);
+    if let Some(s) = sub {
+        p.galley(sub_at + o, s, t.muted);
+    }
+    if let (Some(r), Some(c)) = (chip_rect, chip) {
+        let r = r.translate(o);
+        p.rect(r, CornerRadius::same(6), t.rule, Stroke::NONE, StrokeKind::Inside);
+        p.galley(r.min + Vec2::new(10.0 * k, 4.0 * k), c, t.muted);
+    }
+    if shown > 0 {
+        let x0 = text_x + o.x;
+        p.line_segment(
+            [
+                Pos2::new(x0, rule_y + o.y),
+                Pos2::new(rect.max.x - pad, rule_y + o.y),
+            ],
+            Stroke::new(1.0, t.rule),
+        );
+    }
+    for (i, ry, what, check) in rows {
+        let Issue { level, .. } = h.issues[i];
+        mark(
+            &p,
+            Pos2::new(text_x + 10.0 * k, ry + 11.0 * k) + o,
+            10.0 * k,
+            level,
+            t,
+        );
+        let at = Pos2::new(text_x + icon_w, ry) + o;
+        let wh = what.size().y;
+        let r = Rect::from_min_size(at, Vec2::new(inner - icon_w, wh + 2.0 * k + check.size().y));
+        p.galley(at, what, t.fg);
+        p.galley(at + Vec2::new(0.0, wh + 2.0 * k), check, t.muted);
+        chrome.hit(format!("monitor issue {i}"), r);
+    }
+    if let Some((r, g)) = more_rect {
+        let r = r.translate(o);
+        let resp = ui
+            .interact(r, ui.scope_id().with("monitor-more"), Sense::click())
+            .tip(if *open {
+                "Shows the first three issues only."
+            } else {
+                "Shows every issue."
+            });
+        p.galley(r.min + Vec2::new(4.0 * k, 4.0 * k), g, t.accent);
+        chrome.hit("monitor more", r);
+        if resp.clicked() {
+            *open = !*open;
+        }
+    }
+}
+
+/// The summary cards, equal, in as many columns as fit. Hits
+/// `monitor card {programs|devices|signals|scan}`.
+pub fn cards(ui: &mut egui::Ui, cards: &[Card], k: f32, chrome: &mut Chrome) {
+    let t = theme(ui);
+    let gap = 12.0 * k;
+    let width = ui.available_width();
+    let min = 220.0 * k;
+    let cols = (((width + gap) / (min + gap)).floor() as usize).clamp(1, cards.len().max(1));
+    let w = (width - gap * (cols - 1) as f32) / cols as f32;
+    let pad = 14.0 * k;
+    for row in cards.chunks(cols) {
+        struct Laid {
+            title: Arc<Galley>,
+            word: Arc<Galley>,
+            value: Arc<Galley>,
+            detail: Option<Arc<Galley>>,
+            top: f32,
+            height: f32,
+        }
+        let laid: Vec<Laid> = row
+            .iter()
+            .map(|c| {
+                let lvl = c.level;
+                let color = lvl.map_or(t.muted, |l| ink(t, l));
+                let inner = w - 2.0 * pad;
+                let title = galley(ui, c.kind.title(), text_size(k, 16.0), t.muted, inner);
+                let word = galley(ui, &c.word, text_size(k, 16.0), color, inner * 0.6);
+                let value = galley(
+                    ui,
+                    &c.value,
+                    text_size(k, 22.0),
+                    if lvl == Some(Level::NoData) { t.muted } else { t.fg },
+                    inner,
+                );
+                let detail =
+                    (!c.detail.is_empty()).then(|| galley(ui, &c.detail, text_size(k, 15.0), t.muted, inner));
+                let top = title.size().y.max(word.size().y);
+                let height = pad
+                    + top
+                    + 6.0 * k
+                    + value.size().y
+                    + detail.as_ref().map_or(0.0, |d| 4.0 * k + d.size().y)
+                    + pad;
+                Laid {
+                    title,
+                    word,
+                    value,
+                    detail,
+                    top,
+                    height,
+                }
+            })
+            .collect();
+        let h = laid.iter().map(|l| l.height).fold(0.0, f32::max);
+        let (strip, _) = ui.allocate_exact_size(Vec2::new(width, h), Sense::hover());
+        for (i, (c, l)) in row.iter().zip(laid).enumerate() {
+            let r = Rect::from_min_size(
+                Pos2::new(strip.min.x + i as f32 * (w + gap), strip.min.y),
+                Vec2::new(w, h),
+            );
+            let p = ui.painter_at(r);
+            p.rect(
+                r,
+                CornerRadius::same(8),
+                t.panel,
+                Stroke::new(1.5, t.rule),
+                StrokeKind::Inside,
+            );
+            p.galley(r.min + Vec2::new(pad, pad), l.title.clone(), t.muted);
+            let lamp_r = 6.0 * k;
+            let word_w = l.word.size().x;
+            let wx = r.max.x - pad - word_w;
+            let mid = r.min.y + pad + l.top / 2.0;
+            p.galley(Pos2::new(wx, mid - l.word.size().y / 2.0), l.word.clone(), t.fg);
+            let lamp = Pos2::new(wx - 8.0 * k - lamp_r, mid);
+            match c.level {
+                Some(lv) => {
+                    p.circle_filled(lamp, lamp_r, fill(t, lv));
+                }
+                None => {
+                    p.circle_stroke(lamp, lamp_r, Stroke::new(1.5, t.muted));
+                }
+            }
+            let vy = r.min.y + pad + l.top + 6.0 * k;
+            p.galley(Pos2::new(r.min.x + pad, vy), l.value.clone(), t.fg);
+            if let Some(d) = &l.detail {
+                p.galley(
+                    Pos2::new(r.min.x + pad, vy + l.value.size().y + 4.0 * k),
+                    d.clone(),
+                    t.muted,
+                );
+            }
+            let _ = ui
+                .interact(r, ui.scope_id().with(("monitor-card", c.kind.key())), Sense::hover())
+                .tip(&c.tip);
+            chrome.hit(format!("monitor card {}", c.kind.key()), r);
+        }
+        ui.add_space(gap);
+    }
+}
+
+/// The devices as one framed list: lamp, name, how the link stands, and
+/// under it the error or where the box found it. Hit `monitor device {name}`.
+pub fn devices(ui: &mut egui::Ui, list: &[Device], link_down: bool, k: f32, chrome: &mut Chrome) {
+    let t = theme(ui);
+    let width = ui.available_width();
+    let pad = 14.0 * k;
+    let dot = 8.0 * k;
+    let x = pad + 2.0 * dot + 12.0 * k;
+    let inner = (width - x - pad).max(60.0);
+    struct Row {
+        head: Arc<Galley>,
+        note: Option<Arc<Galley>>,
+        state: DeviceState,
+        height: f32,
+    }
+    let rows: Vec<Row> = list
+        .iter()
+        .map(|d| {
+            let lvl = match d.state {
+                DeviceState::Connected => Level::Good,
+                DeviceState::Slow => Level::Attention,
+                DeviceState::NotAnswering => Level::Problem,
+                DeviceState::Checking => Level::NoData,
+            };
+            let size = text_size(k, 18.0);
+            let mut job = LayoutJob::default();
+            job.wrap.max_width = inner;
+            job.wrap.break_anywhere = true;
+            job.append(&d.name, 0.0, TextFormat::simple(FontId::proportional(size), t.fg));
+            let (word, color) = if link_down {
+                ("No current data", t.muted)
+            } else {
+                (d.state.word(), ink(t, lvl))
+            };
+            job.append(
+                word,
+                14.0 * k,
+                TextFormat::simple(FontId::proportional(size), color),
+            );
+            let head = ui.fonts_mut(|f| f.layout_job(job));
+            let note = match (&d.error, &d.address) {
+                (Some(e), Some(a)) if !e.is_empty() => Some(format!("{e} (at {a})")),
+                (Some(e), None) if !e.is_empty() => Some(e.clone()),
+                (_, Some(a)) => Some(format!("at {a}")),
+                _ => None,
+            }
+            .map(|n| galley(ui, &n, text_size(k, 16.0), t.muted, inner));
+            let height =
+                10.0 * k + head.size().y + note.as_ref().map_or(0.0, |n| 2.0 * k + n.size().y) + 10.0 * k;
+            Row {
+                head,
+                note,
+                state: d.state,
+                height,
+            }
+        })
+        .collect();
+    let total: f32 = rows.iter().map(|r| r.height).sum();
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, total.max(1.0)), Sense::hover());
+    let p = ui.painter_at(rect);
+    p.rect(
+        rect,
+        CornerRadius::same(8),
+        t.panel,
+        Stroke::new(1.5, t.rule),
+        StrokeKind::Inside,
+    );
+    let mut y = rect.min.y;
+    for (i, (d, row)) in list.iter().zip(rows).enumerate() {
+        if i > 0 {
+            p.line_segment(
+                [Pos2::new(rect.min.x + pad, y), Pos2::new(rect.max.x - pad, y)],
+                Stroke::new(1.0, t.rule),
+            );
+        }
+        let r = Rect::from_min_size(Pos2::new(rect.min.x, y), Vec2::new(width, row.height));
+        let mid = y + 10.0 * k + row.head.size().y.min(26.0 * k) / 2.0;
+        let c = Pos2::new(rect.min.x + pad + dot, mid);
+        if link_down || row.state == DeviceState::Checking {
+            p.circle_stroke(c, dot, Stroke::new(1.5, t.muted));
+        } else {
+            let lv = match row.state {
+                DeviceState::Connected => Level::Good,
+                DeviceState::Slow => Level::Attention,
+                _ => Level::Problem,
+            };
+            p.circle_filled(c, dot, fill(t, lv));
+        }
+        let hy = y + 10.0 * k;
+        let hh = row.head.size().y;
+        p.galley(Pos2::new(rect.min.x + x, hy), row.head, t.fg);
+        if let Some(n) = row.note {
+            p.galley(Pos2::new(rect.min.x + x, hy + hh + 2.0 * k), n, t.muted);
+        }
+        chrome.hit(format!("monitor device {}", d.name), r);
+        y += row.height;
+    }
+}

@@ -871,15 +871,63 @@ Each menu item prints its key. Reserved, not built (TODO card
 
 ## Monitor (phone to wall TV; replaces Andon)
 
-- **Header (Nick, 2026-11-26):** each program's name with its state's
-  lamp (green running, red faulted, yellow held, grey stopped or stale)
-  and the state in a word, where the Editor shows its own status. The
-  tooltip has the fault, who stopped it and, with "Scan detail" on, the
-  scan period, counts and load (card `monitor-scan-time`): too low level
-  for the wall otherwise.
-- **Content:** the device picker first, then the tile of the program's
-  outputs and one tile per top-level instance with its key outputs,
-  green or red. No status card.
+- **Why it was redone (Nick, 2026-12-05):** "Let's talk about the
+  monitor, it is TRASH... it just looks bad... just fix it so that it
+  looks professional, well-organized/thought-out, and something that's
+  designed to be helpful for the layman that just wants to know if
+  everything is ok and if not why". The first question is "is everything
+  OK, and if not, why", so the page answers it before it shows anything
+  else. Top to bottom:
+- **Verdict (hit `monitor health`).** One full-width card: a coloured
+  stripe, a large status mark (a tick, !, an X or a ? in a circle,
+  painted, not a font glyph), the level in words (All good, Needs
+  attention, Problem, No data) and a headline ("Everything is running
+  normally"). Under it, in the all-good case, the counts ("2 programs
+  running · 3 devices connected · updated just now"). Colour is never the
+  only carrier: the word says it too. Up to three issues follow as rows
+  (`monitor issue {i}`): what happened in plain words, then "Check: ..."
+  in muted text; "+N more" opens the rest. The verdict is
+  `monitor_health::health`, a pure function of the feed, so it is tested
+  without a screen. Its sources: the box link (No data, grey: stale data
+  is never green; the old red NO DATA banner is this card, hit
+  `monitor banner` kept); each program (a fault is a Problem, stopped,
+  held and starting need attention, no new data is No data); a Stop sent
+  and not confirmed (a Problem; the red alarm under the toolbar stays);
+  each device (not answering or lost is a Problem, slow needs attention);
+  signals set by hand and signals with no reading (need attention); an
+  overrun in the last minute (needs attention: "once is harmless; if it
+  repeats, the box is too busy"). The worst level wins, a Problem over
+  No data over Needs attention. The simulation adds a neutral chip that
+  says it runs in this browser with no machine connected.
+- **Summary cards (`monitor card programs|devices|signals|scan`).** Three
+  or four equal cards under the verdict, two or one to a row on a narrow
+  screen: Programs ("2 of 2 running"), Devices ("3 of 3 connected"; in the
+  simulation "Simulated", neutral), Signals (a box only: "none set by
+  hand" or "2 set by hand") and Scan ("on time" or "ran late 20 s ago").
+  Each has a lamp and a word; its tooltip lists the detail. The engineer's
+  "Scan detail" numbers (scan time, jitter, overruns; card
+  `monitor-scan-time`) are in the Scan card's tooltip and, with the toggle
+  on, its detail line.
+- **Toolbar.** Crumbs on the left (the top one reads "Overview"), the
+  transport on the right in one framed group beside "Scan detail" (an
+  engineer's): the same controls, keys and tooltips as before. On a phone
+  it goes under the crumbs.
+- **Devices (box only; `monitor device {name}`).** One row per device:
+  lamp, name, Connected, Slow or Not answering, and under it the error
+  (wrapped) or where the box found it.
+- **Watch more signals.** The picker, then the tile of the points picked.
+  Nick asked on 2026-11-26 for the picker at the top; health is the first
+  question now, so it sits right after the health block, the summary and
+  the devices, and before Outputs.
+- **Outputs.** A tile per program (its own outputs) and one per top-level
+  instance with its key outputs, in a grid of tiles 280 to 420 pt wide,
+  never one across the whole page. A BOOL is a lamp, green for TRUE and
+  red for FALSE (card `monitor-lamp-polarity`), and the row says ON or OFF
+  in words as well; a number shows its value. A tile's second line is the
+  instance's type, or nothing. The program's state also stays in the
+  app's header: each program's name with its state's lamp (green running,
+  red faulted, yellow held, grey stopped or stale) and the state in a
+  word, its tooltip with the fault, who stopped it and the scan load.
 - **Bottom:** the Editor's own Log and Trend panel, one open or
   shut state and one tab between the two screens.
 - **Tap a tile:** the same tiles one level down (that instance's instances
@@ -943,19 +991,19 @@ period and count only while an engineer is signed in and this browser's
 "Scan detail" is on, kept with the Editor's layout), a tile of the PROGRAM's own outputs (`VAR_OUTPUT`s
 and located `%Q` variables), then a tile per user function block
 instance in declaration order (standard blocks such as TON are not
-tiles). A BOOL output is a lamp (TRUE green, FALSE red; card
-`monitor-lamp-polarity`), a number its value. Stale data is never a colour: a
-program with no new scan for 3 s, or every program while the box is out
-of reach, goes grey with "stale" and the age, under a red NO DATA banner
-when the box itself is the problem; a stopped simulation is grey too.
+tiles). Stale data is never a colour: a program with no new scan for 3 s,
+or every program while the box is out of reach, goes grey with its age
+("No new data from line for 12 s"), and the verdict says No data; a
+stopped simulation is grey too.
 
 Scan load (card `scan-stats`): on a box, "Scan detail" also puts three
-lines in the program's header tooltip, each saying what it means and
+lines in the program's header tooltip and the Scan card's, each saying what it means and
 what is normal: the scan time (average and peak over the module's last
 1000 scans; the tooltip adds the p99 and the shortest), the jitter (how
 late each scan started after its deadline, the same way), and the
 overruns with how long ago the last one was. An overrun in the last
-minute shows there for everyone, Scan detail or not.
+minute shows for everyone, Scan detail or not: the Scan card says
+"ran late" and the verdict lists it.
 The simulation runs in the page on no real clock and shows none of
 these.
 Phones (under 600 points wide), `?monitor` and the old `?andon` open on

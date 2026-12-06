@@ -103,19 +103,27 @@ overwriting theirs. Edits still need an engineer signed in to be saved.
 ## The Monitor
 
 The **Monitor** (the Editor | Monitor toggle, or View › Monitor) is the
-watch-only screen for a phone, a tablet or a wall display. The header
-names each program with a lamp and its state: green running, red
-faulted, yellow held, grey stopped (and grey whatever it was while the
-data is stale); hover it for a fault's text or who stopped it. Under it
-the page starts with the device picker, then a tile of each program's
-outputs, green TRUE, red FALSE, and a tap into each block instance (the
-crumbs above the tiles go back up). A phone opens on the Monitor. The
-The Log and the Trend are along the bottom, the Editor's own panel.
-An engineer can turn on
-**Scan detail** (View) to see each program's scan period and counts,
-how long its scan takes, how late each scan starts (jitter) and its
-overruns in the tooltip of the program's lamp; they are hidden
-otherwise. An overrun in the last minute shows in yellow for everyone.
+watch-only screen for a phone, a tablet or a wall display. It answers
+one question first: is everything OK, and if not, why. A card at the top
+says **All good**, **Needs attention**, **Problem** or **No data**, with
+a line of words, and lists what is wrong, each with what to check: a
+program stopped on a fault, a device that does not answer, a signal set
+by hand, a scan that ran late, or a box the page cannot reach (grey, never
+green, because old data is not a good sign). Under it are four small
+cards, Programs, Devices, Signals and Scan, each with a lamp and a word;
+hover one for the detail. Then the list of devices, the device picker
+(**Watch more signals**) and a tile of each program's outputs, green ON,
+red OFF, with a tap into each block instance (the crumbs above go back
+up to the **Overview**). The header names each program with a lamp and
+its state: green running, red faulted, yellow held, grey stopped (and
+grey whatever it was while the data is stale); hover it for a fault's
+text or who stopped it. A phone opens on the Monitor. The Log and the
+Trend are along the bottom, the Editor's own panel. An engineer can turn
+on **Scan detail** to see each program's scan period and counts, how long
+its scan takes, how late each scan starts (jitter) and its overruns in
+the Scan card's tooltip and under it; they are hidden otherwise. An
+overrun in the last minute shows for everyone, as "ran late" on the Scan
+card and in the list of what needs attention.
 
 Signed in as an engineer, the Monitor's header also has **Stop** and
 **Restart** for the program on the box: the one shown, or every program
@@ -157,7 +165,7 @@ a function block is not kept yet: the check warns and the program still
 runs (declare the instance RETAIN in the program instead). More than
 65,536 RETAIN values in one program is refused.
 
-![The Monitor: the program and its state in the header, the device picker, a tile of its outputs, and the Log and Trend below.](img/monitor.png)
+![The Monitor: the verdict, the summary cards, the device picker, a tile of its outputs, and the Log and Trend below.](img/monitor.png)
 
 ## HTTPS
 
