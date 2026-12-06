@@ -156,13 +156,7 @@ pub fn verdict(ui: &mut egui::Ui, h: &Health, link_down: bool, open: &mut bool, 
     let rule_y = y - 6.0 * k;
     for (i, is) in h.issues.iter().take(shown).enumerate() {
         let what = galley(ui, &is.what, text_size(k, 18.0), t.fg, inner - icon_w);
-        let check = galley(
-            ui,
-            &if is.check.starts_with("Check") { is.check.clone() } else { format!("Check: {}", is.check) },
-            text_size(k, 16.0),
-            t.muted,
-            inner - icon_w,
-        );
+        let check = galley(ui, &is.check, text_size(k, 16.0), t.muted, inner - icon_w);
         rows.push((i, y, what.clone(), check.clone()));
         y += what.size().y + 2.0 * k + check.size().y + 12.0 * k;
     }
@@ -249,6 +243,11 @@ pub fn verdict(ui: &mut egui::Ui, h: &Health, link_down: bool, open: &mut bool, 
         p.galley(at, what, t.fg);
         p.galley(at + Vec2::new(0.0, wh + 2.0 * k), check, t.muted);
         chrome.hit(format!("monitor issue {i}"), r);
+        if let Some((_, cause)) = h.causes.iter().find(|(w, _)| *w == h.issues[i].what) {
+            let _ = ui
+                .interact(r, ui.scope_id().with(("monitor-issue-tip", i)), Sense::hover())
+                .on_hover_text(format!("What the controller reported: {cause}"));
+        }
     }
     if let Some((r, g)) = more_rect {
         let r = r.translate(o);

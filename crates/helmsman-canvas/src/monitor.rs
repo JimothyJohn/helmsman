@@ -933,7 +933,11 @@ impl Monitor {
                         }
                         for g in &groups {
                             if let Some(n) = &g.note {
-                                ui.label(egui::RichText::new(n).size((14.0 * k).max(crate::theme::MIN_TEXT)).color(t.muted));
+                                ui.label(
+                                    egui::RichText::new(n)
+                                        .size((14.0 * k).max(crate::theme::MIN_TEXT))
+                                        .color(t.muted),
+                                );
                             }
                             self.grid(ui, &g.tiles, k, chrome);
                             ui.add_space(6.0 * k);

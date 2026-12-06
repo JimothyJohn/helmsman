@@ -156,6 +156,8 @@ pub struct Health {
     pub sub: String,
     /// Worst first.
     pub issues: Vec<Issue>,
+    /// What the controller reported for an issue, keyed by the issue's `what`: shown on hover only.
+    pub causes: Vec<(String, String)>,
     pub cards: Vec<Card>,
     /// The page runs a simulation: no machine is connected.
     pub simulated: bool,
@@ -177,35 +179,37 @@ fn list(names: &[String]) -> String {
 
 /// `trouble` (the box link's own words) as an issue.
 fn link_issue(t: &str) -> Issue {
-    let network =
-        "Check that the box has power and its network cable, and that this computer is on the same network.";
+    let network = "Make sure the controller has power and its network cable, and that this computer is on the same network.";
     let (what, check) = if t == "box unreachable" {
-        ("The page cannot reach the box.".to_string(), network.to_string())
+        (
+            "The page cannot reach the controller.".to_string(),
+            network.to_string(),
+        )
     } else if t.starts_with("lost the box") {
         (
-            "The connection to the box was lost. The page keeps trying.".to_string(),
+            "The connection to the controller was lost. The page keeps trying.".to_string(),
             network.to_string(),
         )
     } else if t == "connecting to the box" {
         (
-            "The page is connecting to the box.".to_string(),
-            "This takes a few seconds. If it stays, check the box has power and its network cable."
+            "The page is connecting to the controller.".to_string(),
+            "This takes a few seconds. If it stays, make sure the controller has power and its network cable."
                 .to_string(),
         )
     } else if t == "waiting for the box" {
         (
-            "The box has not sent its first data yet.".to_string(),
-            "This takes a few seconds. If it stays, check the box has power and its network cable."
+            "The controller has not sent its first data yet.".to_string(),
+            "This takes a few seconds. If it stays, make sure the controller has power and its network cable."
                 .to_string(),
         )
     } else if t.starts_with("sign in") {
         (
-            "Sign in to watch this box.".to_string(),
+            "Sign in to watch this controller.".to_string(),
             "Use the sign-in at the top right of the page.".to_string(),
         )
     } else if let Some(age) = t.strip_prefix("no data from the box for ") {
         (
-            format!("No new data from the box for {age}."),
+            format!("No new data from the controller for {age}."),
             network.to_string(),
         )
     } else {
@@ -223,18 +227,26 @@ fn link_issue(t: &str) -> Issue {
     }
 }
 
-fn program_issues(p: &Program<'_>, unconfirmed: &[String], sim: bool, out: &mut Vec<Issue>) {
+fn program_issues(
+    p: &Program<'_>,
+    unconfirmed: &[String],
+    sim: bool,
+    out: &mut Vec<Issue>,
+    causes: &mut Vec<(String, String)>,
+) {
     let name = &p.name;
     match &p.run {
-        Run::Faulted(f) => out.push(Issue {
-            level: Level::Problem,
-            what: if f.is_empty() {
-                format!("{name} stopped on a fault. Its outputs are not being updated.")
-            } else {
-                format!("{name} stopped on a fault: {f}. Its outputs are not being updated.")
-            },
-            check: "Fix the cause, then restart the program. The Log below has the details.".into(),
-        }),
+        Run::Faulted(f) => {
+            let what = format!("{name} stopped on a fault. Its outputs are not being updated.");
+            if !f.is_empty() {
+                causes.push((what.clone(), f.clone()));
+            }
+            out.push(Issue {
+                level: Level::Problem,
+                what,
+                check: "Fix the cause, then restart the program. The Log below has the details.".into(),
+            });
+        }
         Run::Stopped(_) if unconfirmed.contains(name) => {}
         Run::Stopped(by) => out.push(Issue {
             level: Level::Attention,
@@ -266,7 +278,8 @@ fn program_issues(p: &Program<'_>, unconfirmed: &[String], sim: bool, out: &mut 
                         Some(a) => format!("No new data from {name} for {}.", age_text(*a)),
                         None => format!("{name} has not sent any data yet."),
                     },
-                    check: "Check that the box is running the program and that its network is up.".into(),
+                    check: "Make sure the controller is running the program and that its network is up."
+                        .into(),
                 });
             }
         }
@@ -280,14 +293,18 @@ fn program_issues(p: &Program<'_>, unconfirmed: &[String], sim: bool, out: &mut 
             level: Level::Attention,
             what: format!(
                 "{name} ran late {}: a scan started after its deadline.",
-                if ago < 1.0 { "just now".to_string() } else { format!("{} ago", age_text(ago)) }
+                if ago < 1.0 {
+                    "just now".to_string()
+                } else {
+                    format!("{} ago", age_text(ago))
+                }
             ),
-            check: "Once is harmless; if it repeats, the box is too busy.".into(),
+            check: "Once is harmless. If it keeps happening, the controller has too much to do.".into(),
         });
     }
 }
 
-fn device_issues(devices: &[Device], out: &mut Vec<Issue>) {
+fn device_issues(devices: &[Device], out: &mut Vec<Issue>, causes: &mut Vec<(String, String)>) {
     for d in devices {
         match d.state {
             DeviceState::NotAnswering => {
@@ -295,20 +312,21 @@ fn device_issues(devices: &[Device], out: &mut Vec<Issue>) {
                 let at = d
                     .address
                     .as_ref()
-                    .map_or_else(String::new, |a| format!(", and that it is reachable at {a}"));
+                    .map_or_else(String::new, |a| format!(", and that it can be reached at {a}"));
+                if let Some(e) = why {
+                    causes.push((format!("{} is not answering.", d.name), e.to_string()));
+                }
                 out.push(Issue {
                     level: Level::Problem,
-                    what: match why {
-                        Some(e) => format!("{} is not answering: {e}", d.name),
-                        None => format!("{} is not answering.", d.name),
-                    },
-                    check: format!("Check the device's power and its network cable{at}."),
+                    what: format!("{} is not answering.", d.name),
+                    check: format!("Make sure the device has power and its network cable{at}."),
                 });
             }
             DeviceState::Slow => out.push(Issue {
                 level: Level::Attention,
                 what: format!("{} is answering slowly.", d.name),
-                check: "If it stays slow, check its network cable and what else is on that network.".into(),
+                check: "If it stays slow, look at its network cable and at what else is on that network."
+                    .into(),
             }),
             DeviceState::Connected | DeviceState::Checking => {}
         }
@@ -340,15 +358,16 @@ pub fn health(feed: &dyn Feed, now: f64, unconfirmed: &[String], alarm: &[String
     let devices = feed.devices();
     let signals = feed.signals();
     let mut issues = Vec::new();
+    let mut causes: Vec<(String, String)> = Vec::new();
     let link_down = trouble.is_some();
 
     if let Some(t) = &trouble {
         issues.push(link_issue(t));
     } else {
         for p in &programs {
-            program_issues(p, unconfirmed, sim, &mut issues);
+            program_issues(p, unconfirmed, sim, &mut issues, &mut causes);
         }
-        device_issues(&devices, &mut issues);
+        device_issues(&devices, &mut issues, &mut causes);
         if let Some(rows) = signals {
             let (forced, missing) = signal_lists(rows);
             if !forced.is_empty() {
@@ -372,7 +391,7 @@ pub fn health(feed: &dyn Feed, now: f64, unconfirmed: &[String], alarm: &[String
                         plural(missing.len(), "signal", "signals"),
                         list(&missing)
                     ),
-                    check: "Check the device that provides them: its power, its cable and its address."
+                    check: "Look at the device that provides them: its power, its cable and its address."
                         .into(),
                 });
             }
@@ -684,6 +703,7 @@ pub fn health(feed: &dyn Feed, now: f64, unconfirmed: &[String], alarm: &[String
         headline,
         sub: parts.join(" · "),
         issues,
+        causes,
         cards,
         simulated: sim,
     }
