@@ -1723,6 +1723,63 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   by: session 18df2551
 
 
+## Accounts and organizations (interview 2026-12-05)
+
+The decisions and the shape: docs/decisions/accounts-and-orgs.md. The service lives in ../agent-relay (its own function, tables and role); the pages and the canvas side live here. Every phase lands on staging first; IAM, table or DNS changes are draft PRs.
+
+- [ ] **Accounts 1: sign in with a code sent to your email** — agent-relay: codes over SES (advin.io identity, production access), sessions in an HttpOnly cookie on api.helmsman.advin.io, people, disposable domains refused (a vendored list). Here: /account/ sign-in page on the site, and the canvas's badge showing who is signed in.
+  result: a playground visitor signs in with their email and stays signed in for 30 days on that browser
+  est: 1.5w
+  difficulty: high
+  id: accounts-identity
+  asked: 2026-12-05
+  by: session 18eea7e8
+  decided: 2026-12-05 Nick, interview: hosted service in agent-relay, own Rust on AWS, email code only, HTML pages plus a canvas badge
+- [ ] **Accounts 2: organizations by email domain** — team orgs and invitations, guests (see only what is shared with them), owner / admin / member, removing a member ends their sessions, domain claims (DNS TXT, the five CA role mailboxes, by hand by advin), auto-join on a claimed domain, "require org sign-in", personal spaces moved into the org at a claim with an email to each person. Security review before it merges.
+  result: everyone who signs in as @acme.com lands in Acme once Acme has claimed acme.com
+  depends: accounts-identity
+  est: 2w
+  difficulty: high
+  id: accounts-orgs
+  asked: 2026-12-05
+  by: session 18eea7e8
+  decided: 2026-12-05 Nick, interview: claimed domain with auto-join, guests by invite, invite-only team orgs for public domains, admin v1 = members, roles, require org sign-in
+- [ ] **Accounts 3: programs kept in the account** — the project .zip (helmsman-project, byte for byte) in S3 with a version; the canvas syncs, keeps offline edits, and keeps a diverged copy beside the newer one; anonymous projects offered for import at first sign-in; org-visible by default, "only me" per program; the org owns what is made under its domain.
+  result: a program saved on one computer opens on another, and the org keeps it when its author leaves
+  depends: accounts-identity
+  est: 2w
+  difficulty: high
+  id: accounts-programs
+  asked: 2026-12-05
+  by: session 18eea7e8
+  decided: 2026-12-05 Nick, interview: the account is the true copy, org-visible by default, the org owns them
+- [ ] **Accounts 4: Claude for signed-in people, and the free route closes** — the relay meters per person per day, capped per email domain, smaller on public domains; Describe and the Agent need a sign-in or the visitor's own key; the anonymous demo route is retired. Changes what a visitor meets on the live site, so it ships last, with Nick's `make ship`.
+  result: signed-in visitors get Claude on an allowance; nobody gets it anonymously
+  depends: accounts-identity
+  est: 1w
+  difficulty: med
+  id: accounts-claude
+  asked: 2026-12-05
+  by: session 18eea7e8
+  decided: 2026-12-05 Nick, interview: personal allowance, org plans later; open sign-up with guards; Claude needs sign-in
+- [ ] **Accounts 5: settings and the Agent's habits follow the person** — the same typed Settings record as settings-on-device, kept on the account; habits stored per person, listed in Settings, cleared one at a time or all; never visible to org admins, never moved with org programs. Unblocks agent-patterns on the web.
+  result: a person's preferences and what the Agent learned about them come back on any browser
+  depends: accounts-identity, settings-on-device
+  est: 1w
+  difficulty: med
+  id: accounts-settings-habits
+  asked: 2026-12-05
+  by: session 18eea7e8
+  decided: 2026-12-05 Nick, interview: progress = the Agent's habits; only the person sees them
+- [ ] **Later: an org claims a Skipper, and its people sign in there offline** — not in v1 (Nick, 2026-12-05). Pairing gains an org; org people sign in on the box with a credential it keeps for when it has no internet, mapped to operator / engineer / integrator. Also later: the admin's audit log download, SSO and SCIM (WorkOS for those alone, Nick's OK first), org billing.
+  depends: accounts-orgs, first-run-and-accounts
+  est: 3w
+  difficulty: high
+  id: accounts-skipper-link
+  status: blocked
+  asked: 2026-12-05
+  by: session 18eea7e8
+
 ## Canvas overhaul (interview 2026-11-21)
 
 Nick's notes, 2026-11-21: turn the node map into 3D with height as abstraction, dive into blocks, bloom, fast snap navigation, device-library graphics on connections, and convert technical drawings (panel layouts, CAD, DXF, schematics) into matched components, "starting now". Decided in the interview that day: (1) one 3D stack for every level: plant and devices on top, programs and POUs in the middle, the ST diagram's blocks at the bottom; a dive goes down a level; (2) rendered by egui on glow with our own GL pass through a paint callback (camera, picking, two-pass bloom), no engine crate and no backend change; (3) for engineers and demos first: 3D on a desktop GPU, the 2D view kept reachable and tested; (4) two tracks at once: drawings now, and the 3D canvas, then navigation, then device graphics; (5) dive: a fly-through by default and a free orbit over the whole stack as a second mode, both offered; (6) drawings start with ASCII DXF panel layouts, read by a small reader of our own (no new crate, wasm-safe), built against DXFs vendors publish for parts already in the library; (7) a drawing gives devices matched to the library with a draft io.map, their placement in the 3D map and its wiring as connections; (8) a part not in the library or matching more than one record is shown and the engineer decides: never a guessed model; (9) device graphics are line art per device family in the canvas's own style (the library has no images, and vendor photos are not ours to publish); (10) first milestone: the playground's example in 3D behind a toggle, 2D still the default.
