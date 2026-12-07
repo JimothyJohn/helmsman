@@ -31,8 +31,10 @@ fails its checks is tried again by itself. If it fails a second time the
 plan stops there and keeps what is applied so far, and the answer says
 which step was not done, why, and which steps came after it. The arrows and History
 take you back to the version before any step. A
-new project is built in steps on a copy and written once, when every
-step has passed.
+new project is built in steps on a copy and written once, at the end:
+when every step has passed, or, if a step fails twice, with the steps
+that passed. Before you name the program, the page says where the plan
+stopped and which steps were not done.
 
 An instruction can be a new behaviour ("the lamp latches until stop is
 pressed"), a change ("add a two-second delay before the belt starts") or
@@ -275,10 +277,10 @@ untested and never red, and the status says how many. A check that did not
 pass is not kept, but its requirement is, in the same way. Anything collected with **Chat about this**
 goes with every step of the batch, as it does with an instruction. The
 steps run on a copy, each checked like any answer, and the file changes once, when
-the batch has passed. A step that runs out of room is not split, because
+the batch ends. A step that runs out of room is not split, because
 a smaller step would lose the parts and requirements it names: it is tried
 again by itself, and if it fails again the steps already built are written
-and the answer lists what was not done. The next press builds the next batch, until every step is built. A
+and the answer lists what was not done. Only the steps written count as built. The next press builds the next batch, from the first step not built, until every step is built. A
 design of 19 steps is built in four batches.
 
 ## In the simulation

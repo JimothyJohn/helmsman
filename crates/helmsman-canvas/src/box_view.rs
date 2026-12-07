@@ -1086,30 +1086,47 @@ impl BoxView {
             return;
         }
         let proposals = turn.proposals();
-        match turn.end {
-            Some(End::Done { stop, .. }) if stop == "end_turn" => {}
+        let scope = self.instruct.run.as_ref().map(|r| r.scope.clone());
+        let step = match turn.end {
+            Some(End::Done { stop, .. }) if stop == "end_turn" => {
+                self.with_env(scope, |i, env| i.answered(&turn.text, env))
+            }
             Some(End::Done { why, stop }) => {
                 // Any other stop ended the turn early: whatever text there
                 // is may be half an answer, and half a file is never written.
-                let said = match stop.as_str() {
-                    "budget" | "max_tokens" => format!("the answer was cut off ({stop})"),
-                    _ => format!("the answer stopped ({stop})"),
+                let cut = matches!(stop.as_str(), "budget" | "max_tokens");
+                let said = if cut {
+                    format!("the answer was cut off ({stop})")
+                } else {
+                    format!("the answer stopped ({stop})")
                 };
                 let why = why.unwrap_or(said);
-                // A split that did not come back: the step it was for had
-                // passed its checks, and is held whole. One that ran out
-                // of room says so as the page does, not by its stop code.
-                let split_why = if matches!(stop.as_str(), "budget" | "max_tokens") {
-                    crate::instruct::SPLIT_CUT_OFF
+                // A plan's step that ran out of room goes as it does on the
+                // page: split, or tried again by itself, or the plan ends.
+                if cut
+                    && self
+                        .instruct
+                        .run
+                        .as_ref()
+                        .is_some_and(|r| matches!(r.mode, crate::instruct::Mode::Steps(_)))
+                {
+                    self.with_env(scope, |i, env| i.cut_off(env, &why))
                 } else {
-                    why.as_str()
-                };
-                if let Some(apply) = self.instruct.spared(split_why) {
-                    return self.agent_hold(apply, ctx);
+                    // A split that did not come back: the step it was for had
+                    // passed its checks, and is held whole. One that ran out
+                    // of room says so as the page does, not by its stop code.
+                    let split_why = if cut {
+                        crate::instruct::SPLIT_CUT_OFF
+                    } else {
+                        why.as_str()
+                    };
+                    if let Some(apply) = self.instruct.spared(split_why) {
+                        return self.agent_hold(apply, ctx);
+                    }
+                    self.instruct.failed(&why);
+                    self.instruct.proposed(&proposals);
+                    return;
                 }
-                self.instruct.failed(&why);
-                self.instruct.proposed(&proposals);
-                return;
             }
             Some(End::Failed(why)) => {
                 if let Some(apply) = self.instruct.spared(&why) {
@@ -1123,9 +1140,7 @@ impl BoxView {
                 self.instruct.failed("stopped");
                 return;
             }
-        }
-        let scope = self.instruct.run.as_ref().map(|r| r.scope.clone());
-        let step = self.with_env(scope, |i, env| i.answered(&turn.text, env));
+        };
         match step {
             Some(Step::Ask(ask)) => {
                 // The clock runs through a retry and through a plan's
@@ -1812,10 +1827,12 @@ impl BoxView {
                 .outcome
                 .as_ref()
                 .is_some_and(|o| o.kind == crate::instruct::Kind::Applied);
+            // A batch that ended early counts only the steps it finished.
+            let built = self.instruct.take_batch_built();
             if let Some((project, n)) = self.design_building.take()
                 && applied
             {
-                *self.design_built.entry(project).or_default() += n;
+                *self.design_built.entry(project).or_default() += built.map_or(n, |k| k.min(n));
             }
         }
         if self.design.busy() {
@@ -2220,14 +2237,6 @@ impl BoxView {
             Some(Act::Revision(n)) => self.step_to(n),
             Some(Act::Details(n)) => self.show_revision(n),
             Some(a @ (Act::ShowChanges | Act::ApplyChange | Act::DiscardChange)) => self.change_act(a),
-            // A paused step of a plan is tried again.
-            Some(Act::RunSteps) => {
-                let scope = self.instruct.run.as_ref().map(|r| r.scope.clone());
-                if let Some(ask) = self.with_env(scope, crate::instruct::Instruct::approve).flatten() {
-                    self.wait_starts(ctx.input(|i| i.time));
-                    self.agent_send(&ask.text, false, &ctx);
-                }
-            }
             Some(Act::Answer(_) | Act::Split | Act::OneGo) | None => {}
         }
     }
