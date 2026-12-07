@@ -728,3 +728,58 @@ fn on_a_box_a_design_batch_ended_at_step_two_counts_only_step_one_built() {
         "the next Build is design step 2: {m}"
     );
 }
+
+/// 1 on a box, by the checks rather than a cut-off answer (so it does not
+/// hang on item 6): step 2 of a three-step batch never compiles, on its
+/// fixes and on its retry. The batch ends held; Apply saves the files as
+/// of step 1, the design counts one step built and the next Build is
+/// step 2.
+#[test]
+fn on_a_box_a_design_batch_whose_step_two_fails_twice_counts_only_step_one_built() {
+    let b = Bench::new();
+    let jar = Jar::default();
+    let (mut v, ctx) = with_project(&b, &jar);
+    let text = crate::design_page_tests::three_step_design();
+    v.design.read = Some(crate::design_step::Read::new(text, 1, "A lamp.".into()));
+    v.keep_design();
+    run(&b, &jar, &mut v, &ctx);
+    v.build_design(&ctx);
+    agent_reply(&mut v, &answer(&horn(), &horn_follows()));
+    run(&b, &jar, &mut v, &ctx);
+    let m: Json = serde_json::from_str(&v.chat_sent.last().unwrap().body).unwrap();
+    assert!(
+        m["message"].as_str().unwrap().contains("Build step 2 of 3"),
+        "step 2 asked: {m}"
+    );
+    let broken = answer(
+        &horn().replace("horn := start;", "horn := ghost;"),
+        &horn_follows(),
+    );
+    let mut answers = 0;
+    while v.instruct.busy() {
+        assert!(answers < 40, "the batch never ended: {:?}", v.instruct.outcome);
+        agent_reply(&mut v, &broken);
+        run(&b, &jar, &mut v, &ctx);
+        answers += 1;
+    }
+    assert!(
+        v.instruct.pending.is_some(),
+        "held for Apply: {:?}",
+        v.instruct.outcome
+    );
+    crate::box_projects_tests::apply_on_box(&mut v);
+    run(&b, &jar, &mut v, &ctx);
+    assert_eq!(file(&b, "lamp", "main.st"), horn(), "the files as of step 1");
+    let k = v.kept_design_for_test().unwrap();
+    assert_eq!(k.built, 1, "only step 1 was built: {k:?}");
+    assert_eq!(
+        k.next.map(|n| n.0),
+        Some(1),
+        "the next Build starts at step 2: {k:?}"
+    );
+    let o = v.instruct.outcome.clone().expect("an outcome");
+    assert!(
+        o.problems.iter().any(|p| p.starts_with("Not done: step 2: ")),
+        "the notes: {o:?}"
+    );
+}
