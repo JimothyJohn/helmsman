@@ -512,6 +512,17 @@ fn a_step_that_fails_again_ends_the_plan_with_what_was_done_and_what_was_not() {
     assert_nothing_held(&h, "the plan ended");
     let page = screen_text(&h);
     assert!(!h.has("agent run steps"), "not paused: {page}");
+    // At the default size the last line may sit below the fold: the
+    // engineer reaches it by scrolling the outcome.
+    assert!(
+        scrolled_into_view(&mut h, "Not done: step 2", "Not done: step 3"),
+        "the last line is reachable by scrolling at the default size: {}",
+        screen_text(&h)
+    );
+    // The rest in a window taller than the default.
+    h.size.y = 1600.0;
+    h.wait(0.3);
+    let page = screen_text(&h);
     assert!(
         page.contains("Not done: step 3"),
         "the lines are on the page: {page}"
@@ -523,6 +534,49 @@ fn a_step_that_fails_again_ends_the_plan_with_what_was_done_and_what_was_not() {
     let n = requests(&mut h);
     h.wait(1.0);
     assert_eq!(requests(&mut h), n, "nothing more asked");
+}
+
+/// Where the drawn text containing `needle` is, if it is drawn.
+fn drawn_at(h: &Harness, needle: &str) -> Option<eframe::egui::Pos2> {
+    fn walk(s: &eframe::egui::Shape, needle: &str, out: &mut Option<eframe::egui::Pos2>) {
+        match s {
+            eframe::egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, needle, out)),
+            eframe::egui::Shape::Text(t) if out.is_none() && squash(t.galley.text()).contains(needle) => {
+                *out = Some(t.pos + t.galley.rect.center().to_vec2());
+            }
+            _ => {}
+        }
+    }
+    let mut out = None;
+    for c in &h.shapes {
+        walk(&c.shape, needle, &mut out);
+    }
+    out
+}
+
+/// Turns the wheel over the drawn text `over`, a step at a time, until
+/// `wanted` is drawn; whether it ever was.
+fn scrolled_into_view(h: &mut Harness, over: &str, wanted: &str) -> bool {
+    for _ in 0..20 {
+        if screen_text(h).contains(wanted) {
+            return true;
+        }
+        let Some(at) = drawn_at(h, over) else {
+            return false;
+        };
+        h.frame(vec![
+            Event::PointerMoved(at),
+            Event::MouseWheel {
+                unit: eframe::egui::MouseWheelUnit::Point,
+                delta: eframe::egui::Vec2::new(0.0, -40.0),
+                modifiers: eframe::egui::Modifiers::NONE,
+                phase: eframe::egui::TouchPhase::Move,
+                source: eframe::egui::MouseWheelSource::Wheel,
+            },
+        ]);
+        h.wait(0.1);
+    }
+    screen_text(h).contains(wanted)
 }
 
 /// The end of a plan tried twice keeps the notes of the steps written:
