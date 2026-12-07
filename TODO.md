@@ -2426,3 +2426,32 @@ Demo: on the bench, "flash the light when CompactLogix tag X is high for 5 s". T
   id: machinery-reg-evidence
   asked: 2026-12-01
   by: wayfinder
+
+## From Wayfinder research (2026-12-07)
+
+- [ ] **A downloaded release carries no Apache-2.0 licence text or NOTICE: add both, and a third-party licence list, before the first `v*` tag** — The Linux archive built by `scripts/package-release.sh` holds only `helmsman-plc`, the systemd unit and `ui/`, and its post-pack member check deletes the archive if anything else appears. Apache-2.0 section 4(a) asks that a recipient of the Work get a copy of the licence, and the dependency licences (MIT, Apache, the like) ask the same of a binary that includes them. No `v*` tag exists yet, so nothing has shipped without it. Not legal advice; confidence: medium, read from the script, the release workflow and `Cargo.lock`, not from a built archive. Findings: `2026-12-03-helmsman-release-tarball-ships-no-licence-notice`, `2026-11-25-licence-coherence-stack-apache-mit-mpl-test-only`. Source: https://www.apache.org/licenses/LICENSE-2.0.txt
+  result: the archive holds LICENSE, NOTICE and a generated third-party licence file, the member check allows exactly those, and a licence check (cargo-deny or equal) runs in ci.yml; async-opcua (MPL-2.0) stays dev-only
+  needs: Nick's mark (release script and CI)
+  est: 3h
+  difficulty: med
+  id: release-licence-notice
+  asked: 2026-12-07
+  by: wayfinder
+
+- [ ] **Tell a visitor how to run Helmsman on their own machine, or say plainly that there is no download yet** — The browser playground works in one click, but the README gives no run command, nothing a visitor reads links to `docs/INSTALL.md`, and that file's command asks for a `v0.1.0` release whose download URLs return 404 (no tag exists). The charter's milestone 2 is someone outside getting it running, and the first stranger to try the installer sees "download failed". Confidence: medium; walked in a headless browser and from the repo, the installer itself not run. Findings: `2026-12-07-helmsman-readme-walk-no-run-path-install-needs-missing-release`. Source: https://github.com/JimothyJohn/helmsman/blob/master/docs/INSTALL.md
+  result: README says "Download: not yet; the playground is the way to try it" with a link to the playground and a "Tell us how it went" link to this repo's issues; docs/INSTALL.md opens with a line that no release is published yet; the help page's "On a box" says the same; `make help-site` run and the generated pages committed. Reverse it in the same way once the tag exists.
+  model: sonnet
+  est: 1h
+  difficulty: low
+  id: install-no-release-wording
+  asked: 2026-12-07
+  by: wayfinder
+
+- [ ] **Keep the EtherNet/IP line "compatible, not ODVA conformance tested", and use no ODVA logo** — ODVA's 2026 terms of usage (PUB00357R1, a watermarked review copy, not the signed agreement) tie the patent licence and the logo to a Declaration of Conformity per product and a Vendor ID; the cheapest entry is the non-member Licensed Vendor column, $0 dues as of 1 January 2026, plus a Vendor ID at $1,000 and an unpriced per-product test. Nothing needs signing to say "speaks EtherNet/IP"; claiming conformance would. Why it matters: the home page and README say the word and a collaborator may ask. What it changes: check the public copy says "compatible" and never "certified" or "conformant", and keep the entry cost to hand for a collaborator who asks. Confidence: medium. Findings: `2026-12-01-odva-tou-text-licence-needs-compliant-products-no-fee-for-nonmember`. Source: https://www.odva.org/wp-content/uploads/2026/01/PUB00357R1_WATERMARKED_ODVA_Application_and_Agreement_for_Membership_and_Terms_of_Usage.pdf
+  result: a grep of the site, README and datasheet for "certified", "conformant", "ODVA" and the logo finds nothing that claims conformance, or the claim is reworded
+  needs: Nick's mark (public landing copy under the Voice rules)
+  est: 30m
+  difficulty: low
+  id: enip-compat-wording-check
+  asked: 2026-12-07
+  by: wayfinder
