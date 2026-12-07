@@ -379,15 +379,17 @@ fn a_step_over_the_cap_is_split_and_its_first_part_is_written() {
     );
 }
 
-/// 5: a step that ran out of room (no checked answer of it) and cannot be
-/// split (its split is one step) pauses the plan: the page says the step
-/// was not done and nothing was changed by it, keeps what earlier steps
-/// wrote, and "Try this step again" asks for it once more; its answer is
-/// written as it comes. (A step whose checked answer was over the cap is
-/// written whole instead, Nick 2026-12-04:
+/// 5, as of Nick, 2026-12-05 ("Also you should automatically try this
+/// step again and if it fails find a way to deploy what's been done with
+/// notes"): a step that ran out of room (no checked answer of it) and
+/// cannot be split (its split is one step) is asked for again at once,
+/// with no press: no pause, no "Try this step again", step 1 kept. Its
+/// answer this time is written as it comes and the plan goes on. (A step
+/// whose checked answer was over the cap is written whole instead, Nick
+/// 2026-12-04:
 /// `a_checked_step_whose_split_comes_back_as_one_step_or_none_is_written_whole`.)
 #[test]
-fn a_step_that_cannot_be_split_pauses_and_try_again_asks_for_it() {
+fn a_step_that_cannot_be_split_is_tried_again_by_itself_with_no_press() {
     let mut h = page();
     step_one_written(&mut h);
     let after_one = versions(&mut h);
@@ -395,48 +397,402 @@ fn a_step_that_cannot_be_split_pauses_and_try_again_asks_for_it() {
     let n = requests(&mut h);
     crate::steps_tests::cut_off(sim(&mut h));
     h.wait(0.3);
-    let more = requests(&mut h) - n;
     assert_no_refusal(&h, "step 2 cut off");
-    assert_eq!(more, 1, "a request to split step 2 goes out");
+    assert_eq!(requests(&mut h) - n, 1, "a request to split step 2 goes out");
     // The split is the one step again: it cannot be split.
     let more = answered(&mut h, &plan(&STEPS[1..2]));
-    assert_eq!(more, 0, "no loop: the plan pauses");
-    assert_no_refusal(&h, "paused");
-    assert_nothing_held(&h, "paused");
+    assert_eq!(more, 1, "step 2 is asked for again at once, nothing pressed");
+    let asked = asked_last(&mut h);
     assert!(
-        screen_text(&h).contains("Step 2 is too big for one answer and could not be split"),
-        "the pause says the step was too big for one answer: {}",
-        screen_text(&h)
+        asked.starts_with("Step 2 of 3 of a larger change") && asked.contains(NAMES[1]),
+        "the request is step 2 itself again: {asked}"
     );
     assert!(
-        h.has("agent run steps"),
-        "Try this step again: {}",
-        screen_text(&h)
+        !asked.contains("Do not write any code"),
+        "not another request to split it: {asked}"
     );
-    // Steps still to come: no arrow (docs/UI.md, Nick 2026-12-05).
-    assert!(!h.has("agent deploy"), "no arrow while steps are to come");
     let page = screen_text(&h);
-    let low = page.to_lowercase();
+    assert!(!h.has("agent run steps"), "no Try this step again: {page}");
     assert!(
-        low.contains("step 2"),
-        "the pause names the step not done: {page}"
+        !page.contains("Try this step again") && !page.to_lowercase().contains("or stop"),
+        "nothing offers the engineer a choice: {page}"
     );
-    assert!(
-        low.contains("nothing") || low.contains("not changed") || low.contains("unchanged"),
-        "and says nothing was changed by it: {page}"
-    );
+    assert_nothing_held(&h, "step 2 asked again");
+    assert!(h.has("agent stop"), "Stop while step 2 is asked again: {page}");
+    assert!(!h.has("agent deploy"), "no arrow while steps are to come");
     assert_eq!(main_st(&h), noted(10), "step 1 stays written");
     assert_eq!(versions(&mut h), after_one, "no version for the step not done");
-    let n = requests(&mut h);
-    h.press("agent run steps");
-    h.wait(0.3);
-    assert_eq!(requests(&mut h), n + 1, "Try this step again asks again");
-    let asked = asked_last(&mut h);
-    assert!(asked.contains(NAMES[1]), "for step 2: {asked}");
     let more = answered(&mut h, &answer(&noted(20)));
     assert_eq!(more, 1, "step 2 is written and step 3 asked");
     assert_eq!(main_st(&h), noted(20));
     assert_eq!(versions(&mut h), after_one + 1);
+}
+
+/// Step 2 ran out of room, could not be split, and is asked for once
+/// more. That answer runs out of room the same way. The [`plan`]'s
+/// steps go on failing: cut off, its split the one step.
+fn step_two_fails_twice(h: &mut Harness) {
+    let n = requests(h);
+    crate::steps_tests::cut_off(sim(h));
+    h.wait(0.3);
+    assert_eq!(requests(h), n + 1, "step 2 is split");
+    assert_eq!(answered(h, &plan(&STEPS[1..2])), 1, "and asked again by itself");
+    let n = requests(h);
+    crate::steps_tests::cut_off(sim(h));
+    h.wait(0.3);
+    if requests(h) > n {
+        let asked = asked_last(h);
+        assert!(
+            asked.contains("Do not write any code"),
+            "only a split may be asked: {asked}"
+        );
+        assert_eq!(answered(h, &plan(&STEPS[1..2])), 0, "no third try of step 2");
+    }
+}
+
+/// Nick, 2026-12-05: "if it fails find a way to deploy what's been done
+/// with notes". Step 2 fails on its automatic retry too: the plan ends.
+/// Step 1 stays written and running, nothing is held or paused, nothing
+/// more is asked, and the outcome says step 2 was not done and why,
+/// with "Not done: step k: <its words>" for step 2 and step 3. On the
+/// page the step written already runs, so the row shows Send.
+#[test]
+fn a_step_that_fails_again_ends_the_plan_with_what_was_done_and_what_was_not() {
+    let mut h = page();
+    step_one_written(&mut h);
+    let after_one = versions(&mut h);
+    step_two_fails_twice(&mut h);
+    let o = sim(&mut h).instruct.outcome.clone().expect("an outcome");
+    assert!(!sim(&mut h).instruct.busy(), "the plan ended: {o:?}");
+    assert!(
+        o.status
+            .starts_with("Step 1 of 3 applied; step 2 was not done and changed nothing:"),
+        "the outcome says what was done and which step was not: {:?}",
+        o.status
+    );
+    assert!(
+        o.status.contains("too big for one answer and could not be split"),
+        "and why: {:?}",
+        o.status
+    );
+    assert!(
+        o.status.contains("tried twice"),
+        "and that it was tried twice: {:?}",
+        o.status
+    );
+    assert_eq!(o.kind, crate::instruct::Kind::Failed, "the run failed: {o:?}");
+    assert_eq!(
+        o.problems,
+        vec![
+            format!("Not done: step 2: {}", STEPS[1]),
+            format!("Not done: step 3: {}", STEPS[2]),
+        ],
+        "a line for the step not done and each after it"
+    );
+    assert_eq!(main_st(&h), noted(10), "step 1 stays written");
+    assert_eq!(versions(&mut h), after_one, "nothing more written");
+    assert_nothing_held(&h, "the plan ended");
+    let page = screen_text(&h);
+    assert!(!h.has("agent run steps"), "not paused: {page}");
+    assert!(
+        page.contains("Not done: step 3"),
+        "the lines are on the page: {page}"
+    );
+    assert!(
+        h.has("agent send") && !h.has("agent stop") && !h.has("agent deploy"),
+        "nothing waits to run on the page: Send: {page}"
+    );
+    let n = requests(&mut h);
+    h.wait(1.0);
+    assert_eq!(requests(&mut h), n, "nothing more asked");
+}
+
+/// The end of a plan tried twice keeps the notes of the steps written:
+/// step 2 written whole ("Step 2: This step is bigger than usual: ..."),
+/// step 3 fails twice; the outcome has step 2's note and "Not done: step
+/// 3: ...".
+#[test]
+fn the_end_of_a_plan_tried_twice_keeps_the_notes_of_the_steps_written() {
+    let mut h = tall_page();
+    step_two_over_the_cap(&mut h, &noted(41));
+    assert_eq!(
+        answered(&mut h, &plan(&STEPS[1..2])),
+        1,
+        "written whole, step 3 asked"
+    );
+    for _ in 0..2 {
+        let n = requests(&mut h);
+        crate::steps_tests::cut_off(sim(&mut h));
+        h.wait(0.3);
+        if requests(&mut h) > n && asked_last(&mut h).contains("Do not write any code") {
+            let _ = answered(&mut h, &plan(&STEPS[2..3]));
+        }
+    }
+    let o = sim(&mut h).instruct.outcome.clone().expect("an outcome");
+    assert!(!sim(&mut h).instruct.busy(), "the plan ended: {o:?}");
+    assert_eq!(main_st(&h), noted(41), "steps 1 and 2 stay written");
+    assert!(o.status.contains("step 3 was not done"), "{:?}", o.status);
+    assert!(
+        whole_note(&mut h, 2).is_some(),
+        "step 2's note stays: {:?}",
+        o.problems
+    );
+    assert!(
+        o.problems.contains(&format!("Not done: step 3: {}", STEPS[2])),
+        "{:?}",
+        o.problems
+    );
+}
+
+/// An answer with `code` and a scenario of its own that never holds on
+/// it (the lamp does not latch): the step fails its checks.
+fn red(code: &str) -> String {
+    format!(
+        "Why: as asked.\n\n```st\n{code}```\n\n{}",
+        crate::instruct_tests::latches()
+    )
+}
+
+/// Step 2 is answered red on its first request and on every fix the page
+/// asks for after it. How many requests went out after the last red one.
+fn step_two_red_on_every_fix(h: &mut Harness) -> usize {
+    let mut more = 0;
+    for _ in 0..=crate::verify::RETRIES {
+        more = answered(h, &red(&noted(20)));
+    }
+    more
+}
+
+/// Nick, 2026-12-05: "you should automatically try this step again". A
+/// step that fails its checks (red after the fixes the page asks for) is
+/// asked for again by itself at once: no pause, no "Try this step
+/// again", nothing pressed, Stop the row's one button. Its new answer
+/// passes, is written as it comes, and step 3 is asked.
+#[test]
+fn a_step_that_fails_its_checks_is_tried_again_by_itself_and_written_when_it_passes() {
+    let mut h = page();
+    step_one_written(&mut h);
+    let after_one = versions(&mut h);
+    assert_eq!(
+        step_two_red_on_every_fix(&mut h),
+        1,
+        "step 2 is asked for again at once, nothing pressed: {}",
+        screen_text(&h)
+    );
+    let asked = asked_last(&mut h);
+    assert!(
+        asked.starts_with("Step 2 of 3 of a larger change") && asked.contains(NAMES[1]),
+        "the request is step 2 itself again: {asked}"
+    );
+    let page = screen_text(&h);
+    assert!(!h.has("agent run steps"), "no pause: {page}");
+    assert!(
+        !page.contains("Try this step again") && !page.to_lowercase().contains("or stop"),
+        "nothing offers the engineer a choice: {page}"
+    );
+    assert!(
+        h.has("agent stop") && !h.has("agent deploy"),
+        "Stop alone: {page}"
+    );
+    assert_nothing_held(&h, "step 2 asked again");
+    assert_eq!(main_st(&h), noted(10), "the red step was not written");
+    assert_eq!(versions(&mut h), after_one, "and made no version");
+    let more = answered(&mut h, &answer(&noted(20)));
+    assert_eq!(more, 1, "step 2 passes: written, and step 3 asked");
+    assert_eq!(main_st(&h), noted(20));
+    assert_eq!(versions(&mut h), after_one + 1);
+    assert!(asked_last(&mut h).contains(NAMES[2]), "step 3 asked");
+}
+
+/// Nick, 2026-12-05: "... and if it fails find a way to deploy what's
+/// been done with notes". Step 2 fails its checks on its automatic retry
+/// too: the plan ends there, on a per-step plan with the run failed and a
+/// message that says the step was tried twice. Step 1 stays written and
+/// running; the outcome has "Not done: step 2: ..." and "Not done: step
+/// 3: ...", on the page too; nothing is held or paused or asked again.
+#[test]
+fn a_step_that_fails_its_checks_twice_ends_the_plan_saying_it_was_tried_twice() {
+    let mut h = tall_page();
+    step_one_written(&mut h);
+    let after_one = versions(&mut h);
+    assert_eq!(step_two_red_on_every_fix(&mut h), 1, "step 2 asked again");
+    let more = step_two_red_on_every_fix(&mut h);
+    assert_eq!(more, 0, "no third try of step 2");
+    let o = sim(&mut h).instruct.outcome.clone().expect("an outcome");
+    assert!(!sim(&mut h).instruct.busy(), "the plan ended: {o:?}");
+    assert_eq!(o.kind, crate::instruct::Kind::Failed, "the run failed: {o:?}");
+    assert!(
+        o.status.contains("tried twice"),
+        "the message says it was tried twice: {:?}",
+        o.status
+    );
+    assert!(o.status.contains("step 2"), "and names the step: {:?}", o.status);
+    for k in [2, 3] {
+        assert!(
+            o.problems
+                .iter()
+                .any(|p| p.starts_with(&format!("Not done: step {k}: "))),
+            "a \"Not done: step {k}\" line: {:?}",
+            o.problems
+        );
+    }
+    assert!(
+        !o.problems.iter().any(|p| p.starts_with("Not done: step 1")),
+        "step 1 was done: {:?}",
+        o.problems
+    );
+    assert_eq!(main_st(&h), noted(10), "step 1 stays written");
+    assert_eq!(versions(&mut h), after_one, "nothing more written");
+    assert_nothing_held(&h, "the plan ended");
+    let page = screen_text(&h);
+    assert!(!h.has("agent run steps"), "not paused: {page}");
+    assert!(
+        page.contains("Not done: step 2") && page.contains("Not done: step 3"),
+        "the lines are on the page: {page}"
+    );
+    assert!(!page.contains("Try this step again"), "{page}");
+    let n = requests(&mut h);
+    h.wait(1.0);
+    assert_eq!(requests(&mut h), n, "nothing more asked");
+}
+
+/// A new project is built on a copy and written once. Step 1 of its plan
+/// passes on the copy; step 2 fails (`how`: its checks, or its answer runs
+/// out of room and its split is the one step), is tried again by itself
+/// and fails again. What was done is written (the files as of step 1, in
+/// the program the engineer names, as any new program is), and the status
+/// says "Steps 1 to 1 of 2 written to <file>; step 2 was not done:
+/// <why>"; the note "Not done: step 2: ..." is on the outcome and in the
+/// change's record in History. Never paused, never "Try this step again".
+fn new_project_step_two_fails_twice(how: &str) {
+    use crate::steps_tests::{PLAN, cut_off};
+    let mut h = tall_page();
+    sim(&mut h).open_project("blink");
+    h.wait(0.2);
+    assert_eq!(sim(&mut h).scope(), crate::scope::Scope::NewProject);
+    type_and_send(&mut h, "add a horn and latch the lamp");
+    cut_off(sim(&mut h));
+    h.wait(0.3);
+    reply(sim(&mut h), PLAN);
+    h.wait(0.3);
+    assert!(
+        asked_last(&mut h).contains("Step 1 of 2"),
+        "{how}: {}",
+        asked_last(&mut h)
+    );
+    // Step 1 passes on the copy: nothing is written yet.
+    let horn = LAMP
+        .replace("  lamp : BOOL;\n", "  lamp : BOOL;\n  horn : BOOL;\n")
+        .replace("lamp := start;\n", "lamp := start;\nhorn := start;\n");
+    let with = |scenario: String| format!("Why: as asked.\n\n```st\n{horn}```\n\n{scenario}");
+    let more = answered(&mut h, &with(crate::instruct_tests::horn_follows()));
+    assert_eq!(more, 1, "{how}: step 2 asked");
+    assert!(sim(&mut h).program_name.is_none(), "{how}: no name asked yet");
+    let fixes = usize::from(crate::verify::RETRIES) + 1;
+    let mut tries = 0;
+    if how == "checks" {
+        // Step 2 never latches: red on every fix and on its retry.
+        for _ in 0..2 * fixes {
+            reply(sim(&mut h), &with(crate::instruct_tests::latches()));
+            h.wait(0.3);
+        }
+    } else {
+        // Step 2 runs out of room on every try; each split is the one step.
+        while sim(&mut h).instruct.busy() && !h.has("agent run steps") && tries < 8 {
+            tries += 1;
+            if asked_last(&mut h).contains("Do not write any code") {
+                let _ = answered(&mut h, &plan(&["Latch the lamp until power off."]));
+            } else {
+                cut_off(sim(&mut h));
+                h.wait(0.3);
+            }
+        }
+    }
+    // The plan has ended: what the tab shows now, before the program is
+    // named, is checked once the rest is.
+    let page = screen_text(&h);
+    let paused =
+        h.has("agent run steps") || page.contains("Try this step again") || page.contains("Paused at");
+    if sim(&mut h).program_name.is_some() {
+        sim(&mut h).program_name.as_mut().unwrap().input = "horned".into();
+        h.frame(vec![]);
+        h.press("program ok");
+        h.wait(0.5);
+    }
+    assert!(
+        !sim(&mut h).instruct.busy(),
+        "{how}: the plan ended ({tries} answers)"
+    );
+    let o = sim(&mut h).instruct.outcome.clone().expect("an outcome");
+    // "Steps 1 to k of n written to <file>"; with k = 1, "Step 1 of 2".
+    assert!(
+        (o.status.starts_with("Steps 1 to 1 of 2 written to ")
+            || o.status.starts_with("Step 1 of 2 written to "))
+            && o.status.contains("; step 2 was not done: "),
+        "{how}: what was written and what was not: {:?}",
+        o.status
+    );
+    let why = o
+        .status
+        .split("; step 2 was not done: ")
+        .nth(1)
+        .unwrap_or_default()
+        .to_string();
+    let says_why = if how == "checks" {
+        why.contains("stays on")
+            || why.contains("test_lamp_latches")
+            || why.contains("did not pass")
+            || why.contains("failed")
+    } else {
+        why.contains("too big for one answer")
+    };
+    assert!(
+        says_why,
+        "{how}: and why step 2 was not done (its failed check, or that it was too big): {why:?}"
+    );
+    assert!(
+        o.problems.iter().any(|p| p.starts_with("Not done: step 2: ")),
+        "{how}: the warnings carry the note: {:?}",
+        o.problems
+    );
+    assert!(
+        sim(&mut h)
+            .proj
+            .files
+            .values()
+            .any(|f| f.contains("horn := start;")),
+        "{how}: the files as of step 1 are written"
+    );
+    let rev = sim(&mut h).proj.revisions().last().cloned().expect("a version");
+    assert!(
+        rev.files.values().any(|f| f.contains("horn := start;")),
+        "{how}: the version is of the files as of step 1: {:?}",
+        rev.files.keys()
+    );
+    assert!(
+        !rev.files.values().any(|f| f.contains("lamp := start OR lamp")),
+        "{how}: nothing of step 2"
+    );
+    let record = format!("{} {}", rev.what, rev.page.clone().unwrap_or_default());
+    assert!(
+        record.contains("Not done: step 2"),
+        "{how}: the change's record in History keeps the note: {record}"
+    );
+    assert!(!h.has("agent apply"), "{how}: written, not held");
+    assert!(
+        !paused,
+        "{how}: once the plan ended, the tab showed a pause and Try this step again: {page}"
+    );
+}
+
+#[test]
+fn a_new_projects_plan_whose_step_fails_its_checks_twice_writes_the_steps_done_with_notes() {
+    new_project_step_two_fails_twice("checks");
+}
+
+#[test]
+fn a_new_projects_plan_whose_step_runs_out_of_room_twice_writes_the_steps_done_with_notes() {
+    new_project_step_two_fails_twice("cut off");
 }
 
 /// 6: Stop while a step is asked for keeps the steps written, drops the
@@ -612,11 +968,15 @@ fn a_running_plan_is_one_waiting_line_and_no_list_of_steps_at_the_default_width(
     );
 }
 
-/// 1: a paused plan still lists every step, the done ones `(passed)`,
-/// under "Paused at step k of N", with "Try this step again"; nothing is
-/// waiting.
+/// 1, as of 2026-12-05: a step asked for again by itself is one waiting
+/// line, "Working on step 2 of 3" with its clock and bound; no list of
+/// steps and no pause, inside the panel's default width. (Whether the
+/// automatic retry keeps the step's clock or starts it again is not
+/// specified: docs/FEATURES.md says a retry and the requests a plan makes
+/// by itself keep it, and only named the press "Try this step again" as
+/// starting it again.)
 #[test]
-fn a_paused_plan_still_lists_its_steps_with_the_done_ones_passed() {
+fn the_automatic_retry_is_one_waiting_line_and_no_list_of_steps() {
     let mut h = page();
     let (left, right) = (h.rect("left"), h.rect("right"));
     step_one_written(&mut h);
@@ -625,37 +985,16 @@ fn a_paused_plan_still_lists_its_steps_with_the_done_ones_passed() {
         "Working on step 2 of 3",
         "step 2 asked once step 1 was written",
     );
-    // Step 2 runs out of room (no checked answer of it), so a split that
-    // comes back as the one step pauses; a checked answer over the cap
-    // would be held whole instead (Nick, 2026-12-04; docs/FEATURES.md,
-    // the steps row).
     let n = requests(&mut h);
     crate::steps_tests::cut_off(sim(&mut h));
     h.wait(0.3);
     assert_eq!(requests(&mut h), n + 1, "step 2 is split");
-    assert_eq!(answered(&mut h, &plan(&STEPS[1..2])), 0, "and pauses");
-    assert!(h.has("agent run steps"), "paused: {}", screen_text(&h));
-    assert!(!h.has("agent working"), "nothing is waiting");
-    assert!(
-        h.has("agent plan steps"),
-        "the steps are listed: {}",
-        screen_text(&h)
-    );
-    assert!(h.drew("Paused at step 2 of 3"), "the head: {}", screen_text(&h));
-    // A page tall enough to show every row of the list unscrolled.
-    h.size.y = 2400.0;
-    h.wait(0.3);
-    for (k, name) in NAMES.iter().enumerate() {
-        let key = format!("agent step {}", k + 1);
-        assert!(h.has(&key), "{key} is listed: {}", screen_text(&h));
-        let row = text_of(&h, &key);
-        assert!(row.contains(name), "{key} reads its step: {row:?}");
-        assert_eq!(
-            row.contains("(passed)"),
-            k == 0,
-            "only step 1 is done: {key} {row:?}"
-        );
-    }
+    later(&mut h, 30.0);
+    assert_eq!(answered(&mut h, &plan(&STEPS[1..2])), 1, "and asked again");
+    assert!(!h.has("agent run steps"), "no pause: {}", screen_text(&h));
+    assert_one_line_no_steps(&h, "Working on step 2 of 3", "step 2 asked again");
+    let (_, most, line) = clock_of(&h);
+    assert!(most.is_some(), "the retry's line has its bound: {line:?}");
     let (l, r) = (
         h.rect("left").right() - left.right(),
         right.left() - h.rect("right").left(),
@@ -663,25 +1002,6 @@ fn a_paused_plan_still_lists_its_steps_with_the_done_ones_passed() {
     assert!(
         l.abs() <= 8.0 && r.abs() <= 8.0,
         "the panels kept their width: left grew {l}, right grew {r}"
-    );
-    let edge = h.size.x - crate::editor::RIGHT_W;
-    for key in ["agent plan steps", "agent step 1", "agent run steps"] {
-        let k = h.rect(key);
-        assert!(
-            k.left() >= edge - 1.0 && k.right() <= h.size.x + 1.0,
-            "{key} {k:?} stays in the panel's {} pt default width",
-            crate::editor::RIGHT_W
-        );
-    }
-    // Try this step again, half a minute later: a new wait, its clock
-    // from 0.
-    later(&mut h, 30.0);
-    h.press("agent run steps");
-    h.wait(0.2);
-    let (secs, most, line) = clock_of(&h);
-    assert!(
-        line.starts_with("Working on step 2 of 3 · ") && secs <= 1 && most.is_some(),
-        "Try this step again starts the clock again: {line:?}"
     );
 }
 
@@ -993,41 +1313,28 @@ fn tip_of(h: &mut Harness, key: &str) -> String {
     tip.join(" ")
 }
 
-/// Round 3, 4: on a plan paused at a step that cannot be split, the pause
-/// and the Stop tip say the same thing (docs/help/agent.md: "Try this step
-/// again, or Stop to keep what is applied so far"): Stop keeps the steps
-/// already applied and drops the rest.
+/// Round 3, 4, as of 2026-12-05: while a step is asked again by itself,
+/// Stop keeps the steps already applied and drops the rest, as its tip
+/// says; the late answer to the retry changes nothing.
 #[test]
-fn a_paused_plans_text_and_its_stop_tip_agree_stop_keeps_the_applied_steps() {
-    // Step 2 runs out of room (no checked answer of it), so a split that
-    // comes back as the one step pauses; a checked answer over the cap
-    // would be held whole instead (Nick, 2026-12-04).
+fn stop_during_the_automatic_retry_keeps_the_applied_steps_as_its_tip_says() {
     let mut h = page();
     step_one_written(&mut h);
+    let after_one = versions(&mut h);
     let n = requests(&mut h);
     crate::steps_tests::cut_off(sim(&mut h));
     h.wait(0.3);
     assert_eq!(requests(&mut h), n + 1, "step 2 cut off is split");
-    assert_eq!(
-        answered(&mut h, &plan(&STEPS[1..2])),
-        0,
-        "its split is one step: paused"
-    );
-    assert!(h.has("agent run steps"), "paused: {}", screen_text(&h));
+    assert_eq!(answered(&mut h, &plan(&STEPS[1..2])), 1, "and asked again");
     assert!(
         h.has("agent stop"),
-        "a paused plan offers Stop: {}",
+        "Stop while it is asked again: {}",
         screen_text(&h)
-    );
-    let page = screen_text(&h).to_lowercase();
-    assert!(
-        page.contains("keep") && page.contains("applied"),
-        "the pause says Stop keeps the steps applied: {page}"
     );
     let tip = tip_of(&mut h, "agent stop");
     assert!(
         tip.contains("keep") && tip.contains("applied"),
-        "the Stop tip says it keeps the steps applied, as the pause does: {tip:?}"
+        "the Stop tip says it keeps the steps applied: {tip:?}"
     );
     assert!(
         tip.contains("rest")
@@ -1036,6 +1343,21 @@ fn a_paused_plans_text_and_its_stop_tip_agree_stop_keeps_the_applied_steps() {
             || tip.contains("not done"),
         "and that it drops the rest: {tip:?}"
     );
+    h.press("agent stop");
+    h.wait(0.3);
+    let check = |h: &mut Harness, when: &str| {
+        assert_eq!(main_st(h), noted(10), "{when}: step 1 kept");
+        assert_eq!(versions(h), after_one, "{when}: no version added");
+        assert!(!sim(h).instruct.busy(), "{when}: nothing runs");
+        assert_nothing_held(h, when);
+        assert!(!h.has("agent run steps"), "{when}: no plan left");
+    };
+    check(&mut h, "after Stop");
+    let n = requests(&mut h);
+    reply(sim(&mut h), &answer(&noted(20)));
+    h.wait(0.3);
+    check(&mut h, "after a late answer");
+    assert_eq!(requests(&mut h), n, "nothing more asked");
 }
 
 /// Round 3, 5: a new project is built in steps on a copy and written once
@@ -1077,14 +1399,13 @@ fn a_new_projects_plan_does_not_say_apply_each_step() {
     }
 }
 
-/// Round 4, 1: a new project is built on a copy and written once, so when
-/// a step of its plan runs out of room and the plan pauses, nothing has
-/// been applied to a file. The pause promises no steps "already applied";
-/// it agrees with the Stop and "Try this step again" tooltips, which say
-/// Stop drops the plan and leaves the file as it is; and the file is
-/// unchanged.
+/// Round 4, 1, as of 2026-12-05: a new project is built on a copy and
+/// written once. When step 1 of its plan runs out of room and fails its
+/// automatic retry too, nothing was done: the outcome fails with "tried
+/// twice: ...", lists every step not done, promises no steps "already
+/// applied", and no file or version is written.
 #[test]
-fn a_new_projects_paused_plan_promises_no_steps_already_applied() {
+fn a_new_projects_plan_that_fails_twice_with_nothing_done_writes_nothing() {
     use crate::steps_tests::{PLAN, cut_off};
     let mut h = page();
     sim(&mut h).open_project("blink");
@@ -1099,24 +1420,26 @@ fn a_new_projects_paused_plan_promises_no_steps_already_applied() {
     reply(sim(&mut h), PLAN);
     h.wait(0.3);
     assert_eq!(requests(&mut h), n + 1, "step 1 goes by itself");
-    // Step 1 runs out of room; a split that comes back as the one step
-    // again cannot be split, and the plan pauses.
-    for _ in 0..3 {
-        if h.has("agent run steps") {
+    // Step 1 runs out of room on every try; each split is the one step.
+    for _ in 0..6 {
+        if !sim(&mut h).instruct.busy() {
             break;
         }
-        let n = requests(&mut h);
-        cut_off(sim(&mut h));
-        h.wait(0.3);
-        if requests(&mut h) > n && !h.has("agent run steps") {
-            let more = answered(&mut h, &plan(&["add the horn output"]));
-            assert!(more <= 1, "no loop while splitting: {more} requests");
+        assert!(!h.has("agent run steps"), "never paused: {}", screen_text(&h));
+        if asked_last(&mut h).contains("Do not write any code") {
+            let _ = answered(&mut h, &plan(&["add the horn output"]));
+        } else {
+            cut_off(sim(&mut h));
+            h.wait(0.3);
         }
     }
+    let o = sim(&mut h).instruct.outcome.clone().expect("an outcome");
+    assert!(!sim(&mut h).instruct.busy(), "the plan ended: {o:?}");
+    assert!(o.status.contains("tried twice: "), "{:?}", o.status);
     assert!(
-        h.has("agent run steps"),
-        "the plan pauses with Try this step again: {}",
-        screen_text(&h)
+        o.problems.iter().any(|p| p.starts_with("Not done: step 1: ")),
+        "{:?}",
+        o.problems
     );
     assert!(!h.has("agent apply"), "nothing held to apply");
     let page = screen_text(&h);
@@ -1132,21 +1455,9 @@ fn a_new_projects_paused_plan_promises_no_steps_already_applied() {
     ] {
         assert!(
             !low.contains(promise),
-            "a new project is written once; the pause does not say {promise:?}: {page}"
+            "a new project is written once; the end does not say {promise:?}: {page}"
         );
     }
-    let stop = tip_of(&mut h, "agent stop");
-    let again = tip_of(&mut h, "agent run steps");
-    for (what, tip) in [("Stop", &stop), ("Try this step again", &again)] {
-        assert!(
-            !tip.contains("already applied") && !tip.contains("keeps the steps"),
-            "the {what} tip promises no applied steps either: {tip:?}"
-        );
-    }
-    assert!(
-        stop.contains("as it is") || stop.contains("unchanged") || stop.contains("nothing"),
-        "the Stop tip says the file is left as it is: {stop:?}"
-    );
     assert!(sim(&mut h).proj.files == before, "nothing written to a file");
     assert_eq!(versions(&mut h), revs, "no version in History");
 }
@@ -1514,8 +1825,9 @@ fn a_checked_step_whose_split_request_runs_out_of_room_is_written_whole() {
 /// A split into two or more steps drops the kept answer: the parts are
 /// asked for and written with their own answers, and the kept answer
 /// never comes back, not even when a later step with no checked answer
-/// runs out of room and cannot be split (that one pauses, as it always
-/// has).
+/// runs out of room and cannot be split (that one is asked for again by
+/// itself, fails again, and ends the plan with step 3 not done; Nick,
+/// 2026-12-05).
 #[test]
 fn a_split_into_parts_drops_the_kept_answer_for_good() {
     use crate::steps_tests::cut_off;
@@ -1559,12 +1871,27 @@ fn a_split_into_parts_drops_the_kept_answer_for_good() {
             cut_off(sim(&mut h));
             h.wait(0.3);
         } else {
-            assert_eq!(answered(&mut h, &plan(&STEPS[2..3])), 0, "{what}: no loop");
+            assert_eq!(answered(&mut h, &plan(&STEPS[2..3])), 1, "{what}: no loop");
+        }
+        // Step 3 (step 4 of 4 since step 2 became two parts) is asked
+        // for again by itself, not split again, and fails the same way.
+        let again = asked_last(&mut h);
+        assert!(
+            again.starts_with("Step 4 of 4")
+                && again.contains(NAMES[2])
+                && !again.contains("Do not write any code"),
+            "{what}: the last step asked again by itself: {again}"
+        );
+        cut_off(sim(&mut h));
+        h.wait(0.3);
+        if sim(&mut h).instruct.busy() {
+            let _ = answered(&mut h, &plan(&STEPS[2..3]));
         }
         let page = screen_text(&h);
-        assert!(h.has("agent run steps"), "{what}: the plan pauses: {page}");
+        assert!(!sim(&mut h).instruct.busy(), "{what}: the plan ended: {page}");
+        assert!(!h.has("agent run steps"), "{what}: not paused: {page}");
         assert_nothing_held(&h, what);
-        assert!(page.contains(OUT_OF_ROOM), "{what}: {page}");
+        assert!(page.contains("Not done: step 4"), "{what}: {page}");
         assert_eq!(main_st(&h), noted(20), "{what}: the kept answer never comes back");
         let n = requests(&mut h);
         h.wait(1.0);

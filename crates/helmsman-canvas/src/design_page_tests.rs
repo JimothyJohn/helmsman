@@ -510,8 +510,13 @@ fn build_is_off_while_a_change_is_held() {
     assert_eq!(v.kept_design_for_test().and_then(|k| k.build_blocked), None);
 }
 
+/// A design's step that runs out of room is never split (its brief names
+/// parts and requirements); it is asked for again by itself at once (Nick,
+/// 2026-12-05: "you should automatically try this step again"). Out of
+/// room again, the batch ends with nothing built: nothing written, and the
+/// outcome says it was tried twice, with "Not done: step 1: ...".
 #[test]
-fn a_design_step_that_runs_out_of_room_pauses_and_is_never_split() {
+fn a_design_step_that_runs_out_of_room_is_tried_again_by_itself_and_never_split() {
     let mut v = mine();
     v.proj.files.insert(DESIGN_FILE.into(), LAMP_DESIGN.into());
     v.build_design(&ctx());
@@ -519,28 +524,44 @@ fn a_design_step_that_runs_out_of_room_pauses_and_is_never_split() {
     crate::steps_tests::cut_off(&mut v);
     assert_eq!(
         v.link.sent.len(),
-        sent,
-        "no request to split it: the brief names parts and requirements"
+        sent + 1,
+        "asked again at once, nothing pressed"
+    );
+    let asked = last_user(&v);
+    assert!(asked.contains("Build step 1 of 2"), "the same step: {asked}");
+    assert!(
+        !asked.contains("Do not write any code"),
+        "no request to split it: the brief names parts and requirements: {asked}"
     );
     let Mode::Steps(p) = &v.instruct.run.as_ref().unwrap().mode else {
         panic!("steps")
     };
-    assert!(matches!(p.state, PlanState::Paused(_)), "{:?}", p.state);
-    // Try again asks for the same step from the design.
-    v.run_steps(&ctx());
-    assert!(last_user(&v).contains("Build step 1 of 2"));
-    v.stop_answer();
+    assert_eq!(p.state, PlanState::Running, "not paused");
+    crate::steps_tests::cut_off(&mut v);
+    assert_eq!(v.link.sent.len(), sent + 1, "no third try, no split");
+    assert!(!v.instruct.busy(), "the batch ended");
+    let o = v.instruct.outcome.clone().expect("an outcome");
+    assert!(o.status.contains("tried twice"), "{:?}", o.status);
+    assert!(
+        o.problems.iter().any(|p| p.starts_with("Not done: step 1: ")),
+        "{:?}",
+        o.problems
+    );
     assert_eq!(v.kept_design_for_test().unwrap().built, 0);
     assert!(!v.proj.files.contains_key("test_horn.st"));
+    assert_eq!(v.proj.files["main.st"], LAMP);
 }
 
-/// Round 3, 3 (review of PR #717): a design batch runs on a copy and is
-/// written once, at the end (docs/help/agent.md, "The steps run on a copy
-/// ... the file changes once"). When its second step runs out of room and
-/// pauses, nothing has been written, so the pause does not promise to keep
-/// steps already applied; it says nothing was written or changed.
+/// A design batch runs on a copy and is written once (docs/help/agent.md).
+/// Its step 1 passes on the copy; step 2 runs out of room, is asked for
+/// again by itself, and runs out of room again. What was done is written
+/// with no press (Nick, 2026-12-05: "find a way to deploy what's been done
+/// with notes"): the files as of step 1, one version, and the status
+/// "Steps 1 to 1 of 2 written to main.st; step 2 was not done: <why>" (or
+/// "Step 1 of 2 written to ..."); the note "Not done: step 2: ..." is on
+/// the outcome and in the version's record in History.
 #[test]
-fn a_design_batch_paused_mid_way_says_nothing_was_written_and_promises_no_applied_steps() {
+fn a_design_batch_that_fails_twice_mid_way_writes_the_steps_done_with_notes() {
     let mut v = mine();
     v.proj.files.insert(DESIGN_FILE.into(), lamp_and_horn_design());
     v.proj.save_as("kept the design", None);
@@ -552,39 +573,49 @@ fn a_design_batch_paused_mid_way_says_nothing_was_written_and_promises_no_applie
         "step 1 passed on the copy and step 2 is asked: {}",
         last_user(&v)
     );
+    assert_eq!(v.proj.files["main.st"], LAMP, "nothing written yet");
     crate::steps_tests::cut_off(&mut v);
-    let Mode::Steps(p) = &v.instruct.run.as_ref().unwrap().mode else {
-        panic!("steps")
-    };
-    let PlanState::Paused(problems) = &p.state else {
-        panic!("paused: {:?}", p.state)
-    };
-    let said = problems.join(" ");
-    let low = said.to_lowercase();
-    for promise in [
-        "already applied",
-        "keep the steps",
-        "keep what is applied",
-        "keeps what is applied",
-        "steps applied",
-        "applied so far",
-    ] {
-        assert!(
-            !low.contains(promise),
-            "nothing of the batch is written yet, so the pause does not say {promise:?}: {said}"
-        );
-    }
     assert!(
-        low.contains("nothing")
-            && (low.contains("written") || low.contains("changed") || low.contains("saved")),
-        "the pause says nothing was written: {said}"
+        last_user(&v).contains("Build step 2 of 2"),
+        "asked again by itself: {}",
+        last_user(&v)
     );
-    assert_eq!(v.proj.files["main.st"], LAMP, "nothing written");
+    crate::steps_tests::cut_off(&mut v);
+    assert!(!v.instruct.busy(), "the batch ended");
     assert!(
-        !v.proj.files.contains_key("test_horn.st"),
-        "no step's test written"
+        v.instruct.pending.is_none(),
+        "written, not held for Apply: {:?} {:?}",
+        v.instruct.outcome.as_ref().map(|o| &o.status),
+        v.proj.files.get("main.st").map(|f| f == &horn())
     );
-    assert_eq!(v.proj.revisions().len(), revs, "no version");
+    let o = v.instruct.outcome.clone().expect("an outcome");
+    assert!(
+        (o.status.starts_with("Steps 1 to 1 of 2 written to main.st")
+            || o.status.starts_with("Step 1 of 2 written to main.st"))
+            && o.status.contains("; step 2 was not done: "),
+        "{:?}",
+        o.status
+    );
+    assert!(
+        o.status.contains("too big for one answer"),
+        "and why: {:?}",
+        o.status
+    );
+    assert!(
+        o.problems.iter().any(|p| p.starts_with("Not done: step 2: ")),
+        "{:?}",
+        o.problems
+    );
+    assert_eq!(v.proj.files["main.st"], horn(), "the files as of step 1");
+    assert!(v.proj.files.contains_key("test_horn.st"), "with its test");
+    assert!(!v.proj.files.contains_key("test_lamp_latches.st"));
+    assert_eq!(v.proj.revisions().len(), revs + 1, "one version");
+    let rev = v.proj.revisions().last().unwrap();
+    let record = format!("{} {}", rev.what, rev.page.clone().unwrap_or_default());
+    assert!(
+        record.contains("Not done: step 2"),
+        "the version's record keeps the note: {record}"
+    );
 }
 
 #[test]

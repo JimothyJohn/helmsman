@@ -1244,3 +1244,145 @@ fn on_a_box_a_split_that_stops_any_other_way_gives_the_stop_or_the_boxs_why() {
         assert_eq!(saves(&sent), 2, "{reason}: saved whole");
     }
 }
+
+// ---- A failed step is tried again by itself; failing twice, the plan ends
+// with what was done and notes (Nick, 2026-12-05: "you should
+// automatically try this step again and if it fails find a way to deploy
+// what's been done with notes") ----
+
+/// An answer whose code does not compile (an unknown variable): the step
+/// fails its checks.
+fn broken() -> String {
+    format!(
+        "Why: a comment.\n\n```st\nPROGRAM lamp_p\nlamp := ghost;\nEND_PROGRAM\n```\n\n{}",
+        follows()
+    )
+}
+
+/// Step 2 answered [`broken`] on its first request and on every fix the
+/// page asks for after it; how many messages went out after the last.
+fn box_step_two_broken_on_every_fix(b: &Bench, jar: &Jar, h: &mut Harness, sent: &mut Vec<PReq>) -> usize {
+    let mut more = 0;
+    for _ in 0..=crate::verify::RETRIES {
+        more = answered(b, jar, h, sent, &broken());
+    }
+    more
+}
+
+/// On a box, a step that fails its checks is asked for again by itself:
+/// no pause, no "Try this step again", nothing pressed, nothing saved or
+/// deployed for it, no arrow while steps are to come. Its new answer
+/// passes, is saved, and step 3 is asked.
+#[test]
+fn on_a_box_a_step_that_fails_its_checks_is_tried_again_by_itself_and_saved_when_it_passes() {
+    let b = Bench::new();
+    let jar = Jar::default();
+    let mut h = box_page(&b, &jar);
+    let mut sent = Vec::new();
+    box_step_two_asked(&b, &jar, &mut h, &mut sent);
+    let more = box_step_two_broken_on_every_fix(&b, &jar, &mut h, &mut sent);
+    assert_eq!(
+        more,
+        1,
+        "step 2 asked again, nothing pressed: {}",
+        screen_text(&h)
+    );
+    let msg = asked_last(&mut h);
+    assert!(msg.contains(NAMES[1]), "for step 2: {msg}");
+    let page = screen_text(&h);
+    assert!(!has(&h, "agent run steps"), "no pause: {page}");
+    assert!(!page.contains("Try this step again"), "{page}");
+    assert_nothing_held(&h, "step 2 asked again");
+    assert_no_arrow(&h, "step 2 asked again");
+    assert_eq!(
+        on_box(&b, "line", "main.st"),
+        noted(10),
+        "the red step is not saved"
+    );
+    assert_eq!(saves(&sent), 1);
+    let more = answered(&b, &jar, &mut h, &mut sent, &answer(&noted(20)));
+    assert_eq!(more, 1, "step 2 passes: saved, step 3 asked");
+    assert_eq!(on_box(&b, "line", "main.st"), noted(20));
+    assert!(asked_last(&mut h).contains(NAMES[2]), "step 3 asked");
+    assert_eq!(deploys(&sent), 0, "saved, not deployed");
+}
+
+/// On a box, step 2 fails its checks on its automatic retry too: the plan
+/// ends. The box keeps step 1, nothing more is asked or saved, nothing is
+/// held or paused, and the outcome says step 2 was tried twice with "Not
+/// done: step 2: ..." and "Not done: step 3: ..." on the page. Nothing is
+/// deployed by itself: the green arrow offers the deploy of what was
+/// saved, and only its press (and the sheet's Deploy) deploys it.
+#[test]
+fn on_a_box_a_step_that_fails_twice_ends_the_plan_and_only_the_arrow_deploys_what_was_saved() {
+    let b = Bench::new();
+    let jar = Jar::default();
+    let mut h = box_page(&b, &jar);
+    let mut sent = Vec::new();
+    box_step_two_asked(&b, &jar, &mut h, &mut sent);
+    assert_eq!(box_step_two_broken_on_every_fix(&b, &jar, &mut h, &mut sent), 1);
+    let n = asked(&mut h);
+    box_step_two_broken_on_every_fix(&b, &jar, &mut h, &mut sent);
+    assert_eq!(
+        asked(&mut h),
+        n + usize::from(crate::verify::RETRIES),
+        "its fixes, then no third try"
+    );
+    sent.extend(settle_box(&b, &jar, &mut h));
+    h.wait(1.0);
+    sent.extend(settle_box(&b, &jar, &mut h));
+    assert_eq!(
+        asked(&mut h),
+        n + usize::from(crate::verify::RETRIES),
+        "nothing more asked"
+    );
+    assert!(!h.bv().instruct.busy(), "the plan ended");
+    assert_eq!(on_box(&b, "line", "main.st"), noted(10), "the box keeps step 1");
+    assert_eq!(saves(&sent), 1, "nothing more saved");
+    assert_eq!(deploys(&sent), 0, "nothing deployed by itself");
+    assert_nothing_held(&h, "the plan ended");
+    let page = screen_text(&h);
+    assert!(!has(&h, "agent run steps"), "not paused: {page}");
+    assert!(!page.contains("Try this step again"), "{page}");
+    let s = status(&mut h);
+    assert!(s.contains("tried twice"), "{s:?}");
+    assert!(s.contains("step 2"), "{s:?}");
+    let problems = h
+        .bv()
+        .instruct
+        .outcome
+        .as_ref()
+        .map(|o| o.problems.clone())
+        .unwrap_or_default();
+    for k in [2, 3] {
+        assert!(
+            problems
+                .iter()
+                .any(|p| p.starts_with(&format!("Not done: step {k}: "))),
+            "a \"Not done: step {k}\" line: {problems:?}"
+        );
+    }
+    assert!(
+        page.contains("Not done: step 2"),
+        "the notes are on the page: {page}"
+    );
+    assert!(
+        has(&h, "agent deploy"),
+        "the arrow offers the deploy of the steps saved: {page}"
+    );
+    h.press("agent deploy");
+    sent.extend(settle_box(&b, &jar, &mut h));
+    h.wait(0.6);
+    sent.extend(settle_box(&b, &jar, &mut h));
+    assert_eq!(
+        deploys(&sent),
+        0,
+        "the arrow opens the sheet; nothing deployed yet"
+    );
+    assert!(has(&h, "deploy sheet deploy"), "the sheet: {}", screen_text(&h));
+    h.press("deploy sheet deploy");
+    sent.extend(settle_box(&b, &jar, &mut h));
+    h.wait(0.3);
+    sent.extend(settle_box(&b, &jar, &mut h));
+    assert_eq!(deploys(&sent), 1, "deployed once, on the engineer's press");
+}

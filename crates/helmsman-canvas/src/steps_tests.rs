@@ -3,8 +3,9 @@
 //! out of room; each step that passes its checks is written as its own
 //! version as it comes, and the next is asked for with nothing pressed
 //! (Nick, 2026-12-05: "I don't want them to have to hit enter a million
-//! times"); a step that fails pauses the plan. Scripted Agent streams, no
-//! network, no sleeps.
+//! times"); a step that fails is tried again by itself once, and failing
+//! again ends the plan with what was done (Nick, 2026-12-05). Scripted
+//! Agent streams, no network, no sleeps.
 
 use eframe::egui;
 use serde_json::json;
@@ -234,8 +235,14 @@ fn an_answer_that_ran_out_of_room_goes_in_steps_each_written_as_it_comes() {
 /// again, or Stop to keep what is applied so far"; Nick 2026-12-02).
 /// Replaces "Stop drops the plan and the file is as it was", from when
 /// no step was written before the last.
+/// Nick, 2026-12-05: "you should automatically try this step again and if
+/// it fails find a way to deploy what's been done with notes". A step red
+/// on every fix is asked for again by itself, once, with nothing pressed
+/// and no pause; red again there, the plan ends: the step applied stays
+/// with its scenario, the red step is not written, and the outcome says
+/// it was tried twice, with "Not done: step 2: ...".
 #[test]
-fn a_step_that_fails_pauses_the_plan_and_stop_keeps_the_steps_applied() {
+fn a_step_that_fails_is_tried_again_by_itself_once_then_the_plan_ends_keeping_the_steps_applied() {
     let mut v = mine();
     let revs = v.proj.revisions().len();
     send(&mut v, "add a horn and latch the lamp");
@@ -250,22 +257,35 @@ fn a_step_that_fails_pauses_the_plan_and_stop_keeps_the_steps_applied() {
         assert_eq!(plan_state(&v), Some(PlanState::Running));
         reply(&mut v, &red);
     }
-    let Some(PlanState::Paused(problems)) = plan_state(&v) else {
-        panic!("{:?}", plan_state(&v))
-    };
-    assert_ne!(problems, Vec::<String>::new());
-    assert!(v.instruct.pending.is_none(), "a red step is not held to apply");
     assert_eq!(
-        v.proj.files["main.st"],
-        horn(),
-        "step 1 stays, step 2 not written"
+        plan_state(&v),
+        Some(PlanState::Running),
+        "not paused: the step is asked again by itself"
     );
+    assert!(
+        last_user(&v).starts_with("Step 2 of 2"),
+        "the same step again, fresh: {}",
+        last_user(&v)
+    );
+    assert!(v.instruct.pending.is_none(), "a red step is not held to apply");
     let sent = v.link.sent.len();
-    v.run_steps(&egui::Context::default());
-    assert_eq!(v.link.sent.len(), sent + 1);
-    assert!(last_user(&v).contains("Step 2 of 2"), "the same step again");
-    v.stop_answer();
-    assert!(!v.instruct.busy());
+    for _ in 0..=crate::verify::RETRIES {
+        reply(&mut v, &red);
+    }
+    assert_eq!(
+        v.link.sent.len(),
+        sent + usize::from(crate::verify::RETRIES),
+        "its fixes, and no third try"
+    );
+    assert!(!v.instruct.busy(), "the plan ended: {:?}", plan_state(&v));
+    assert!(v.instruct.pending.is_none(), "nothing held");
+    let o = v.instruct.outcome.clone().expect("an outcome");
+    assert!(o.status.contains("tried twice"), "{:?}", o.status);
+    assert!(
+        o.problems.iter().any(|p| p.starts_with("Not done: step 2: ")),
+        "{:?}",
+        o.problems
+    );
     assert_eq!(v.proj.files["main.st"], horn(), "the step applied is kept");
     assert!(v.proj.files.contains_key("test_horn.st"), "with its scenario");
     assert!(!v.proj.files.contains_key("test_lamp_latches.st"));
@@ -322,44 +342,63 @@ fn a_step_that_runs_out_of_room_is_split_and_the_plan_carries_on() {
     assert_eq!(v.proj.files["main.st"], horn(), "and stays written");
 }
 
-/// A step the Agent cannot split (its split is one step, or runs out of
-/// room too) pauses with what happened in plain words: nothing was
-/// changed by that step, and the way on is "Try this step again"; it no
-/// longer sends the engineer off to ask for a part (docs/UI.md "One step
-/// is small", Nick 2026-12-02: "rather than redo the entire prompt").
-/// Trying again asks for the step once more.
+/// A step the Agent cannot split (its split is one step) is asked for
+/// again by itself (Nick, 2026-12-05), with no pause and no "Try this step
+/// again". Out of room again there, the plan ends with nothing done: the
+/// run fails with a message that says it was tried twice and why in plain
+/// words (too big, could not be split, nothing changed), never sending
+/// the engineer off to ask for a part (docs/UI.md "One step is small"),
+/// and the outcome lists "Not done: step k: ..." for both steps.
 #[test]
-fn a_step_that_cannot_be_split_pauses_with_a_way_on() {
+fn a_step_that_cannot_be_split_is_tried_again_by_itself_then_ends_the_plan() {
     let mut v = mine();
     send(&mut v, "add a horn and latch the lamp");
     cut_off(&mut v);
     reply(&mut v, PLAN);
     cut_off(&mut v);
+    assert!(last_user(&v).contains("Step 1 ran out of room"));
+    let sent = v.link.sent.len();
     reply(&mut v, "1. Add a horn that sounds with start.");
-    let Some(PlanState::Paused(problems)) = plan_state(&v) else {
-        panic!("{:?}", plan_state(&v))
-    };
-    assert_eq!(problems.len(), 1, "{problems:?}");
-    let why = &problems[0];
-    assert!(why.starts_with("Step 1 "), "names the step: {why}");
+    assert_eq!(v.link.sent.len(), sent + 1, "asked again at once");
+    assert_eq!(plan_state(&v), Some(PlanState::Running), "not paused");
+    let asked = last_user(&v);
+    assert!(asked.starts_with("Step 1 of 2"), "step 1 itself: {asked}");
+    assert!(!asked.contains("Do not write any code"), "{asked}");
+    // Out of room again: a split may be tried once more; it is the one
+    // step again, and the plan ends rather than looping.
+    cut_off(&mut v);
+    if v.instruct.busy() {
+        assert!(
+            last_user(&v).contains("Do not write any code"),
+            "{}",
+            last_user(&v)
+        );
+        let sent = v.link.sent.len();
+        reply(&mut v, "1. Add a horn that sounds with start.");
+        assert_eq!(v.link.sent.len(), sent, "no third try");
+    }
+    assert!(!v.instruct.busy(), "the plan ended: {:?}", plan_state(&v));
+    let o = v.instruct.outcome.clone().expect("an outcome");
+    assert_eq!(o.kind, Kind::Failed, "{o:?}");
+    let why = format!("{} {}", o.status, o.problems.join(" "));
+    assert!(o.status.contains("tried twice"), "{:?}", o.status);
     assert!(why.contains("could not be split"), "{why}");
     assert!(why.contains("Nothing was changed"), "{why}");
-    assert!(why.contains("Try this step again"), "{why}");
+    assert!(!why.contains("Try this step again"), "{why}");
     assert!(
         !why.to_lowercase().contains("ask for"),
         "nobody is told to ask for a part: {why}"
     );
+    for k in [1, 2] {
+        assert!(
+            o.problems
+                .iter()
+                .any(|p| p.starts_with(&format!("Not done: step {k}: "))),
+            "{:?}",
+            o.problems
+        );
+    }
     assert_eq!(v.proj.files["main.st"], LAMP);
-    let sent = v.link.sent.len();
-    v.run_steps(&egui::Context::default());
-    assert_eq!(v.link.sent.len(), sent + 1);
-    assert!(last_user(&v).contains("Step 1 of 2"), "{}", last_user(&v));
-    // Out of room again: one more split is tried, and that one out of
-    // room pauses rather than looping.
-    cut_off(&mut v);
-    assert!(last_user(&v).contains("Step 1 ran out of room"));
-    cut_off(&mut v);
-    assert!(matches!(plan_state(&v), Some(PlanState::Paused(_))));
 }
 
 /// A big ask is planned before any code is asked for; a plan of one step

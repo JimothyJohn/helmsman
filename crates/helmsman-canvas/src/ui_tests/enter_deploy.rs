@@ -1336,13 +1336,14 @@ fn a_new_program_waiting_for_its_name_is_not_deployed_and_what_is_open_is_not_re
     assert!(sim(&mut h).program_name.is_some(), "the name is still asked");
 }
 
-/// docs/help/agent.md: "A step that fails its checks pauses the plan with
-/// what went wrong: Try this step again, or Stop to keep what is applied
-/// so far." A step whose own scenario fails every try is not written and
-/// not held: the plan pauses, the row shows no green arrow, and nothing
-/// on the page promises a deploy.
+/// docs/help/agent.md (2026-12-05): "A step that fails its checks is
+/// tried again by itself. If it fails a second time the plan stops
+/// there". Step 1's own scenario fails every try, its retry's too: it is
+/// not written and not held, the plan ends with nothing done, the row
+/// shows no green arrow, nothing on the page promises a deploy, and Enter
+/// deploys nothing.
 #[test]
-fn a_step_whose_checks_do_not_pass_pauses_the_plan_and_promises_no_deploy() {
+fn a_step_whose_checks_do_not_pass_twice_ends_the_plan_and_promises_no_deploy() {
     let mut h = plain_page();
     let answer = |code: &str| format!("Why: as asked.\n\n```st\n{code}```\n\n{}", follows());
     focus_field(&mut h);
@@ -1359,19 +1360,19 @@ fn a_step_whose_checks_do_not_pass_pauses_the_plan_and_promises_no_deploy() {
     let before = snapshot(&mut h);
     // Step 1, with a scenario of its own that fails.
     let red = answer_with(&noted(10), &[off("off_0", false)]);
-    for _ in 0..=crate::verify::RETRIES {
+    for _ in 0..2 * (usize::from(crate::verify::RETRIES) + 1) {
         reply(sim(&mut h), &red);
         h.wait(0.2);
     }
     h.wait(ARM + 0.3);
     assert!(
-        h.has("agent run steps"),
-        "the plan pauses with Try this step again: {:?}",
+        !sim(&mut h).instruct.busy() && !h.has("agent run steps"),
+        "the plan ends, not paused: {:?}",
         sim(&mut h).instruct.outcome
     );
     assert!(sim(&mut h).instruct.pending.is_none(), "nothing is held");
     assert_untouched(&mut h, "a step whose checks did not pass", &before);
-    assert!(!h.has("agent deploy"), "no green arrow on a paused plan");
+    assert!(!h.has("agent deploy"), "no green arrow: nothing was done");
     let page: String = texts(&h)
         .into_iter()
         .map(|t| t.0)
@@ -1385,7 +1386,7 @@ fn a_step_whose_checks_do_not_pass_pauses_the_plan_and_promises_no_deploy() {
     focus_field(&mut h);
     tap(&mut h);
     h.wait(0.3);
-    assert_untouched(&mut h, "Enter on a paused plan", &before);
+    assert_untouched(&mut h, "Enter after the plan ended", &before);
 }
 
 /// docs/UI.md: Deploy is "gray when there is nothing to deploy (in the
