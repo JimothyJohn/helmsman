@@ -207,7 +207,7 @@ fn link_issue(t: &str) -> Issue {
             "Sign in to watch this controller.".to_string(),
             "Use the sign-in at the top right of the page.".to_string(),
         )
-    } else if let Some(age) = t.strip_prefix("no data from the box for ") {
+    } else if let Some(age) = t.strip_prefix("no data from the controller for ") {
         (
             format!("No new data from the controller for {age}."),
             network.to_string(),

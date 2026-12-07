@@ -65,7 +65,7 @@ pub const RED: Color32 = Color32::from_rgb(0xE5, 0x39, 0x35);
 /// What the box's `stop` control says on hover (the Editor's and the
 /// Monitor's): it always stops, so a list that is out of date cannot turn
 /// it into a Run.
-pub const STOP_TIP: &str = "Stop on the box: always sends Stop to every program shown, also one the list does not show running, and again on every press. Use it when the page may be out of date. It is no emergency stop: if the machine must stop now, use its own stop (an engineer's; audited).";
+pub const STOP_TIP: &str = "Stop on the controller: always sends Stop to every program shown, also one the list does not show running, and again on every press. Use it when the page may be out of date. It is no emergency stop: if the machine must stop now, use its own stop (an engineer's; audited).";
 
 /// The same on a Skipper's page: it names the Skipper and claims no audit.
 pub const STOP_TIP_NODE: &str = "Stop on the Skipper: always sends Stop to every program shown, also one the list does not show running, and again on every press. Use it when the page may be out of date. It is no emergency stop: if the machine must stop now, use its own stop.";
@@ -84,9 +84,9 @@ pub const fn face_tips(node: bool) -> (&'static str, &'static str, &'static str,
     } else {
         (
             STOP_TIP,
-            "Stop on the box: the program stops scanning until you run it again. The page says it worked only on the machine's own word, in its reply or a fresh read (an engineer's; audited).",
-            "Run on the box: the program scans again from where it was (an engineer's; audited).",
-            "Restart on the box: every variable back to its initial value, then run (an engineer's; audited).",
+            "Stop on the controller: the program stops scanning until you run it again. The page says it worked only on the machine's own word, in its reply or a fresh read (an engineer's; audited).",
+            "Run on the controller: the program scans again from where it was (an engineer's; audited).",
+            "Restart on the controller: every variable back to its initial value, then run (an engineer's; audited).",
         )
     }
 }
@@ -259,7 +259,7 @@ impl Feed for BoxState {
         match self.link() {
             Link::Connected => match self.values_at {
                 Some(t) if now - t > STALE_AFTER => {
-                    Some(format!("no data from the box for {}", age_text(now - t)))
+                    Some(format!("no data from the controller for {}", age_text(now - t)))
                 }
                 None => Some("waiting for the controller".into()),
                 Some(_) => None,
