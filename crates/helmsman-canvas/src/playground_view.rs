@@ -335,6 +335,8 @@ pub struct PlaygroundView {
     /// The Agent's last change, marked on the diagram and in the code
     /// until the file is edited ([`crate::agent_marks`]).
     pub agent_change: Option<crate::agent_marks::AgentChange>,
+    /// Where the marks of the plan being written start.
+    plan_from: Option<crate::agent_marks::PlanFrom>,
     /// The change held in the Agent tab, drawn while Show Changes is on
     /// ([`crate::change_ui`]): the program running is not touched.
     shown_change: Option<crate::change_ui::Shown>,
@@ -544,6 +546,7 @@ impl PlaygroundView {
             session: Session::new(&proj.build_src()),
             viewer: None,
             agent_change: None,
+            plan_from: None,
             shown_change: None,
             history_at: None,
             exchange_at: None,
@@ -1621,23 +1624,31 @@ impl PlaygroundView {
             return;
         }
         let focus = self.instruct.named_text();
-        let summary = crate::change::of_apply(&self.proj.files, &apply, &focus, crate::playground::SIZES);
+        let mut summary = crate::change::of_apply(&self.proj.files, &apply, &focus, crate::playground::SIZES);
         // More than one step may change: it is asked for again in steps,
         // each held alone, and nothing is refused.
         if summary.over_cap() && summary.unknown.is_none() {
             let size = summary.size_line();
             match self.with_env(|i, env| i.oversize(&size, env)) {
                 Some(crate::instruct::Over::Ask(ask)) => {
+                    self.instruct.spare(apply);
                     // The same wait: the engineer was not needed.
                     self.asked_at = ctx.input(|i| i.time);
                     return self.send_ask(&ask, ctx);
                 }
                 Some(crate::instruct::Over::Paused) => return,
+                Some(crate::instruct::Over::Whole(why)) => {
+                    summary.whole = true;
+                    summary.whole_why = why;
+                }
                 Some(crate::instruct::Over::Hold) | None => {}
             }
         }
         self.instruct.hold(apply, summary);
         self.shown_change = None;
+        if crate::instruct::writes_itself(&self.instruct) {
+            self.change_act(crate::instruct::Act::ApplyChange, ctx);
+        }
     }
 
     /// The held step of a plan was just written: its next step is asked
@@ -2662,7 +2673,10 @@ impl PlaygroundView {
         };
         match self.chat.send_turn(&ask.message, &ask.context, turn) {
             Ok((seq, req)) => self.link.send(seq, req, ctx),
-            Err(why) => self.instruct.failed(&why),
+            Err(why) => match self.instruct.spared(&why) {
+                Some(apply) => self.landed(apply, ctx),
+                None => self.instruct.failed(&why),
+            },
         }
     }
 
@@ -3057,7 +3071,12 @@ impl PlaygroundView {
             Phase::Done => Ok(a.text.clone()),
             Phase::Failed(why) if ran_out => Err(why.clone()),
             Phase::Failed(why) => {
+                // A split that did not come back: the step it was for
+                // had passed its checks, and is held whole.
                 let why = why.clone();
+                if let Some(apply) = self.instruct.spared(&why) {
+                    return self.landed(apply, ctx);
+                }
                 self.instruct.failed(&why);
                 return self.log_outcome();
             }
@@ -3298,10 +3317,17 @@ impl PlaygroundView {
         let before = self.proj.revisions().last().map(|r| r.n);
         let was = self.proj.files.get(&apply.file).cloned().unwrap_or_default();
         let baseline = self.viewer.as_ref().map(|v| std::rc::Rc::new(v.module.clone()));
+        let (from, baseline) = crate::agent_marks::PlanFrom::marks_from(
+            &mut self.plan_from,
+            crate::instruct::plan_step(&self.instruct),
+            (&apply.project, &apply.file),
+            &was,
+            baseline,
+        );
         self.agent_change = Some(crate::agent_marks::AgentChange::new(
             &apply.project,
             &apply.file,
-            &was,
+            &from,
             apply.text.clone(),
             baseline,
         ));
@@ -4999,7 +5025,9 @@ impl Body for PlaygroundView {
                     forced: false,
                 })
         };
-        let nodes = tree(&map, &live, &|_| LinkState::Simulated);
+        let ports = crate::device_form::ports_of(&self.proj.build_src());
+        let nodes =
+            crate::devices::group_simulated(tree(&map, &live, &|_| LinkState::Simulated), &ports, &live);
         let source = if text.is_empty() {
             String::new()
         } else {
@@ -5014,7 +5042,7 @@ impl Body for PlaygroundView {
         self.devices_ui.plant.devices = crate::plant::device_choices(&map);
         self.devices_ui.plant.simulated = true;
         self.devices_ui.copy_first = self.proj.is_example();
-        self.devices_ui.program = crate::device_form::ports_of(&self.proj.build_src());
+        self.devices_ui.program = ports;
         self.devices_ui.can_declare =
             crate::device_form::program_file(self.proj.files.iter().map(|(n, t)| (n.as_str(), t.as_str())))
                 .is_some();
@@ -5716,6 +5744,7 @@ impl PlaygroundView {
                     on: undeployed,
                     waiting: undeployed,
                     does: "compiles the open project and runs it in the page.".into(),
+                    verb: "run".into(),
                     busy: None,
                 }),
             };
