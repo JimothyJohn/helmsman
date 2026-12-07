@@ -1907,6 +1907,12 @@ impl BoxView {
     /// The outcome of the last instruction, in Messages.
     pub(crate) fn log_agent(&mut self) {
         let kept = self.instruct.take_steps_kept();
+        if kept && let Some(o) = &mut self.instruct.outcome {
+            // Here there is a box to deploy them to: say how.
+            o.status = o
+                .status
+                .replace(crate::instruct::STEPS_KEPT, crate::instruct::STEPS_KEPT_BOX);
+        }
         let Some(o) = &self.instruct.outcome else { return };
         // Only an answer that was written waits to be deployed, or the
         // steps a plan saved before one of its steps failed twice; a

@@ -1524,7 +1524,7 @@ impl Instruct {
             self.failed(&tried);
             if let Some(o) = &mut self.outcome {
                 o.status = format!(
-                    "{done} of {n} applied; step {} was not done and changed nothing, after two tries.{reason} The steps applied are kept: the green arrow deploys them. Send the instruction again for the rest.",
+                    "{done} of {n} applied; step {} was not done and changed nothing, after two tries.{reason} {STEPS_KEPT} Send the instruction again for the rest.",
                     k + 1
                 );
                 o.problems = notes.into_iter().chain(not_done).collect();
@@ -3932,6 +3932,13 @@ fn stop_tip(run: Option<&Run>) -> &'static str {
 }
 
 /// Whether `p`'s steps are applied one at a time ([`per_step`]).
+/// What an ended plan says of the steps it applied. A box, which has
+/// somewhere to deploy them, says how in its place ([`STEPS_KEPT_BOX`]).
+pub(crate) const STEPS_KEPT: &str = "The steps applied are kept.";
+
+/// [`STEPS_KEPT`] on a box: the arrow at the end of the row deploys them.
+pub(crate) const STEPS_KEPT_BOX: &str = "The steps applied are kept: the green arrow deploys them.";
+
 fn applied_by_step(p: &Plan) -> bool {
     p.briefs.is_empty() && p.scope != Scope::NewProject
 }
