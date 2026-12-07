@@ -640,3 +640,91 @@ fn a_design_made_from_documents_keeps_them_in_the_copy_of_the_project_on_the_box
             .all(|f| f["name"] != crate::documents::DOCUMENTS_FILE)
     );
 }
+
+// ---- A design batch that ends early on a box (the coordinator's
+// decisions, 2026-12-06): held for Apply, only the steps finished count ----
+
+/// The box's Agent ends the turn for the last message early (`budget`)
+/// halfway through the code: the answer ran out of room.
+fn agent_cut_off(v: &mut BoxView) {
+    let seq = v.chat_sent.last().expect("a message").seq;
+    let ev = |n: &str, d: Json| format!("event: {n}\ndata: {d}\n\n");
+    let body = [
+        ev("session", json!({"id": "s1"})),
+        ev("text", json!({ "delta": "Why: x.\n\n```st\nPROGRAM lamp\n" })),
+        ev("done", json!({"stop": "budget", "why": null})),
+    ]
+    .concat();
+    v.agent.apply(Incoming::Chunk { seq, text: body });
+    v.agent.apply(Incoming::End { seq });
+}
+
+/// 1 and 5 on a box: a three-step design's batch whose step 2 runs out of
+/// room on its ask and on its retry ends held; Apply saves the files as of
+/// step 1; the design counts one step built and the next Build is step 2.
+#[test]
+fn on_a_box_a_design_batch_ended_at_step_two_counts_only_step_one_built() {
+    let b = Bench::new();
+    let jar = Jar::default();
+    let (mut v, ctx) = with_project(&b, &jar);
+    let text = crate::design_page_tests::three_step_design();
+    v.design.read = Some(crate::design_step::Read::new(text, 1, "A lamp.".into()));
+    v.keep_design();
+    run(&b, &jar, &mut v, &ctx);
+    let k = v.kept_design_for_test().expect("a kept design");
+    assert_eq!((k.total, k.built), (3, 0), "{k:?}");
+    v.build_design(&ctx);
+    agent_reply(&mut v, &answer(&horn(), &horn_follows()));
+    run(&b, &jar, &mut v, &ctx);
+    let m: Json = serde_json::from_str(&v.chat_sent.last().unwrap().body).unwrap();
+    assert!(
+        m["message"].as_str().unwrap().contains("Build step 2 of 3"),
+        "step 2 asked: {m}"
+    );
+    let n = v.chat_sent.len();
+    agent_cut_off(&mut v);
+    run(&b, &jar, &mut v, &ctx);
+    assert_eq!(
+        v.chat_sent.len(),
+        n + 1,
+        "step 2 asked again by itself: {:?}",
+        v.instruct.outcome
+    );
+    agent_cut_off(&mut v);
+    run(&b, &jar, &mut v, &ctx);
+    assert!(!v.instruct.busy(), "the batch ended: {:?}", v.instruct.outcome);
+    assert!(
+        v.instruct.pending.is_some(),
+        "held for Apply: {:?}",
+        v.instruct.outcome
+    );
+    assert_eq!(file(&b, "lamp", "main.st"), LAMP, "nothing saved before Apply");
+    assert_eq!(
+        v.kept_design_for_test().unwrap().built,
+        0,
+        "a held batch counts nothing"
+    );
+    crate::box_projects_tests::apply_on_box(&mut v);
+    run(&b, &jar, &mut v, &ctx);
+    assert_eq!(file(&b, "lamp", "main.st"), horn(), "the files as of step 1");
+    let k = v.kept_design_for_test().unwrap();
+    assert_eq!(k.built, 1, "only step 1 was built: {k:?}");
+    assert_eq!(
+        k.next.map(|n| n.0),
+        Some(1),
+        "the next Build starts at step 2: {k:?}"
+    );
+    let o = v.instruct.outcome.clone().expect("an outcome");
+    assert!(
+        o.problems.iter().any(|p| p.starts_with("Not done: step 2: ")),
+        "the notes: {o:?}"
+    );
+    let n = v.chat_sent.len();
+    v.build_design(&ctx);
+    assert_eq!(v.chat_sent.len(), n + 1, "Build asks");
+    let m: Json = serde_json::from_str(&v.chat_sent.last().unwrap().body).unwrap();
+    assert!(
+        m["message"].as_str().unwrap().contains("Build step 2 of 3"),
+        "the next Build is design step 2: {m}"
+    );
+}

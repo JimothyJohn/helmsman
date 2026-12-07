@@ -1075,3 +1075,126 @@ fn a_first_step_red_twice_ends_the_plan_with_nothing_done_and_every_step_not_don
         assert!(!all.contains(promise), "nothing was applied: {all}");
     }
 }
+
+// ---- The retry is once per step per run (the coordinator's decision,
+// 2026-12-06): the same instruction sent again is a new run whose steps
+// each get their own retry ----
+
+/// [`step_two_asked`]'s path for a run on whatever file is open: the
+/// instruction sent, cut off, [`PLAN`], step 1 answered with `step_one`
+/// (which passes), and step 2 answered red on its ask and every fix.
+/// Step 2's fresh asks before and after.
+fn a_run_to_step_two_red(v: &mut PlaygroundView, step_one: &str) -> (usize, usize) {
+    send(v, "add a horn and latch the lamp");
+    cut_off(v);
+    reply(v, PLAN);
+    reply(v, &answer(step_one, &horn_follows()));
+    assert!(last_user(v).starts_with("Step 2 of 2"), "{}", last_user(v));
+    let before = fresh_asks(v, "Step 2 of 2");
+    step_two_red(v);
+    (before, fresh_asks(v, "Step 2 of 2"))
+}
+
+/// Step 1's answer for a second run: [`horn`] with a comment, so that it
+/// changes the file whatever the first run left.
+fn horn_again() -> String {
+    horn().replace("END_PROGRAM\n", "(* again *)\nEND_PROGRAM\n")
+}
+
+/// 2A: the first run's retry of step 2 goes out and the run ends there
+/// (Stop, a relay error, a time-out). Its outcome does not say step 2 was
+/// tried twice. The same instruction sent again is a new run: its step 2,
+/// red on its first ask, is asked again by itself.
+#[test]
+fn a_run_ended_during_the_retry_leaves_the_next_run_its_own_retry() {
+    for how in ["Stop", "500", "timed out"] {
+        let mut v = mine();
+        let (before, after) = a_run_to_step_two_red(&mut v, &horn());
+        assert_eq!(after, before + 1, "{how}: run 1's retry of step 2 goes out");
+        let (seq, _) = v.link.sent.last().cloned().expect("the retry");
+        match how {
+            "Stop" => v.stop_answer(),
+            "500" => {
+                v.link.inbox.push(Incoming::Status {
+                    seq,
+                    status: 500,
+                    body: json!({"type": "error", "error": {"type": "relay_error", "message": "x", "retryable": true}}).to_string(),
+                });
+                v.tick(&egui::Context::default());
+            }
+            _ => {
+                v.link.inbox.push(Incoming::Unreachable {
+                    seq,
+                    why: "timed out".into(),
+                });
+                v.tick(&egui::Context::default());
+            }
+        }
+        assert!(!v.instruct.busy(), "{how}: run 1 ended");
+        if let Some(o) = v.instruct.outcome.clone() {
+            let all = format!("{} {}", o.status, o.problems.join(" ")).to_lowercase();
+            assert!(
+                !all.contains("tried twice"),
+                "{how}: step 2 was tried once, its retry cut short: {o:?}"
+            );
+        }
+        let (before, after) = a_run_to_step_two_red(&mut v, &horn_again());
+        assert_eq!(
+            after,
+            before + 1,
+            "{how}: run 2's step 2 is asked again by itself: {:?}",
+            v.instruct.outcome
+        );
+        assert!(
+            v.instruct.busy(),
+            "{how}: run 2 goes on: {:?}",
+            v.instruct.outcome
+        );
+        if let Some(o) = v.instruct.outcome.clone() {
+            assert!(
+                !o.problems.iter().any(|p| p.starts_with("Not done")),
+                "{how}: run 2 has not ended: {o:?}"
+            );
+        }
+    }
+}
+
+/// 2B: the first run's retry of step 2 passes and the plan completes. The
+/// same instruction sent again (after Undo, or in another project) is a
+/// new run: its step 2, red on its first ask, is asked again by itself.
+#[test]
+fn a_run_completed_by_its_retry_leaves_the_next_run_its_own_retry() {
+    for how in ["after Undo", "in another project"] {
+        let mut v = mine();
+        let (before, after) = a_run_to_step_two_red(&mut v, &horn());
+        assert_eq!(after, before + 1, "{how}: run 1's retry");
+        reply(&mut v, &answer(&horn_latched(), &latches()));
+        assert!(!v.instruct.busy(), "{how}: run 1 done");
+        assert_eq!(v.proj.files["main.st"], horn_latched(), "{how}: run 1 written");
+        if how == "after Undo" {
+            v.undo_change();
+        } else {
+            v.proj.create("other", None);
+            v.proj.files.insert("main.st".into(), LAMP.into());
+            v.proj
+                .add_file("test_lamp.st", crate::instruct_tests::FOLLOWS.into());
+            v.proj.save();
+            v.open_project("other");
+            v.proj.open_file("main.st");
+            v.tick(&egui::Context::default());
+            assert_eq!(v.proj.open, "other");
+        }
+        let (before, after) = a_run_to_step_two_red(&mut v, &horn_again());
+        assert_eq!(
+            after,
+            before + 1,
+            "{how}: run 2's step 2 is asked again by itself: {:?}",
+            v.instruct.outcome
+        );
+        assert!(
+            v.instruct.busy(),
+            "{how}: run 2 goes on: {:?}",
+            v.instruct.outcome
+        );
+    }
+}

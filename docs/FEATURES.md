@@ -240,8 +240,9 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   refused, and a change that cannot be worked out is refused either
   way. A step that runs out of room (no checked answer) whose split
   fails, or a step that fails its checks after its retries, is asked for
-  again by itself at once, once per step, with nothing pressed and no
-  pause (Nick, 2026-12-05: "you should automatically try this step again
+  again by itself at once, once per step of each run (the same
+  instruction sent again, after a Stop, an error, an Undo or in another
+  project, gets its own retry), with nothing pressed and no pause (Nick, 2026-12-05: "you should automatically try this step again
   and if it fails find a way to deploy what's been done with notes");
   nothing of the failed answer is written. Failing again, the plan ends
   there: the steps already written stay applied (on a box the green
@@ -252,7 +253,8 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   "Try this step again" or other way to retry is left on the page, by
   pointer or keyboard. Stop while the retry is out keeps the steps
   applied and drops the rest, as Stop's tooltip says, and its late
-  answer changes nothing. A
+  answer changes nothing. On a box a step whose answer runs out of room
+  (the box says `budget` or `max_tokens`) is retried the same way. A
   plan request answered with code, with prose that has no numbered
   steps, or with a one-step plan ends there: nothing more is asked, and
   the engineer reads that the change is bigger than one step, no plan of
@@ -260,9 +262,16 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   not fit". A design's batch and a new project still run every step on
   a copy and write once: their plan's tooltip does not say to apply each
   step. One whose step fails twice writes the steps it finished, with the
-  same notes, in one version whose record in History keeps them (a
-  design batch's end is held for Apply like any built batch, or written:
-  the spec does not say which); with no step finished nothing is written
+  same notes, in one version whose record in History keeps them. A
+  design batch's end is held for Apply like any built batch (decided
+  2026-12-06), and only the steps it finished count as built: the next
+  Build starts at the step not done, and its notes use the design's own
+  step numbers ("Not done: step 5: ..." in a batch of steps 4 to 6). A new
+  project's step that fails its checks is written with the failed check
+  flagged, as before, and is not retried; while its name is asked, the
+  page says the plan stopped at step k and which steps were not done, and
+  a Cancel keeps that in the outcome with the fact that no project was
+  made. With no step finished nothing is written
   and nothing promises steps already applied, as its Stop tooltip says. On a box, a step whose save is
   refused (a version conflict) says the step was not saved and the plan
   stopped; a project switched while a step saves ends the plan with an

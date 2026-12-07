@@ -1715,3 +1715,168 @@ fn on_a_box_the_last_step_failing_twice_keeps_every_step_before_it() {
         screen_text(&h)
     );
 }
+
+// ---- A step cut off on a box is retried too; nothing of a retry is left
+// to reach once a plan ends (the coordinator's decisions, 2026-12-06) ----
+
+/// The box's Agent ends the turn in flight early with `stop` halfway
+/// through the code. How many messages the page sent after it.
+fn box_cut_off_with(b: &Bench, jar: &Jar, h: &mut Harness, sent: &mut Vec<PReq>, stop: &str) -> usize {
+    use crate::box_agent::Incoming;
+    let n = asked(h);
+    let seq = h.bv().chat_sent.last().expect("a message").seq;
+    let ev = |name: &str, d: Json| format!("event: {name}\ndata: {d}\n\n");
+    let body = [
+        ev("session", serde_json::json!({"id": "s1"})),
+        ev(
+            "text",
+            serde_json::json!({ "delta": "Why: x.\n\n```st\nPROGRAM lamp\n" }),
+        ),
+        ev("done", serde_json::json!({"stop": stop, "why": null})),
+    ]
+    .concat();
+    h.bv().agent.apply(Incoming::Chunk { seq, text: body });
+    h.bv().agent.apply(Incoming::End { seq });
+    sent.extend(settle_box(b, jar, h));
+    h.wait(0.2);
+    sent.extend(settle_box(b, jar, h));
+    asked(h) - n
+}
+
+/// 6: on a box, step 2's answer runs out of room (`budget`, and
+/// separately `max_tokens`): step 2 is asked for again by itself, once.
+/// Out of room again, the plan ends: the box keeps step 1, nothing more is
+/// saved or deployed, the outcome names step 2 and why with "Not done"
+/// lines for steps 2 and 3, and the arrow offers the deploy of step 1.
+#[test]
+fn on_a_box_a_step_cut_off_is_tried_again_by_itself_and_cut_off_again_ends_with_notes() {
+    for stop in ["budget", "max_tokens"] {
+        let b = Bench::new();
+        let jar = Jar::default();
+        let mut h = box_page(&b, &jar);
+        let mut sent = Vec::new();
+        box_step_two_asked(&b, &jar, &mut h, &mut sent);
+        let more = box_cut_off_with(&b, &jar, &mut h, &mut sent, stop);
+        assert_eq!(
+            more,
+            1,
+            "{stop}: step 2 is asked again by itself: {:?}",
+            h.bv().instruct.outcome.as_ref().map(|o| o.status.clone())
+        );
+        let msg = asked_last(&mut h);
+        assert!(msg.contains(NAMES[1]), "{stop}: the retry is step 2: {msg}");
+        assert!(
+            !msg.contains("Do not write any code"),
+            "{stop}: not a split: {msg}"
+        );
+        assert_eq!(saves(&sent), 1, "{stop}: nothing of step 2 saved");
+        let more = box_cut_off_with(&b, &jar, &mut h, &mut sent, stop);
+        assert_eq!(more, 0, "{stop}: no third ask");
+        sent.extend(settle_box(&b, &jar, &mut h));
+        h.wait(1.0);
+        sent.extend(settle_box(&b, &jar, &mut h));
+        assert!(!h.bv().instruct.busy(), "{stop}: the plan ended");
+        assert_eq!(
+            on_box(&b, "line", "main.st"),
+            noted(10),
+            "{stop}: the box keeps step 1"
+        );
+        assert_eq!(saves(&sent), 1, "{stop}: nothing more saved");
+        assert_eq!(deploys(&sent), 0, "{stop}: nothing deployed by itself");
+        let o = h.bv().instruct.outcome.clone().expect("an outcome");
+        let low = o.status.to_lowercase();
+        assert!(low.contains("step 2"), "{stop}: names step 2: {o:?}");
+        assert!(
+            low.contains("room") || low.contains("too big") || low.contains("cut off"),
+            "{stop}: and why: {o:?}"
+        );
+        for k in [2, 3] {
+            assert!(
+                o.problems
+                    .iter()
+                    .any(|p| p.starts_with(&format!("Not done: step {k}: "))),
+                "{stop}: \"Not done: step {k}\": {o:?}"
+            );
+        }
+        assert!(
+            has(&h, "agent deploy"),
+            "{stop}: the arrow offers step 1's deploy: {}",
+            screen_text(&h)
+        );
+    }
+}
+
+/// The page's control keys under the focused widget.
+fn focused_keys(h: &Harness) -> Vec<String> {
+    let Some(id) = h.ctx.memory(egui::Memory::focused) else {
+        return Vec::new();
+    };
+    let Some(r) = h.ctx.read_response(id).map(|r| r.rect) else {
+        return Vec::new();
+    };
+    h.app
+        .chrome
+        .hits
+        .iter()
+        .filter(|(_, k)| k.contains(r.center()) && r.contains(k.center()))
+        .map(|(key, _)| key.clone())
+        .collect()
+}
+
+/// 7 on a box: once a plan ends on a step that failed twice, nothing on
+/// the page offers or mentions trying the step again: no control at any
+/// Shift+Tab stop names a retry or a run of steps, nothing drawn says "Try
+/// this step again", and Enter on the row's one button (the arrow) opens
+/// the deploy sheet, never a new ask for step 2.
+#[test]
+fn on_a_box_no_retry_is_left_to_reach_once_the_plan_ends() {
+    let b = Bench::new();
+    let jar = Jar::default();
+    let mut h = box_page(&b, &jar);
+    let mut sent = Vec::new();
+    box_step_two_asked(&b, &jar, &mut h, &mut sent);
+    assert_eq!(box_step_two_broken_on_every_fix(&b, &jar, &mut h, &mut sent), 1);
+    box_step_two_broken_on_every_fix(&b, &jar, &mut h, &mut sent);
+    sent.extend(settle_box(&b, &jar, &mut h));
+    h.wait(0.5);
+    assert!(!h.bv().instruct.busy(), "the plan ended: {}", screen_text(&h));
+    let n = asked(&mut h);
+    let page = screen_text(&h);
+    assert!(!page.contains("Try this step again"), "{page}");
+    assert!(!page.to_lowercase().contains("try again"), "{page}");
+    h.ctx
+        .memory_mut(|m| m.surrender_focus(m.focused().unwrap_or(egui::Id::NULL)));
+    h.frame(vec![]);
+    let shift = |pressed| Event::Key {
+        key: egui::Key::Tab,
+        physical_key: None,
+        pressed,
+        repeat: false,
+        modifiers: Modifiers::SHIFT,
+    };
+    let mut seen = std::collections::BTreeSet::new();
+    for _ in 0..80 {
+        h.frame(vec![shift(true), shift(false)]);
+        h.frame(vec![]);
+        seen.extend(focused_keys(&h));
+        let page = screen_text(&h);
+        assert!(
+            !has(&h, "agent run steps") && !page.contains("Try this step again"),
+            "no retry on the page: {page}"
+        );
+    }
+    for k in &seen {
+        let low = k.to_lowercase();
+        assert!(
+            !low.contains("run steps") && !low.contains("retry") && !low.contains("again"),
+            "a retry control is reachable by Tab: {k} (all: {seen:?})"
+        );
+    }
+    if has(&h, "agent deploy") {
+        gap_tab_onto(&mut h, "agent deploy");
+        gap_tap(&mut h, egui::Key::Enter);
+        sent.extend(settle_box(&b, &jar, &mut h));
+        h.wait(0.3);
+    }
+    assert_eq!(asked(&mut h), n, "nothing asks step 2 again");
+}

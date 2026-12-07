@@ -581,13 +581,14 @@ fn a_design_step_that_runs_out_of_room_is_tried_again_by_itself_and_never_split(
 
 /// A design batch runs on a copy and is written once (docs/help/agent.md).
 /// Its step 1 passes on the copy; step 2 runs out of room, is asked for
-/// again by itself, and runs out of room again. What was done is written
-/// (Nick, 2026-12-05: "find a way to deploy what's been done with notes"),
-/// at once or through Apply as any built batch: the files as of step 1,
+/// again by itself, and runs out of room again. What was done is held for
+/// Apply as any built batch is (Nick, 2026-12-05: "find a way to deploy
+/// what's been done with notes"; held, the coordinator's decision of
+/// 2026-12-06), and Apply writes it: the files as of step 1,
 /// one version; the outcome names step 2 and why, the note "Not done: step
 /// 2: ..." is on it and in the version's record in History.
 #[test]
-fn a_design_batch_that_fails_twice_mid_way_writes_the_steps_done_with_notes() {
+fn a_design_batch_that_fails_twice_mid_way_holds_the_steps_done_with_notes_for_apply() {
     let mut v = mine();
     v.proj.files.insert(DESIGN_FILE.into(), lamp_and_horn_design());
     v.proj.save_as("kept the design", None);
@@ -610,18 +611,17 @@ fn a_design_batch_that_fails_twice_mid_way_writes_the_steps_done_with_notes() {
     crate::steps_tests::cut_off(&mut v);
     assert!(!v.instruct.busy(), "the batch ended");
     assert_eq!(v.link.sent.len(), n, "no third ask, no split");
-    // Written at once, or held for Apply as any built batch is (docs/UI.md
-    // "Show Changes"; the spec says "writes the steps it finished" and
-    // does not say which): either way what is written is the steps done,
-    // with the notes, and the engineer is told which step was not done.
+    // Held for Apply as any built batch is (docs/UI.md "Show Changes";
+    // the coordinator's decision of 2026-12-06): nothing is written until
+    // the engineer applies it.
     let held = v.instruct.pending.is_some();
-    if held {
-        assert_eq!(
-            v.proj.files["main.st"], LAMP,
-            "held: nothing written before Apply"
-        );
-        crate::instruct_tests::apply(&mut v);
-    }
+    assert!(held, "held for Apply: {:?}", v.instruct.outcome);
+    assert_eq!(
+        v.proj.files["main.st"], LAMP,
+        "held: nothing written before Apply"
+    );
+    assert_eq!(v.proj.revisions().len(), revs, "held: no version before Apply");
+    crate::instruct_tests::apply(&mut v);
     let o = v.instruct.outcome.clone().expect("an outcome");
     assert!(
         o.status.contains("step 2"),
@@ -1126,4 +1126,159 @@ fn a_design_batch_whose_one_write_is_over_the_cap_is_held_refused_not_put_in_ste
     p.done(&mut v);
     assert_eq!(v.proj.files["main.st"], LAMP, "nothing written");
     assert_eq!(v.proj.revisions().len(), revs);
+}
+
+// ---- A design batch that ends early (the coordinator's decisions,
+// 2026-12-06, on Nick's 2026-12-05 "find a way to deploy what's been done
+// with notes": the batch's end is held for Apply like any built batch;
+// only the steps finished count as built; the notes use the design's own
+// step numbers) ----
+
+const LAMP_ORDER: &str = "1. lamp_control: declare all signals and the PROGRAM. Build states 0 and 1 with the start edge and stop priority, but no timer yet. Requirements 1, 2, 4, 5, 6, 10.\n2. lamp_control: add on_timer and on_time_limit, run the timer only in state 1, and leave state 1 when it finishes. Requirements 3, 7, 8, 9.\n";
+
+/// [`lamp_and_horn_design`] with its build order replaced by `order`.
+fn lamp_design_ordered(order: &str) -> String {
+    let d = lamp_and_horn_design();
+    assert!(d.contains(LAMP_ORDER), "the fixture's build order moved");
+    d.replace(LAMP_ORDER, order)
+}
+
+/// The lamp design in three build steps.
+pub(crate) fn three_step_design() -> String {
+    let d = lamp_design_ordered(
+        "1. lamp_control: declare all signals and the PROGRAM. Build states 0 and 1 with the start edge and stop priority, but no timer yet. Requirements 1, 2, 4, 5, 6, 10.\n2. lamp_control: add on_timer and on_time_limit and run the timer only in state 1. Requirements 3, 7.\n3. lamp_control: leave state 1 when the timer finishes, and let a new start press not extend it. Requirements 8, 9.\n",
+    );
+    assert_eq!(design::parse(&d).steps.len(), 3, "three build steps");
+    d
+}
+
+/// The lamp design in six build steps.
+fn six_step_design() -> String {
+    let d = lamp_design_ordered(
+        "1. lamp_control: declare all signals and the PROGRAM. Requirements 1, 2.\n2. lamp_control: give stop priority over start. Requirements 4, 5.\n3. lamp_control: light only on a rising edge of start. Requirements 6, 10.\n4. lamp_control: add on_timer and on_time_limit. Requirements 3.\n5. lamp_control: leave state 1 when the timer finishes. Requirements 7, 8.\n6. lamp_control: give every lighting a full 10 minutes. Requirements 9.\n",
+    );
+    assert_eq!(design::parse(&d).steps.len(), 6, "six build steps");
+    d
+}
+
+/// 1 and 5: a batch of design steps 1 to 3 whose step 2 runs out of room
+/// on its ask and on its automatic retry ends there. Its end is HELD for
+/// Apply like any built batch (nothing written before); Apply writes the
+/// files as of step 1, with the notes. The design counts one step built,
+/// not three, and the next Build starts at step 2.
+#[test]
+fn a_design_batch_ended_at_step_two_is_held_and_counts_only_step_one_built() {
+    let mut v = mine();
+    let text = three_step_design();
+    let d = design::parse(&text);
+    v.proj.files.insert(DESIGN_FILE.into(), text);
+    v.proj.save_as("kept the design", None);
+    let revs = v.proj.revisions().len();
+    let k = v.kept_design_for_test().unwrap();
+    assert_eq!(
+        (k.total, k.built, k.next),
+        (3, 0, Some((0, 3))),
+        "one batch of three"
+    );
+    v.build_design(&ctx());
+    reply(&mut v, &answer(&horn(), &horn_follows()));
+    assert!(last_user(&v).contains("Build step 2 of 3"), "{}", last_user(&v));
+    crate::steps_tests::cut_off(&mut v);
+    assert!(
+        last_user(&v).contains("Build step 2 of 3"),
+        "asked again by itself"
+    );
+    crate::steps_tests::cut_off(&mut v);
+    assert!(!v.instruct.busy(), "the batch ended");
+    assert!(
+        v.instruct.pending.is_some(),
+        "held for Apply like any built batch: {:?}",
+        v.instruct.outcome
+    );
+    assert_eq!(v.proj.files["main.st"], LAMP, "nothing written before Apply");
+    assert_eq!(v.proj.revisions().len(), revs, "no version before Apply");
+    assert_eq!(
+        v.kept_design_for_test().unwrap().built,
+        0,
+        "a held batch counts nothing"
+    );
+    crate::instruct_tests::apply(&mut v);
+    assert_eq!(v.proj.files["main.st"], horn(), "the files as of step 1");
+    assert_eq!(v.proj.revisions().len(), revs + 1);
+    let k = v.kept_design_for_test().unwrap();
+    assert_eq!(k.built, 1, "only step 1 was built: {k:?}");
+    assert_eq!(
+        k.next.map(|n| n.0),
+        Some(1),
+        "the next Build starts at step 2: {k:?}"
+    );
+    let sent = v.link.sent.len();
+    v.build_design(&ctx());
+    assert_eq!(v.link.sent.len(), sent + 1, "Build asks again");
+    let asked = last_user(&v);
+    assert!(
+        asked.contains(&d.step_brief(1).unwrap()) || asked.contains("Build step 2 of 3"),
+        "the next Build is design step 2: {asked}"
+    );
+}
+
+/// 3: the second batch of a six-step design is design steps 4 to 6. Step
+/// 5 runs out of room twice. The status and the "Not done" lines use the
+/// design's numbers: step 5 not done, "Not done: step 5" and "Not done:
+/// step 6", and never step 2 or step 3 of the batch's own count.
+#[test]
+fn a_second_design_batch_ended_at_step_five_names_the_designs_step_numbers() {
+    let mut v = mine();
+    v.proj.files.insert(DESIGN_FILE.into(), six_step_design());
+    v.proj.save_as("kept the design", None);
+    v.design_built_for_test(3);
+    let k = v.kept_design_for_test().unwrap();
+    assert_eq!(k.next, Some((3, 6)), "the second batch is steps 4 to 6");
+    v.build_design(&ctx());
+    reply(&mut v, &answer(&horn(), &horn_follows()));
+    crate::steps_tests::cut_off(&mut v);
+    crate::steps_tests::cut_off(&mut v);
+    assert!(!v.instruct.busy(), "the batch ended: {:?}", v.instruct.outcome);
+    let mut said = Vec::new();
+    if let Some(o) = v.instruct.outcome.clone() {
+        said.push(o);
+    }
+    if v.instruct.pending.is_some() {
+        crate::instruct_tests::apply(&mut v);
+        said.push(v.instruct.outcome.clone().expect("an outcome after Apply"));
+    }
+    assert!(!said.is_empty(), "the end says something");
+    for o in said {
+        let status = o.status.to_lowercase();
+        assert!(status.contains("step 5"), "the status names design step 5: {o:?}");
+        for wrong in [
+            "step 2 was not done",
+            "step 2 of 3",
+            "step 3 of 3",
+            "steps 1 to 1",
+        ] {
+            assert!(
+                !status.contains(wrong),
+                "batch numbering {wrong:?} in the status: {o:?}"
+            );
+        }
+        for k in [5, 6] {
+            assert!(
+                o.problems
+                    .iter()
+                    .any(|p| p.starts_with(&format!("Not done: step {k}: "))),
+                "\"Not done: step {k}\": {:?}",
+                o.problems
+            );
+        }
+        for k in [1, 2, 3, 4] {
+            assert!(
+                !o.problems
+                    .iter()
+                    .any(|p| p.starts_with(&format!("Not done: step {k}: "))),
+                "no \"Not done: step {k}\" (the batch's own count, or a step built): {:?}",
+                o.problems
+            );
+        }
+    }
 }

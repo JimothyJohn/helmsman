@@ -653,14 +653,16 @@ fn a_step_that_fails_its_checks_twice_ends_the_plan_saying_it_was_tried_twice() 
 }
 
 /// A new project is built on a copy and written once. Step 1 of its plan
-/// passes on the copy; step 2 fails (`how`: its checks, or its answer runs
-/// out of room and its split is the one step), is tried again by itself
-/// and fails again. What was done is written (the files as of step 1, in
-/// the program the engineer names, as any new program is), and the status
-/// says "Steps 1 to 1 of 2 written to <file>; step 2 was not done:
-/// <why>"; the note "Not done: step 2: ..." is on the outcome and in the
-/// change's record in History. Never paused, never "Try this step again".
-fn new_project_step_two_fails_twice(how: &str) {
+/// passes on the copy; then step 2 fails. `how` "checks": its checks fail
+/// on every fix, and it is written with the failed check flagged and not
+/// retried, as before this branch (decided 2026-12-06). `how` "cut off":
+/// its answer runs out of room and its split is the one step, it is tried
+/// again by itself and fails again; with the name asked the page says the
+/// plan stopped at step 2, and then either the name is given (the files
+/// as of step 1 are written, "Not done: step 2: ..." on the outcome and in
+/// History) or, with `cancel`, the name is cancelled (no project, the
+/// reason and the notes kept). Never paused, never "Try this step again".
+fn new_project_step_two_fails_twice(how: &str, cancel: bool) {
     use crate::steps_tests::{PLAN, cut_off};
     let mut h = tall_page();
     sim(&mut h).open_project("blink");
@@ -715,6 +717,108 @@ fn new_project_step_two_fails_twice(how: &str) {
     let page = screen_text(&h);
     let paused =
         h.has("agent run steps") || page.contains("Try this step again") || page.contains("Paused at");
+    if how == "checks" {
+        // The coordinator's decision of 2026-12-06: a new project's step
+        // that fails its checks stays as it was before the retry: written
+        // with the failed check flagged, step 2 asked once (its fixes go
+        // on the same conversation), no retry and no "Not done".
+        if sim(&mut h).program_name.is_some() {
+            sim(&mut h).program_name.as_mut().unwrap().input = "horned".into();
+            h.frame(vec![]);
+            h.press("program ok");
+            h.wait(0.5);
+        }
+        assert!(!sim(&mut h).instruct.busy(), "{how}: the plan ended");
+        assert_eq!(
+            fresh_asks(&mut h, "Step 2 of 2"),
+            1,
+            "{how}: step 2 is not retried"
+        );
+        let o = sim(&mut h).instruct.outcome.clone().expect("an outcome");
+        assert!(
+            o.status.starts_with("Updated ")
+                && o.status.contains(" in 2 steps")
+                && o.status.contains("1 check did not pass"),
+            "{how}: written with the failed check flagged: {:?}",
+            o.status
+        );
+        assert!(
+            !o.problems.iter().any(|p| p.starts_with("Not done")),
+            "{how}: nothing is \"Not done\": {:?}",
+            o.problems
+        );
+        assert!(
+            sim(&mut h)
+                .proj
+                .files
+                .values()
+                .any(|f| f.contains("(* step 2 *)")),
+            "{how}: step 2's code is written"
+        );
+        assert!(!paused, "{how}: no pause: {page}");
+        return;
+    }
+    // A plan that ended early does not present itself as fully checked:
+    // while the name is asked, the page says the plan stopped at step 2
+    // and that step 2 was not done (the coordinator's decision of
+    // 2026-12-06), and neither it nor the OK's tip says every check passed.
+    assert!(
+        sim(&mut h).program_name.is_some(),
+        "{how}: the name of the new program is asked: {page}"
+    );
+    let low = page.to_lowercase();
+    assert!(
+        low.contains("step 2") && (low.contains("not done") || low.contains("stopped")),
+        "{how}: with the name asked, the page says the plan stopped at step 2: {page}"
+    );
+    assert!(
+        !low.contains("every check passed"),
+        "{how}: the page does not say every check passed: {page}"
+    );
+    assert!(
+        !screen_lines(&h)
+            .iter()
+            .any(|l| l.trim() == "checked." || l.trim() == "checked"),
+        "{how}: no bare \"Checked.\": {page}"
+    );
+    let tip = tip_of(&mut h, "program ok");
+    assert!(
+        !tip.contains("every check passed") && tip.trim() != "checked.",
+        "{how}: the OK's tip: {tip:?}"
+    );
+    if cancel {
+        let files = sim(&mut h).proj.files.clone();
+        h.press("program cancel");
+        h.wait(0.5);
+        assert!(sim(&mut h).program_name.is_none(), "the prompt closed");
+        assert_eq!(sim(&mut h).proj.open, "blink", "no project was made");
+        assert_eq!(sim(&mut h).proj.files, files, "nothing was written");
+        let o = sim(&mut h)
+            .instruct
+            .outcome
+            .clone()
+            .expect("an outcome after Cancel");
+        let all = format!("{} {}", o.status, o.problems.join(" "));
+        let low = all.to_lowercase();
+        assert!(
+            low.contains("too big") || low.contains("could not be split"),
+            "Cancel keeps why step 2 was not done: {o:?}"
+        );
+        assert!(
+            o.problems.iter().any(|p| p.starts_with("Not done: step 2: ")),
+            "Cancel keeps the \"Not done\" lines: {o:?}"
+        );
+        assert!(
+            low.contains("no project")
+                || low.contains("not made")
+                || low.contains("not created")
+                || low.contains("nothing was made")
+                || low.contains("was not kept"),
+            "Cancel says no project was made: {all}"
+        );
+        assert!(!paused, "no pause: {page}");
+        return;
+    }
     if sim(&mut h).program_name.is_some() {
         sim(&mut h).program_name.as_mut().unwrap().input = "horned".into();
         h.frame(vec![]);
@@ -726,23 +830,6 @@ fn new_project_step_two_fails_twice(how: &str) {
         "{how}: the plan ended ({tries} answers)"
     );
     let o = sim(&mut h).instruct.outcome.clone().expect("an outcome");
-    if how == "checks" && o.status.contains("did not pass") {
-        // A new project's step whose checks fail is written with the
-        // failed check flagged, as before the retry (seen on the code
-        // before 2026-12-05 too): it never pauses, so the retry does not
-        // reach it. What holds either way: no pause, no "Try this step
-        // again", and step 1's work is in the files.
-        assert!(!paused, "{how}: no pause: {page}");
-        assert!(
-            sim(&mut h)
-                .proj
-                .files
-                .values()
-                .any(|f| f.contains("horn := start;")),
-            "{how}: the files as of step 1 are written"
-        );
-        return;
-    }
     // "Steps 1 to k of n written to <file>"; with k = 1, "Step 1 of 2".
     assert!(
         (o.status.starts_with("Steps 1 to 1 of 2 written to ")
@@ -804,14 +891,39 @@ fn new_project_step_two_fails_twice(how: &str) {
     );
 }
 
+/// 8: a new project's step that fails its checks is written with the
+/// failed check flagged and is not retried, as before this branch.
 #[test]
-fn a_new_projects_plan_whose_step_fails_its_checks_twice_writes_the_steps_done_with_notes() {
-    new_project_step_two_fails_twice("checks");
+fn a_new_projects_step_that_fails_its_checks_is_written_flagged_as_before_and_not_retried() {
+    new_project_step_two_fails_twice("checks", false);
 }
 
 #[test]
 fn a_new_projects_plan_whose_step_runs_out_of_room_twice_writes_the_steps_done_with_notes() {
-    new_project_step_two_fails_twice("cut off");
+    new_project_step_two_fails_twice("cut off", false);
+}
+
+/// 4: the name of a new project whose plan ended early is cancelled: the
+/// outcome keeps why step 2 was not done, the "Not done" lines, and says
+/// no project was made.
+#[test]
+fn cancelling_the_name_of_a_new_project_ended_early_keeps_the_reason_and_the_notes() {
+    new_project_step_two_fails_twice("cut off", true);
+}
+
+/// How many requests asked for a step afresh: one user message that
+/// starts with `step` ("Step 2 of 2").
+fn fresh_asks(h: &mut Harness, step: &str) -> usize {
+    sim(h)
+        .link
+        .sent
+        .iter()
+        .filter(|(_, req)| {
+            let body: serde_json::Value = serde_json::from_str(&req.body).unwrap();
+            let m = body["messages"].as_array().cloned().unwrap_or_default();
+            m.len() == 1 && m[0]["content"].as_str().is_some_and(|c| c.starts_with(step))
+        })
+        .count()
 }
 
 /// 6: Stop while a step is asked for keeps the steps written, drops the
@@ -2684,4 +2796,86 @@ fn no_retry_control_is_left_to_the_keyboard_once_the_plan_ends() {
         );
     }
     assert_eq!(main_st(&h), noted(10), "Enter on Send writes nothing by itself");
+}
+
+// ---- A design batch that ends early, on the Design card (the
+// coordinator's decisions, 2026-12-06) ----
+
+/// 1 and 5 on the page: Build on a three-step design; step 1 passes on
+/// the copy, step 2 runs out of room on its ask and on its retry. The end
+/// is held: the arrow applies it. The design card then reads "Built 1 of
+/// 3" and offers "Build steps 2 to 3 of 3", never steps 2 and 3 as built,
+/// and its Build asks for design step 2.
+#[test]
+fn a_design_batch_ended_early_shows_only_its_finished_step_as_built() {
+    let mut h = page();
+    sim(&mut h).proj.files.insert(
+        crate::design_step::DESIGN_FILE.into(),
+        crate::design_page_tests::three_step_design(),
+    );
+    sim(&mut h).proj.save();
+    sim(&mut h).design.set_base("https://design.example");
+    sim(&mut h)
+        .design_link
+        .inbox
+        .push(crate::claude::Incoming::DesignStatus(
+            r#"{"open": true, "agents": ["design"], "design": {"open": true}}"#.into(),
+        ));
+    h.wait(0.3);
+    assert!(
+        h.has("design build"),
+        "the kept design offers Build: {}",
+        screen_text(&h)
+    );
+    assert!(h.drew("Built 0 of 3"), "{}", screen_text(&h));
+    let horn = LAMP
+        .replace("  lamp : BOOL;\n", "  lamp : BOOL;\n  horn : BOOL;\n")
+        .replace("lamp := start;\n", "lamp := start;\nhorn := start;\n");
+    h.press("design build");
+    h.wait(0.3);
+    assert_eq!(
+        answered(
+            &mut h,
+            &format!(
+                "Why: as asked.\n\n```st\n{horn}```\n\n{}",
+                crate::instruct_tests::horn_follows()
+            )
+        ),
+        1,
+        "step 2 asked"
+    );
+    for _ in 0..2 {
+        crate::steps_tests::cut_off(sim(&mut h));
+        h.wait(0.3);
+    }
+    assert!(
+        !sim(&mut h).instruct.busy(),
+        "the batch ended: {}",
+        screen_text(&h)
+    );
+    assert!(sim(&mut h).instruct.pending.is_some(), "held for Apply");
+    assert_eq!(main_st(&h), LAMP, "nothing written before Apply");
+    assert!(h.has("agent deploy"), "the arrow applies it: {}", screen_text(&h));
+    h.press("agent deploy");
+    h.wait(0.5);
+    assert_eq!(main_st(&h), horn, "Apply wrote the files as of step 1");
+    let page = screen_text(&h);
+    assert!(h.drew("Built 1 of 3"), "only step 1 counts as built: {page}");
+    assert!(
+        !h.drew("Built 3 of 3") && !h.drew("Built 2 of 3"),
+        "steps 2 and 3 are not shown as built: {page}"
+    );
+    assert!(
+        h.drew("Build steps 2 to 3 of 3"),
+        "Build offers steps 2 to 3: {page}"
+    );
+    let n = requests(&mut h);
+    h.press("design build");
+    h.wait(0.3);
+    assert_eq!(requests(&mut h), n + 1, "Build asks");
+    assert!(
+        asked_last(&mut h).contains("Build step 2 of 3"),
+        "the next Build is design step 2: {}",
+        asked_last(&mut h)
+    );
 }
