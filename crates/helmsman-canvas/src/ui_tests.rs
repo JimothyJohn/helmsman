@@ -197,6 +197,7 @@ impl Harness {
     }
 
     /// Where the app drew control `key` last frame.
+    #[track_caller]
     fn rect(&self, key: &str) -> Rect {
         self.app.chrome.rect(key).unwrap_or_else(|| {
             let keys: Vec<&String> = self.app.chrome.hits.iter().map(|(k, _)| k).collect();
@@ -251,6 +252,14 @@ impl Harness {
         out
     }
 
+    /// Whether the last frame drew one of the inspired waiting lines
+    /// followed by `tail` and `after` (Nick, 2026-12-05).
+    fn drew_inspired(&self, tail: &str, after: &str) -> bool {
+        crate::instruct::INSPIRED
+            .iter()
+            .any(|l| self.drew(&format!("{l}{tail}{after}")))
+    }
+
     /// Whether the last frame drew a piece of text containing `needle`.
     fn drew(&self, needle: &str) -> bool {
         fn walk(shape: &egui::Shape, needle: &str) -> bool {
@@ -286,6 +295,27 @@ impl Harness {
         self.app.chrome.rect(key).is_some()
     }
 
+    /// Applies the held change the one way the Describe row offers while
+    /// a deploy can follow: the green arrow at the row's right end. It
+    /// applies the change as a version in History and goes on to deploy
+    /// it (runs it in the page; on a box, opens "What changes on the
+    /// machine" once the save lands). The held change has no Apply tick
+    /// beside it then, and Send is not drawn with the arrow (docs/UI.md,
+    /// Nick 2026-12-05: "even having 2 to me is tacky").
+    #[track_caller]
+    fn apply_by_arrow(&mut self) {
+        assert!(
+            self.app.chrome.rect("agent apply").is_none(),
+            "no Apply tick while the arrow can apply"
+        );
+        assert!(
+            self.app.chrome.rect("agent send").is_none(),
+            "one button at the row's end: the arrow, not Send"
+        );
+        self.press("agent deploy");
+    }
+
+    #[track_caller]
     fn press(&mut self, key: &str) {
         // File, Edit, View and Help are the submenus of the one menu: with
         // it shut, the way to one is the menu button first.
@@ -1714,7 +1744,7 @@ END_PROGRAM",
                 .push(Incoming::Chunk { seq, text });
             h.wait(0.3);
         };
-        assert!(h.drew("Working on it · "), "the clock from the start");
+        assert!(h.drew_inspired("", " · "), "the clock from the start");
         // Nick, 2026-12-04: only the most it should take is shown.
         assert!(
             h.drew("up to 30 s") && !h.drew("takes 5 to 30 s"),
@@ -1730,7 +1760,7 @@ END_PROGRAM",
             ]
             .concat(),
         );
-        assert!(h.drew("Working on it · "), "thinking: the same line");
+        assert!(h.drew_inspired("", " · "), "thinking: an inspired line");
         assert!(
             !h.drew("A comment after the assignment says why"),
             "the thinking itself is never shown"
@@ -1750,7 +1780,7 @@ END_PROGRAM",
         );
         let lines = head.lines().count();
         assert!(lines > 0);
-        assert!(h.drew("Working on it · "), "writing: the same line");
+        assert!(h.drew_inspired("", " · "), "writing: an inspired line");
         assert!(
             !h.has("agent draft") && !h.has("agent plan"),
             "no code or reason in the tab"
@@ -1795,7 +1825,7 @@ END_PROGRAM",
             LAMP,
             "held until Apply"
         );
-        h.press("agent apply");
+        h.apply_by_arrow();
         h.wait(0.3);
         assert_eq!(
             h.app.sim.as_ref().unwrap().proj.files["main.st"],
@@ -1845,7 +1875,7 @@ END_PROGRAM",
         // during the question as its currently posed": while it runs, one
         // line names the step; no head, no list.
         assert!(!h.drew("Doing this in 2 steps"), "no head while it runs");
-        assert!(h.drew("Working on step 1 of 2 · "), "the line names the step");
+        assert!(h.drew_inspired(", step 1 of 2", " · "), "the line names the step");
         assert!(!h.drew("planned"), "what it will do, not how it got there");
         for key in ["agent plan steps", "agent step 1", "agent step 2"] {
             assert!(!h.has(key), "{key} is not shown while the plan runs");
@@ -1891,7 +1921,7 @@ END_PROGRAM",
         h.press("agent send");
         h.wait(4.0);
         // Nick, 2026-12-04: the most it should take, not a range.
-        assert!(h.drew("Working on it · 4 s · up to 30 s"));
+        assert!(h.drew_inspired("", " · 4 s · up to 30 s"));
         // Code that does not compile: the Agent is asked again.
         let v = h.app.sim.as_mut().unwrap();
         let (seq, _) = v.link.sent.last().cloned().unwrap();
@@ -2088,7 +2118,7 @@ END_PROGRAM",
             assert_eq!(v.proj.files["main.st"], LAMP, "held until Apply");
             assert!(v.session.running, "the current program runs on");
         }
-        h.press("agent apply");
+        h.apply_by_arrow();
         h.wait(0.2);
         {
             let v = h.app.sim.as_ref().unwrap();
@@ -2109,40 +2139,32 @@ END_PROGRAM",
         // Nick, 2026-11-23: the clock on the left, the arrows between, all
         // inside the box's width. Nick, 2026-12-03 (docs/UI.md "Enter for
         // the instruction, Enter for the answer, Enter for the deployment"):
-        // Deploy immediately right of Send, so Deploy, not Send, is at the
-        // right end of the row.
+        // Deploy went right of Send. Nick, 2026-12-05 ("even having
+        // 2 to me is tacky"): one button at the row's right end; with the
+        // change applied and running, nothing waits, so it is Send.
         {
-            let [clock, back, forward, send, deploy, field] = [
+            assert!(!h.has("agent deploy"), "the change runs: no arrow beside Send");
+            let [clock, back, forward, send, field] = [
                 "agent versions",
                 "agent back",
                 "agent forward",
                 "agent send",
-                "agent deploy",
                 "agent instruction",
             ]
             .map(|k| h.rect(k));
             assert!(
                 clock.right() <= back.left() + 1.0
                     && back.right() <= forward.left() + 1.0
-                    && forward.right() <= send.left() + 1.0
-                    && send.right() <= deploy.left() + 1.0,
-                "clock, back, forward, send, deploy: {clock:?} {back:?} {forward:?} {send:?} {deploy:?}"
+                    && forward.right() <= send.left() + 1.0,
+                "clock, back, forward, send: {clock:?} {back:?} {forward:?} {send:?}"
             );
             assert!(
-                deploy.left() - send.right() <= 12.0,
-                "Deploy immediately right of Send: {send:?} {deploy:?}"
+                clock.left() >= field.left() - 1.0 && send.right() <= field.right() + 1.0,
+                "inside the box's width: {clock:?} {send:?} in {field:?}"
             );
             assert!(
-                clock.left() >= field.left() - 1.0 && deploy.right() <= field.right() + 1.0,
-                "inside the box's width: {clock:?} {deploy:?} in {field:?}"
-            );
-            assert!(
-                (deploy.right() - field.right()).abs() <= 4.0,
-                "Deploy at the right end: {deploy:?} under {field:?}"
-            );
-            assert!(
-                (deploy.height() - send.height()).abs() <= 1.0,
-                "Deploy at Send's height: {send:?} {deploy:?}"
+                (send.right() - field.right()).abs() <= 4.0,
+                "Send at the right end: {send:?} under {field:?}"
             );
             // Every control drawn in the row, none on another.
             let row: Vec<(String, egui::Rect)> = h
@@ -2158,7 +2180,7 @@ END_PROGRAM",
                 })
                 .cloned()
                 .collect();
-            assert!(row.len() >= 6, "six buttons share the row: {row:?}");
+            assert!(row.len() >= 5, "five buttons share the row: {row:?}");
             for (i, (a, ra)) in row.iter().enumerate() {
                 for (b, rb) in &row[i + 1..] {
                     assert!(ra.intersect(*rb).width() <= 1.0, "{a} {ra:?} overlaps {b} {rb:?}");
@@ -2185,7 +2207,7 @@ END_PROGRAM",
         h.wait(0.2);
         let main = |h: &Harness| h.app.sim.as_ref().unwrap().proj.files["main.st"].clone();
         assert_eq!(main(&h), new, "held until Apply");
-        h.press("agent apply");
+        h.apply_by_arrow();
         h.wait(0.2);
         assert_eq!(main(&h), newer);
         assert!(
@@ -3455,7 +3477,8 @@ mod chrome {
         h.wait(0.3);
         assert!(h.app.chrome.devices_open());
         assert!(h.has("devices blank"), "the blank space is there to right-click");
-        // The blink example has no map: nothing listed, and read-only.
+        // The blink example has no map: no device, its ports under
+        // Simulated alone, and read-only.
         assert!(!h.has("device box"));
         h.app.chrome.advanced = true;
         h.right_click(h.rect("devices blank").center());
@@ -3483,8 +3506,16 @@ mod chrome {
         h.wait(0.3);
         assert!(h.has("device e1213"), "the declared device");
         assert!(h.has("point di0") && h.has("point do0"), "its points under it");
-        assert!(h.has("device box"), "the box's own channels, implied by a signal");
+        // The box's own channels are simulated: under Simulated, last
+        // (Nick, 2026-12-05), not an entry of their own.
+        assert!(!h.has("device box"), "no box entry");
+        assert!(h.has("device sim"), "the Simulated entry");
         assert!(h.has("point lamp"));
+        assert!(
+            h.rect("point lamp").top() > h.rect("device sim").top()
+                && h.rect("device sim").top() > h.rect("point do0").top(),
+            "lamp is under Simulated, after the device's points"
+        );
         // Folding a device hides its points.
         h.press("device e1213");
         h.wait(0.2);
@@ -6392,8 +6423,9 @@ mod boxed {
 
     /// Nick, 2026-11-26: on a box the Agent (Describe) tab has no heading
     /// at all: no mode toggle, no title, and no status dot row (whether
-    /// the answer service can be reached shows on Send). The instruction,
-    /// Send and Deploy come first, on the page.
+    /// the answer service can be reached shows on Send). The instruction
+    /// and the row's one button (Send, with nothing described) come
+    /// first, on the page.
     #[test]
     fn on_a_box_the_agent_tab_has_no_heading_and_the_field_comes_first() {
         for docked_right in [false, true] {
@@ -6409,7 +6441,13 @@ mod boxed {
             }
             assert!(!h.drew("Change the program") && !h.drew("Get help"), "no title");
             let tab = h.rect("agent tab");
-            for k in ["agent instruction", "agent send", "agent deploy"] {
+            // Nothing described: the row's one button is Send (Nick
+            // 2026-12-05: "even having 2 to me is tacky").
+            assert!(
+                !h.has("agent deploy"),
+                "docked right={docked_right}: no arrow beside Send"
+            );
+            for k in ["agent instruction", "agent send"] {
                 let r = h.rect(k);
                 assert!(
                     r.bottom() <= h.size.y && tab.contains_rect(r),
@@ -6648,8 +6686,24 @@ mod boxed {
         h.press("pane devices");
         h.wait(0.3);
         assert!(h.app.chrome.devices_open());
-        assert!(h.has("device rio") && h.has("device box"), "both devices");
+        // The box's own channel is simulated: under Simulated, after rio
+        // (Nick, 2026-12-05), not an entry of its own.
+        assert!(
+            h.has("device rio") && h.has("device sim") && !h.has("device box"),
+            "rio, and Simulated in place of box"
+        );
         assert!(h.has("point part") && h.has("point ready"), "their points");
+        let top = |k: &str| h.rect(k).top();
+        assert!(
+            top("device rio") < top("point part")
+                && top("point part") < top("device sim")
+                && top("device sim") < top("point ready"),
+            "part under rio, ready under Simulated, last"
+        );
+        assert!(
+            !h.has("edit device sim") && !h.has("delete device sim") && !h.has("add io sim"),
+            "Simulated has no Edit, Delete or + Add I/O"
+        );
         h.app.chrome.advanced = true;
         h.right_click(h.rect("devices blank").center());
         assert!(h.has("menu new device"));
@@ -8290,6 +8344,7 @@ mod shell;
 mod show_changes;
 mod sim_points;
 mod sim_popup;
+mod simulated_device;
 mod skipper_clock;
 mod space_snap;
 mod start_state;
