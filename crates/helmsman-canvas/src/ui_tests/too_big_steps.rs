@@ -631,11 +631,7 @@ fn a_paused_plan_still_lists_its_steps_with_the_done_ones_passed() {
     let mut h = page();
     let (left, right) = (h.rect("left"), h.rect("right"));
     step_one_written(&mut h);
-    assert_one_line_no_steps(
-        &h,
-        ", step 2 of 3",
-        "step 2 asked once step 1 was written",
-    );
+    assert_one_line_no_steps(&h, ", step 2 of 3", "step 2 asked once step 1 was written");
     // Step 2 runs out of room (no checked answer of it), so a split that
     // comes back as the one step pauses; a checked answer over the cap
     // would be held whole instead (Nick, 2026-12-04; docs/FEATURES.md,
@@ -2092,26 +2088,53 @@ fn a_change_after_a_plan_marks_against_its_own_before() {
 /// the ... expected"), drawn at the panel's default width leaves both
 /// panels where they were, and page time laps every line.
 #[test]
-fn every_inspired_waiting_line_at_step_twelve_of_twelve_leaves_the_panels_their_width() {
+fn every_inspired_waiting_line_at_step_twelve_of_sixteen_leaves_the_panels_their_width() {
     let mut h = page();
     let (left, right) = (h.rect("left"), h.rect("right"));
     type_and_send(&mut h, INSTRUCTION);
     assert_eq!(in_frames(&mut h, &answer(&noted(31))), 1, "a plan is asked for");
-    let twelve = ["Add one more note as a comment line just before the end."; 12];
-    assert_eq!(in_frames(&mut h, &plan(&twelve)), 1, "then step 1");
-    // Each step is a small one, written as it comes; step 12 is then in flight.
-    for k in 1..12 {
+    // A plan has at most six steps; a step over the cap is split, and each
+    // split adds to the count, so the count reaches two digits that way.
+    let texts: Vec<String> = (1..=16)
+        .map(|k| format!("Add note {k}, note {k}, as a comment line just before the end."))
+        .collect();
+    let all: Vec<&str> = texts.iter().map(String::as_str).collect();
+    assert_eq!(in_frames(&mut h, &plan(&all[..6])), 1, "then step 1");
+    // Step 1 is over the cap: split into six parts (eleven steps).
+    assert_eq!(in_frames(&mut h, &answer(&noted(31))), 1, "step 1 split");
+    assert_eq!(in_frames(&mut h, &plan(&all[6..12])), 1, "six parts");
+    // Its six parts are small and written as they come; then step 7 (the
+    // plan's second) is over the cap and is split into six too (sixteen).
+    for k in 1..=6 {
         assert_eq!(
-            in_frames(&mut h, &answer(&noted(31 + k))),
+            in_frames(&mut h, &answer(&noted(k))),
             1,
-            "step {} is written and step {} asked",
-            k,
-            k + 1
+            "part {k} is written and the next asked: {}",
+            screen_text(&h)
         );
     }
+    assert_eq!(in_frames(&mut h, &answer(&noted(40))), 1, "step 7 split");
+    assert_eq!(in_frames(&mut h, &plan(&all[10..16])), 1, "six parts of it");
+    // Steps 7 to 11 are small and written as they come; step 12 is asked.
+    for k in 7..12 {
+        assert_eq!(
+            in_frames(&mut h, &answer(&noted(k))),
+            1,
+            "step {k} is written and the next asked: {}",
+            screen_text(&h)
+        );
+    }
+    let of = text_of(&h, "agent working");
+    let total: usize = of
+        .split(", step 12 of ")
+        .nth(1)
+        .and_then(|t| t.split(' ').next())
+        .and_then(|t| t.parse().ok())
+        .unwrap_or_else(|| panic!("step 12 of a long plan: {of:?}"));
+    let words = format!(", step 12 of {total}");
     let mut seen = std::collections::BTreeSet::new();
     for tick in 0..crate::instruct::INSPIRED.len() {
-        assert_one_line_no_steps(&h, ", step 12 of 12", "step 12 in flight");
+        assert_one_line_no_steps(&h, &words, "step 12 in flight");
         let (_, _, line) = clock_of(&h);
         let words = line.split(" · ").next().unwrap_or_default().to_string();
         seen.insert(words);
