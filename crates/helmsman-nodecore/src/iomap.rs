@@ -1237,6 +1237,8 @@ fn point_line(t: &[&str], n: usize, taken: &Taken) -> Result<Placed, Bad> {
                 alloc::format!("{name}: sim takes no address ({word:?}); only KEY=VALUE options"),
             ));
         }
+        // The display keys first, so a repeat of one names the point.
+        display_options(name, ty, rest, n)?;
         params(rest, n)?;
     } else if taken.devices.is_empty() {
         return Err(bad(n, "the device line comes before its points"));
