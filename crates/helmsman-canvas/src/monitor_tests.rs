@@ -1955,3 +1955,580 @@ fn the_new_cards_and_issues_cannot_change_the_machine() {
     let review = &h.app.review.as_ref().unwrap().sent;
     assert!(review.iter().all(|r| r.method == Method::Get), "{review:?}");
 }
+
+// ---- the reviewer's round: what the redesign must still say or hold ----
+
+/// A box with `programs`, its page on the Monitor at `size`, fed until
+/// every program in `want` has tiles.
+fn box_of(programs: &[(&str, &str)], want: &[&str], size: Vec2) -> (Bench, Harness) {
+    let b = Bench::with(programs);
+    let mut app = App::boxed();
+    app.open_monitor();
+    let mut h = Harness::new(app, size);
+    let mut sent = Vec::new();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    loop {
+        serve(&mut h, &b, &mut sent);
+        let now = h.time;
+        let state = &mut h.app.boxv.as_mut().unwrap().state;
+        for (name, data) in b.events("/api/events", 1) {
+            state.apply(Msg::Event(Stream::Values, name, data), now);
+        }
+        for (name, data) in b.events(crate::remote::TRACES_URL, 2) {
+            state.apply(Msg::Event(Stream::Traces, name, data), now);
+        }
+        h.frame(vec![]);
+        let groups = h.groups();
+        if want
+            .iter()
+            .all(|w| groups.iter().any(|g| g.program == *w && g.tiles.len() > 2))
+        {
+            serve(&mut h, &b, &mut sent);
+            settle(&mut h, &b);
+            return (b, h);
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "no tiles for {want:?}: {groups:?}"
+        );
+    }
+}
+
+/// The values stream fails `n` times in a row after delivering: the first
+/// failure is the controller ending it and is retried at once.
+fn lose_link(h: &mut Harness, n: u32) {
+    let now = h.time;
+    let state = &mut h.app.boxv.as_mut().unwrap().state;
+    for _ in 0..=n {
+        state.apply(Msg::Failed(Stream::Values), now);
+    }
+    for _ in 0..3 {
+        h.frame(vec![]);
+    }
+}
+
+/// The controller answers again.
+fn regain_link(h: &mut Harness, b: &Bench) {
+    let now = h.time;
+    h.app
+        .boxv
+        .as_mut()
+        .unwrap()
+        .state
+        .apply(Msg::Opened(Stream::Values), now);
+    settle(h, b);
+}
+
+/// `/api/devices` as the controller wrote it.
+fn post_devices(h: &mut Harness, b: &Bench, json: &str) {
+    let now = h.time;
+    h.app
+        .boxv
+        .as_mut()
+        .unwrap()
+        .state
+        .apply(Msg::Got(Fetch::Devices, Ok(json.into())), now);
+    settle(h, b);
+}
+
+/// The lines of text drawn inside `key`'s hit box.
+fn said_in(h: &Harness, key: &str) -> Vec<String> {
+    text_in(h, h.rect(key))
+}
+
+fn lower(lines: &[String]) -> String {
+    lines.join("\n").to_lowercase()
+}
+
+#[test]
+fn a_device_that_has_not_reported_yet_is_never_all_good() {
+    let (b, mut h) = box_all_well();
+    post_devices(&mut h, &b, r#"[{"name":"mdrive","state":"unknown"}]"#);
+    let vis = visible(&h);
+    assert!(
+        !verdict_says(&h, "All good"),
+        "All good beside a device that has not reported:\n{vis}"
+    );
+    assert!(
+        verdict_says(&h, "Needs attention") || verdict_says(&h, "Problem"),
+        "the verdict is neither Needs attention nor Problem:\n{vis}"
+    );
+    let issue = lower(&said_in(&h, "monitor issue 0"));
+    assert!(
+        issue.contains("mdrive") && issue.contains("yet"),
+        "no plain issue that mdrive has not connected yet: {issue:?}\n{vis}"
+    );
+}
+
+#[test]
+fn a_device_the_controller_restarts_on_purpose_is_attention_and_no_wiring_advice() {
+    let (b, mut h) = box_all_well();
+    post_devices(
+        &mut h,
+        &b,
+        r#"[{"name":"mdrive","state":"down","health":"lost","restarting":true,"error":"restarting for its configuration"}]"#,
+    );
+    let vis = visible(&h);
+    assert!(
+        verdict_says(&h, "Needs attention"),
+        "a deliberate restart is not Needs attention:\n{vis}"
+    );
+    assert!(
+        !verdict_says(&h, "Problem"),
+        "a deliberate restart is a Problem:\n{vis}"
+    );
+    let issue = lower(&said_in(&h, "monitor issue 0"));
+    assert!(
+        issue.contains("restarting") && issue.contains("configuration") && issue.contains("by itself"),
+        "the issue does not say it restarts for its configuration and returns by itself: {issue:?}"
+    );
+    let row = lower(&said_in(&h, "monitor device mdrive"));
+    for (what, text) in [("the issue", &issue), ("the Devices row", &row)] {
+        for advice in ["wiring", "power", "cable", "address", "network", "make sure"] {
+            assert!(
+                !text.contains(advice),
+                "{what} gives wiring advice ({advice:?}): {text:?}"
+            );
+        }
+    }
+}
+
+/// A feed with the programs and the trouble a test hands it.
+struct Hand {
+    runs: Vec<Fresh>,
+    trouble: Option<&'static str>,
+}
+
+impl Feed for Hand {
+    fn programs(&self, _now: f64) -> Vec<Program<'_>> {
+        self.runs
+            .iter()
+            .enumerate()
+            .map(|(i, f)| Program {
+                name: format!("p{i}"),
+                run: Run::Running,
+                period_ms: Some(10.0),
+                scans: 5,
+                src: None,
+                values: None,
+                fresh: f.clone(),
+                note: None,
+                load: None,
+            })
+            .collect()
+    }
+
+    fn trouble(&self, _now: f64) -> Option<String> {
+        self.trouble.map(str::to_string)
+    }
+}
+
+fn claims_fewer_than_all(text: &str) -> bool {
+    // "1 of 2 running": a count that puts programs among those not running.
+    let words: Vec<&str> = text.split(|c: char| !c.is_alphanumeric()).collect();
+    words
+        .windows(3)
+        .any(|w| matches!((w[0].parse::<u32>(), w[1], w[2].parse::<u32>()), (Ok(n), "of", Ok(m)) if n < m))
+}
+
+#[test]
+fn under_no_data_the_line_states_nothing_the_page_does_not_know() {
+    // Pure: the controller cannot be reached, though the last reads said running.
+    let feed = Hand {
+        runs: vec![Fresh::Live, Fresh::Live],
+        trouble: Some("no data"),
+    };
+    let h = crate::monitor_health::health(&feed, 10.0, &[], &[], false);
+    assert_eq!(h.level, crate::monitor_health::Level::NoData);
+    let sub = h.sub.to_lowercase();
+    assert!(
+        !sub.contains("running") && !sub.contains("connected"),
+        "No data, yet the line says {:?}",
+        h.sub
+    );
+    // On screen: silent, and the controller lost.
+    let (b, mut h, _) = box_line();
+    let end = h.time + STALE_AFTER + 2.0;
+    while h.time < end {
+        h.frame(vec![]);
+    }
+    assert!(verdict_says(&h, "No data"));
+    let said = lower(&said_in(&h, "monitor health"));
+    assert!(
+        !said.contains("running") && !said.contains("connected"),
+        "silent controller, and the verdict says: {said:?}"
+    );
+    assert!(
+        said.contains("ago"),
+        "no word on how old the last data is: {said:?}"
+    );
+    settle(&mut h, &b);
+    lose_link(&mut h, 2);
+    let end = h.time + STALE_AFTER + 2.0;
+    while h.time < end {
+        h.frame(vec![]);
+    }
+    assert!(verdict_says(&h, "No data"), "{}", visible(&h));
+    let said = lower(&said_in(&h, "monitor health"));
+    assert!(
+        !said.contains("running") && !said.contains("connected"),
+        "lost controller, and the verdict says: {said:?}"
+    );
+}
+
+#[test]
+fn a_merely_stale_program_is_not_counted_as_not_running() {
+    let feed = Hand {
+        runs: vec![
+            Fresh::Live,
+            Fresh::Stale {
+                age: Some(5.0),
+                why: "no new data".into(),
+            },
+        ],
+        trouble: None,
+    };
+    let h = crate::monitor_health::health(&feed, 10.0, &[], &[], false);
+    assert_ne!(h.level, crate::monitor_health::Level::Good, "stale reads as good");
+    let mut texts = vec![h.sub.clone()];
+    for c in &h.cards {
+        texts.push(format!("{} {} {}", c.word, c.value, c.detail));
+    }
+    for t in &texts {
+        assert!(
+            !claims_fewer_than_all(t),
+            "a program that is only stale is counted as not running: {t:?}"
+        );
+    }
+}
+
+#[test]
+fn an_operator_does_not_see_scan_detail_in_the_scan_cards_tooltip() {
+    let (b, mut h, _) = box_line();
+    h.app.chrome = Chrome::restored("scan=1");
+    h.sign_in(Some("engineer"));
+    settle(&mut h, &b);
+    hover_fresh(&mut h, &b, "monitor card scan");
+    let engineer = visible(&h).to_lowercase();
+    assert!(
+        engineer.contains("jitter"),
+        "the engineer's Scan card shows no jitter, so this test sees nothing:\n{engineer}"
+    );
+    unhover(&mut h);
+    for role in [Some("operator"), Some("viewer"), None] {
+        h.sign_in(role);
+        settle(&mut h, &b);
+        hover_fresh(&mut h, &b, "monitor card scan");
+        let said = visible(&h).to_lowercase();
+        for detail in ["jitter", "scan time"] {
+            assert!(
+                !said.contains(detail),
+                "{role:?} sees {detail:?} in or under the Scan card:\n{said}"
+            );
+        }
+        unhover(&mut h);
+    }
+}
+
+/// No-data text that stays on screen when the page is scrolled.
+fn pinned_no_data(h: &mut Harness) -> Result<(), String> {
+    let p = Pos2::new(h.size.x / 2.0, 300.0);
+    h.scroll(p, 5000.0);
+    let top = seen(h);
+    h.scroll(p, -5000.0);
+    let bottom = seen(h);
+    let moved = bottom
+        .iter()
+        .any(|b| !top.iter().any(|t| t.text == b.text && t.rect == b.rect));
+    let pinned = bottom.iter().any(|b| {
+        let low = b.text.to_lowercase();
+        (low.contains("no current data") || low.contains("no data"))
+            && b.rect.intersect(b.clip).is_positive()
+            && top.iter().any(|t| t.text == b.text && t.rect == b.rect)
+    });
+    if pinned {
+        Ok(())
+    } else {
+        Err(format!(
+            "no line about missing data stays in view (page moved: {moved}):\n{}",
+            bottom
+                .iter()
+                .map(|s| s.text.clone())
+                .collect::<Vec<_>>()
+                .join("\n")
+        ))
+    }
+}
+
+#[test]
+fn no_data_stays_in_view_at_every_drill_level_and_scroll() {
+    let (b, mut h, _) = box_line();
+    settle(&mut h, &b);
+    lose_link(&mut h, 2);
+    h.press("popup hide");
+    for _ in 0..10 {
+        h.frame(vec![]);
+    }
+    assert!(
+        !h.drew("Its programs keep running on the"),
+        "the notice is still up"
+    );
+    // A short window, so the page has to scroll.
+    h.size = Vec2::new(1400.0, 600.0);
+    for _ in 0..3 {
+        h.frame(vec![]);
+    }
+    let mut bad = Vec::new();
+    let path = [None, Some("tile line/S1."), Some("tile line/S1.INFEED.")];
+    for (level, next) in path.into_iter().enumerate() {
+        if let Some(next) = next {
+            h.press(next);
+            for _ in 0..3 {
+                h.frame(vec![]);
+            }
+        }
+        if let Err(e) = pinned_no_data(&mut h) {
+            bad.push(format!("level {level} ({:?}): {e}", h.app.monitor.at));
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+/// How many times the lost-link notice's second sentence is drawn.
+fn notices(h: &Harness) -> usize {
+    seen(h)
+        .iter()
+        .filter(|s| s.text.contains("Its programs keep running on the"))
+        .count()
+}
+
+/// Layers above the page: a floating popup is one.
+fn floating(h: &Harness) -> usize {
+    h.ctx.memory(|m| {
+        m.areas()
+            .visible_layer_ids()
+            .into_iter()
+            .filter(|l| matches!(l.order, egui::Order::Foreground | egui::Order::Middle))
+            .count()
+    })
+}
+
+#[test]
+fn the_lost_link_notice_is_inline_on_the_monitor_and_floating_on_the_editor_in_the_controllers_words() {
+    let (_b, mut h, _) = box_line();
+    lose_link(&mut h, 2);
+    assert_eq!(notices(&h), 1, "on the Monitor:\n{}", visible(&h));
+    assert_eq!(floating(&h), 0, "a floating popup over the Monitor");
+    let all = visible(&h);
+    assert_no_box_or_agent_words(&all);
+    assert!(
+        seen(&h)
+            .iter()
+            .any(|s| s.text.contains("controller") && s.text.contains("dropped")),
+        "the notice does not say the controller connection dropped:\n{all}"
+    );
+    h.press("editor");
+    h.frame(vec![]);
+    assert_eq!(notices(&h), 1, "on the Editor:\n{}", visible(&h));
+    assert!(floating(&h) >= 1, "the Editor draws no floating popup");
+    h.press("monitor");
+    h.frame(vec![]);
+    assert_eq!(notices(&h), 1);
+    assert_eq!(floating(&h), 0, "a floating popup came back over the Monitor");
+}
+
+fn assert_no_box_or_agent_words(text: &str) {
+    let leaks = box_or_agent_lines(text, "notice");
+    assert!(leaks.is_empty(), "{}", leaks.join("\n"));
+}
+
+#[test]
+fn hide_hides_the_notice_and_once_pressed_never_fires_again_by_itself() {
+    let (b, mut h, _) = box_line();
+    lose_link(&mut h, 2);
+    assert_eq!(notices(&h), 1);
+    h.press("popup hide");
+    for _ in 0..30 {
+        h.frame(vec![]);
+    }
+    assert_eq!(notices(&h), 0, "Hide did not hide:\n{}", visible(&h));
+    // Back, then gone again: nobody pressed Hide this time.
+    regain_link(&mut h, &b);
+    assert_eq!(notices(&h), 0);
+    lose_link(&mut h, 2);
+    for _ in 0..30 {
+        h.frame(vec![]);
+    }
+    assert_eq!(
+        notices(&h),
+        1,
+        "the second loss is hidden by the old press:\n{}",
+        visible(&h)
+    );
+}
+
+#[test]
+fn simulate_switches_only_when_pressed_and_never_again_by_itself() {
+    let (b, mut h, _) = box_line();
+    lose_link(&mut h, 4);
+    for _ in 0..60 {
+        h.frame(vec![]);
+    }
+    assert_eq!(h.app.source, Source::Box, "switched to the simulation unasked");
+    assert_eq!(notices(&h), 1);
+    assert!(
+        h.app.chrome.rect("popup simulate").is_some(),
+        "no Simulate offered"
+    );
+    h.press("popup simulate");
+    h.frame(vec![]);
+    assert_eq!(h.app.source, Source::Sim, "Simulate did not switch");
+    // The person goes back to the controller; it is lost again, unasked.
+    h.app.source = Source::Box;
+    h.app.screen = Screen::Monitor;
+    regain_link(&mut h, &b);
+    lose_link(&mut h, 4);
+    for _ in 0..60 {
+        h.frame(vec![]);
+    }
+    assert_eq!(
+        h.app.source,
+        Source::Box,
+        "the old Simulate press fired again by itself"
+    );
+    assert_eq!(notices(&h), 1, "no notice the second time:\n{}", visible(&h));
+}
+
+#[test]
+fn a_page_switch_draws_the_notice_exactly_once_in_every_frame() {
+    let (_b, mut h, _) = box_line();
+    lose_link(&mut h, 2);
+    for key in ["editor", "monitor", "editor", "monitor"] {
+        let at = h.rect(key).center();
+        let button = |pressed| Event::PointerButton {
+            pos: at,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        for (i, ev) in [Event::PointerMoved(at), button(true), button(false)]
+            .into_iter()
+            .enumerate()
+        {
+            h.frame(vec![ev]);
+            assert_eq!(
+                notices(&h),
+                1,
+                "switching to {key}, frame {i}: the notice is drawn {} times",
+                notices(&h)
+            );
+        }
+        for i in 0..3 {
+            h.frame(vec![]);
+            assert_eq!(notices(&h), 1, "after switching to {key}, frame {i}");
+        }
+    }
+}
+
+#[test]
+fn output_tiles_of_two_programs_with_the_same_instance_name_say_which_program_they_are_of() {
+    let (_b, mut h) = box_of(
+        &[("alpha", LINE), ("beta", LINE)],
+        &["alpha", "beta"],
+        Vec2::new(1920.0, 1080.0),
+    );
+    h.frame(vec![]);
+    let mut bad = Vec::new();
+    for (key, own, other) in [
+        ("tile alpha/S1.", "alpha", "beta"),
+        ("tile beta/S1.", "beta", "alpha"),
+    ] {
+        let said = lower(&said_in(&h, key));
+        if !said.contains(own) || said.contains(other) {
+            bad.push(format!("{key} says {said:?}: not clearly {own}'s"));
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+/// A line whose instances have long names, so the crumbs run deep and wide.
+fn long_line() -> String {
+    LINE.replace("s1", "station_number_one_with_a_long_name")
+        .replace("infeed", "infeed_motor_with_an_extremely_long_instance_name")
+}
+
+/// The controls of the toolbar and the crumbs never share a pixel.
+fn toolbar_clashes(h: &Harness, what: &str) -> Vec<String> {
+    let hits = &h.app.chrome.hits;
+    let crumbs: Vec<&(String, Rect)> = hits
+        .iter()
+        .filter(|(k, _)| k.starts_with("monitor crumb"))
+        .collect();
+    let controls: Vec<&(String, Rect)> = hits
+        .iter()
+        .filter(|(k, _)| ["run", "stop", "step", "restart", "monitor scan"].contains(&k.as_str()))
+        .collect();
+    let w = h.size.x;
+    let mut bad = Vec::new();
+    for (ck, cr) in &crumbs {
+        if cr.right() > w + 1.0 || cr.left() < -1.0 {
+            bad.push(format!("{what} at {w} pt: {ck} {cr:?} is off the screen"));
+        }
+        for (k, r) in &controls {
+            let o = cr.intersect(*r);
+            if o.width() > 1.0 && o.height() > 1.0 {
+                bad.push(format!("{what} at {w} pt: {ck} {cr:?} overlaps {k} {r:?}"));
+            }
+        }
+    }
+    bad
+}
+
+#[test]
+fn the_transport_and_scan_detail_never_overlap_the_crumbs_from_a_phone_to_a_tv() {
+    let long = long_line();
+    let mut bad = Vec::new();
+    for w in [390.0, 480.0, 600.0, 900.0, 1400.0, 1920.0] {
+        let size = Vec2::new(w, 900.0);
+        // A controller, an engineer: Stop, Run, Restart and Scan detail.
+        let (b, mut h) = box_of(&[("line", long.as_str())], &["line"], size);
+        h.sign_in(Some("engineer"));
+        settle(&mut h, &b);
+        for depth in 0..3 {
+            bad.extend(toolbar_clashes(&h, &format!("the controller, depth {depth}")));
+            let next = h
+                .app
+                .chrome
+                .hits
+                .iter()
+                .map(|(k, _)| k.clone())
+                .find(|k| k.starts_with("tile line/"));
+            let Some(next) = next else { break };
+            h.press(&next);
+            settle(&mut h, &b);
+        }
+        // The simulation: run or stop, step, restart.
+        let mut s = App::sim();
+        s.open_monitor();
+        let mut s = Harness::new(s, size);
+        s.app.sim.as_mut().unwrap().load(&long, "long");
+        s.app.sim.as_mut().unwrap().session.set_running(true);
+        for _ in 0..30 {
+            s.frame(vec![]);
+        }
+        for depth in 0..3 {
+            bad.extend(toolbar_clashes(&s, &format!("the simulation, depth {depth}")));
+            let next = s
+                .app
+                .chrome
+                .hits
+                .iter()
+                .map(|(k, _)| k.clone())
+                .find(|k| k.starts_with("tile line/") || k.starts_with("tile long/"));
+            let Some(next) = next else { break };
+            s.press(&next);
+            s.frame(vec![]);
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
