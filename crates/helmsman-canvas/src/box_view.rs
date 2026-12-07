@@ -1889,10 +1889,13 @@ impl BoxView {
 
     /// The outcome of the last instruction, in Messages.
     pub(crate) fn log_agent(&mut self) {
+        let kept = self.instruct.take_steps_kept();
         let Some(o) = &self.instruct.outcome else { return };
-        // Only an answer that was written waits to be deployed; a refusal,
-        // a reply without code, a failure or an Undo does not.
-        self.agent_pending = o.kind == crate::instruct::Kind::Applied;
+        // Only an answer that was written waits to be deployed, or the
+        // steps a plan saved before one of its steps failed twice; a
+        // refusal, a reply without code, another failure or an Undo does
+        // not.
+        self.agent_pending = o.kind == crate::instruct::Kind::Applied || kept;
         self.log.outcome(self.agent_at, o);
     }
 

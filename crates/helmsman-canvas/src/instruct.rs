@@ -783,6 +783,11 @@ pub struct Instruct {
     /// instruction and the step (from 0). Paused again there, the plan
     /// ends with what its steps did ([`Self::retry_or_end`]).
     pub(crate) auto_retried: Option<(String, usize)>,
+    /// The plan just ended after a step failed twice, with steps it
+    /// applied one at a time already in the project: on a box they wait
+    /// for a deploy, as a written answer does ([`Self::end_plan`]). Read
+    /// once, when the outcome is logged ([`Self::take_steps_kept`]).
+    pub(crate) steps_kept: bool,
 }
 
 /// What became of an answer that changes more than one step may
@@ -878,6 +883,13 @@ impl Instruct {
         o.problems.clone_from(&self.step_notes);
         self.outcome = Some(o);
         self.recall_held(&run.instruction, &run.project);
+    }
+
+    /// Whether the outcome just set ended a plan with steps it applied
+    /// one at a time, which wait for a deploy ([`Self::end_plan`]). Reads
+    /// it once.
+    pub fn take_steps_kept(&mut self) -> bool {
+        std::mem::take(&mut self.steps_kept)
     }
 
     /// Puts the instruction last sent back in the box, to change and send
@@ -1445,6 +1457,7 @@ impl Instruct {
             .collect();
         let tried = format!("tried twice: {}", why.trim_end_matches('.'));
         if applied_by_step(plan) || k == 0 {
+            self.steps_kept = applied_by_step(plan) && k > 0;
             let notes = std::mem::take(&mut self.step_notes);
             self.run = Some(run);
             self.failed(&tried);
@@ -1501,9 +1514,11 @@ impl Instruct {
             why: why_last,
             instruction: run.instruction.clone(),
         };
-        // Every step after this one is dropped: the plan ends with this write.
+        // Every step after this one is dropped: the plan ends with this
+        // write, and no longer waits on the step that failed.
         if let Mode::Steps(plan) = &mut run.mode {
             plan.steps.truncate(k);
+            plan.state = PlanState::Running;
         }
         self.run = Some(run);
         Step::Apply(apply)
