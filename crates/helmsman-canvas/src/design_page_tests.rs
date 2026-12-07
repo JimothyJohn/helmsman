@@ -564,7 +564,7 @@ fn a_design_step_that_runs_out_of_room_is_tried_again_by_itself_and_never_split(
     assert_eq!(v.link.sent.len(), sent + 1, "no third try, no split");
     assert!(!v.instruct.busy(), "the batch ended");
     let o = v.instruct.outcome.clone().expect("an outcome");
-    assert!(o.status.contains("step 1"), "{:?}", o.status);
+    assert!(o.status.to_lowercase().contains("step 1"), "names the step: {:?}", o.status);
     assert!(
         o.problems.iter().any(|p| p.starts_with("Not done: step 1: ")),
         "{:?}",

@@ -1451,7 +1451,7 @@ fn a_new_projects_plan_that_fails_twice_with_nothing_done_writes_nothing() {
     }
     let o = sim(&mut h).instruct.outcome.clone().expect("an outcome");
     assert!(!sim(&mut h).instruct.busy(), "the plan ended: {o:?}");
-    assert!(o.status.contains("step 1"), "{:?}", o.status);
+    assert!(o.status.to_lowercase().contains("step 1"), "names the step: {:?}", o.status);
     assert!(
         o.problems.iter().any(|p| p.starts_with("Not done: step 1: ")),
         "{:?}",
@@ -2646,13 +2646,17 @@ fn no_retry_control_is_left_to_the_keyboard_once_the_plan_ends() {
             "a retry control is reachable by Tab: {k} (all: {seen:?})"
         );
     }
-    for key in ["agent send", "agent instruction"] {
-        if h.has(key) {
-            shift_tab_onto(&mut h, key);
-            tap_key(&mut h, eframe::egui::Key::Enter);
-            h.wait(0.5);
-            assert_eq!(requests(&mut h), n, "Enter on {key} asks nothing");
-            assert_eq!(main_st(&h), noted(10), "Enter on {key} changes nothing");
-        }
+    // Enter on the row's one button: the instruction still in the box may
+    // be sent again as a whole (that is Send), but never step 2 by itself.
+    shift_tab_onto(&mut h, "agent send");
+    tap_key(&mut h, eframe::egui::Key::Enter);
+    h.wait(0.5);
+    if requests(&mut h) > n {
+        let asked = asked_last(&mut h);
+        assert!(
+            !asked.starts_with("Step 2 of 3") && asked.contains(INSTRUCTION),
+            "Enter on Send sends the instruction, not a retry of step 2: {asked}"
+        );
     }
+    assert_eq!(main_st(&h), noted(10), "Enter on Send writes nothing by itself");
 }

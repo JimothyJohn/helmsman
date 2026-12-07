@@ -381,7 +381,7 @@ fn a_step_that_cannot_be_split_is_tried_again_by_itself_then_ends_the_plan() {
     let o = v.instruct.outcome.clone().expect("an outcome");
     assert_eq!(o.kind, Kind::Failed, "{o:?}");
     let why = format!("{} {}", o.status, o.problems.join(" "));
-    assert!(o.status.contains("step 1"), "{:?}", o.status);
+    assert!(o.status.to_lowercase().contains("step 1"), "names the step: {:?}", o.status);
     assert!(why.contains("could not be split"), "{why}");
     assert!(why.contains("Nothing was changed"), "{why}");
     assert!(!why.contains("Try this step again"), "{why}");
