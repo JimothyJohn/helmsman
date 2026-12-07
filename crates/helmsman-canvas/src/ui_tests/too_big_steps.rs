@@ -466,8 +466,14 @@ fn a_step_that_fails_again_ends_the_plan_with_what_was_done_and_what_was_not() {
     assert!(!sim(&mut h).instruct.busy(), "the plan ended: {o:?}");
     assert!(
         o.status
-            .starts_with("Step 1 of 3 applied; step 2 was not done and changed nothing:"),
+            .starts_with("Step 1 of 3 applied; step 2 was not done and changed nothing"),
         "the outcome says what was done and which step was not: {:?}",
+        o.status
+    );
+    assert_eq!(
+        o.status.matches("changed nothing").count(),
+        1,
+        "\"changed nothing\" said once: {:?}",
         o.status
     );
     assert!(
@@ -476,6 +482,22 @@ fn a_step_that_fails_again_ends_the_plan_with_what_was_done_and_what_was_not() {
         o.status
     );
     assert!(o.status.contains("step 2"), "and names the step: {:?}", o.status);
+    assert!(
+        o.status.contains("The steps applied are kept"),
+        "and what is kept: {:?}",
+        o.status
+    );
+    assert!(
+        o.status.contains("Send the instruction again for the rest"),
+        "and what to do next: {:?}",
+        o.status
+    );
+    let low = o.status.to_lowercase();
+    assert!(
+        !low.contains("arrow") && !low.contains("deploy"),
+        "the playground has no box to deploy to and no arrow at the end: {:?}",
+        o.status
+    );
     assert_eq!(o.kind, crate::instruct::Kind::Failed, "the run failed: {o:?}");
     assert_eq!(
         o.problems,

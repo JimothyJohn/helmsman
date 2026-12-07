@@ -388,9 +388,8 @@ fn box_cut_off(b: &Bench, jar: &Jar, h: &mut Harness, sent: &mut Vec<PReq>) -> u
 /// 5 on a box: a step whose checked answer is over the cap and whose split
 /// is the one step again is saved whole (Nick, 2026-12-04, as of
 /// 2026-12-05): no pause, nothing held, its note on the outcome, and step
-/// 3 asked. (The box page does not split a step that runs out of room, so
-/// the pause of an unsplittable step cut off has no box half:
-/// `ui_tests::too_big_steps::a_step_that_cannot_be_split_pauses_and_try_again_asks_for_it`.)
+/// 3 asked. (A step cut off on a box is split first like on the page:
+/// `on_a_box_a_step_cut_off_that_cannot_be_split_is_tried_again_by_itself_and_cut_off_again_ends_with_notes`.)
 #[test]
 fn on_a_box_a_checked_step_whose_split_is_the_one_step_is_saved_whole_not_paused() {
     let b = Bench::new();
@@ -1743,13 +1742,16 @@ fn box_cut_off_with(b: &Bench, jar: &Jar, h: &mut Harness, sent: &mut Vec<PReq>,
     asked(h) - n
 }
 
-/// 6: on a box, step 2's answer runs out of room (`budget`, and
-/// separately `max_tokens`): step 2 is asked for again by itself, once.
-/// Out of room again, the plan ends: the box keeps step 1, nothing more is
-/// saved or deployed, the outcome names step 2 and why with "Not done"
-/// lines for steps 2 and 3, and the arrow offers the deploy of step 1.
+/// 6 on a box, as on the page (the coordinator, 2026-12-06: "a box
+/// behaves like the page"): step 2's answer runs out of room (`budget`,
+/// and separately `max_tokens`). It is first asked to be split; its split
+/// is the one step, so it cannot be, and step 2 is asked for again by
+/// itself, once, with nothing pressed. Out of room again, the plan ends:
+/// the box keeps step 1, nothing more is saved or deployed, the outcome
+/// names step 2 and why with "Not done" lines for steps 2 and 3, and the
+/// arrow offers the deploy of step 1.
 #[test]
-fn on_a_box_a_step_cut_off_is_tried_again_by_itself_and_cut_off_again_ends_with_notes() {
+fn on_a_box_a_step_cut_off_that_cannot_be_split_is_tried_again_by_itself_and_cut_off_again_ends_with_notes() {
     for stop in ["budget", "max_tokens"] {
         let b = Bench::new();
         let jar = Jar::default();
@@ -1760,21 +1762,55 @@ fn on_a_box_a_step_cut_off_is_tried_again_by_itself_and_cut_off_again_ends_with_
         assert_eq!(
             more,
             1,
-            "{stop}: step 2 is asked again by itself: {:?}",
+            "{stop}: a request to split step 2 goes out: {:?}",
             h.bv().instruct.outcome.as_ref().map(|o| o.status.clone())
+        );
+        let msg = asked_last(&mut h);
+        assert!(
+            msg.contains(NAMES[1]) && msg.contains("Do not write any code"),
+            "{stop}: the request splits step 2: {msg}"
+        );
+        assert_no_refusal(&h, "step 2 cut off");
+        assert_nothing_held(&h, "step 2 being split");
+        assert_eq!(saves(&sent), 1, "{stop}: nothing of step 2 saved");
+        // The split is the one step again: it cannot be split.
+        let more = answered(&b, &jar, &mut h, &mut sent, &plan(&STEPS[1..2]));
+        assert_eq!(
+            more, 1,
+            "{stop}: step 2 is asked again by itself, nothing pressed"
         );
         let msg = asked_last(&mut h);
         assert!(msg.contains(NAMES[1]), "{stop}: the retry is step 2: {msg}");
         assert!(
             !msg.contains("Do not write any code"),
-            "{stop}: not a split: {msg}"
+            "{stop}: the retry is step 2 itself, not another split: {msg}"
         );
-        assert_eq!(saves(&sent), 1, "{stop}: nothing of step 2 saved");
-        let more = box_cut_off_with(&b, &jar, &mut h, &mut sent, stop);
-        assert_eq!(more, 0, "{stop}: no third ask");
+        let page = screen_text(&h);
+        assert!(!has(&h, "agent run steps"), "{stop}: no pause: {page}");
+        assert!(!page.contains("Try this step again"), "{stop}: {page}");
+        assert_nothing_held(&h, "step 2 asked again");
+        assert_no_arrow(&h, "step 2 asked again");
+        assert_eq!(saves(&sent), 1, "{stop}: still nothing of step 2 saved");
+        // Out of room again: at most one more split is asked, never a
+        // third try of step 2.
+        let n = asked(&mut h);
+        box_cut_off_with(&b, &jar, &mut h, &mut sent, stop);
+        if asked(&mut h) > n {
+            let msg = asked_last(&mut h);
+            assert!(
+                msg.contains("Do not write any code"),
+                "{stop}: only a split may be asked: {msg}"
+            );
+            assert_eq!(
+                answered(&b, &jar, &mut h, &mut sent, &plan(&STEPS[1..2])),
+                0,
+                "{stop}: no third try of step 2"
+            );
+        }
         sent.extend(settle_box(&b, &jar, &mut h));
         h.wait(1.0);
         sent.extend(settle_box(&b, &jar, &mut h));
+        let n = asked(&mut h);
         assert!(!h.bv().instruct.busy(), "{stop}: the plan ended");
         assert_eq!(
             on_box(&b, "line", "main.st"),
@@ -1784,25 +1820,106 @@ fn on_a_box_a_step_cut_off_is_tried_again_by_itself_and_cut_off_again_ends_with_
         assert_eq!(saves(&sent), 1, "{stop}: nothing more saved");
         assert_eq!(deploys(&sent), 0, "{stop}: nothing deployed by itself");
         let o = h.bv().instruct.outcome.clone().expect("an outcome");
-        let low = o.status.to_lowercase();
-        assert!(low.contains("step 2"), "{stop}: names step 2: {o:?}");
         assert!(
-            low.contains("room") || low.contains("too big") || low.contains("cut off"),
+            o.status
+                .starts_with("Step 1 of 3 applied; step 2 was not done and changed nothing"),
+            "{stop}: what was done and which step was not: {o:?}"
+        );
+        assert!(
+            o.status.contains("too big for one answer and could not be split"),
             "{stop}: and why: {o:?}"
         );
-        for k in [2, 3] {
-            assert!(
-                o.problems
-                    .iter()
-                    .any(|p| p.starts_with(&format!("Not done: step {k}: "))),
-                "{stop}: \"Not done: step {k}\": {o:?}"
-            );
-        }
+        assert!(!o.status.contains(stop), "{stop}: no raw stop code: {o:?}");
+        assert_eq!(
+            o.problems
+                .iter()
+                .filter(|p| p.starts_with("Not done"))
+                .cloned()
+                .collect::<Vec<_>>(),
+            vec![
+                format!("Not done: step 2: {}", STEPS[1]),
+                format!("Not done: step 3: {}", STEPS[2]),
+            ],
+            "{stop}: a line for the step not done and each after it"
+        );
+        let page = screen_text(&h);
+        assert!(!has(&h, "agent run steps"), "{stop}: not paused: {page}");
+        assert!(
+            page.contains("Not done: step 3"),
+            "{stop}: the lines are on the page: {page}"
+        );
         assert!(
             has(&h, "agent deploy"),
-            "{stop}: the arrow offers step 1's deploy: {}",
-            screen_text(&h)
+            "{stop}: the arrow offers step 1's deploy: {page}"
         );
+        h.wait(1.0);
+        sent.extend(settle_box(&b, &jar, &mut h));
+        assert_eq!(asked(&mut h), n, "{stop}: nothing more asked");
+        assert_eq!(deploys(&sent), 0, "{stop}: still nothing deployed");
+    }
+}
+
+/// 6 on a box, the split that works: step 2's answer runs out of room
+/// (`budget`, and separately `max_tokens`), it is asked to be split, and
+/// the split comes back as two parts. Each part is asked for and saved as
+/// it comes, with nothing pressed, then step 3; the plan completes with
+/// every note on the box, nothing deployed by itself and nothing "Not
+/// done".
+#[test]
+fn on_a_box_a_step_cut_off_that_splits_saves_its_parts_and_the_plan_goes_on() {
+    let parts = [
+        "Add notes 10 to 14, note 10 to note 14, as comment lines just before the end of the program.",
+        "Add notes 15 to 19, note 15 to note 19, as comment lines just before the end of the program.",
+    ];
+    for stop in ["budget", "max_tokens"] {
+        let b = Bench::new();
+        let jar = Jar::default();
+        let mut h = box_page(&b, &jar);
+        let mut sent = Vec::new();
+        box_step_two_asked(&b, &jar, &mut h, &mut sent);
+        let more = box_cut_off_with(&b, &jar, &mut h, &mut sent, stop);
+        assert_eq!(more, 1, "{stop}: a request to split step 2 goes out");
+        let msg = asked_last(&mut h);
+        assert!(
+            msg.contains(NAMES[1]) && msg.contains("Do not write any code"),
+            "{stop}: the request splits step 2: {msg}"
+        );
+        let more = answered(&b, &jar, &mut h, &mut sent, &plan(&parts));
+        assert_eq!(more, 1, "{stop}: the first part is asked at once");
+        assert!(
+            asked_last(&mut h).contains("note 10 to note 14"),
+            "{stop}: the first part"
+        );
+        let more = answered(&b, &jar, &mut h, &mut sent, &answer(&noted(15)));
+        assert_eq!(more, 1, "{stop}: the first part saved, the second asked");
+        assert_eq!(on_box(&b, "line", "main.st"), noted(15), "{stop}: part 1 saved");
+        assert!(
+            asked_last(&mut h).contains("note 15 to note 19"),
+            "{stop}: the second part"
+        );
+        assert_nothing_held(&h, "the first part saved");
+        assert_no_arrow(&h, "the first part saved");
+        let more = answered(&b, &jar, &mut h, &mut sent, &answer(&noted(20)));
+        assert_eq!(more, 1, "{stop}: the second part saved, step 3 asked");
+        assert_eq!(on_box(&b, "line", "main.st"), noted(20), "{stop}: part 2 saved");
+        assert!(asked_last(&mut h).contains(NAMES[2]), "{stop}: step 3 asked");
+        let more = answered(&b, &jar, &mut h, &mut sent, &answer(&noted(31)));
+        assert_eq!(more, 0, "{stop}: the plan is done");
+        sent.extend(settle_box(&b, &jar, &mut h));
+        assert!(!h.bv().instruct.busy(), "{stop}: the plan ended");
+        assert_eq!(
+            on_box(&b, "line", "main.st"),
+            noted(31),
+            "{stop}: every step saved"
+        );
+        assert_eq!(saves(&sent), 4, "{stop}: step 1, two parts, step 3");
+        assert_eq!(deploys(&sent), 0, "{stop}: nothing deployed by itself");
+        let o = h.bv().instruct.outcome.clone().expect("an outcome");
+        assert!(
+            !o.problems.iter().any(|p| p.starts_with("Not done")),
+            "{stop}: nothing Not done: {o:?}"
+        );
+        assert!(!o.status.contains("not done"), "{stop}: {o:?}");
     }
 }
 

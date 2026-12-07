@@ -248,13 +248,22 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   there: the steps already written stay applied (on a box the green
   arrow offers their deploy; nothing deploys by itself), nothing is held,
   and the outcome names the step not done and why (never asking the
-  engineer for a part), keeps the notes of the steps written, and adds
+  engineer for a part), says "changed nothing" once, says the steps
+  applied are kept (on a box, that the green arrow deploys them; the
+  playground, with no box and no arrow, never mentions either) and what
+  to do next ("Send the instruction again for the rest"), e.g. "Step 1
+  of 3 applied; step 2 was not done and changed nothing, after two
+  tries. Step 2 is too big for one answer and could not be split. The
+  steps applied are kept: the green arrow deploys them. Send the
+  instruction again for the rest." on a box, keeps the notes of the steps written, and adds
   "Not done: step {k}: {the step}" for it and each step after it. No
   "Try this step again" or other way to retry is left on the page, by
   pointer or keyboard. Stop while the retry is out keeps the steps
   applied and drops the rest, as Stop's tooltip says, and its late
   answer changes nothing. On a box a step whose answer runs out of room
-  (the box says `budget` or `max_tokens`) is retried the same way. A
+  (the box says `budget` or `max_tokens`) goes the page's way: it is
+  asked to be split first, its parts saved as they come when it splits,
+  and when it cannot be split it is retried the same way. A
   plan request answered with code, with prose that has no numbered
   steps, or with a one-step plan ends there: nothing more is asked, and
   the engineer reads that the change is bigger than one step, no plan of
