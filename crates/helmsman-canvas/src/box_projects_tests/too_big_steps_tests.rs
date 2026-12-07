@@ -1923,6 +1923,150 @@ fn on_a_box_a_step_cut_off_that_splits_saves_its_parts_and_the_plan_goes_on() {
     }
 }
 
+// ---- On a box only running out of room is "too big" (the coordinator,
+// 2026-12-06, the reviewer's second round). The box's Agent ends a turn
+// with stop `budget` for four limits, and its `why` says which
+// (`done {"stop", "why", ...}`, docs/ARCHITECTURE.md "event: done"): the
+// time, the model turns, the relay steps or the output tokens. ----
+
+/// The box's Agent ends the turn in flight with `stop` and `why` halfway
+/// through the code. How many messages the page sent after it.
+fn box_stopped(b: &Bench, jar: &Jar, h: &mut Harness, sent: &mut Vec<PReq>, stop: &str, why: &str) -> usize {
+    use crate::box_agent::Incoming;
+    let n = asked(h);
+    let seq = h.bv().chat_sent.last().expect("a message").seq;
+    let ev = |name: &str, d: Json| format!("event: {name}\ndata: {d}\n\n");
+    let body = [
+        ev("session", serde_json::json!({"id": "s1"})),
+        ev(
+            "text",
+            serde_json::json!({ "delta": "Why: x.\n\n```st\nPROGRAM lamp\n" }),
+        ),
+        ev("done", serde_json::json!({"stop": stop, "why": why})),
+    ]
+    .concat();
+    h.bv().agent.apply(Incoming::Chunk { seq, text: body });
+    h.bv().agent.apply(Incoming::End { seq });
+    sent.extend(settle_box(b, jar, h));
+    h.wait(0.2);
+    sent.extend(settle_box(b, jar, h));
+    asked(h) - n
+}
+
+/// A: step 2's answer stops at the box's time budget (and separately its
+/// model turns, its relay steps). That is no answer out of room: no split
+/// is asked and step 2 is not retried as too big. The plan ends there
+/// saying in plain words which limit it hit, which step was not done and
+/// that the steps applied are kept; never that step 2 is too big. The box
+/// keeps step 1, nothing more is saved or deployed, the arrow offers its
+/// deploy.
+#[test]
+fn on_a_box_a_step_stopped_by_the_time_turn_or_step_budget_ends_the_plan_saying_so_not_too_big() {
+    for (limit, why, says) in [
+        (
+            "time",
+            "stopped at the time budget; send another message to continue",
+            &["timed out", "time budget", "time limit"][..],
+        ),
+        (
+            "model turns",
+            "stopped at the 24 model turns budget; send another message to continue",
+            &["model turns"][..],
+        ),
+        (
+            "relay steps",
+            "stopped at the 24 relay steps budget; send another message to continue",
+            &["relay steps"][..],
+        ),
+    ] {
+        let b = Bench::new();
+        let jar = Jar::default();
+        let mut h = box_page(&b, &jar);
+        let mut sent = Vec::new();
+        box_step_two_asked(&b, &jar, &mut h, &mut sent);
+        let more = box_stopped(&b, &jar, &mut h, &mut sent, "budget", why);
+        let status_now = status(&mut h);
+        assert_eq!(
+            more,
+            0,
+            "{limit}: no split and no retry as too big: {:?} {status_now:?}",
+            h.bv().chat_sent.last().map(|m| m.body.clone())
+        );
+        sent.extend(settle_box(&b, &jar, &mut h));
+        h.wait(1.0);
+        sent.extend(settle_box(&b, &jar, &mut h));
+        assert!(!h.bv().instruct.busy(), "{limit}: the plan ended");
+        assert_eq!(
+            on_box(&b, "line", "main.st"),
+            noted(10),
+            "{limit}: the box keeps step 1"
+        );
+        assert_eq!(saves(&sent), 1, "{limit}: nothing more saved");
+        assert_eq!(deploys(&sent), 0, "{limit}: nothing deployed by itself");
+        let o = h.bv().instruct.outcome.clone().expect("an outcome");
+        assert!(
+            o.status
+                .starts_with("Step 1 of 3 applied; step 2 was not done and changed nothing"),
+            "{limit}: what was done and which step was not: {o:?}"
+        );
+        let low = o.status.to_lowercase();
+        assert!(
+            says.iter().any(|w| low.contains(w)),
+            "{limit}: says which limit it hit ({says:?}): {o:?}"
+        );
+        for wrong in ["too big", "could not be split", "out of room", "cut off"] {
+            assert!(
+                !low.contains(wrong),
+                "{limit}: not a step too big ({wrong:?}): {o:?}"
+            );
+        }
+        assert!(
+            o.status.contains("The steps applied are kept"),
+            "{limit}: says what is kept: {o:?}"
+        );
+        assert!(
+            !o.problems.iter().any(|p| p.to_lowercase().contains("too big")),
+            "{limit}: no line calls it too big: {o:?}"
+        );
+        assert!(
+            has(&h, "agent deploy"),
+            "{limit}: the arrow offers step 1's deploy: {}",
+            screen_text(&h)
+        );
+    }
+}
+
+/// A, the other side: the box's output-token budget is an answer out of
+/// room, as `max_tokens` is: step 2 is asked to be split.
+#[test]
+fn on_a_box_a_step_stopped_at_the_output_token_budget_is_split_like_any_answer_out_of_room() {
+    let b = Bench::new();
+    let jar = Jar::default();
+    let mut h = box_page(&b, &jar);
+    let mut sent = Vec::new();
+    box_step_two_asked(&b, &jar, &mut h, &mut sent);
+    let more = box_stopped(
+        &b,
+        &jar,
+        &mut h,
+        &mut sent,
+        "budget",
+        "stopped at the 200000 output tokens budget; send another message to continue",
+    );
+    assert_eq!(
+        more,
+        1,
+        "a request to split step 2 goes out: {:?}",
+        status(&mut h)
+    );
+    let msg = asked_last(&mut h);
+    assert!(
+        msg.contains(NAMES[1]) && msg.contains("Do not write any code"),
+        "the request splits step 2: {msg}"
+    );
+    assert_eq!(saves(&sent), 1, "nothing of step 2 saved");
+}
+
 /// The page's control keys under the focused widget.
 fn focused_keys(h: &Harness) -> Vec<String> {
     let Some(id) = h.ctx.memory(egui::Memory::focused) else {

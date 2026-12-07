@@ -1153,7 +1153,7 @@ pub(crate) fn three_step_design() -> String {
 }
 
 /// The lamp design in six build steps.
-fn six_step_design() -> String {
+pub(crate) fn six_step_design() -> String {
     let d = lamp_design_ordered(
         "1. lamp_control: declare all signals and the PROGRAM. Requirements 1, 2.\n2. lamp_control: give stop priority over start. Requirements 4, 5.\n3. lamp_control: light only on a rising edge of start. Requirements 6, 10.\n4. lamp_control: add on_timer and on_time_limit. Requirements 3.\n5. lamp_control: leave state 1 when the timer finishes. Requirements 7, 8.\n6. lamp_control: give every lighting a full 10 minutes. Requirements 9.\n",
     );
@@ -1280,5 +1280,63 @@ fn a_second_design_batch_ended_at_step_five_names_the_designs_step_numbers() {
                 o.problems
             );
         }
+    }
+}
+
+/// B: a batch of design steps 1 to 3 that ended after step 1 is held for
+/// Apply. Another instruction ("also add a horn") is sent while it is
+/// held, and its answer is only talk (and separately, refused: code that
+/// never compiles), so the batch stays held. Apply then counts the batch
+/// as before: one step built, the next Build at step 2.
+#[test]
+fn a_held_design_batch_ended_early_keeps_its_count_after_an_instruction_that_changes_nothing() {
+    for how in ["talk", "refused"] {
+        let mut v = mine();
+        v.proj.files.insert(DESIGN_FILE.into(), three_step_design());
+        v.proj.save_as("kept the design", None);
+        v.build_design(&ctx());
+        reply(&mut v, &answer(&horn(), &horn_follows()));
+        crate::steps_tests::cut_off(&mut v);
+        crate::steps_tests::cut_off(&mut v);
+        assert!(!v.instruct.busy(), "{how}: the batch ended");
+        assert!(v.instruct.pending.is_some(), "{how}: held for Apply");
+        let n = v.link.sent.len();
+        v.instruct.draft = "also add a horn".into();
+        v.send_instruction(&ctx());
+        assert_eq!(
+            v.link.sent.len(),
+            n + 1,
+            "{how}: the instruction is sent: {:?}",
+            v.instruct.outcome
+        );
+        let said = if how == "talk" {
+            "Which horn do you mean: a buzzer at the panel or a siren on the line?".to_string()
+        } else {
+            answer(
+                &horn().replace("horn := start;", "horn := start +;"),
+                &horn_follows(),
+            )
+        };
+        for _ in 0..8 {
+            if !v.instruct.busy() {
+                break;
+            }
+            reply(&mut v, &said);
+        }
+        assert!(!v.instruct.busy(), "{how}: the instruction ended");
+        assert!(
+            v.instruct.pending.is_some(),
+            "{how}: the batch is still held: {:?}",
+            v.instruct.outcome
+        );
+        crate::instruct_tests::apply(&mut v);
+        assert_eq!(v.proj.files["main.st"], horn(), "{how}: the files as of step 1");
+        let k = v.kept_design_for_test().unwrap();
+        assert_eq!(k.built, 1, "{how}: only step 1 was built: {k:?}");
+        assert_eq!(
+            k.next.map(|n| n.0),
+            Some(1),
+            "{how}: the next Build starts at step 2: {k:?}"
+        );
     }
 }

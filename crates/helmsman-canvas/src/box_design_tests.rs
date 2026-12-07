@@ -783,3 +783,77 @@ fn on_a_box_a_design_batch_whose_step_two_fails_twice_counts_only_step_one_built
         "the notes: {o:?}"
     );
 }
+
+/// B on a box: a three-step batch whose step 2 never compiles ends held
+/// after step 1. Another instruction ("also add a horn") is sent while it
+/// is held, and its answer is only talk (and separately, refused: code
+/// that never compiles), so the batch stays held. The arrow then saves
+/// it and the design counts one step built, the next Build at step 2.
+#[test]
+fn on_a_box_a_held_design_batch_ended_early_keeps_its_count_after_an_instruction_that_changes_nothing() {
+    for how in ["talk", "refused"] {
+        let b = Bench::new();
+        let jar = Jar::default();
+        let (mut v, ctx) = with_project(&b, &jar);
+        let text = crate::design_page_tests::three_step_design();
+        v.design.read = Some(crate::design_step::Read::new(text, 1, "A lamp.".into()));
+        v.keep_design();
+        run(&b, &jar, &mut v, &ctx);
+        v.build_design(&ctx);
+        agent_reply(&mut v, &answer(&horn(), &horn_follows()));
+        run(&b, &jar, &mut v, &ctx);
+        let broken = answer(
+            &horn().replace("horn := start;", "horn := ghost;"),
+            &horn_follows(),
+        );
+        let mut answers = 0;
+        while v.instruct.busy() {
+            assert!(answers < 40, "{how}: the batch never ended");
+            agent_reply(&mut v, &broken);
+            run(&b, &jar, &mut v, &ctx);
+            answers += 1;
+        }
+        assert!(v.instruct.pending.is_some(), "{how}: held for Apply");
+        let n = v.chat_sent.len();
+        v.instruct.draft = "also add a horn".into();
+        v.send_instruction(&ctx);
+        run(&b, &jar, &mut v, &ctx);
+        assert_eq!(
+            v.chat_sent.len(),
+            n + 1,
+            "{how}: the instruction is sent: {:?}",
+            v.instruct.outcome
+        );
+        let said = if how == "talk" {
+            "Which horn do you mean: a buzzer at the panel or a siren on the line?".to_string()
+        } else {
+            broken.clone()
+        };
+        let mut answers = 0;
+        while v.instruct.busy() {
+            assert!(answers < 40, "{how}: the instruction never ended");
+            agent_reply(&mut v, &said);
+            run(&b, &jar, &mut v, &ctx);
+            answers += 1;
+        }
+        assert!(
+            v.instruct.pending.is_some(),
+            "{how}: the batch is still held: {:?}",
+            v.instruct.outcome
+        );
+        crate::box_projects_tests::apply_on_box(&mut v);
+        run(&b, &jar, &mut v, &ctx);
+        assert_eq!(
+            file(&b, "lamp", "main.st"),
+            horn(),
+            "{how}: the files as of step 1"
+        );
+        let k = v.kept_design_for_test().unwrap();
+        assert_eq!(k.built, 1, "{how}: only step 1 was built: {k:?}");
+        assert_eq!(
+            k.next.map(|n| n.0),
+            Some(1),
+            "{how}: the next Build starts at step 2: {k:?}"
+        );
+    }
+}

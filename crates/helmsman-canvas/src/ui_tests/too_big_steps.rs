@@ -2955,3 +2955,278 @@ fn a_design_batch_ended_early_shows_only_its_finished_step_as_built() {
         asked_last(&mut h)
     );
 }
+
+/// C: in a later batch the reason uses the design's step number too. A
+/// six-step design with steps 1 to 3 built; Build is steps 4 to 6. Steps
+/// 4 and 5 pass; the batch's third step, design step 6, runs out of room
+/// twice. Held and after Apply, the status, the reason and the "Not done"
+/// lines say step 6 and never the batch's "step 3"; the status says
+/// "changed nothing" / "Nothing was changed" at most once, chains no
+/// "tried twice:", and closes with what to do next, naming a control the
+/// page shows then ("Build again for the rest." with Build on the page,
+/// or "Send the instruction again for the rest." with Send).
+#[test]
+fn a_later_design_batch_ended_early_names_the_designs_step_in_its_reason_and_says_what_to_do_next() {
+    let mut h = tall_page();
+    sim(&mut h).proj.files.insert(
+        crate::design_step::DESIGN_FILE.into(),
+        crate::design_page_tests::six_step_design(),
+    );
+    sim(&mut h).proj.save();
+    sim(&mut h).design_built_for_test(3);
+    sim(&mut h).design.set_base("https://design.example");
+    sim(&mut h)
+        .design_link
+        .inbox
+        .push(crate::claude::Incoming::DesignStatus(
+            r#"{"open": true, "agents": ["design"], "design": {"open": true}}"#.into(),
+        ));
+    h.wait(0.3);
+    assert!(
+        h.drew("Build steps 4 to 6 of 6"),
+        "Build offers steps 4 to 6: {}",
+        screen_text(&h)
+    );
+    let horn = LAMP
+        .replace("  lamp : BOOL;\n", "  lamp : BOOL;\n  horn : BOOL;\n")
+        .replace("lamp := start;\n", "lamp := start;\nhorn := start;\n");
+    let latched = horn.replace("lamp := start;\n", "lamp := start OR lamp;\n");
+    h.press("design build");
+    h.wait(0.3);
+    assert_eq!(
+        answered(
+            &mut h,
+            &format!(
+                "Why: as asked.\n\n```st\n{horn}```\n\n{}",
+                crate::instruct_tests::horn_follows()
+            )
+        ),
+        1,
+        "design step 5 asked"
+    );
+    assert_eq!(
+        answered(
+            &mut h,
+            &format!(
+                "Why: as asked.\n\n```st\n{latched}```\n\n{}",
+                crate::instruct_tests::latches()
+            )
+        ),
+        1,
+        "design step 6 asked"
+    );
+    let mut tries = 0;
+    while sim(&mut h).instruct.busy() && tries < 8 {
+        tries += 1;
+        if asked_last(&mut h).contains("Do not write any code") {
+            let _ = answered(
+                &mut h,
+                "1. lamp_control: give every lighting a full 10 minutes. Requirements 9.\n",
+            );
+        } else {
+            crate::steps_tests::cut_off(sim(&mut h));
+            h.wait(0.3);
+        }
+    }
+    assert!(
+        !sim(&mut h).instruct.busy(),
+        "the batch ended: {}",
+        screen_text(&h)
+    );
+    let check = |o: &crate::instruct::Outcome, when: &str| {
+        let low = o.status.to_lowercase();
+        assert!(
+            low.contains("step 6"),
+            "{when}: the status names design step 6: {o:?}"
+        );
+        assert!(
+            low.contains("step 6 is too big"),
+            "{when}: the reason names design step 6: {o:?}"
+        );
+        for wrong in ["step 3 is too big", "step 3 was not done", "step 3 of 3"] {
+            assert!(!low.contains(wrong), "{when}: the batch's count {wrong:?}: {o:?}");
+        }
+        assert!(
+            o.problems.iter().any(|p| p.starts_with("Not done: step 6: ")),
+            "{when}: \"Not done: step 6\": {o:?}"
+        );
+        assert!(
+            !o.problems.iter().any(
+                |p| p.starts_with("Not done: step 3: ") || p.to_lowercase().contains("step 3 is too big")
+            ),
+            "{when}: no line in the batch's count: {o:?}"
+        );
+        assert!(
+            low.matches("changed nothing").count() + low.matches("nothing was changed").count() <= 1,
+            "{when}: says it changed nothing at most once: {o:?}"
+        );
+        assert!(
+            !low.contains("tried twice:"),
+            "{when}: no \"tried twice:\" chain: {o:?}"
+        );
+        assert!(
+            o.status.contains("Build again for the rest.")
+                || o.status.contains("Send the instruction again for the rest."),
+            "{when}: says what to do next: {o:?}"
+        );
+    };
+    let held = sim(&mut h).instruct.outcome.clone();
+    if let Some(o) = &held {
+        check(o, "held");
+    }
+    assert!(
+        !screen_text(&h).contains("Step 3 is too big"),
+        "held: nowhere \"Step 3 is too big\": {}",
+        screen_text(&h)
+    );
+    assert!(sim(&mut h).instruct.pending.is_some(), "held for Apply");
+    h.press("agent deploy");
+    h.wait(0.5);
+    let o = sim(&mut h)
+        .instruct
+        .outcome
+        .clone()
+        .expect("an outcome after Apply");
+    check(&o, "applied");
+    let page = screen_text(&h);
+    assert!(
+        !page.contains("Step 3 is too big"),
+        "applied: nowhere \"Step 3 is too big\": {page}"
+    );
+    if o.status.contains("Build again for the rest.") {
+        assert!(
+            h.has("design build"),
+            "it names Build: Build is on the page: {page}"
+        );
+    }
+    if o.status.contains("Send the instruction again for the rest.") {
+        assert!(h.has("agent send"), "it names Send: Send is on the page: {page}");
+    }
+}
+
+/// A drawn piece of text in the last frame: its words, where it is, how
+/// many rows it was laid out in, and whether it was cut short.
+fn drawn_texts(h: &Harness) -> Vec<(String, eframe::egui::Rect, usize, bool)> {
+    fn walk(s: &eframe::egui::Shape, out: &mut Vec<(String, eframe::egui::Rect, usize, bool)>) {
+        match s {
+            eframe::egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+            eframe::egui::Shape::Text(t) => out.push((
+                t.galley.text().to_string(),
+                t.galley.rect.translate(t.pos.to_vec2()),
+                t.galley.rows.len(),
+                t.galley.elided,
+            )),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    for c in &h.shapes {
+        walk(&c.shape, &mut out);
+    }
+    out
+}
+
+/// D: a new project's plan ends early with a long step 2; while its name
+/// is asked, at the default window size and the right panel's default
+/// width, the panels keep their width, the lines that say the plan
+/// stopped and which step was not done are on the page (scrolled to if
+/// need be), nothing in the right panel is cut short or reaches past it,
+/// and the long line wraps.
+#[test]
+fn a_new_projects_name_prompt_after_a_plan_ended_early_fits_the_right_panel_at_its_default_width() {
+    use crate::steps_tests::cut_off;
+    const LONG: &str = "Latch the lamp until power off, keep it latched through a stop press, and release it only when the power input goes false, so that an operator who walks away from the panel still sees the lamp lit until the line is powered down.";
+    let mut h = page();
+    let (left, right) = (h.rect("left"), h.rect("right"));
+    sim(&mut h).open_project("blink");
+    h.wait(0.2);
+    assert_eq!(sim(&mut h).scope(), crate::scope::Scope::NewProject);
+    type_and_send(&mut h, "add a horn and latch the lamp");
+    cut_off(sim(&mut h));
+    h.wait(0.3);
+    reply(sim(&mut h), &plan(&["Add a horn that sounds with start.", LONG]));
+    h.wait(0.3);
+    assert!(
+        asked_last(&mut h).contains("Step 1 of 2"),
+        "{}",
+        asked_last(&mut h)
+    );
+    let horn = LAMP
+        .replace("  lamp : BOOL;\n", "  lamp : BOOL;\n  horn : BOOL;\n")
+        .replace("lamp := start;\n", "lamp := start;\nhorn := start;\n");
+    let more = answered(
+        &mut h,
+        &format!(
+            "Why: as asked.\n\n```st\n{horn}```\n\n{}",
+            crate::instruct_tests::horn_follows()
+        ),
+    );
+    assert_eq!(more, 1, "step 2 asked");
+    let mut tries = 0;
+    while sim(&mut h).instruct.busy() && tries < 8 {
+        tries += 1;
+        if asked_last(&mut h).contains("Do not write any code") {
+            let _ = answered(&mut h, &plan(&[LONG]));
+        } else {
+            cut_off(sim(&mut h));
+            h.wait(0.3);
+        }
+    }
+    h.wait(0.3);
+    assert!(
+        sim(&mut h).program_name.is_some(),
+        "the name of the new program is asked: {}",
+        screen_text(&h)
+    );
+    let (l, r) = (
+        h.rect("left").right() - left.right(),
+        right.left() - h.rect("right").left(),
+    );
+    assert!(
+        l.abs() <= 8.0 && r.abs() <= 8.0,
+        "the panels kept their width: left grew {l}, right grew {r}"
+    );
+    let low = screen_text(&h).to_lowercase();
+    assert!(
+        low.contains("step 2") && (low.contains("not done") || low.contains("stopped")),
+        "the page says the plan stopped at step 2: {}",
+        screen_text(&h)
+    );
+    let long_start = "Latch the lamp until power off, keep it latched";
+    if !screen_text(&h).contains(long_start) {
+        assert!(
+            scrolled_into_view(&mut h, "step 2", long_start),
+            "the step not done is on the page, scrolled to at the default size: {}",
+            screen_text(&h)
+        );
+    }
+    let panel = h.rect("right");
+    let inside: Vec<_> = drawn_texts(&h)
+        .into_iter()
+        .filter(|(_, at, _, _)| panel.contains(at.center()))
+        .collect();
+    for (text, at, _, elided) in &inside {
+        assert!(!elided, "cut short in the right panel: {text:?} at {at:?}");
+        assert!(
+            at.right() <= panel.right() + 1.0 && at.left() >= panel.left() - 1.0,
+            "reaches past the right panel {panel:?}: {text:?} at {at:?}"
+        );
+    }
+    let long: Vec<_> = inside
+        .iter()
+        .filter(|(text, ..)| text.contains(long_start))
+        .collect();
+    assert!(!long.is_empty(), "the long step is drawn in the right panel");
+    for (text, at, rows, _) in long {
+        assert!(
+            *rows > 1,
+            "the long line wraps: {text:?} at {at:?} in {rows} row(s)"
+        );
+    }
+    let edge = h.size.x - crate::editor::RIGHT_W;
+    assert!(
+        panel.left() >= edge - 8.0,
+        "the right panel {panel:?} is at its {} pt default width",
+        crate::editor::RIGHT_W
+    );
+}
