@@ -123,6 +123,10 @@ pub struct PointNode {
     /// The map line's `wired=VENDOR/MODEL`: the sensor or actuator on
     /// the point, by its folder in the device library.
     pub wired: Option<String>,
+    /// io.map has a line for it. False only for a program port the map
+    /// does not name, which the Simulated entry lists too. A `sim` line
+    /// has no point text and is a line all the same.
+    pub mapped: bool,
 }
 
 /// What the device library knows of a sensor or actuator a point is
@@ -306,9 +310,82 @@ pub fn tree(
             quality: l.quality,
             forced: l.forced,
             wired: s.wired().map(str::to_string),
+            mapped: true,
         });
     }
     nodes
+}
+
+/// The id of the Devices tab's one group of simulated points: a reserved
+/// id, so no device the map declares can have it. The tab shows it as
+/// [`SIMULATED_NAME`].
+pub const SIMULATED: &str = "sim";
+/// What the group is called on screen.
+pub const SIMULATED_NAME: &str = "Simulated";
+
+/// Whether the map's points on `device` are simulated: the box's own
+/// channels, the screen and `sim` (as `crate::assign::place_of` reads
+/// them); `module` is another module's output, not simulated.
+fn simulated_id(device: &str) -> bool {
+    iomap::RESERVED.contains(&device) && device != "module"
+}
+
+/// `nodes` as the Devices tab lists them: every simulated point under one
+/// group, [`SIMULATED`], at the end (Nick, 2026-12-05: "All of the
+/// simulated variables should be under their own Simulated device so that
+/// they can be organized easier"). Its points are the map's on the box,
+/// the screen or `sim`, then the program's inputs and outputs (`ports`)
+/// the map has no line for, which run simulated too; `live` gives those a
+/// value. No group when nothing is simulated. [`describe`], the agent's
+/// text, keeps the map's own ids and is not built from this.
+#[must_use]
+pub fn group_simulated(
+    nodes: Vec<DeviceNode>,
+    ports: &[crate::device_form::Port],
+    live: &dyn Fn(&str) -> Option<Live>,
+) -> Vec<DeviceNode> {
+    let named: BTreeSet<String> = nodes
+        .iter()
+        .flat_map(|n| n.points.iter().map(|p| p.signal.to_ascii_lowercase()))
+        .collect();
+    let mut points = Vec::new();
+    let mut out = Vec::new();
+    for n in nodes {
+        if simulated_id(&n.name) {
+            points.extend(n.points);
+        } else {
+            out.push(n);
+        }
+    }
+    for p in ports
+        .iter()
+        .filter(|p| !named.contains(&p.name.to_ascii_lowercase()))
+    {
+        let l = live(&p.name).unwrap_or_default();
+        points.push(PointNode {
+            signal: p.name.clone(),
+            dir: p.dir.word().to_string(),
+            ty: p.ty.word().to_string(),
+            point: String::new(),
+            unit: None,
+            value: l.value,
+            quality: l.quality,
+            forced: l.forced,
+            wired: None,
+            mapped: false,
+        });
+    }
+    if !points.is_empty() {
+        out.push(DeviceNode {
+            name: SIMULATED.to_string(),
+            driver: "simulated: not assigned to a device yet".to_string(),
+            endpoint: String::new(),
+            params: Vec::new(),
+            state: LinkState::Simulated,
+            points,
+        });
+    }
+    out
 }
 
 fn state_text(s: &LinkState) -> String {
@@ -1267,7 +1344,11 @@ impl DevicesUi {
                 .tip("Press Scan for Device to find one, or right-click the empty space to add one by hand.");
         }
         let mut flip = None;
+        // What a right-click on a program port offers: the simulated
+        // group's points are ports, and assigning one is how they move.
+        let port_menus = self.port_menus(write);
         for n in nodes {
+            let sim = n.name == SIMULATED;
             let folded = self.folded.contains(&n.name);
             let dot = match &n.state {
                 LinkState::Up { health, .. } if health.as_deref() == Some("slow") => {
@@ -1281,7 +1362,7 @@ impl DevicesUi {
             // The row says the name; the driver, address and link are in
             // its tooltip (and in Edit).
             let arrow = if folded { "▸" } else { "▾" };
-            let head = format!("{arrow} {}", n.name);
+            let head = format!("{arrow} {}", if sim { SIMULATED_NAME } else { n.name.as_str() });
             let detail = head_text(n, folded)
                 .trim_start_matches(['▸', '▾', ' '])
                 .to_string();
@@ -1303,7 +1384,7 @@ impl DevicesUi {
                         Vec2::new(ui.available_width(), h),
                         egui::Layout::left_to_right(egui::Align::Center),
                         |ui| {
-                            let g = crate::glyph_lib::for_device(&n.driver);
+                            let g = if sim { "box" } else { crate::glyph_lib::for_device(&n.driver) };
                             crate::glyph_lib::show(ui, g, crate::glyphs::ROW, t.fg, crate::glyph_lib::tip(g));
                             crate::editor::snap_wants(ui, RichText::new(head.as_str()).strong(), ui.available_width());
                             ui.add(
@@ -1381,17 +1462,24 @@ impl DevicesUi {
                 self.deleting = Some(n.name.clone());
             }
             let params: Vec<String> = n.params.iter().map(|(k, v)| format!("{k}={v}")).collect();
-            let mut hover = format!(
-                "{detail}\n{}\n{}\n{} point(s) in the project. Click to fold or unfold them; right-click to edit or delete.",
-                state_text(&n.state),
-                if params.is_empty() {
-                    "no settings".to_string()
-                } else {
-                    params.join(" ")
-                },
-                n.points.len()
-            );
-            if !source.is_empty() {
+            let mut hover = if sim {
+                format!(
+                    "Simulated: the program's inputs and outputs not assigned to a device yet ({}). Click to fold or unfold them; right-click one to assign it to a device's channel.",
+                    n.points.len()
+                )
+            } else {
+                format!(
+                    "{detail}\n{}\n{}\n{} point(s) in the project. Click to fold or unfold them; right-click to edit or delete.",
+                    state_text(&n.state),
+                    if params.is_empty() {
+                        "no settings".to_string()
+                    } else {
+                        params.join(" ")
+                    },
+                    n.points.len()
+                )
+            };
+            if !source.is_empty() && !sim {
                 let _ = write!(hover, "\nFrom {source}.");
             }
             if r.tip(hover).clicked() {
@@ -1400,11 +1488,20 @@ impl DevicesUi {
             if folded {
                 continue;
             }
-            self.config.section(ui, chrome, &n.name);
+            if !sim {
+                self.config.section(ui, chrome, &n.name);
+            }
             let mut removed = None;
             for p in &n.points {
                 let value = p.value.map_or(String::new(), |v| format!(" = {}", show(Some(v))));
-                let text = format!("{:<3} {}  {}{value}", p.dir, p.signal, p.point);
+                // A simulated port io.map has no line for: its name alone,
+                // and only the assignment on its menu.
+                let line = p.mapped;
+                let text = if line {
+                    format!("{:<3} {}  {}{value}", p.dir, p.signal, p.point)
+                } else {
+                    format!("{:<3} {}{value}", p.dir, p.signal)
+                };
                 let color = match (&p.value, p.quality.as_deref()) {
                     _ if p.forced => Color32::from_rgb(255, 196, 60),
                     (_, Some("missing")) => crate::theme::theme(ui).ink(RED),
@@ -1424,7 +1521,7 @@ impl DevicesUi {
                     22.0,
                 );
                 chrome.hit(format!("point {}", p.signal), r.rect);
-                if write.is_ok() && r.double_clicked() {
+                if line && write.is_ok() && r.double_clicked() {
                     self.renaming = Some((p.signal.clone(), p.signal.clone()));
                 }
                 let (mut renamed, mut pick) = (false, false);
@@ -1446,7 +1543,17 @@ impl DevicesUi {
                     Vec::new()
                 };
                 let (mut assign_asked, mut back_asked) = (false, false);
+                let mut port_asked = None;
+                let port_menu = sim
+                    .then(|| port_menus.iter().find(|m| m.port.eq_ignore_ascii_case(&p.signal)))
+                    .flatten();
                 r.context_menu(|ui| {
+                    if let Some(m) = port_menu {
+                        port_asked = crate::assign_ui::port_items(ui, chrome, m);
+                    }
+                    if !line {
+                        return;
+                    }
                     if menu_item(
                         ui,
                         chrome,
@@ -1522,6 +1629,9 @@ impl DevicesUi {
                         }
                     }
                 });
+                if let (Some(crate::assign_ui::PortAsk::Assign), Some(m)) = (port_asked, port_menu) {
+                    self.assigning = Some(crate::assign_ui::Ask::Port(m.port.clone()));
+                }
                 if assign_asked {
                     self.assigning = Some(crate::assign_ui::Ask::Channel {
                         device: n.name.clone(),
@@ -1539,7 +1649,19 @@ impl DevicesUi {
                 if pick {
                     self.picking = Some(crate::wired::Pick::new(&p.signal, p.wired.as_deref()));
                 }
-                let mut hover = format!("{} {}", p.ty, p.point);
+                let mut hover = if sim {
+                    format!(
+                        "{} {}\nSimulated: not assigned to a device yet.",
+                        p.ty,
+                        if line {
+                            p.point.as_str()
+                        } else {
+                            "with no line in io.map"
+                        }
+                    )
+                } else {
+                    format!("{} {}", p.ty, p.point)
+                };
                 if let Some(u) = &p.unit {
                     let _ = write!(hover, " in {u}");
                 }
@@ -1549,9 +1671,11 @@ impl DevicesUi {
                 if p.forced {
                     hover.push_str("\nforced by an engineer");
                 }
-                hover.push_str(
-                    "\nDouble-click to rename it; right-click to rename it, remove it, say what is wired to it, or assign it to a program input or output.",
-                );
+                hover.push_str(match (sim, line) {
+                    (false, _) => "\nDouble-click to rename it; right-click to rename it, remove it, say what is wired to it, or assign it to a program input or output.",
+                    (true, true) => "\nDouble-click to rename it; right-click to assign it to a device's channel, rename it, remove it or say what is wired to it.",
+                    (true, false) => "\nRight-click to assign it to a device's channel.",
+                });
                 r.tip(hover);
                 // What is wired to the point, one wrapped line under it.
                 if let Some(w) = &p.wired {

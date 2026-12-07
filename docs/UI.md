@@ -592,6 +592,15 @@ The canvas must feel alive and professionally built. The theme basics stay
   unsaved; on a box into the open project's io.map buffer, which goes to the
   box with Save or Deploy. An I/O tab row's tooltip says where the point is:
   "On rio, DI-04" or "Simulated: not assigned to a device yet".
+- **Simulated is one entry in the Devices tab** (Nick, 2026-12-05: "All
+  of the simulated variables should be under their own Simulated device
+  so that they can be organized easier"; `devices::group_simulated`).
+  The map's points on `box`, `screen` and `sim`, then the program's
+  inputs and outputs io.map has no line for, are listed under
+  **Simulated**, last, with no Edit, Delete or + Add I/O. A right-click
+  on one offers *Assign to device I/O…* (the I/O tab's item); a point
+  with a line keeps Remove, Rename and What is wired here. The agent's
+  text of the devices (`devices::describe`) keeps the map's own ids.
 - **Inputs on the diagram:** in the simulation, an input's block switches
   or presses it, or takes a typed number (written on Enter). On a Pi, the same click **forces** the input, for an
   engineer only: the block shows FORCED in the warning colour, a banner

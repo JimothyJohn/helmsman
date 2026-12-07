@@ -9369,3 +9369,8 @@ mod enter_deploy_tests;
 // 2026-12-04) ----
 
 mod wait_line_tests;
+
+// ---- Simulated is one entry in the Devices tab, on a box (Nick,
+// 2026-12-05) ----
+
+mod simulated_device_tests;
