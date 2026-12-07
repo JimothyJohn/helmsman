@@ -172,12 +172,14 @@ fn on_a_box_the_describe_tab_waits_in_one_line_with_the_clock_and_the_bound() {
     later(&mut h, 25.0);
     let line = squash(&text_in(&h, "agent working"));
     assert!(
-        line.contains(" · 32 s") && line.ends_with("longer than the 30 s expected"),
+        line.ends_with("longer than the 30 s expected"),
         "past the bound: {line:?}"
     );
     assert!(
-        crate::instruct::INSPIRED.iter().any(|l| line.starts_with(l)),
-        "still an inspired line: {line:?}"
+        crate::instruct::INSPIRED
+            .iter()
+            .any(|l| line.starts_with(&format!("{l} · 32 s"))),
+        "an inspired line, one go (no step count), then the clock: {line:?}"
     );
     let inverted = LAMP.replace("lamp := start;", "lamp := NOT start;");
     for _ in 0..3 {

@@ -2086,3 +2086,48 @@ fn a_change_after_a_plan_marks_against_its_own_before() {
     let m = h.app.chrome.st_marks.clone().expect("the change is marked");
     assert_eq!(m.added, vec![40], "only the note it added: {m:?}");
 }
+
+/// 1, 2: each of the sixteen waiting lines, in its longest form (a
+/// two-digit step count, then the clock and the bound, then "longer than
+/// the ... expected"), drawn at the panel's default width leaves both
+/// panels where they were, and page time laps every line.
+#[test]
+fn every_inspired_waiting_line_at_step_twelve_of_twelve_leaves_the_panels_their_width() {
+    let mut h = page();
+    let (left, right) = (h.rect("left"), h.rect("right"));
+    type_and_send(&mut h, INSTRUCTION);
+    assert_eq!(in_frames(&mut h, &answer(&noted(31))), 1, "a plan is asked for");
+    let twelve = ["Add one more note as a comment line just before the end."; 12];
+    assert_eq!(in_frames(&mut h, &plan(&twelve)), 1, "then step 1");
+    // Each step is a small one, written as it comes; step 12 is then in flight.
+    for k in 1..12 {
+        assert_eq!(
+            in_frames(&mut h, &answer(&noted(31 + k))),
+            1,
+            "step {} is written and step {} asked",
+            k,
+            k + 1
+        );
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    for tick in 0..crate::instruct::INSPIRED.len() {
+        assert_one_line_no_steps(&h, ", step 12 of 12", "step 12 in flight");
+        let (_, _, line) = clock_of(&h);
+        let words = line.split(" · ").next().unwrap_or_default().to_string();
+        seen.insert(words);
+        let (l, r) = (
+            h.rect("left").right() - left.right(),
+            right.left() - h.rect("right").left(),
+        );
+        assert!(
+            l.abs() <= 8.0 && r.abs() <= 8.0,
+            "tick {tick}, {line:?}: left grew {l}, right grew {r}"
+        );
+        later(&mut h, crate::instruct::INSPIRED_SECS);
+    }
+    assert_eq!(
+        seen.len(),
+        crate::instruct::INSPIRED.len(),
+        "page time laps every line: {seen:?}"
+    );
+}
