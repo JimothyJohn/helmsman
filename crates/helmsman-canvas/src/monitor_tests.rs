@@ -1778,10 +1778,8 @@ fn no_text_on_the_monitor_says_box_or_agent() {
             unhover(&mut h);
         }
     }
-    for tip in [crate::monitor::STOP_TIP] {
-        said.push('\n');
-        said.push_str(tip);
-    }
+    said.push('\n');
+    said.push_str(crate::monitor::STOP_TIP);
     let (stop, run, restart) = {
         let t = crate::monitor::face_tips(false);
         (t.1, t.2, t.3)
