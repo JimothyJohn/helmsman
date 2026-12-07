@@ -682,6 +682,11 @@ fn stale_data_greys_out_after_the_stream_stops() {
         tile(g, "tile line/S1.").stale.as_deref().unwrap().contains(" s"),
         "the age"
     );
+    assert_eq!(
+        tile(g, "tile line/S1.").stale.as_deref().unwrap(),
+        "stale \u{b7} no data from the controller for 4 s",
+        "the controller, not the box"
+    );
     assert!(
         h.app.chrome.rect("monitor banner").is_some(),
         "the red NO DATA banner"
@@ -695,7 +700,7 @@ fn stale_data_greys_out_after_the_stream_stops() {
     assert!(
         g.tiles
             .iter()
-            .all(|t| t.stale.as_deref().is_some_and(|s| s.contains("box"))),
+            .all(|t| t.stale.as_deref().is_some_and(|s| s.contains("controller"))),
         "{g:?}"
     );
 }
@@ -1761,6 +1766,31 @@ fn no_text_on_the_monitor_says_box_or_agent() {
     settle(&mut h, &b);
     let said = everything_said(&mut h, Some(&b));
     leaks.extend(box_or_agent_lines(&said, "a controller that overran"));
+    // An engineer signed in: the transport's Stop, Run and Restart tips.
+    h.sign_in(Some("engineer"));
+    settle(&mut h, &b);
+    let mut said = everything_said(&mut h, Some(&b));
+    for k in ["stop", "run", "restart"] {
+        if h.app.chrome.rect(k).is_some() {
+            hover_fresh(&mut h, &b, k);
+            said.push('\n');
+            said.push_str(&visible(&h));
+            unhover(&mut h);
+        }
+    }
+    for tip in [crate::monitor::STOP_TIP] {
+        said.push('\n');
+        said.push_str(tip);
+    }
+    let (stop, run, restart) = {
+        let t = crate::monitor::face_tips(false);
+        (t.1, t.2, t.3)
+    };
+    for tip in [stop, run, restart] {
+        said.push('\n');
+        said.push_str(tip);
+    }
+    leaks.extend(box_or_agent_lines(&said, "an engineer's transport"));
     // One with a device down, a device slow and a signal held.
     let mut slow = device_row("slowone", "up", None);
     slow.health = Some("slow".into());
@@ -1779,7 +1809,16 @@ fn no_text_on_the_monitor_says_box_or_agent() {
     while h.time < end {
         h.frame(vec![]);
     }
-    let said = everything_said(&mut h, None);
+    let mut said = everything_said(&mut h, None);
+    // The grey tiles' own stale line, whether or not the page draws it.
+    let groups = h.groups();
+    let stale: Vec<String> = groups
+        .iter()
+        .flat_map(|g| g.tiles.iter().filter_map(|t| t.stale.clone()))
+        .collect();
+    assert!(!stale.is_empty(), "a silent controller has stale tiles");
+    said.push('\n');
+    said.push_str(&stale.join("\n"));
     leaks.extend(box_or_agent_lines(&said, "a silent controller"));
     assert!(
         leaks.is_empty(),
