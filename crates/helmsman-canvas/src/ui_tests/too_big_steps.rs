@@ -475,11 +475,7 @@ fn a_step_that_fails_again_ends_the_plan_with_what_was_done_and_what_was_not() {
         "and why: {:?}",
         o.status
     );
-    assert!(
-        o.status.contains("step 2"),
-        "and names the step: {:?}",
-        o.status
-    );
+    assert!(o.status.contains("step 2"), "and names the step: {:?}", o.status);
     assert_eq!(o.kind, crate::instruct::Kind::Failed, "the run failed: {o:?}");
     assert_eq!(
         o.problems,
@@ -738,7 +734,11 @@ fn new_project_step_two_fails_twice(how: &str) {
         // again", and step 1's work is in the files.
         assert!(!paused, "{how}: no pause: {page}");
         assert!(
-            sim(&mut h).proj.files.values().any(|f| f.contains("horn := start;")),
+            sim(&mut h)
+                .proj
+                .files
+                .values()
+                .any(|f| f.contains("horn := start;")),
             "{how}: the files as of step 1 are written"
         );
         return;
@@ -1464,7 +1464,11 @@ fn a_new_projects_plan_that_fails_twice_with_nothing_done_writes_nothing() {
     }
     let o = sim(&mut h).instruct.outcome.clone().expect("an outcome");
     assert!(!sim(&mut h).instruct.busy(), "the plan ended: {o:?}");
-    assert!(o.status.to_lowercase().contains("step 1"), "names the step: {:?}", o.status);
+    assert!(
+        o.status.to_lowercase().contains("step 1"),
+        "names the step: {:?}",
+        o.status
+    );
     assert!(
         o.problems.iter().any(|p| p.starts_with("Not done: step 1: ")),
         "{:?}",
@@ -2595,7 +2599,11 @@ fn stop_as_a_step_fails_before_its_retry_ends_the_plan_and_no_late_answer_lands(
         }
         h.wait(0.5);
         let check = |h: &mut Harness, when: &str| {
-            assert!(!sim(h).instruct.busy(), "{how}, {when}: the plan ended: {}", screen_text(h));
+            assert!(
+                !sim(h).instruct.busy(),
+                "{how}, {when}: the plan ended: {}",
+                screen_text(h)
+            );
             assert_eq!(main_st(h), noted(10), "{how}, {when}: step 1 kept");
             assert_eq!(versions(h), after_one, "{how}, {when}: no version added");
             assert_nothing_held(h, when);
@@ -2630,7 +2638,11 @@ fn no_retry_control_is_left_to_the_keyboard_once_the_plan_ends() {
     let mut h = tall_page();
     step_one_written(&mut h);
     step_two_fails_twice(&mut h);
-    assert!(!sim(&mut h).instruct.busy(), "the plan ended: {}", screen_text(&h));
+    assert!(
+        !sim(&mut h).instruct.busy(),
+        "the plan ended: {}",
+        screen_text(&h)
+    );
     let n = requests(&mut h);
     h.ctx
         .memory_mut(|m| m.surrender_focus(m.focused().unwrap_or(eframe::egui::Id::NULL)));

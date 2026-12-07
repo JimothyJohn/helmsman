@@ -1595,7 +1595,10 @@ fn on_a_box_stop_during_the_automatic_retry_keeps_the_saved_steps_and_nothing_la
             1,
             "{how}: step 2 asked again by itself"
         );
-        assert!(asked_last(&mut h).contains(NAMES[1]), "{how}: the retry is step 2");
+        assert!(
+            asked_last(&mut h).contains(NAMES[1]),
+            "{how}: the retry is step 2"
+        );
         let n = asked(&mut h);
         let seq = h.bv().chat_sent.last().expect("a message").seq;
         assert_stop_only(&h, &format!("{how}: the retry out"));
@@ -1615,7 +1618,11 @@ fn on_a_box_stop_during_the_automatic_retry_keeps_the_saved_steps_and_nothing_la
         sent.extend(settle_box(&b, &jar, &mut h));
         let check = |h: &mut Harness, sent: &[PReq], when: &str| {
             assert!(!h.bv().instruct.busy(), "{how}, {when}: the plan ended");
-            assert_eq!(on_box(&b, "line", "main.st"), noted(10), "{how}, {when}: the box keeps step 1");
+            assert_eq!(
+                on_box(&b, "line", "main.st"),
+                noted(10),
+                "{how}, {when}: the box keeps step 1"
+            );
             assert_eq!(saves(sent), 1, "{how}, {when}: nothing more saved");
             assert_eq!(deploys(sent), 0, "{how}, {when}: nothing deployed");
             assert!(
@@ -1659,7 +1666,11 @@ fn on_a_box_the_last_step_failing_twice_keeps_every_step_before_it() {
     let mut h = box_page(&b, &jar);
     let mut sent = Vec::new();
     box_step_two_asked(&b, &jar, &mut h, &mut sent);
-    assert_eq!(answered(&b, &jar, &mut h, &mut sent, &answer(&noted(20))), 1, "step 3 asked");
+    assert_eq!(
+        answered(&b, &jar, &mut h, &mut sent, &answer(&noted(20))),
+        1,
+        "step 3 asked"
+    );
     assert!(asked_last(&mut h).contains(NAMES[2]));
     let n = asked(&mut h);
     let mut fresh = 0;
@@ -1677,7 +1688,11 @@ fn on_a_box_the_last_step_failing_twice_keeps_every_step_before_it() {
     sent.extend(settle_box(&b, &jar, &mut h));
     assert!(!h.bv().instruct.busy(), "the plan ended: {}", screen_text(&h));
     assert!(fresh >= 1, "step 3 was asked again by itself");
-    assert_eq!(on_box(&b, "line", "main.st"), noted(20), "the box keeps steps 1 and 2");
+    assert_eq!(
+        on_box(&b, "line", "main.st"),
+        noted(20),
+        "the box keeps steps 1 and 2"
+    );
     assert_eq!(saves(&sent), 2);
     assert_eq!(deploys(&sent), 0, "nothing deployed by itself");
     let problems = h
@@ -1694,5 +1709,9 @@ fn on_a_box_the_last_step_failing_twice_keeps_every_step_before_it() {
         "{problems:?}"
     );
     assert!(status(&mut h).contains("step 3"), "{:?}", status(&mut h));
-    assert!(has(&h, "agent deploy"), "the arrow offers the steps saved: {}", screen_text(&h));
+    assert!(
+        has(&h, "agent deploy"),
+        "the arrow offers the steps saved: {}",
+        screen_text(&h)
+    );
 }

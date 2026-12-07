@@ -381,7 +381,11 @@ fn a_step_that_cannot_be_split_is_tried_again_by_itself_then_ends_the_plan() {
     let o = v.instruct.outcome.clone().expect("an outcome");
     assert_eq!(o.kind, Kind::Failed, "{o:?}");
     let why = format!("{} {}", o.status, o.problems.join(" "));
-    assert!(o.status.to_lowercase().contains("step 1"), "names the step: {:?}", o.status);
+    assert!(
+        o.status.to_lowercase().contains("step 1"),
+        "names the step: {:?}",
+        o.status
+    );
     assert!(why.contains("could not be split"), "{why}");
     assert!(why.contains("Nothing was changed"), "{why}");
     assert!(!why.contains("Try this step again"), "{why}");
@@ -834,7 +838,10 @@ fn step_two_asked(v: &mut PlaygroundView) -> usize {
 /// Step 2 changes the file but never latches: answered red, for its
 /// failed check, on its ask and on every fix.
 fn step_two_red(v: &mut PlaygroundView) {
-    let red = answer(&horn().replace("END_PROGRAM\n", "(* step 2 *)\nEND_PROGRAM\n"), &latches());
+    let red = answer(
+        &horn().replace("END_PROGRAM\n", "(* step 2 *)\nEND_PROGRAM\n"),
+        &latches(),
+    );
     for _ in 0..=crate::verify::RETRIES {
         reply(v, &red);
     }
@@ -859,14 +866,25 @@ fn assert_ended_keeping_step_one(v: &PlaygroundView, revs: usize, case: &str) {
     assert!(!v.instruct.busy(), "{case}: the plan ended: {:?}", plan_state(v));
     assert!(v.instruct.pending.is_none(), "{case}: nothing held");
     assert_eq!(v.proj.files["main.st"], horn(), "{case}: step 1 stays applied");
-    assert!(v.proj.files.contains_key("test_horn.st"), "{case}: with its scenario");
+    assert!(
+        v.proj.files.contains_key("test_horn.st"),
+        "{case}: with its scenario"
+    );
     assert!(
         !v.proj.files.contains_key("test_lamp_latches.st"),
         "{case}: nothing of step 2"
     );
-    assert_eq!(v.proj.revisions().len(), revs + 1, "{case}: step 1's version only");
+    assert_eq!(
+        v.proj.revisions().len(),
+        revs + 1,
+        "{case}: step 1's version only"
+    );
     let o = v.instruct.outcome.clone().expect("an outcome");
-    assert!(o.status.contains("step 2"), "{case}: names the step: {:?}", o.status);
+    assert!(
+        o.status.contains("step 2"),
+        "{case}: names the step: {:?}",
+        o.status
+    );
     let not_done: Vec<&String> = o
         .problems
         .iter()
@@ -956,14 +974,20 @@ fn a_retry_answered_with_garbage_ends_the_plan_keeping_what_was_done() {
         ("prose", "I would rather not change this program."),
         ("empty", ""),
         ("a plan", "1. Latch the lamp.\n2. Then test it.\n"),
-        ("broken code", "Why: x.\n\n```st\nPROGRAM lamp\nlamp := := ;\n```\n"),
+        (
+            "broken code",
+            "Why: x.\n\n```st\nPROGRAM lamp\nlamp := := ;\n```\n",
+        ),
     ] {
         let mut v = mine();
         let revs = step_two_asked(&mut v);
         step_two_red(&mut v);
         assert_eq!(fresh_asks(&v, "Step 2 of 2"), 2, "{case}: the retry");
         let n = answer_until_the_end(&mut v, text, 12);
-        assert!(n <= 1 + usize::from(crate::verify::RETRIES), "{case}: {n} answers");
+        assert!(
+            n <= 1 + usize::from(crate::verify::RETRIES),
+            "{case}: {n} answers"
+        );
         assert_eq!(fresh_asks(&v, "Step 2 of 2"), 2, "{case}: no third ask");
         assert_ended_keeping_step_one(&v, revs, case);
     }
@@ -1005,7 +1029,9 @@ fn a_retry_answered_over_the_cap_follows_the_size_rule_and_asks_no_third_time() 
         o.problems
     );
     assert!(
-        o.problems.iter().any(|p| p.starts_with("Step 2: ") && p.contains("Look it over")),
+        o.problems
+            .iter()
+            .any(|p| p.starts_with("Step 2: ") && p.contains("Look it over")),
         "the note of a step written whole: {:?}",
         o.problems
     );
@@ -1023,7 +1049,10 @@ fn a_first_step_red_twice_ends_the_plan_with_nothing_done_and_every_step_not_don
     reply(&mut v, PLAN);
     let red_one = answer(&LAMP.replace("lamp := start;", "lamp := FALSE;"), &horn_follows());
     let n = answer_until_the_end(&mut v, &red_one, 12);
-    assert!(n <= 2 * (1 + usize::from(crate::verify::RETRIES)), "two asks and their fixes at most: {n}");
+    assert!(
+        n <= 2 * (1 + usize::from(crate::verify::RETRIES)),
+        "two asks and their fixes at most: {n}"
+    );
     assert_eq!(fresh_asks(&v, "Step 1 of 2"), 2);
     assert_eq!(fresh_asks(&v, "Step 2 of 2"), 0, "step 2 is never asked");
     assert_eq!(v.proj.files["main.st"], LAMP, "nothing written");
