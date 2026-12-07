@@ -252,6 +252,14 @@ impl Harness {
         out
     }
 
+    /// Whether the last frame drew one of the inspired waiting lines
+    /// followed by `tail` and `after` (Nick, 2026-12-05).
+    fn drew_inspired(&self, tail: &str, after: &str) -> bool {
+        crate::instruct::INSPIRED
+            .iter()
+            .any(|l| self.drew(&format!("{l}{tail}{after}")))
+    }
+
     /// Whether the last frame drew a piece of text containing `needle`.
     fn drew(&self, needle: &str) -> bool {
         fn walk(shape: &egui::Shape, needle: &str) -> bool {
@@ -1736,7 +1744,7 @@ END_PROGRAM",
                 .push(Incoming::Chunk { seq, text });
             h.wait(0.3);
         };
-        assert!(h.drew("Working on it · "), "the clock from the start");
+        assert!(h.drew_inspired("", " · "), "the clock from the start");
         // Nick, 2026-12-04: only the most it should take is shown.
         assert!(
             h.drew("up to 30 s") && !h.drew("takes 5 to 30 s"),
@@ -1752,7 +1760,7 @@ END_PROGRAM",
             ]
             .concat(),
         );
-        assert!(h.drew("Working on it · "), "thinking: the same line");
+        assert!(h.drew_inspired("", " · "), "thinking: an inspired line");
         assert!(
             !h.drew("A comment after the assignment says why"),
             "the thinking itself is never shown"
@@ -1772,7 +1780,7 @@ END_PROGRAM",
         );
         let lines = head.lines().count();
         assert!(lines > 0);
-        assert!(h.drew("Working on it · "), "writing: the same line");
+        assert!(h.drew_inspired("", " · "), "writing: an inspired line");
         assert!(
             !h.has("agent draft") && !h.has("agent plan"),
             "no code or reason in the tab"
@@ -1867,7 +1875,7 @@ END_PROGRAM",
         // during the question as its currently posed": while it runs, one
         // line names the step; no head, no list.
         assert!(!h.drew("Doing this in 2 steps"), "no head while it runs");
-        assert!(h.drew("Working on step 1 of 2 · "), "the line names the step");
+        assert!(h.drew_inspired(", step 1 of 2", " · "), "the line names the step");
         assert!(!h.drew("planned"), "what it will do, not how it got there");
         for key in ["agent plan steps", "agent step 1", "agent step 2"] {
             assert!(!h.has(key), "{key} is not shown while the plan runs");
@@ -1913,7 +1921,7 @@ END_PROGRAM",
         h.press("agent send");
         h.wait(4.0);
         // Nick, 2026-12-04: the most it should take, not a range.
-        assert!(h.drew("Working on it · 4 s · up to 30 s"));
+        assert!(h.drew_inspired("", " · 4 s · up to 30 s"));
         // Code that does not compile: the Agent is asked again.
         let v = h.app.sim.as_mut().unwrap();
         let (seq, _) = v.link.sent.last().cloned().unwrap();
