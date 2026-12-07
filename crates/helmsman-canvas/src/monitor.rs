@@ -261,13 +261,13 @@ impl Feed for BoxState {
                 Some(t) if now - t > STALE_AFTER => {
                     Some(format!("no data from the box for {}", age_text(now - t)))
                 }
-                None => Some("waiting for the box".into()),
+                None => Some("waiting for the controller".into()),
                 Some(_) => None,
             },
-            Link::Connecting => Some("connecting to the box".into()),
-            Link::SignIn => Some("sign in to watch this box".into()),
-            Link::Reconnecting { .. } => Some("lost the box; reconnecting".into()),
-            Link::Unreachable { .. } => Some("box unreachable".into()),
+            Link::Connecting => Some("connecting to the controller".into()),
+            Link::SignIn => Some("sign in to watch this controller".into()),
+            Link::Reconnecting { .. } => Some("lost the controller; reconnecting".into()),
+            Link::Unreachable { .. } => Some("controller unreachable".into()),
         }
     }
 }
@@ -557,6 +557,11 @@ pub struct Monitor {
     pub watched: Vec<String>,
     /// The verdict's list of issues is open past the first three.
     pub issues_open: bool,
+    /// The reconnect notice the app wants drawn in this page's layout
+    /// (and the address it names), set each frame by the app.
+    pub notice: Option<(crate::box_popup::Popup, String)>,
+    /// What was pressed in it, for the app to take.
+    pub notice_act: Option<crate::box_popup::Act>,
 }
 
 /// "12 s", "3 min", "2 h".
@@ -906,6 +911,10 @@ impl Monitor {
                     .show(ui, |ui| {
                         // Is everything OK, and if not why: the first
                         // question (Nick, 2026-12-05).
+                        if let Some((p, here)) = self.notice.clone() {
+                            self.notice_act = crate::box_popup::inline(ui, chrome, p, &here, k);
+                            ui.add_space(10.0 * k);
+                        }
                         if top_level {
                             monitor_view::verdict(
                                 ui,

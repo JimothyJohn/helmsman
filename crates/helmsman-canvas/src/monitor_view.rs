@@ -426,9 +426,15 @@ pub fn devices(ui: &mut egui::Ui, list: &[Device], link_down: bool, k: f32, chro
                 TextFormat::simple(FontId::proportional(size), color),
             );
             let head = ui.fonts_mut(|f| f.layout_job(job));
-            let note = match (&d.error, &d.address) {
-                (Some(e), Some(a)) if !e.is_empty() => Some(format!("{e} (at {a})")),
-                (Some(e), None) if !e.is_empty() => Some(e.clone()),
+            // Plain words on the row; what the controller reported is on
+            // hover (below).
+            let note = match (d.state, &d.address) {
+                (DeviceState::NotAnswering, Some(a)) => Some(format!(
+                    "It does not answer. Check its wiring, its power and that its address is {a}."
+                )),
+                (DeviceState::NotAnswering, None) => {
+                    Some("It does not answer. Check its wiring, its power and its address.".to_string())
+                }
                 (_, Some(a)) => Some(format!("at {a}")),
                 _ => None,
             }
@@ -481,6 +487,11 @@ pub fn devices(ui: &mut egui::Ui, list: &[Device], link_down: bool, k: f32, chro
             p.galley(Pos2::new(rect.min.x + x, hy + hh + 2.0 * k), n, t.muted);
         }
         chrome.hit(format!("monitor device {}", d.name), r);
+        if let Some(e) = d.error.as_ref().filter(|e| !e.is_empty()) {
+            let _ = ui
+                .interact(r, ui.scope_id().with(("monitor-device-tip", i)), Sense::hover())
+                .on_hover_text(format!("What the controller reported: {e}"));
+        }
         y += row.height;
     }
 }

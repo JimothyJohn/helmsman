@@ -913,8 +913,13 @@ Each menu item prints its key. Reserved, not built (TODO card
   engineer's): the same controls, keys and tooltips as before. On a phone
   it goes under the crumbs.
 - **Devices (box only; `monitor device {name}`).** One row per device:
-  lamp, name, Connected, Slow or Not answering, and under it the error
-  (wrapped) or where the box found it.
+  lamp, name, Connected, Slow or Not answering, and under it, in plain
+  words, what to check (wiring, power, address) for a device that does
+  not answer, or where the controller found it. What the controller
+  reported (the driver's or the system's own words) is only in the row's
+  tooltip, after "What the controller reported:". The reconnect notice is
+  a wrapped row of the page above the verdict, never a window over it, and
+  says "controller".
 - **Watch more signals.** The picker, then the tile of the points picked.
   Nick asked on 2026-11-26 for the picker at the top; health is the first
   question now, so it sits right after the health block, the summary and

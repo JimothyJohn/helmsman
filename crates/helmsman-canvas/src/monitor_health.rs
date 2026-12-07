@@ -180,23 +180,23 @@ fn list(names: &[String]) -> String {
 /// `trouble` (the box link's own words) as an issue.
 fn link_issue(t: &str) -> Issue {
     let network = "Make sure the controller has power and its network cable, and that this computer is on the same network.";
-    let (what, check) = if t == "box unreachable" {
+    let (what, check) = if t == "controller unreachable" {
         (
             "The page cannot reach the controller.".to_string(),
             network.to_string(),
         )
-    } else if t.starts_with("lost the box") {
+    } else if t.starts_with("lost the controller") {
         (
             "The connection to the controller was lost. The page keeps trying.".to_string(),
             network.to_string(),
         )
-    } else if t == "connecting to the box" {
+    } else if t == "connecting to the controller" {
         (
             "The page is connecting to the controller.".to_string(),
             "This takes a few seconds. If it stays, make sure the controller has power and its network cable."
                 .to_string(),
         )
-    } else if t == "waiting for the box" {
+    } else if t == "waiting for the controller" {
         (
             "The controller has not sent its first data yet.".to_string(),
             "This takes a few seconds. If it stays, make sure the controller has power and its network cable."
@@ -524,7 +524,7 @@ pub fn health(feed: &dyn Feed, now: f64, unconfirmed: &[String], alarm: &[String
             Level::Good
         };
         let tip = if devices.is_empty() {
-            "The box has no devices set up.".to_string()
+            "The controller has no devices set up.".to_string()
         } else {
             devices
                 .iter()
@@ -582,7 +582,7 @@ pub fn health(feed: &dyn Feed, now: f64, unconfirmed: &[String], alarm: &[String
         }
         if tip.is_empty() {
             tip = format!(
-                "{} on the box; none set by hand.",
+                "{} on the controller; none set by hand.",
                 plural(rows.len(), "signal", "signals")
             );
         }
@@ -639,12 +639,12 @@ pub fn health(feed: &dyn Feed, now: f64, unconfirmed: &[String], alarm: &[String
             }
         }
         let tip = if lines.is_empty() {
-            "The box has not measured the scans yet. A scan that starts after its deadline is an overrun; \
-             once is harmless, and a repeat means the box is too busy."
+            "The controller has not measured the scans yet. A scan that starts after its deadline is an overrun; \
+             once is harmless, and a repeat means the controller is too busy."
                 .to_string()
         } else {
             format!(
-                "{}\nAn overrun is a scan that started after its deadline. Once is harmless; if it repeats, the box is too busy.",
+                "{}\nAn overrun is a scan that started after its deadline. Once is harmless; if it repeats, the controller is too busy.",
                 lines.join("\n")
             )
         };
