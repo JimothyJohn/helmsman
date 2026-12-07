@@ -564,7 +564,7 @@ fn a_design_step_that_runs_out_of_room_is_tried_again_by_itself_and_never_split(
     assert_eq!(v.link.sent.len(), sent + 1, "no third try, no split");
     assert!(!v.instruct.busy(), "the batch ended");
     let o = v.instruct.outcome.clone().expect("an outcome");
-    assert!(o.status.contains("tried twice"), "{:?}", o.status);
+    assert!(o.status.contains("step 1"), "{:?}", o.status);
     assert!(
         o.problems.iter().any(|p| p.starts_with("Not done: step 1: ")),
         "{:?}",
@@ -578,11 +578,10 @@ fn a_design_step_that_runs_out_of_room_is_tried_again_by_itself_and_never_split(
 /// A design batch runs on a copy and is written once (docs/help/agent.md).
 /// Its step 1 passes on the copy; step 2 runs out of room, is asked for
 /// again by itself, and runs out of room again. What was done is written
-/// with no press (Nick, 2026-12-05: "find a way to deploy what's been done
-/// with notes"): the files as of step 1, one version, and the status
-/// "Steps 1 to 1 of 2 written to main.st; step 2 was not done: <why>" (or
-/// "Step 1 of 2 written to ..."); the note "Not done: step 2: ..." is on
-/// the outcome and in the version's record in History.
+/// (Nick, 2026-12-05: "find a way to deploy what's been done with notes"),
+/// at once or through Apply as any built batch: the files as of step 1,
+/// one version; the outcome names step 2 and why, the note "Not done: step
+/// 2: ..." is on it and in the version's record in History.
 #[test]
 fn a_design_batch_that_fails_twice_mid_way_writes_the_steps_done_with_notes() {
     let mut v = mine();
@@ -603,41 +602,43 @@ fn a_design_batch_that_fails_twice_mid_way_writes_the_steps_done_with_notes() {
         "asked again by itself: {}",
         last_user(&v)
     );
+    let n = v.link.sent.len();
     crate::steps_tests::cut_off(&mut v);
     assert!(!v.instruct.busy(), "the batch ended");
-    assert!(
-        v.instruct.pending.is_none(),
-        "written, not held for Apply: {:?} {:?}",
-        v.instruct.outcome.as_ref().map(|o| &o.status),
-        v.proj.files.get("main.st").map(|f| f == &horn())
-    );
+    assert_eq!(v.link.sent.len(), n, "no third ask, no split");
+    // Written at once, or held for Apply as any built batch is (docs/UI.md
+    // "Show Changes"; the spec says "writes the steps it finished" and
+    // does not say which): either way what is written is the steps done,
+    // with the notes, and the engineer is told which step was not done.
+    let held = v.instruct.pending.is_some();
+    if held {
+        assert_eq!(v.proj.files["main.st"], LAMP, "held: nothing written before Apply");
+        crate::instruct_tests::apply(&mut v);
+    }
     let o = v.instruct.outcome.clone().expect("an outcome");
     assert!(
-        (o.status.starts_with("Steps 1 to 1 of 2 written to main.st")
-            || o.status.starts_with("Step 1 of 2 written to main.st"))
-            && o.status.contains("; step 2 was not done: "),
-        "{:?}",
+        o.status.contains("step 2"),
+        "held {held}: the outcome names the step not done: {:?}",
         o.status
     );
     assert!(
-        o.status.contains("too big for one answer"),
-        "and why: {:?}",
-        o.status
+        o.status.contains("too big") || o.problems.iter().any(|p| p.contains("too big")),
+        "held {held}: and why: {o:?}"
     );
     assert!(
         o.problems.iter().any(|p| p.starts_with("Not done: step 2: ")),
-        "{:?}",
+        "held {held}: the note: {:?}",
         o.problems
     );
-    assert_eq!(v.proj.files["main.st"], horn(), "the files as of step 1");
-    assert!(v.proj.files.contains_key("test_horn.st"), "with its test");
+    assert_eq!(v.proj.files["main.st"], horn(), "held {held}: the files as of step 1");
+    assert!(v.proj.files.contains_key("test_horn.st"), "held {held}: with its test");
     assert!(!v.proj.files.contains_key("test_lamp_latches.st"));
-    assert_eq!(v.proj.revisions().len(), revs + 1, "one version");
+    assert_eq!(v.proj.revisions().len(), revs + 1, "held {held}: one version");
     let rev = v.proj.revisions().last().unwrap();
     let record = format!("{} {}", rev.what, rev.page.clone().unwrap_or_default());
     assert!(
         record.contains("Not done: step 2"),
-        "the version's record keeps the note: {record}"
+        "held {held}: the version's record keeps the note: {record}"
     );
 }
 

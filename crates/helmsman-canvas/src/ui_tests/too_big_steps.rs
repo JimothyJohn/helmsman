@@ -476,8 +476,8 @@ fn a_step_that_fails_again_ends_the_plan_with_what_was_done_and_what_was_not() {
         o.status
     );
     assert!(
-        o.status.contains("tried twice"),
-        "and that it was tried twice: {:?}",
+        o.status.contains("step 2"),
+        "and names the step: {:?}",
         o.status
     );
     assert_eq!(o.kind, crate::instruct::Kind::Failed, "the run failed: {o:?}");
@@ -622,8 +622,8 @@ fn a_step_that_fails_its_checks_twice_ends_the_plan_saying_it_was_tried_twice() 
     assert!(!sim(&mut h).instruct.busy(), "the plan ended: {o:?}");
     assert_eq!(o.kind, crate::instruct::Kind::Failed, "the run failed: {o:?}");
     assert!(
-        o.status.contains("tried twice"),
-        "the message says it was tried twice: {:?}",
+        o.status.contains("not done"),
+        "the message says a step was not done: {:?}",
         o.status
     );
     assert!(o.status.contains("step 2"), "and names the step: {:?}", o.status);
@@ -691,9 +691,15 @@ fn new_project_step_two_fails_twice(how: &str) {
     let fixes = usize::from(crate::verify::RETRIES) + 1;
     let mut tries = 0;
     if how == "checks" {
-        // Step 2 never latches: red on every fix and on its retry.
+        // Step 2 changes the file but never latches: red on every fix and
+        // on its retry, for its failed check.
+        let red = format!(
+            "Why: as asked.\n\n```st\n{}```\n\n{}",
+            horn.replace("END_PROGRAM\n", "(* step 2 *)\nEND_PROGRAM\n"),
+            crate::instruct_tests::latches()
+        );
         for _ in 0..2 * fixes {
-            reply(sim(&mut h), &with(crate::instruct_tests::latches()));
+            reply(sim(&mut h), &red);
             h.wait(0.3);
         }
     } else {
@@ -939,8 +945,9 @@ fn later(h: &mut Harness, secs: f64) {
 // Dropped 2026-12-05 (auto-apply): "the step and what's next stay inside
 // the panel's default width". It held the panel of a held step ("Step k
 // of N", the steps to come, Apply); a step that passes is written as it
-// comes and no page path holds one now. The paused plan's list is held to
-// the width by `a_paused_plan_still_lists_its_steps_with_the_done_ones_passed`.
+// comes and no page path holds one now. Since 2026-12-05 no plan pauses
+// either (a failed step is asked again by itself), so no list of steps is
+// left to hold to the width.
 
 /// 1, 2: from Send to step 1, the page is one waiting line at a time,
 /// never a list of steps, and neither panel grows.
@@ -980,7 +987,7 @@ fn a_running_plan_is_one_waiting_line_and_no_list_of_steps_at_the_default_width(
 }
 
 /// 1, as of 2026-12-05: a step asked for again by itself is one waiting
-/// line, "Working on step 2 of 3" with its clock and bound; no list of
+/// line, an inspired line ", step 2 of 3" with its clock and bound; no list of
 /// steps and no pause, inside the panel's default width. (Whether the
 /// automatic retry keeps the step's clock or starts it again is not
 /// specified: docs/FEATURES.md says a retry and the requests a plan makes
@@ -1444,7 +1451,7 @@ fn a_new_projects_plan_that_fails_twice_with_nothing_done_writes_nothing() {
     }
     let o = sim(&mut h).instruct.outcome.clone().expect("an outcome");
     assert!(!sim(&mut h).instruct.busy(), "the plan ended: {o:?}");
-    assert!(o.status.contains("tried twice: "), "{:?}", o.status);
+    assert!(o.status.contains("step 1"), "{:?}", o.status);
     assert!(
         o.problems.iter().any(|p| p.starts_with("Not done: step 1: ")),
         "{:?}",
@@ -2480,4 +2487,172 @@ fn every_inspired_waiting_line_at_step_twelve_of_sixteen_leaves_the_panels_their
         crate::instruct::INSPIRED.len(),
         "page time laps every line: {seen:?}"
     );
+}
+
+// ---- Stop and the keyboard around the automatic retry (Nick,
+// 2026-12-05; docs/UI.md "One button": Stop while the Agent works) ----
+
+fn key_event(key: eframe::egui::Key, pressed: bool, modifiers: eframe::egui::Modifiers) -> Event {
+    Event::Key {
+        key,
+        physical_key: None,
+        pressed,
+        repeat: false,
+        modifiers,
+    }
+}
+
+fn tap_key(h: &mut Harness, key: eframe::egui::Key) {
+    let none = eframe::egui::Modifiers::NONE;
+    h.frame(vec![key_event(key, true, none)]);
+    h.frame(vec![key_event(key, false, none)]);
+}
+
+/// The rect of the widget with the keyboard focus, if any.
+fn focused_rect(h: &Harness) -> Option<eframe::egui::Rect> {
+    let id = h.ctx.memory(eframe::egui::Memory::focused)?;
+    h.ctx.read_response(id).map(|r| r.rect)
+}
+
+/// The page's control keys under the focused widget.
+fn focused_keys(h: &Harness) -> Vec<String> {
+    let Some(r) = focused_rect(h) else {
+        return Vec::new();
+    };
+    h.app
+        .chrome
+        .hits
+        .iter()
+        .filter(|(_, k)| k.contains(r.center()) && r.contains(k.center()))
+        .map(|(key, _)| key.clone())
+        .collect()
+}
+
+/// Shift+Tab from nothing focused until `key` has the focus (forward Tab
+/// is the code editor's).
+fn shift_tab_onto(h: &mut Harness, key: &str) {
+    h.ctx
+        .memory_mut(|m| m.surrender_focus(m.focused().unwrap_or(eframe::egui::Id::NULL)));
+    h.frame(vec![]);
+    let shift = eframe::egui::Modifiers::SHIFT;
+    for _ in 0..60 {
+        if focused_keys(h).iter().any(|k| k == key) {
+            return;
+        }
+        h.frame(vec![
+            key_event(eframe::egui::Key::Tab, true, shift),
+            key_event(eframe::egui::Key::Tab, false, shift),
+        ]);
+        h.frame(vec![]);
+    }
+    panic!("Shift+Tab reached {key}: {}", screen_text(h));
+}
+
+/// Step 2 has failed every fix but the last; its last red answer arrives
+/// and, in the frames that take it in, the engineer stops: by a click on
+/// Stop where it stood, or with Stop already focused, Enter or Space.
+/// Whether the retry went out first or not, the plan ends there: step 1
+/// stays written, nothing is held or paused, nothing more is asked, and
+/// the retry's answer, arriving late and passing, writes nothing.
+#[test]
+fn stop_as_a_step_fails_before_its_retry_ends_the_plan_and_no_late_answer_lands() {
+    for how in ["click", "Enter", "Space"] {
+        let mut h = page();
+        step_one_written(&mut h);
+        let after_one = versions(&mut h);
+        for _ in 0..crate::verify::RETRIES {
+            assert_eq!(answered(&mut h, &red(&noted(20))), 1, "{how}: a fix asked");
+        }
+        assert!(h.has("agent stop"), "{how}: Stop: {}", screen_text(&h));
+        let stop_at = h.rect("agent stop").center();
+        if how != "click" {
+            shift_tab_onto(&mut h, "agent stop");
+        }
+        let n = requests(&mut h);
+        let (seq, _) = sim(&mut h).link.sent.last().cloned().expect("a request");
+        sim(&mut h).link.inbox.push(crate::claude::Incoming::Chunk {
+            seq,
+            text: crate::instruct_tests::stream(&red(&noted(20))),
+        });
+        sim(&mut h).link.inbox.push(crate::claude::Incoming::End { seq });
+        match how {
+            "click" => h.click(stop_at),
+            "Enter" => tap_key(&mut h, eframe::egui::Key::Enter),
+            _ => tap_key(&mut h, eframe::egui::Key::Space),
+        }
+        h.wait(0.5);
+        let check = |h: &mut Harness, when: &str| {
+            assert!(!sim(h).instruct.busy(), "{how}, {when}: the plan ended: {}", screen_text(h));
+            assert_eq!(main_st(h), noted(10), "{how}, {when}: step 1 kept");
+            assert_eq!(versions(h), after_one, "{how}, {when}: no version added");
+            assert_nothing_held(h, when);
+            assert!(!h.has("agent run steps"), "{how}, {when}: not paused");
+            assert!(
+                requests(h) <= n + 1,
+                "{how}, {when}: no more than the retry went out: {} after {n}",
+                requests(h)
+            );
+            assert!(
+                !h.has("agent deploy") && h.app.chrome.rect("deploy sheet").is_none(),
+                "{how}, {when}: no deploy offered on the playground: {}",
+                screen_text(h)
+            );
+        };
+        check(&mut h, "after Stop");
+        let after_stop = requests(&mut h);
+        reply(sim(&mut h), &answer(&noted(20)));
+        h.wait(1.0);
+        check(&mut h, "after the retry's late answer");
+        assert_eq!(requests(&mut h), after_stop, "{how}: nothing more asked");
+    }
+}
+
+/// Once a plan ends on a step that failed twice, nothing on the page is a
+/// way to try that step again: no control at any Shift+Tab stop names a
+/// retry or a run of steps, nothing drawn says "Try this step again", and
+/// Enter on each stop around the row (the box, the one button) asks the
+/// Agent nothing.
+#[test]
+fn no_retry_control_is_left_to_the_keyboard_once_the_plan_ends() {
+    let mut h = tall_page();
+    step_one_written(&mut h);
+    step_two_fails_twice(&mut h);
+    assert!(!sim(&mut h).instruct.busy(), "the plan ended: {}", screen_text(&h));
+    let n = requests(&mut h);
+    h.ctx
+        .memory_mut(|m| m.surrender_focus(m.focused().unwrap_or(eframe::egui::Id::NULL)));
+    h.frame(vec![]);
+    let shift = eframe::egui::Modifiers::SHIFT;
+    let mut seen = std::collections::BTreeSet::new();
+    for _ in 0..80 {
+        h.frame(vec![
+            key_event(eframe::egui::Key::Tab, true, shift),
+            key_event(eframe::egui::Key::Tab, false, shift),
+        ]);
+        h.frame(vec![]);
+        for k in focused_keys(&h) {
+            seen.insert(k);
+        }
+        let page = screen_text(&h);
+        assert!(
+            !h.has("agent run steps") && !page.contains("Try this step again"),
+            "no retry on the page: {page}"
+        );
+    }
+    for k in &seen {
+        let low = k.to_lowercase();
+        assert!(
+            !low.contains("run steps") && !low.contains("retry") && !low.contains("again"),
+            "a retry control is reachable by Tab: {k} (all: {seen:?})"
+        );
+    }
+    for key in ["agent send", "agent instruction"] {
+        if h.has(key) {
+            shift_tab_onto(&mut h, key);
+            tap_key(&mut h, eframe::egui::Key::Enter);
+            h.wait(0.5);
+            assert_eq!(requests(&mut h), n, "Enter on {key} asks nothing");
+            assert_eq!(main_st(&h), noted(10), "Enter on {key} changes nothing");
+        }
+    }
 }

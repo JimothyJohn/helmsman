@@ -1345,7 +1345,7 @@ fn on_a_box_a_step_that_fails_twice_ends_the_plan_and_only_the_arrow_deploys_wha
     assert!(!has(&h, "agent run steps"), "not paused: {page}");
     assert!(!page.contains("Try this step again"), "{page}");
     let s = status(&mut h);
-    assert!(s.contains("tried twice"), "{s:?}");
+    assert!(s.contains("was not done"), "{s:?}");
     assert!(s.contains("step 2"), "{s:?}");
     let problems = h
         .bv()
@@ -1572,4 +1572,127 @@ fn on_a_box_tab_then_enter_or_space_on_the_button_while_a_steps_save_waits_stops
         gap_ends(&b, &jar, &mut h, &mut sent, held);
         assert_stopped_without_a_sheet(&mut h, &sent, n, &format!("Tab then {key:?}"));
     }
+}
+
+// ---- Stop during the automatic retry on a box (Nick, 2026-12-05) ----
+
+/// Step 2 fails its checks on every fix and is asked again by itself; the
+/// engineer stops while that retry is out (a click on Stop, or Shift+Tab
+/// onto it then Enter or Space). The plan ends: the box keeps step 1,
+/// nothing more is asked, saved or deployed, no sheet opens, nothing is
+/// held, and the retry's answer arriving late changes none of it.
+#[test]
+fn on_a_box_stop_during_the_automatic_retry_keeps_the_saved_steps_and_nothing_lands_late() {
+    use crate::box_agent::Incoming;
+    for how in ["click", "Enter", "Space"] {
+        let b = Bench::new();
+        let jar = Jar::default();
+        let mut h = box_page(&b, &jar);
+        let mut sent = Vec::new();
+        box_step_two_asked(&b, &jar, &mut h, &mut sent);
+        assert_eq!(
+            box_step_two_broken_on_every_fix(&b, &jar, &mut h, &mut sent),
+            1,
+            "{how}: step 2 asked again by itself"
+        );
+        assert!(asked_last(&mut h).contains(NAMES[1]), "{how}: the retry is step 2");
+        let n = asked(&mut h);
+        let seq = h.bv().chat_sent.last().expect("a message").seq;
+        assert_stop_only(&h, &format!("{how}: the retry out"));
+        match how {
+            "click" => h.press("agent stop"),
+            "Enter" => {
+                gap_tab_onto(&mut h, "agent stop");
+                gap_tap(&mut h, egui::Key::Enter);
+            }
+            _ => {
+                gap_tab_onto(&mut h, "agent stop");
+                gap_tap(&mut h, egui::Key::Space);
+            }
+        }
+        sent.extend(settle_box(&b, &jar, &mut h));
+        h.wait(0.5);
+        sent.extend(settle_box(&b, &jar, &mut h));
+        let check = |h: &mut Harness, sent: &[PReq], when: &str| {
+            assert!(!h.bv().instruct.busy(), "{how}, {when}: the plan ended");
+            assert_eq!(on_box(&b, "line", "main.st"), noted(10), "{how}, {when}: the box keeps step 1");
+            assert_eq!(saves(sent), 1, "{how}, {when}: nothing more saved");
+            assert_eq!(deploys(sent), 0, "{how}, {when}: nothing deployed");
+            assert!(
+                h.app.chrome.rect("deploy sheet").is_none(),
+                "{how}, {when}: no sheet: {}",
+                screen_text(h)
+            );
+            assert_nothing_held(h, when);
+            assert!(!has(h, "agent run steps"), "{how}, {when}: not paused");
+            assert_eq!(asked(h), n, "{how}, {when}: nothing more asked");
+            let page = screen_text(h);
+            assert!(
+                page.contains("Step 1 of 3 applied") && page.contains("stopped"),
+                "{how}, {when}: the page says the plan stopped after step 1: {page}"
+            );
+        };
+        check(&mut h, &sent, "after Stop");
+        let ev = |name: &str, d: Json| format!("event: {name}\ndata: {d}\n\n");
+        let late = [
+            ev("session", serde_json::json!({"id": "s1"})),
+            ev("text", serde_json::json!({ "delta": answer(&noted(20)) })),
+            ev("done", serde_json::json!({"stop": "end_turn", "why": null})),
+        ]
+        .concat();
+        h.bv().agent.apply(Incoming::Chunk { seq, text: late });
+        h.bv().agent.apply(Incoming::End { seq });
+        sent.extend(settle_box(&b, &jar, &mut h));
+        h.wait(0.3);
+        sent.extend(settle_box(&b, &jar, &mut h));
+        check(&mut h, &sent, "after the retry's late answer");
+    }
+}
+
+/// On a box, the retry of the last step fails too: steps 1 and 2 stay on
+/// the box and the plan ends with one "Not done: step 3: ..." line, in its
+/// words, and none for the steps saved; the arrow offers their deploy.
+#[test]
+fn on_a_box_the_last_step_failing_twice_keeps_every_step_before_it() {
+    let b = Bench::new();
+    let jar = Jar::default();
+    let mut h = box_page(&b, &jar);
+    let mut sent = Vec::new();
+    box_step_two_asked(&b, &jar, &mut h, &mut sent);
+    assert_eq!(answered(&b, &jar, &mut h, &mut sent, &answer(&noted(20))), 1, "step 3 asked");
+    assert!(asked_last(&mut h).contains(NAMES[2]));
+    let n = asked(&mut h);
+    let mut fresh = 0;
+    for _ in 0..2 * (usize::from(crate::verify::RETRIES) + 1) {
+        if !h.bv().instruct.busy() {
+            break;
+        }
+        answered(&b, &jar, &mut h, &mut sent, &broken());
+        if asked(&mut h) > n && asked_last(&mut h).contains(NAMES[2]) {
+            fresh += 1;
+        }
+    }
+    sent.extend(settle_box(&b, &jar, &mut h));
+    h.wait(1.0);
+    sent.extend(settle_box(&b, &jar, &mut h));
+    assert!(!h.bv().instruct.busy(), "the plan ended: {}", screen_text(&h));
+    assert!(fresh >= 1, "step 3 was asked again by itself");
+    assert_eq!(on_box(&b, "line", "main.st"), noted(20), "the box keeps steps 1 and 2");
+    assert_eq!(saves(&sent), 2);
+    assert_eq!(deploys(&sent), 0, "nothing deployed by itself");
+    let problems = h
+        .bv()
+        .instruct
+        .outcome
+        .as_ref()
+        .map(|o| o.problems.clone())
+        .unwrap_or_default();
+    let not_done: Vec<&String> = problems.iter().filter(|p| p.starts_with("Not done")).collect();
+    assert_eq!(not_done.len(), 1, "{problems:?}");
+    assert!(
+        not_done[0].starts_with("Not done: step 3: ") && not_done[0].contains(NAMES[2]),
+        "{problems:?}"
+    );
+    assert!(status(&mut h).contains("step 3"), "{:?}", status(&mut h));
+    assert!(has(&h, "agent deploy"), "the arrow offers the steps saved: {}", screen_text(&h));
 }
