@@ -149,6 +149,7 @@ pub enum Job {
     Update(helmsman_nodecore::ota::request::Fetch),
 }
 
+#[allow(clippy::struct_excessive_bools)] // each flag is a separate fact a task reads
 pub struct Live {
     pub inputs: [u8; IO_BYTES],
     /// What the links send, and the share bank (the values the Modbus TCP
@@ -180,6 +181,9 @@ pub struct Live {
     /// on the list it runs on: a list save would pair a list with a
     /// program nobody ran with it, so it is refused until the restart.
     pub diverged: bool,
+    /// The last list save was refused by that guard after it stopped the
+    /// program (its reply says so).
+    pub list_refused: bool,
     /// The zeros' way to the devices.
     pub zeros: Zeros,
     /// The reply of the request being saved went out.
@@ -212,6 +216,7 @@ impl Default for Live {
             stop_names: Vec::new(),
             refused: Vec::new(),
             diverged: false,
+            list_refused: false,
             zeros: Zeros::new(&[]),
             flushed: false,
             map_error: None,

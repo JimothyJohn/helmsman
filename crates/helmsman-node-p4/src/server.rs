@@ -178,19 +178,40 @@ fn take(ctx: &Ctx, ask: Ask, job: Option<Job>) -> Result<Ticket, Refused> {
 /// loaded, when the request was taken (read in the same lock hold).
 fn take_seen(ctx: &Ctx, ask: Ask, job: Option<Job>) -> Result<(Ticket, bool, bool), Refused> {
     let now = embassy_time::Instant::now().as_millis();
+    state::with(ctx.shared, |live| take_locked(live, ask, job, now))
+}
+
+/// [`take`] for a list save, or `None` (nothing taken, nothing stopped)
+/// while a failed write has parted what is stored from what runs; checked
+/// in the same lock hold.
+fn take_list(ctx: &Ctx, job: Job) -> Option<Result<Ticket, Refused>> {
+    let now = embassy_time::Instant::now().as_millis();
     state::with(ctx.shared, |live| {
-        let steps = live.steps.as_mut().ok_or(Refused::Busy)?;
-        let running = steps.scans();
-        let loaded = live.module.state.is_some();
-        let t = steps.ask(ask, now)?;
-        if let Some(job) = job {
-            // One request at a time is under way: what came before is done.
-            live.jobs.clear();
-            live.jobs.push((t, job));
+        if live.diverged {
+            return None;
         }
-        live.flushed = false;
-        Ok((t, running, loaded))
+        live.list_refused = false;
+        Some(take_locked(live, Ask::Save(Save::Map), Some(job), now).map(|(t, ..)| t))
     })
+}
+
+fn take_locked(
+    live: &mut state::Live,
+    ask: Ask,
+    job: Option<Job>,
+    now: u64,
+) -> Result<(Ticket, bool, bool), Refused> {
+    let steps = live.steps.as_mut().ok_or(Refused::Busy)?;
+    let running = steps.scans();
+    let loaded = live.module.state.is_some();
+    let t = steps.ask(ask, now)?;
+    if let Some(job) = job {
+        // One request at a time is under way: what came before is done.
+        live.jobs.clear();
+        live.jobs.push((t, job));
+    }
+    live.flushed = false;
+    Ok((t, running, loaded))
 }
 
 /// Waits for `ticket`'s answer, up to [`APPLY_TIMEOUT`]. A start's answer
@@ -292,40 +313,56 @@ async fn perform(effect: Effect, ctx: &Ctx) -> Response {
             });
             router::time_set(unix_ms)
         }
-        Effect::SaveIoMap { text, page } => {
-            let t = match take(ctx, Ask::Save(Save::Map), Some(Job::Map(text.clone()))) {
-                Ok(t) => t,
-                Err(r) if page => {
-                    return router::io_map_not_saved(page, &ctx.view(), ctx.settings, router::refusal(r).1);
-                }
-                Err(r) => return router::refused(r),
-            };
-            match answer(ctx, t).await {
-                Some(Answer::Restarting) => router::io_map_saved(page, true),
-                Some(Answer::NotSaved { .. }) => {
-                    // A frame whose write failed may still have landed.
-                    let landed = ctx
-                        .store
-                        .lock()
-                        .await
-                        .borrow()
-                        .as_ref()
-                        .is_some_and(|s| s.program().is_some_and(|p| p.map == text));
-                    let diverged = state::with(ctx.shared, |live| live.diverged);
-                    let why = if diverged && !landed {
-                        DIVERGED_LIST
-                    } else if landed {
-                        LIST_LANDED
-                    } else if unreadable(ctx) {
-                        UNREADABLE_LIST
-                    } else {
-                        "the list could not be written to flash; nothing was changed and the program is stopped"
-                    };
-                    router::io_map_not_saved(page, &ctx.view(), ctx.settings, why)
-                }
-                _ => router::not_finished("list save"),
-            }
+        Effect::SaveIoMap { text, page } => save_io_map(text, page, ctx).await,
+    }
+}
+
+/// A list save: refused before anything stops while a failed write has
+/// parted what is stored from what runs.
+async fn save_io_map(text: String, page: bool, ctx: &Ctx) -> Response {
+    let Some(taken) = take_list(ctx, Job::Map(text.clone())) else {
+        // A store that no longer reads is the truer cause.
+        let bad = ctx
+            .store
+            .lock()
+            .await
+            .borrow()
+            .as_ref()
+            .is_none_or(|s| matches!(s.found(), helmsman_nodecore::program::Found::Bad));
+        let why = if bad { UNREADABLE_LIST } else { DIVERGED_LIST };
+        return router::io_map_not_saved(page, &ctx.view(), ctx.settings, why);
+    };
+    let t = match taken {
+        Ok(t) => t,
+        Err(r) if page => {
+            return router::io_map_not_saved(page, &ctx.view(), ctx.settings, router::refusal(r).1);
         }
+        Err(r) => return router::refused(r),
+    };
+    match answer(ctx, t).await {
+        Some(Answer::Restarting) => router::io_map_saved(page, true),
+        Some(Answer::NotSaved { .. }) => {
+            // A frame whose write failed may still have landed.
+            let landed = ctx
+                .store
+                .lock()
+                .await
+                .borrow()
+                .as_ref()
+                .is_some_and(|s| s.program().is_some_and(|p| p.map == text));
+            let refused = state::with(ctx.shared, |live| core::mem::take(&mut live.list_refused));
+            let why = if refused {
+                DIVERGED_LIST_STOPPED
+            } else if landed {
+                LIST_LANDED
+            } else if unreadable(ctx) {
+                UNREADABLE_LIST
+            } else {
+                "the list could not be written to flash; nothing was changed and the program is stopped"
+            };
+            router::io_map_not_saved(page, &ctx.view(), ctx.settings, why)
+        }
+        _ => router::not_finished("list save"),
     }
 }
 
@@ -451,6 +488,7 @@ fn unreadable(ctx: &Ctx) -> bool {
 const DEPLOY_MAP_LANDED: &str = "the node could not confirm that the program and the list were written to flash, but they are there now; it did not restart onto them. The program that was loaded before, if any, is loaded again, stopped, and the new program and list load at the node's next restart. A program deployed before then is stored with the list the node runs on now, which replaces them";
 const LIST_LANDED: &str = "the node could not confirm that the list was written to flash, but it is there now; it did not restart onto it. The program is stopped, on the list it had until the node restarts, and the new list loads at the next restart. A program deployed before then is stored with the list the node runs on now, which replaces the new one";
 const DIVERGED_LIST: &str = "the list was not saved and nothing was changed: what is stored on this node differs from what it runs, since an earlier save could not be confirmed. Restart the node to load what is stored, then save the list again";
+const DIVERGED_LIST_STOPPED: &str = "the list was not saved and the program is stopped: what is stored on this node differs from what it runs, since an earlier save could not be confirmed. Restart the node to load what is stored, then save the list again";
 const UNREADABLE_SETTINGS: &str = "the program stored on this node cannot be read, so the settings were not saved and nothing was changed. Deploy a program to repair the store, then save the settings again";
 const UNREADABLE_LIST: &str = "the program stored on this node cannot be read, so the list was not saved and nothing was changed. Deploy a program with this list to repair the store";
 

@@ -1481,8 +1481,11 @@ says the new record is stored and loads at the next restart, instead of
 that nothing changed. The program in memory stays stopped on the list it
 was running with. A plain deploy before the restart is written beside that
 list, never beside the stored one, and so replaces the stored record. A
-list save before the restart is refused: what is stored differs from what
-runs, so the reply says to restart the node and then save the list.
+list save before the restart is refused before anything else happens: it
+changes nothing and stops nothing, and the reply says that what is stored
+differs from what runs, to restart the node and then save the list. The
+same holds after a plain deploy whose write failed that way, once the
+program before it is loaded again.
 
 **A stored program that cannot be read** (neither flash copy reads, and
 they are not blank) is never written over by anything but a deploy. A Stop
