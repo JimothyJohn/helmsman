@@ -692,7 +692,7 @@ fn a_failed_runs_notes_never_reach_a_later_change() {
     }
     assert!(!ins(&h).busy(), "the run failed and ended: {}", screen_text(&h));
     type_and_send(&mut h, "add a comment at the top");
-    assert!(ins(&h).notes.is_empty());
+    assert!(ins(&h).notes.is_empty(), "the new run has no notes");
     assert_eq!(answered(&mut h, &answer(&noted(3))), 0, "ends");
     h.apply_by_arrow();
     h.wait(0.3);

@@ -397,6 +397,26 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   new and naming Ctrl Shift Enter. Tests:
   `ui_tests::enter_deploy`, `box_projects_tests::enter_deploy_tests`,
   `ui_tests::polish::the_agent_tab_is_a_tall_box_*`.
+- **A note steers a run** (docs/UI.md "One button", Nick 2026-12-05:
+  "type up another response or an addendum that I can send while it's
+  working"). Describe tab, Send an instruction, then type in the box
+  while the Agent works: the row's one button turns from Stop
+  (`agent stop`) to Send (`agent send`, tip "Send (Enter): adds this
+  note. ...") and back to Stop when the box is cleared, never both.
+  Enter, a click on Send, or Tab onto Send then Enter or Space adds the
+  note: the box empties, nothing in flight is thrown away and nothing is
+  sent at once, and the tab lists "You added: <note>" (a long note
+  wraps; the panels keep their width). Every request the run sends
+  after it (a fix, a plan's next step, a split, the automatic retry)
+  carries every note, in the order typed; an answer that would end the
+  run and came after a note is asked again with it, and the outcome is
+  the second answer's. A run takes 8 notes: the ninth is refused, what
+  was typed stays and Send's tip says so. A blank note is no note; a
+  note with line breaks or that imitates the list stays one note. A new
+  run, or one after Stop, starts with none. The applied change's History
+  record keeps the notes, a stopped or failed run's never reach a later
+  change. On a box the same, step requests included. Tests:
+  `ui_tests::steer_notes`, `box_projects_tests::steer_notes_tests`.
 - **Show Changes.** `agent show changes` with a change held: the Code tab
   shows the proposed file read-only (`st proposed`, `changes code note`)
   and the canvas the proposed diagram under the banner "Proposed change,
