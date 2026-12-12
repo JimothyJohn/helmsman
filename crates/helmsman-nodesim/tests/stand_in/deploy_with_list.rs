@@ -33,7 +33,12 @@ fn a_deploy_on_a_new_list_restarts_onto_the_pair_stopped() {
         }
         let j = sim.deploy_with("other", OTHER, MAP_2, MAP).expect(409);
         assert_eq!(j["check"]["state"], "none", "{j}");
-        assert!(j["error"].as_str().is_some_and(|e| e.contains("not been checked")), "{j}");
+        assert!(
+            j["error"]
+                .as_str()
+                .is_some_and(|e| e.contains("not been checked")),
+            "{j}"
+        );
         let want = if was_running { "running" } else { "stopped" };
         assert_eq!(sim.state()["run"], want, "an unchecked list stops nothing");
         sim.pass_check(MAP_2);

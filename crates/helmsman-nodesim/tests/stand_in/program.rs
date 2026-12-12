@@ -60,7 +60,7 @@ fn a_boot_loads_the_stored_program_stopped_until_run() {
 /// (`IoMap::factory` at 192.168.3.60, called `rio`). The scan loop still
 /// publishes (node.rs:702-711), with no signals: they come from a program
 /// (node.rs:406-411). Run has nothing to start (router.rs `refusal`
-/// NoProgram is the sequence's; the router answers a name it does not know
+/// `NoProgram` is the sequence's; the router answers a name it does not know
 /// 404 first). The first deploy is a start: it runs.
 #[test]
 fn with_nothing_on_flash_it_has_no_program_and_the_factory_map() {
@@ -117,7 +117,7 @@ fn a_stored_program_that_does_not_compile_leaves_the_node_up_without_one() {
 /// either, and does not load the program (node.rs:358). Run finds no
 /// program by that name (router.rs `POST /api/modules/{name}/{action}`
 /// looks for the module first), a deploy is refused 409 naming the list
-/// (sequence.rs `ask`, MapUnusable), and a Stop has nothing to stop. A
+/// (sequence.rs `ask`, `MapUnusable`), and a Stop has nothing to stop. A
 /// list that works, checked and saved, brings the program back, stopped.
 ///
 /// docs/FEATURES.md ("A stored I/O list that does not read") says the

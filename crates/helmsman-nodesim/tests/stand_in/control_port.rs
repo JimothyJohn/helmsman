@@ -182,10 +182,10 @@ fn a_save_is_judged_by_what_flash_reads_back() {
 
 /// Round 3. `half`: the list's frame lands in its slot, the other slot no
 /// longer reads, and the driver reports an error. server.rs:342-363 reads
-/// the store and finds the new list there: 500 with LIST_LANDED, no
+/// the store and finds the new list there: 500 with `LIST_LANDED`, no
 /// restart, the program stopped on the list it had. From then on what is
 /// stored differs from what runs, and a list save is refused before
-/// anything stops (server.rs:184-196, 322-333: DIVERGED_LIST), a running
+/// anything stops (server.rs:184-196, 322-333: `DIVERGED_LIST`), a running
 /// program left running. A cut of the power loads what is stored: the
 /// new list, stopped.
 #[test]
@@ -215,7 +215,7 @@ fn a_save_that_landed_but_was_not_confirmed_is_said_and_holds_off_the_next_save(
 }
 
 /// Round 3. After a `half` save a plain deploy is stored with the list
-/// the node runs on (node.rs:1001-1005 and 1086-1091; LIST_LANDED says
+/// the node runs on (node.rs:1001-1005 and 1086-1091; `LIST_LANDED` says
 /// so): the new list on flash is replaced, and the next boot has the old
 /// list with the new program.
 #[test]
