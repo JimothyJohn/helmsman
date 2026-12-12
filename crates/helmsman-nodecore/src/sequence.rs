@@ -986,6 +986,20 @@ impl Sequence {
                 self.wrote(f);
                 // "running" counts only from a write that says it went.
                 if f.recorded == Some(want) && (f.ok || want) {
+                    // What the start writes was chosen from the record
+                    // before this write; read back, the loaded program may
+                    // be the stored one after all, which then has to say
+                    // "running" before it scans.
+                    let again = match j.ask {
+                        Ask::Run | Ask::Restart => runstate::next(self.run, runstate::Event::Run)
+                            .1
+                            .filter(|w| *w != want),
+                        _ => None,
+                    };
+                    if let Some(w) = again {
+                        self.job_phase(Phase::Flag { want: w, tries: 1 });
+                        return;
+                    }
                     let next = match j.ask {
                         Ask::Run => Phase::Start { reset: false },
                         Ask::Restart => Phase::Start { reset: true },
