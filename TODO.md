@@ -448,6 +448,35 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   id: tag-limits-pr-745
   asked: 2026-12-12
   by: session 18eea7e8
+- [ ] **Skipper: one `unsafe` attribute in each firmware against the "unsafe only in helmsman-l2" rule** — both node firmwares mark their panic hook `#[unsafe(no_mangle)] custom_halt` (the library needs a symbol by that exact name; the P4's is older, the ESP32's came with #761 so it restarts after a panic). The project rule says every other crate forbids `unsafe`. Nothing calls the operating system there; it is a linker name.
+  options: name the exception — CLAUDE.md says the two firmwares may carry that one attribute and nothing else | move it — a tiny crate beside helmsman-l2 holds the hook, the firmwares stay free of the word
+  recommend: name the exception — it is one attribute the library requires, and a crate for it adds more than it removes
+  stakes: low
+  id: firmware-unsafe-attribute-exception
+  asked: 2026-12-12
+  by: session 18eea7e8
+- [ ] **Skipper: refuse a device-list save whenever the stored program is not the loaded one?** — after a storage write fails in a way that leaves stored and running different, #761 refuses a list save through a flag the firmware keeps. Its reviewer preferred a rule with no flag: refuse a list save unless the stored program is the loaded one on the list the node booted with. That is simpler and cannot be missed by a new path, but it also refuses a list save after a deploy that ran and was too big to keep; today that save stores the older program with the new list and restarts onto it.
+  options: keep the flag — existing behaviour holds, the guard stays as merged | the simple rule — a list save after a too-big deploy is refused with "deploy a program that fits, or restart, then save the list"
+  recommend: the simple rule — storing an older program beside a list edited for the one on screen is the same mix-up the guard exists for
+  stakes: low
+  id: skipper-list-save-stateless-rule
+  asked: 2026-12-12
+  by: session 18eea7e8
+- [ ] **How much of #684 (device names on a Skipper's page) should land now?** — #684 began on 2026-11-29 as five fixes from your screen recording: the project's device and point names survive a deploy, the first edit starts from the list shown, the project's name wins over the Skipper's, + Add I/O offers a known device's points, and point rows get a pencil. Review rounds then grew it into rules for what a deploy to a Skipper may claim (the replay as evidence, what is compared before sending, what the page says after a write whose result is unknown). The branch is 38 commits and 12,500 lines, 535 commits behind dev, and conflicts with dev in ten files. Its code was last green at commit ff563a76 (2026-11-30); the 13 test commits after that pin a ten-section list nobody has built. Part of that list describes a Skipper that answers one request at a time and gives up after 2 s, which #761 replaced on 2026-12-12, so those tests would have to be rewritten against today's firmware (the stand-in from #762 can now play it). Until you answer I am bringing the built part (up to ff563a76) onto today's dev, which every choice but "drop" needs.
+      options: built part now, rest as cards — the five fixes and the replay-before-deploy rules already built land once green on today's dev; the unbuilt list becomes cards rewritten against today's firmware, each its own PR | all of it in one PR — nothing lands until the whole list is rebuilt and re-tested, likely several more days and more review rounds | drop it — close #684; the names bug from the recording stays
+      recommend: built part now, rest as cards — the bug you recorded gets fixed this week, and the rules written for the old firmware are not built twice
+      stakes: high
+      est: 2d
+      id: how-much-of-684-lands-now
+      asked: 2026-12-12
+      by: session 18eea7e8
+- [ ] **Does a hand-written E1213 line with `profile=moxa-e1213` promise the unit's channel list?** — a point on a channel the device does not have is refused by name at deploy when the device comes from the library (`device:`). When the project names the unit by hand (`enip-io ... profile=moxa-e1213`), the page does not treat the profile as a list of what exists: a point on `do:99` there is only held as unwired, with no refusal. Found grading the #684 salvage, 2026-12-12; nothing waits on it.
+  options: refuse it too — a `profile=` on a hand-written line is checked against that profile's channels, so a typo is caught before deploy | leave it held — only library devices are checked; a hand-written line is taken as the engineer's word
+  recommend: refuse it too — the profile is named on the line, and a point that silently never moves is the costlier mistake at a machine
+  stakes: low
+  id: handwritten-profile-channel-check
+  asked: 2026-12-12
+  by: session 18eea7e8
 
 ## Needs your hands
 
@@ -1472,7 +1501,7 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   status: blocked
 
 - [ ] **A stopped Skipper starts its program again after an I/O list save** — Found on 2026-11-29 reading #683, then confirmed in the firmware source (not yet on hardware). "Stopped" is a RAM variable (crates/helmsman-node-p4/src/bin/node.rs: `let mut stopped = false` before the scan loop), boot marks the stored program Running, nothing on flash records a stop, and a list save restarts the node (src/server.rs, `Effect::SaveIoMap`). So Stop, then a list save, starts the stored program on the NEW list with no question; a deploy that changes the list does the same until its program arrives about 8 s later, and for good if that program is refused. It also breaks the stop-first deploy Nick approved for #684: stop, check, save, program would run the old program on renamed points while the page said "stopped". A second stop after the restart leaves a window. Proposed: the list save also records that the program was stopped (the program record in nodecore program.rs has a reserved byte, zero in every frame written so far, so old frames still read as running); boot honours it; Run or an accepted deploy clears it, so a power cut does not leave a machine stopped for a reason nobody remembers. The node says over its API that it does this, and the page refuses a deploy that renames or removes a point the running program uses on a Skipper that does not say so. Check the ESP32 node too (crates/helmsman-node keeps the same variable). A firmware update of the bench Skipper asks Nick first: it restarts the unit and a motor is on it.
-  needs: Nick's go (parked 2026-11-30, token spend): the tests are written, local on fix/stop-survives-restart, and no firmware coder has started; then his go again to update the bench Skipper
+  needs: in the firmware source on dev since #761 (2026-12-12), never run on a board: the bench proof (card stop-fix-bench-proof), which needs Nick's go to flash the bench Skipper
   result: a stopped Skipper stays stopped across a list save, shown on the stand-in and on the bench, and #684's stop-first deploy is true
   depends: node-sim, skipper-start-rule, skipper-planned-restart
   est: 16h
@@ -1569,7 +1598,7 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   notes: 2026-11-30 being fixed on fix/stop-survives-restart with map-save-restart, because the stop fix is not safe without it. With the real compiler and the scan loop's image handling on the host (no firmware), Run after a fault sent the faulted program's output again.
   asked: 2026-11-29
   by: session 538cea33
-  needs: Nick's go (parked 2026-11-30, token spend): part of fix/stop-survives-restart
+  needs: in the firmware source on dev since #761 (2026-12-12), never run on a board: the bench proof (card stop-fix-bench-proof)
   status: blocked
 
 - [ ] **After a Stop or a fault the Skipper's page can show old values as live** — Read in the P4 firmware on 2026-11-29: signals are rebuilt only by a running scan, but `seq` and the time still move on, with quality good. After a Stop a lamp can read TRUE while its output is 0, and an input does not follow the machine. Someone could trust that screen to see whether it is safe. The ESP32 firmware does the same (read 2026-11-30). Seen in the browser against the stand-in on 2026-11-30: the page said "its outputs are at their safe values" while the diagram showed LAMP TRUE, and said the Skipper "is running a different program" when that program was stopped (scratch/verify/2026-11-30/node-sim/skipper-03-after-stop-page.png). Both texts need fixing too. Fix it on both nodes: keep reading inputs, and show the outputs really sent.
@@ -1620,7 +1649,7 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   by: session 538cea33
 
 - [ ] **A log server that does not answer can freeze the Skipper's scan loop** — Found in review on 2026-11-30 and confirmed in both firmwares' source, not tried on hardware. The scan loop waits for its report line to be sent (P4 src/bin/node.rs ~745, ESP32 ~526), and the send buffer is small. On the P4's network library, packets to a local address that does not answer stay queued, so after a few reports the send can wait for good. Devices then keep getting the last outputs, a Stop gets a 503, and whatever is still waiting can run if the log server comes back. The bench Skipper had no log server set on 2026-11-30. Leave it unset until this is fixed.
-  needs: Nick's go (parked 2026-11-30, token spend): part of fix/stop-survives-restart (U11 in its brief)
+  needs: in the firmware source on dev since #761 (2026-12-12; the log send is capped at 1 ms), never run on a board: the bench proof (card stop-fix-bench-proof)
   result: the scan loop never waits for the network on either board, shown with a log server that does not answer
   est: 2h
   difficulty: high
@@ -1630,7 +1659,7 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   status: blocked
 
 - [ ] **The page says "nothing changed" when a Skipper command timed out** — Found in review on 2026-11-30 and confirmed in the source. When the Skipper answers 503 "did not take ... in time", the request stays queued and can still be carried out: a Run can start the machine later, and a deploy can be running although its reply said it failed (a reboot then runs the old program). The page says "the old version keeps running" and "The Skipper still runs what it ran before". The Skipper side is U10 of the stop fix, and the page side is H6 of #684.
-  needs: Nick's go (parked 2026-11-30, token spend): the Skipper side is in fix/stop-survives-restart (U10), the page side in #684 (H6)
+  needs: the Skipper side is on dev since #761 (2026-12-12), never run on a board; the page side is in #684 (H6)
   result: no page or reply says nothing happened unless that is known, and a timed-out Run, Restart or Deploy cannot start later
   est: 6h
   difficulty: high
@@ -1962,6 +1991,201 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
       est: 3h
       difficulty: high
       id: webkit-null-reference-page-error
+      asked: 2026-12-12
+      by: session 18eea7e8
+- [ ] **Bench proof of the Skipper stop fix** — #761 changed both node firmwares so that no boot starts the program and a Stop is recorded before anything else; it is compiled and linted only and has never run on a board. The list to prove on the bench Skipper, no motor motion: (1) Stop, then power cut, reset button, USB reset and a planned restart (list save, settings save): the program comes back loaded and stopped each time, with its reason; (2) a program recorded as running, then a power cut: comes back stopped; (3) the zeros reach the Moxa (Modbus) and an EtherNet/IP device before the record is written, and the Stop reply's per-device words match; (4) the reset reason the P4 reports for each kind of reset (its codes were never checked against its HAL); (5) the ESP32 restarts after a panic; (6) a Stop flood from four connections during a slow pass: every reply says stopped; (7) a start's answer survives a burst of other requests; (8) the one-request deploy with a new list: comes back stopped with the new pair; (9) how long one scan can run with a Stop waiting; (10) with fault injection on the storage write if it can be had: a write that errors and reads back whole, one that leaves a single readable copy followed by a list save, a Run and a power cut, and two unreadable copies followed by a Stop and a settings save; (11) storage reads come from flash and not a cache on both boards.
+      needs: Nick's go to flash the bench Skipper (question flash-bench-skipper-for-stop-fix)
+      result: a round-trip log per item in docs/EDGE.md; `keeps_stop: true` is earned on a board, or the items that failed become cards
+      est: 1d
+      difficulty: high
+      id: stop-fix-bench-proof
+      asked: 2026-12-12
+      by: session 18eea7e8
+- [ ] **Skipper: on the P4 a Stop's record waits for a firmware download** — the update holds the storage lock while it downloads (up to 300 s), so a Stop pressed meanwhile zeroes the outputs at once but its record is written only after, and its reply says so (202, stop pending). The design asked for the lock not to be held across network reads (#761 review, judged a nit: nothing scans during an update).
+      result: the download does not hold the storage lock; a Stop during an update is recorded promptly
+      est: 3h
+      difficulty: high
+      id: skipper-update-holds-store-lock
+      asked: 2026-12-12
+      by: session 18eea7e8
+- [ ] **Skipper: the ESP32 can refuse a Stop's connection** — it serves two HTTP connections; with one page stream open and another request waiting up to 5 s for its answer, no socket listens and a Stop's connection is refused. Older than #761; read in the source by its reviewer (medium confidence), not tried on a board.
+      result: a Stop always finds a socket (one kept for it, or the waiting request gives way); a test or a bench step shows it
+      est: 4h
+      difficulty: high
+      id: esp32-stop-connection-refused
+      asked: 2026-12-12
+      by: session 18eea7e8
+- [ ] **Skipper: small leftovers from the #761 review** — (1) after a deploy too big to keep, a later failed storage write makes the node refuse device-list saves until a restart or a kept deploy; the reply's reason ("an earlier save could not be confirmed") is only loosely right. (2) When a plain deploy's write fails but leaves the new program in one stored copy, its "not saved" reply does not say that program may load at the next restart. (3) When a refused deploy's old program cannot be reloaded, the node info still shows that program's name and old state. (4) The start budget of 20 in a burst is a guess. (5) An unreadable record reports its reason as "no program". (6) The replies that only the firmware builds (a landed deploy, a landed list, a list save refused after a failed write, the unreadable-store refusals) have no test.
+      result: each reply says exactly what happened; the firmware-only replies move into the shared router where a host test can pin them
+      est: 4h
+      difficulty: med
+      id: skipper-761-leftovers
+      asked: 2026-12-12
+      by: session 18eea7e8
+- [ ] **Skipper: a settings save can say "nothing was changed" and still take effect** — the program and device-list writes are judged by reading both stored copies back (#761); the settings write is not (crates/helmsman-node-p4/src/flash.rs 224-247). When the storage driver reports an error after the record has landed, the reply is 500 "nothing was changed", yet the next boot applies the new settings, the access token and the IP address among them, so the node can come back at an address nobody was told about. Read in the source while the stand-in's tests were written, not tried on a board.
+      result: a settings save is judged by its read-back like the other writes; the reply says saved, not saved, or could not be confirmed; a host test pins each
+      est: 4h
+      difficulty: high
+      id: skipper-settings-write-not-read-back
+      asked: 2026-12-12
+      by: session 18eea7e8
+- [ ] **Skipper: where the firmware and its description disagree after #761** — found while the stand-in's tests were re-targeted to today's firmware; each is read in the source, none tried on a board. (1) docs/FEATURES.md says a stored device list that cannot be used leaves the program "loaded and stopped" and answers 409; the P4 (node.rs 340-358) does not load the program at all: Run 404, Stop 404, deploy 409. (2) After a Stop of a faulted program the module list keeps `faulted` while the Stop's reply says stopped and the node info says a Stop was asked. (3) The start budget lives in RAM, so every restart refills it. (4) A request that finishes after 5 s is still answered 504 "not finished" (server.rs 221), although it was done. (5) "Stop says not saved" cannot happen on the P4 when both stored copies were unreadable at boot: nothing is loaded and Stop is 404. (6) A save restarts the node 1 s after its write whether or not its reply has left (node.rs 825-831), so a slow client can lose the answer.
+      needs: for (1), which of the two is intended: the tester changes FEATURES.md or the firmware loads the program stopped
+      result: each either fixed in the firmware or the description corrected by the tester; the stand-in follows the firmware either way
+      est: 1d
+      difficulty: med
+      id: skipper-firmware-vs-description
+      asked: 2026-12-12
+      by: session 18eea7e8
+- [ ] **Skipper page: a deploy that timed out is shown as refused** — when the Skipper does not answer a deploy within its 5 s wait (504, not finished), the page says "Deploy refused ... the old version keeps running ... The Skipper still runs what it ran before", while the new program is in fact running. A wait that runs out must say it timed out and that the outcome is not known, then read the node's state and say which program is there. The text today also tells the engineer to "read GET /api/modules" and says "the node": plain words and "the Skipper" instead. Seen in the stand-in smoke (target/canvas-smoke skipper-22), 2026-12-12.
+      result: a 504 deploy says it timed out, then shows what the Skipper actually runs; a canvas test pins the text for 504 beside the refusals
+      est: 4h
+      difficulty: med
+      id: skipper-page-504-deploy-says-refused
+      asked: 2026-12-12
+      by: session 18eea7e8
+- [ ] **Skipper page: four smaller findings from the stand-in smoke** — (1) a Stop the Skipper has carried out but not yet written down (202) shows only "mine stopped.", with nothing about the record still pending. (2) While a deploy is in flight Run and Stop draw as blank white squares. (3) The "Deploy refused" block stays on screen through a later device-list save and the reconnect. (4) Fourteen of the page's requests in one smoke run were refused for lack of a free connection (the Skipper serves four at once): the page should hold fewer connections or queue.
+      result: each fixed with a canvas test or a smoke step that shows it
+      est: 1d
+      difficulty: med
+      id: skipper-page-smoke-findings
+      asked: 2026-12-12
+      by: session 18eea7e8
+- [ ] **Skipper: a start sent just after a fault is told "a Stop came first"** — a Run, Restart or deploy that arrives in the few ms between a program fault and the stop that follows it is cancelled with 409 "a Stop came first: ... was not done and will not be", although the engineer sent no Stop; the fault cancelled it (nodecore sequence.rs, the cancel on a due fault). Found by the stand-in's tests under load, 2026-12-12.
+      result: the reply names the fault as the cause; a nodecore test pins the text
+      est: 2h
+      difficulty: med
+      id: skipper-fault-cancel-says-stop
+      asked: 2026-12-12
+      by: session 18eea7e8
+- [ ] **Stand-in Skipper: leftovers from its review** — (1) the parts copied by hand from the P4 firmware (the runner from node.rs, the request path from server.rs) can drift silently when the firmware changes: a test that hashes the cited ranges and fails when they change, so whoever edits the firmware re-syncs the stand-in. (2) The comms check is timed by uptime, not by the clock the control port moves, so no test can show a check expiring. (3) Three planted faults no test catches: a Run that clears the list of pending Stops (may change nothing visible), the runner's diverged guard on a list write (may be unreachable), and the keeps-stop flag, caught only as a reported value. (4) The browser smoke for the Skipper page asserts through the stand-in's log and state and nothing about what the page shows; it has no list of known failures and one exit code for every problem. (5) A deploy with a new list whose write errors but lands has no test: the firmware's rule for it is not written down.
+      result: each closed with a test, or written into the stand-in's list of differences
+      est: 1d
+      difficulty: med
+      id: nodesim-review-leftovers
+      asked: 2026-12-12
+      by: session 18eea7e8
+- [ ] **A dropped connection in the device-setup client sometimes reports a raw I/O error** — `helmsman-devconf`'s test `a_read_is_not_retried_twice` failed once on CI's macOS job (dev run 49004753897, 2026-12-12): the client answered `Io(InvalidInput)` where "no response" is expected, and its neighbour `a_dropped_connection_is_never_retried_on_a_write` flaked the same way on 2026-11-29. Read from the log, not reproduced: on macOS a write that races the far end's close returns EINVAL, and the client seems to map only a read-side close to "no response". If so the fault is in the client's error mapping, and an engineer would see a raw system error where the device simply dropped the connection.
+      result: the race reproduced in a loop on macOS; a dropped connection reports "no response" whichever side notices first; both tests pass 200 runs in a row
+      est: 3h
+      difficulty: med
+      id: devconf-dropped-connection-io-error
+      asked: 2026-12-12
+      by: session 18eea7e8
+- [ ] **Two green PRs broke dev together** — #745 (tag limits) and #761 (Skipper stop fix) each passed their checks and merged on 2026-12-12; together a test in helmsman-io no longer compiled and dev's gate went red until a follow-up fix. dev stopped requiring branches to be up to date on 2026-11-06 and nothing updates an open PR when dev moves (2026-12-03), so a PR opened days earlier (#745 was a draft from before #761) is checked against a dev that no longer exists. A cheap guard: when a draft is marked ready, or a PR is more than a day behind dev, its checks run on the merge with today's dev before auto-merge.
+      result: a stale PR cannot merge on checks from an old dev; or the decision that the red push run on dev is guard enough, written in CLAUDE.md
+      est: 3h
+      difficulty: med
+      id: stale-pr-merges-on-old-checks
+      asked: 2026-12-12
+      by: session 18eea7e8
+- [ ] **The account-page test fails when six copies of the suite run at once** — `crates/helmsman-canvas/tests/account_page.rs` `the_script_leaves_no_temporary_file_behind` looks for leftover temp files in a directory every copy shares, so it sees the other copies' files (5 of 6 copies red on 2026-12-12; passes alone). The repo's rule is that the suite passes with six copies running.
+      result: the test looks only at its own run's files (its own directory, or names it made); six copies at once green
+      est: 1h
+      difficulty: low
+      id: account-page-test-not-isolated
+      asked: 2026-12-12
+      by: session 18eea7e8
+- [ ] **+ Add I/O offers points that cannot deploy, and drops a point's safe value** — for a device known from the library, + Add I/O lists every channel of its profile, including channels the device's transport on this Skipper has no address for; such a point is then held or refused at deploy. It also leaves out the profile's `safe=` setting on the line it writes (canvas device_io.rs, the library channel list; #684 salvage review, 2026-12-12).
+      result: only channels this device's transport reaches are offered; the line written carries the profile's safe value; a canvas test for both
+      est: 3h
+      difficulty: med
+      id: add-io-offers-unreachable-channels
+      asked: 2026-12-12
+      by: session 18eea7e8
+- [ ] **Skipper deploy: answers are matched to requests by arrival order** — the page's deploy to a Skipper pairs each program send and each list re-read with its answer by the order they come back (canvas box_projects.rs, the module and re-read queues). One connection keeps that order today; a retried or reordered answer would be taken for another request's (#684 salvage review, 2026-12-12, no failure seen).
+      result: each answer carries or is matched by its request's number, as the check, replay and list sends already are; a test with answers out of order
+      est: 3h
+      difficulty: med
+      id: skipper-deploy-answers-by-order
+      asked: 2026-12-12
+      by: session 18eea7e8
+- [ ] **Replay before a Skipper deploy: say exactly what was replayed** — the box's project replay (`POST /api/projects/{p}/replay`, `GET /api/replays/{n}`) does not say which program text and settings it built, so the page cannot tell its own copy from what the box read a moment later. Unbuilt from #684: the answer carries a hash of the program text a Skipper would be sent and of project.settings, both from the one read that was built, and `partial_inputs`, the inputs that had a value for only part of the window. Pinned by tests on the closed #684 (kept as branch `archive/684-tests`, a20790c2; the PR itself only ever held 41f4a208) that were written for the firmware before #761; rewrite them against today's firmware with the stand-in Skipper (crates/helmsman-nodesim) rather than porting them.
+      result: both hashes and `partial_inputs` on the 201 and the GET, documented in the `GET /api` route list; a test that saves both files during replays and checks each answer's hashes belong to its content
+      est: 1d
+      difficulty: high
+      id: replay-says-what-it-built
+      asked: 2026-12-12
+      by: session 18eea7e8
+- [ ] **Replay before a Skipper deploy: which recorded inputs count as evidence** — a replay given the Skipper's I/O list treats a recorded input as the device's own reading by name and type. Unbuilt from #684: it counts only when the box's running list and the list given put it on the same wire (transport, host, port, unit or connection, channel, format, type, defaults filled in), it had a value for the whole window, and the value was read from the device, not forced. Anything else is a stand-in at FALSE or 0 for the whole replay; the box's own channels never count. Pinned by tests on the closed #684 (kept as branch `archive/684-tests`, a20790c2; the PR itself only ever held 41f4a208) that were written for the firmware before #761; rewrite them against today's firmware with the stand-in Skipper (crates/helmsman-nodesim) rather than porting them.
+      result: the three rules in helmsman-plc's replay and recorder with nothing added to the scan; the sheet never shows more seconds than the modules ran, and says which inputs had no value for part of the recording
+      depends: replay-says-what-it-built
+      est: 2d
+      difficulty: high
+      id: replay-recorded-inputs-same-wire
+      asked: 2026-12-12
+      by: session 18eea7e8
+- [ ] **Skipper deploy: an address is valid exactly when the Skipper's parser takes it** — the page's merge of the project's I/O list into the Skipper's checks addresses with its own rules. Unbuilt from #684: validity is helmsman-nodecore's parser (bits 0 to 7, ranges, no overflow near 65535, see card skipper-address-overflow); one channel read two ways (sign, width, one bit) is refused naming both points; a name used twice on new devices is refused by name; a point on a device with no line in io.map is refused with the point, the device and "not declared" (today: "the I/O map or calendar does not load"). #684 also made a device its transport, host, port and unit, never its host alone; Nick took a neighbouring rule ("a new point on a Skipper's device is sent on that device") as obsolete on 2026-12-12, so read what the merged salvage does for two units at one host before building that part. Pinned by tests on the closed #684 (kept as branch `archive/684-tests`, a20790c2; the PR itself only ever held 41f4a208) that were written for the firmware before #761; rewrite them against today's firmware with the stand-in Skipper (crates/helmsman-nodesim) rather than porting them.
+      result: canvas skipper_map.rs refuses each case in plain words with the address as written; arbitrary text never panics; every list the merge makes is one the Skipper accepts (property test against the nodecore parser)
+      est: 2d
+      difficulty: high
+      id: skipper-merge-address-rules
+      asked: 2026-12-12
+      by: session 18eea7e8
+- [ ] **Skipper deploy: compare what the sheet showed with what is about to be sent** — between the sheet and the send, the program, the I/O list, the settings, the Skipper's own list or the scan time can change. Unbuilt from #684: at Deploy the page compares what the sheet showed with now and with the deploy's own replay, and on any difference sends nothing and reopens the sheet with one line saying what changed; it compiles the frozen program with the Skipper's memory sizes first (`%MW32` in 64 bytes is refused, naming the address); a program using %I or %Q directly while project.settings gives it an `i=` or `q=` window is refused; a file still loading is waited for or named, never left out; "nothing was sent" is said only when nothing was (the Skipper's check of the list is something sent). Pinned by tests on the closed #684 (kept as branch `archive/684-tests`, a20790c2; the PR itself only ever held 41f4a208) that were written for the firmware before #761; rewrite them against today's firmware with the stand-in Skipper (crates/helmsman-nodesim) rather than porting them.
+      result: the comparisons and refusals in canvas box_projects.rs with their texts; the Skipper's image sizes in one shared place
+      depends: replay-says-what-it-built
+      est: 3d
+      difficulty: high
+      id: skipper-deploy-compares-before-send
+      asked: 2026-12-12
+      by: session 18eea7e8
+- [ ] **Skipper deploy: what the page says after a program write it cannot vouch for** — the salvage of #684 settled the texts after a list save whose answer is late or missing. Still unbuilt for the program write: after a 422 the text says it was refused and that the Skipper may have restarted or faulted, with the state read back afterwards ("running" or "stopped" only if read); a 202 the Skipper ran but could not keep is never shown as Deployed and says it runs now and a restart brings back the older one; the module editor's own deploy and the tip on the module's name follow the same wording. Pinned by tests on the closed #684 (kept as branch `archive/684-tests`, a20790c2; the PR itself only ever held 41f4a208) that were written for the firmware before #761; rewrite them against today's firmware with the stand-in Skipper (crates/helmsman-nodesim) rather than porting them.
+      result: those texts at the deploy reason, the notice and the refused block, on a project deploy and on `deploy_module()`; a box's wording unchanged
+      est: 1d
+      difficulty: med
+      id: skipper-program-write-result-texts
+      asked: 2026-12-12
+      by: session 18eea7e8
+- [ ] **Deploy sheet for a Skipper: compare with what the Skipper runs, not the box** — on a Skipper's page the sheet's outputs, counts and diagram still compare with the box's program in places. Unbuilt from #684: every comparison is with the Skipper's program; when that cannot be read the comparison rows are absent and one line says so; the scan-time line uses the time the Skipper reports and appears only when it differs from the replay's; a located %I or %Q address the page does not check gets one line saying so; a real output only the Skipper's list names gets one line. Pinned by tests on the closed #684 (kept as branch `archive/684-tests`, a20790c2; the PR itself only ever held 41f4a208) that were written for the firmware before #761; rewrite them against today's firmware with the stand-in Skipper (crates/helmsman-nodesim) rather than porting them.
+      result: canvas deploy_sheet.rs for a Skipper's deploy, with a box's sheet unchanged; each line tested at the panel's default width
+      depends: skipper-deploy-compares-before-send
+      est: 2d
+      difficulty: med
+      id: skipper-sheet-compares-with-skipper
+      asked: 2026-12-12
+      by: session 18eea7e8
+- [ ] **Run on a Skipper asks first when its I/O list is not the project's** — Run already asks first when the Skipper's program is not the project's (canvas app.rs, `skipper run ask`); it does not look at the I/O list. Unbuilt from #684: each Run also reads the list afresh and, when it differs from what the project's deploy would send, changed behind the page, or cannot be read, asks before running (Deploy, Run anyway, Cancel; from the toolbar, Space and the Monitor); Stop is never asked about. Also a Run whose result is not known (503 or no reply) reads the Skipper again and says which state it found, sending nothing twice. The second half was specified for a Skipper that held one request and gave up after 2 s, which #761 removed: start from what today's firmware answers. Pinned by tests on the closed #684 (kept as branch `archive/684-tests`, a20790c2; the PR itself only ever held 41f4a208) that were written for the firmware before #761; rewrite them against today's firmware with the stand-in Skipper (crates/helmsman-nodesim) rather than porting them.
+      result: the question and its three ways out in the canvas; a `control result` text on the Editor and the Monitor; tests on the stand-in Skipper, including that Stop goes at once whatever the list
+      est: 3d
+      difficulty: high
+      id: skipper-run-asks-on-list-mismatch
+      asked: 2026-12-12
+      by: session 18eea7e8
+- [ ] **A simulated point whose device an earlier deploy renamed on the Skipper: say how to check** — when the project already simulates a point under a device name that an earlier deploy renamed away on the Skipper, the page cannot tell whether the point is wired; it deploys with the point simulated and says nothing (#684 salvage review N6, 2026-12-12).
+      result: one line on the sheet or the deploy result naming the point and what to look at on the Skipper's I/O list; a canvas test
+      est: 3h
+      difficulty: med
+      id: skipper-renamed-device-sim-hint
+      asked: 2026-12-12
+      by: session 18eea7e8
+- [ ] **Skipper deploy: a project line's options can fail the Skipper's check late** — the merge copies a project device line's options (timeouts, poll times, unit) into the list it sends without checking them; a value the Skipper refuses is found only by the Skipper's own check, after the replay, with the Skipper's wording (#684 salvage review R-3, 2026-12-12).
+      result: options checked in canvas skipper_map.rs with the Skipper's parser before the replay; the refusal names the device, the option and the value
+      depends: skipper-merge-address-rules
+      est: 4h
+      difficulty: med
+      id: skipper-merge-option-validation
+      asked: 2026-12-12
+      by: session 18eea7e8
+- [ ] **The pencil on a point row has no test for its look** — #684's salvage added a pencil to each point row; its presence and click are tested, its grey (enabled against disabled, both themes) is not.
+      result: a canvas UI test for the pencil's colour in both themes, enabled and disabled
+      est: 1h
+      difficulty: low
+      id: point-pencil-look-unpinned
+      asked: 2026-12-12
+      by: session 18eea7e8
+- [ ] **Skipper list save: "it is there now" is shown as "did not save"** — one answer of the Skipper to a list save is a 500 saying the list could not be confirmed written but is in storage now, and the Skipper did not restart onto it (node-p4 server.rs, `LIST_LANDED`). The page files every 400 to 500 under refused and prints "The Skipper answered that it did not save the new I/O list (... it is there now ...)", which contradicts itself (canvas box_projects.rs, the late save answer; #684 salvage review R3-1, 2026-12-12). Nothing acts on the classification.
+      result: that answer reads as saved but not restarted, with what to do (restart the Skipper); a canvas test with the firmware's exact words
+      est: 1h
+      difficulty: low
+      id: skipper-list-landed-says-not-saved
+      asked: 2026-12-12
+      by: session 18eea7e8
+- [ ] **After a list save with no answer, the page's re-reads follow whichever Skipper is watched** — the page reads the Skipper's list again for up to 30 s after such an ending. Switching to another Skipper in that time sends the remaining reads to the new one, and its list is reported as the first one's ("another I/O list, neither its earlier one nor the new one"). Text only, nothing is written (canvas box_projects.rs, `after_save`; #684 salvage review R3-2, 2026-12-12).
+      result: the re-reads end when the watched Skipper or the open project changes; a canvas test
+      est: 2h
+      difficulty: med
+      id: skipper-list-reread-follows-watched
       asked: 2026-12-12
       by: session 18eea7e8
 
