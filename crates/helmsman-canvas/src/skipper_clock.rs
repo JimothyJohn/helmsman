@@ -51,6 +51,8 @@ pub struct SkipperClock {
     asked: Option<f64>,
     set_at: Option<f64>,
     out: Vec<PReq>,
+    /// The last node info said `"keeps_stop": true`.
+    keeps_stop: bool,
 }
 
 impl SkipperClock {
@@ -77,6 +79,7 @@ impl SkipperClock {
         let Ok(j) = serde_json::from_str::<Json>(&a.body) else {
             return;
         };
+        self.keeps_stop = j["keeps_stop"] == Json::Bool(true);
         let Some(uptime_ms) = j["uptime_ms"].as_u64() else {
             return;
         };
@@ -97,6 +100,13 @@ impl SkipperClock {
                 &serde_json::json!({ "unix_ms": wall_ms }),
             ));
         }
+    }
+
+    /// The Skipper said it keeps a Stop across any restart (no boot starts
+    /// its program); false until its node info was read.
+    #[must_use]
+    pub const fn keeps_stop(&self) -> bool {
+        self.keeps_stop
     }
 
     /// The answer to `PUT /api/time`: read the node info again at once.
