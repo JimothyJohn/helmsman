@@ -57,7 +57,8 @@ use helmsman_nodecore::program::{self, Found, SLOT_LEN, choose, encode, select};
 use helmsman_nodecore::restart::{Cause, Reason, cause};
 use helmsman_nodecore::runstate::{Boot, OnFlash, RunState, Why, before_compile};
 use helmsman_nodecore::sequence::{
-    Answer, Ask, Compiled, Done, Refused, START_BURST, START_EVERY_MS, Save, Sequence, Step, Ticket, What,
+    ANSWERS_KEPT, Answer, Ask, Compiled, Done, Refused, START_BURST, START_EVERY_MS, Save, Sequence, Step,
+    Ticket, What,
 };
 use helmsman_nodecore::settings::Slot;
 use proptest::prelude::*;
@@ -2421,6 +2422,197 @@ fn a_new_list_frame_that_fails_but_lands_never_scans_a_program_on_another_list()
             if n.ask(Ask::Run).is_ok() {
                 n.drain();
             }
+        }
+    }
+}
+
+/// A deploy brings a program to a node whose slots both failed their
+/// check, and its own frame, read back, makes them readable again: from
+/// then on a Stop is saved and a settings save restarts, as on any node
+/// (`Sequence::unreadable`, 2026-12-12: "until a deploy writes a program
+/// again").
+#[test]
+fn unreadable_slots_a_deploy_wrote_over_take_stops_and_saves_again() {
+    let mut n = on_bad_slots();
+    assert!(n.seq.unreadable());
+    assert_eq!(n.ask_now(Ask::Deploy), Answer::Running { kept: true });
+    assert!(!n.seq.unreadable(), "{:?}", n.found());
+    let writes = n.writes;
+    assert_eq!(n.ask_now(Ask::Stop), STOPPED);
+    assert_eq!(n.writes - writes, 1, "the Stop is written down");
+    let resets = n.resets;
+    assert_eq!(n.ask_now(Ask::Save(Save::Other)), Answer::Restarting);
+    assert_eq!(n.resets - resets, 1);
+}
+
+/// A deploy whose own frame fails over unreadable slots (not written, or
+/// not read back) has not made them readable: a Stop and a settings save
+/// after it still write nothing over them and restart nothing.
+#[test]
+fn a_deploy_that_fails_over_unreadable_slots_leaves_them_unwritten_by_others() {
+    for flash in [Flash::Untouched, Flash::Unread(false)] {
+        let mut n = on_bad_slots();
+        n.ask(Ask::Deploy).unwrap();
+        n.until(is_write);
+        n.go(flash, 3);
+        n.drain();
+        let what = format!("{flash:?}: {:?}", n.answers);
+        assert!(!n.seq.scans(), "{what}");
+        assert!(n.seq.unreadable(), "{what}: {:?}", n.found());
+        let (slots, writes, resets) = (n.slots.clone(), n.writes, n.resets);
+        let stop = n.ask_now(Ask::Stop);
+        let save = n.ask_now(Ask::Save(Save::Other));
+        let what = format!("{what}, then {stop:?}, {save:?}");
+        assert_eq!(n.writes - writes, 0, "{what}");
+        assert!(n.slots == slots, "{what}");
+        assert_eq!(
+            (n.resets - resets, stop),
+            (0, Answer::Stopped { saved: false }),
+            "{what}"
+        );
+        assert_ne!(save, Answer::Restarting, "{what}");
+    }
+}
+
+/// An update asked on unreadable slots is not done: the new image is not
+/// selected (that needs flash to say stopped, which it cannot), nothing is
+/// written over the slots, nothing restarts, and the answer says it was
+/// not done and the stop is not saved.
+#[test]
+fn an_update_on_unreadable_slots_is_not_done_and_writes_nothing() {
+    let mut n = on_bad_slots();
+    let (bad, writes) = (n.slots.clone(), n.writes);
+    let answer = n.ask_now(Ask::Update);
+    assert!(
+        matches!(
+            answer,
+            Answer::NotSaved { stopped_saved: false } | Answer::UpdateFailed
+        ),
+        "{answer:?}"
+    );
+    assert_eq!((n.writes - writes, n.resets), (0, 0), "{answer:?}");
+    assert!(n.slots == bad, "{answer:?}");
+    assert!(!n.updating, "{answer:?}: the update never ended");
+    assert_eq!(n.ask(Ask::Run), Err(Refused::NoProgram));
+}
+
+/// A Stop asked while a settings save on unreadable slots waits for its
+/// zeros: both are answered, neither writes over the slots, nothing
+/// restarts, and the Stop says it is not saved.
+#[test]
+fn a_stop_during_a_settings_save_on_unreadable_slots_writes_nothing() {
+    let mut n = on_bad_slots();
+    let (bad, writes) = (n.slots.clone(), n.writes);
+    n.ask(Ask::Save(Save::Other)).unwrap();
+    n.until(|s| matches!(s, Step::AwaitZeros));
+    n.ask(Ask::Stop).unwrap();
+    n.drain();
+    let what = format!("{:?}", n.answers);
+    assert_eq!((n.writes - writes, n.resets), (0, 0), "{what}");
+    assert!(n.slots == bad, "{what}");
+    assert!(
+        n.answers.contains(&(Ask::Stop, Answer::Stopped { saved: false })),
+        "{what}"
+    );
+    let save = n.answers.iter().find(|(a, _)| *a == Ask::Save(Save::Other));
+    assert!(save.is_some_and(|(_, a)| *a != Answer::Restarting), "{what}");
+    assert!(n.seq.unreadable());
+}
+
+/// The answer of a request is readable for as long as its reply can wait
+/// for it, however many requests come after it in that time (the firmware
+/// reads a start's answer after its first scan or 500 ms, a deploy's for
+/// up to its timeout, while other connections send Stops). A Run is asked
+/// and a Stop cancels it; before the Run's reply has read its answer,
+/// Stops come one a millisecond from the other connections, four times
+/// the number of answers kept, all within 100 ms. The Run's answer is
+/// still there.
+#[test]
+fn an_answer_not_yet_read_outlives_a_burst_of_stops_after_it() {
+    let mut n = Node::new(Some(true));
+    let run = n.ask(Ask::Run).unwrap();
+    n.ask(Ask::Stop).unwrap();
+    n.drain();
+    let first = n.seq.answer(run);
+    assert_eq!(first, Some(Answer::Cancelled), "{:?}", n.answers);
+    let asked_at = n.now_ms;
+    for _ in 0..4 * ANSWERS_KEPT {
+        n.ask(Ask::Stop).unwrap();
+        n.drain();
+    }
+    assert!(n.now_ms - asked_at < 100, "{} ms", n.now_ms - asked_at);
+    assert_eq!(
+        n.seq.answer(run),
+        first,
+        "the Run's answer was dropped before its reply read it"
+    );
+}
+
+/// Brings a sequence to rest with every step working.
+fn settle(seq: &mut Sequence) {
+    for _ in 0..20 {
+        match seq.poll() {
+            None => return,
+            Some(Step::AwaitZeros) => seq.done(Done::Zeros),
+            Some(Step::Write { stopped, .. }) => seq.done(Done::Wrote(OnFlash {
+                ok: true,
+                recorded: Some(stopped),
+                kept: true,
+            })),
+            Some(Step::Zero | Step::Start { .. }) => {}
+            Some(other) => panic!("{other:?} for a Run or a Stop"),
+        }
+    }
+    panic!("it never came to rest");
+}
+
+/// The wear budget holds over any stretch of time, also once more starts
+/// have been made than answers are kept: in any span of T ms there are
+/// never more than `START_BURST + T / START_EVERY_MS + 1` starts that
+/// write. Twenty thousand Run and Stop pairs, at gaps from a millisecond
+/// to half an hour, from a fixed seed.
+#[test]
+fn the_start_budget_holds_over_any_span_however_many_starts_came_before() {
+    let mut slots = [vec![0xFF; SLOT_LEN], vec![0xFF; SLOT_LEN]];
+    encode("p", &source(0), "# map\n", true, 1, &mut slots[0]).unwrap();
+    encode("p", &source(0), "# map\n", true, 2, &mut slots[1]).unwrap();
+    let boot = Boot {
+        loads: true,
+        map_ok: true,
+        cause: Cause::PowerOn,
+        was_running: Some(false),
+    };
+    let mut seq = Sequence::boot(&select(&slots[0], &slots[1]), boot);
+    let (mut seed, mut now_ms, mut started) = (0x2545_F491_4F6C_DD1D_u64, 0u64, Vec::new());
+    for _ in 0..20_000 {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        now_ms += match seed % 10 {
+            0..=5 => 1 + seed % 5,
+            6..=8 => 1_000 + seed % START_EVERY_MS,
+            _ => seed % (30 * START_EVERY_MS),
+        };
+        if seq.ask(Ask::Run, now_ms).is_ok() {
+            started.push(now_ms);
+        }
+        settle(&mut seq);
+        seq.ask(Ask::Stop, now_ms).unwrap();
+        settle(&mut seq);
+    }
+    assert!(
+        started.len() > 3 * ANSWERS_KEPT,
+        "too few starts to say anything: {}",
+        started.len()
+    );
+    for (i, from) in started.iter().enumerate() {
+        for (k, to) in started[i..].iter().enumerate() {
+            let allowed = u64::from(START_BURST) + (to - from) / START_EVERY_MS + 1;
+            assert!(
+                (k as u64) < allowed,
+                "{} starts from {from} ms to {to} ms, {allowed} allowed",
+                k + 1
+            );
         }
     }
 }

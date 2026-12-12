@@ -668,10 +668,16 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   "stopped" before it compiles the program. The newest record counts only
   with the one before it whole beside it, so a first save is written
   twice; a record in doubt is rewritten as stopped. Two records that both
-  fail their check are never written over, at a boot, by a Stop or by a
-  settings save: the Stop turns the outputs off and says it is not saved,
-  and the settings save restarts nothing (tests: `sequence`,
-  `*_on_two_unreadable_slots_*`). A program that starts
+  fail their check are never written over by anything but a deploy: not
+  at a boot, by a Stop, by a settings save or by an update. The Stop turns
+  the outputs off and says it is not saved; the settings save and the
+  update are refused, saying so, and restart nothing. A list save is
+  refused there too, by the Skipper's flash (a list with no program is
+  not written over them; not covered by a host test). A deploy whose own
+  record is written and read back makes them readable again, and from
+  then on a Stop is saved and a settings save restarts; one whose record
+  fails leaves them as they were (tests: `sequence`,
+  `*unreadable_slots*`). A program that starts
   by itself when the power comes back (autostart, approved by an engineer)
   is card `skipper-autostart`, not built.
   - `GET /api/node` says why a program is stopped and whether that is
