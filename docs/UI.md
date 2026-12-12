@@ -632,7 +632,37 @@ staged and slowly implemented specs.
 - **Enter for the instruction, Enter for the answer, Enter for the
   deployment** (Nick, 2026-12-03: "Buttery smooth"). **One button** sits
   at the right end of the Describe tab's row (Nick, 2026-12-05: "even
-  having 2 to me is tacky"): Stop while the Agent works; the green arrow
+  having 2 to me is tacky"): Stop while the Agent works with the box
+  empty, and Send once something is typed in it, which adds a note to
+  steer the run (Nick, 2026-12-05: "type up another response or an
+  addendum that I can send while it's working"; `Instruct::add_note`):
+  Enter or the button sends it, clearing the box brings Stop back. The
+  box shows the instruction as its hint while it works. Nothing in flight
+  is thrown away: every request after the note carries it (a plan's next
+  step, a fix of what failed, a split), and an answer that would end the
+  run and arrived after the note is held and asked again with it, a
+  reply of words only (a question) and the answer to the request for a
+  plan included. A note sent while a box plan's last step is being saved
+  is not asked again (decided 2026-12-12): the plan ends as it would have,
+  and its outcome lists the note as not sent. A plan is under way until it ends, the
+  moment a step is being saved included: text typed then is a note too,
+  which the next step carries, and a new instruction is Stop, then Send;
+  the instruction put back unedited (Up) is no note, and Stop stays.
+  Between steps the tab shows the wait line and the notes, not the
+  step's outcome. On a box the note goes with every turn after it in the
+  box's conversation. While the question card waits for its answer the
+  box takes no note and its tip says to answer first; while the
+  question is being asked, and once it is answered, it takes notes. A
+  note is one line. A note is sent once a request carrying it got an
+  answer from the service, an error status of its own included; a
+  request that never reached it sent nothing (`Instruct::carried` at
+  send, `Instruct::heard` on the answer). The tab lists each note as
+  "You added: ..."; the change's History entry keeps the sent ones; a
+  run that ends by any path, a plan on a copy that ends early included
+  (held, named or applied), lists every note with its outcome and says
+  which were not sent; those lines always show and are never counted as
+  checks that did not pass. Up to
+  8 a run. The green arrow
   (the Code header's black arrow on a solid green button at Send's
   height, `glyphs::deploy_wide`, "agent deploy") when the box is empty or
   holds only the instruction put back, and a change is held or an

@@ -287,8 +287,13 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   outcome saying it stopped, that the project is no longer open, that it
   is not known whether the box saved that step, and to look at History
   before sending the instruction again, never that the step was saved
-  or applied; a new
-  instruction sent while a step saves drops the old plan, whose next
+  or applied. Text sent while a step saves is a note (decided
+  2026-12-12): no new run starts, the plan goes on, and once the save
+  lands the next step is asked once, carrying it; each step is saved
+  once, in order. A new instruction is Stop, then Send (the save
+  moment included, where Stop is the button with the box empty): the
+  plan ends with the steps saved kept, the new instruction goes out
+  with none of the old plan's steps or notes, and the old plan's next
   step is never asked for. Tests: `ui_tests::too_big_steps`,
   `box_projects_tests::too_big_steps_tests`, `steps_tests`,
   `design_page_tests::a_design_batch_*`,
@@ -397,6 +402,43 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   new and naming Ctrl Shift Enter. Tests:
   `ui_tests::enter_deploy`, `box_projects_tests::enter_deploy_tests`,
   `ui_tests::polish::the_agent_tab_is_a_tall_box_*`.
+- **A note steers a run** (docs/UI.md "One button", Nick 2026-12-05:
+  "type up another response or an addendum that I can send while it's
+  working"). Describe tab, Send an instruction, then type in the box
+  while the Agent works: the row's one button turns from Stop
+  (`agent stop`) to Send (`agent send`, tip "Send (Enter): adds this
+  note. ...") and back to Stop when the box is cleared, never both.
+  Enter, a click on Send, or Tab onto Send then Enter or Space adds the
+  note: the box empties, nothing in flight is thrown away and nothing is
+  sent at once, and the tab lists "You added: <note>" (a long note
+  wraps; the panels keep their width). Every request the run sends
+  after it (a fix, a plan's next step, a split, the automatic retry)
+  carries every note, in the order typed; an answer that would end the
+  run and came after a note (a reply of words only, a question,
+  included) is asked again with it, and the outcome is the second
+  answer's. A failed request is not asked again: its outcome lists the
+  notes and says when one was not sent. A note counts as sent once a
+  request carrying it was answered, an error status included; one whose
+  request never reached the service (connection refused) was not sent.
+  However a run ends (Stop, a failure, a limit, a plan ended early, a
+  plan on a copy held, named or applied) its outcome lists every note
+  as "You added: ..." and says "Your note was not sent ..." (or "notes
+  were") for those no answered request carried; those lines are never
+  counted as checks that did not pass. A run takes 8 notes: the ninth is refused, what
+  was typed stays and Send's tip says so. A blank note is no note; a
+  note with line breaks or that imitates the list stays one note. A new
+  run, or one after Stop, starts with none. The applied change's History
+  record keeps only the notes a request of that change carried, a
+  stopped or failed run's never reach a later change. On a box the same,
+  step requests and the moment a step is being saved included: the next
+  step carries a note typed then; a note typed while the last step is
+  being saved comes too late, so the plan ends as it would have ("All 3
+  steps applied", nothing more asked, step 3 saved once) and the
+  outcome lists the note as not sent. While a question card waits for
+  its answer the box takes no note and its tip says to answer first.
+  Tests: `ui_tests::steer_notes`, `ui_tests::steer_notes_lost`,
+  `box_projects_tests::steer_notes_tests`,
+  `box_projects_tests::steer_notes_lost_tests`.
 - **Show Changes.** `agent show changes` with a change held: the Code tab
   shows the proposed file read-only (`st proposed`, `changes code note`)
   and the canvas the proposed diagram under the banner "Proposed change,

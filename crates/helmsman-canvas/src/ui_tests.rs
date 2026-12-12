@@ -8348,6 +8348,8 @@ mod simulated_device;
 mod skipper_clock;
 mod space_snap;
 mod start_state;
+mod steer_notes;
+mod steer_notes_lost;
 mod tank_example;
 mod too_big_steps;
 mod trend_bool_lane;

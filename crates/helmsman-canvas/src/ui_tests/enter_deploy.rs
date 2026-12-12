@@ -128,7 +128,7 @@ fn enter(pressed: bool, repeat: bool) -> Event {
 }
 
 /// One new press of `key` and its release, in two frames, then 0.1 s.
-fn tap_key(h: &mut Harness, key: Key) {
+pub(super) fn tap_key(h: &mut Harness, key: Key) {
     h.frame(vec![key_ev(key, true, false, Modifiers::NONE)]);
     h.frame(vec![key_ev(key, false, false, Modifiers::NONE)]);
     h.wait(0.1);
@@ -357,7 +357,7 @@ fn tip_of(h: &mut Harness, key: &str) -> String {
 
 // ---- the keyboard on a button ----
 
-fn tab(h: &mut Harness, shift: bool) {
+pub(super) fn tab(h: &mut Harness, shift: bool) {
     let m = if shift { Modifiers::SHIFT } else { Modifiers::NONE };
     h.frame(vec![
         key_ev(Key::Tab, true, false, m),
@@ -367,7 +367,7 @@ fn tab(h: &mut Harness, shift: bool) {
 
 /// Whether the keyboard is on the control `key`: the focused widget and
 /// the control each hold the other's centre.
-fn focused_on(h: &Harness, key: &str) -> bool {
+pub(super) fn focused_on(h: &Harness, key: &str) -> bool {
     let Some(id) = h.ctx.memory(egui::Memory::focused) else {
         return false;
     };
@@ -384,7 +384,7 @@ fn focused_on(h: &Harness, key: &str) -> bool {
 /// in the instruction box is a tab character, and the code editor keeps a
 /// Tab for itself, so the way to the row's buttons is backwards from the
 /// end of the page.)
-fn tab_onto(h: &mut Harness, key: &str) {
+pub(super) fn tab_onto(h: &mut Harness, key: &str) {
     h.ctx
         .memory_mut(|m| m.surrender_focus(m.focused().unwrap_or(egui::Id::NULL)));
     h.frame(vec![]);

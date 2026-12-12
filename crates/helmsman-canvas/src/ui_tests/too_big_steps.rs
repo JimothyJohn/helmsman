@@ -22,20 +22,20 @@ use crate::instruct_tests::{FOLLOWS, LAMP, follows, reply};
 use crate::playground_view::PlaygroundView;
 
 /// What the engineer types: one instruction whose answer is 31 lines.
-const INSTRUCTION: &str = "add thirty-one notes before the end";
+pub(super) const INSTRUCTION: &str = "add thirty-one notes before the end";
 
 /// The plan the Agent answers with: three steps, each within the cap.
-const STEPS: [&str; 3] = [
+pub(super) const STEPS: [&str; 3] = [
     "Add the first ten notes, note 0 to note 9, as comment lines just before the end of the program.",
     "Add the next ten notes, note 10 to note 19, as comment lines just before the end of the program.",
     "Add the last eleven notes, note 20 to note 30, as comment lines just before the end of the program.",
 ];
 
 /// The words that name each step of [`STEPS`] wherever it is said.
-const NAMES: [&str; 3] = ["note 0 to note 9", "note 10 to note 19", "note 20 to note 30"];
+pub(super) const NAMES: [&str; 3] = ["note 0 to note 9", "note 10 to note 19", "note 20 to note 30"];
 
 /// The plan as the Agent writes it: numbered lines, no code.
-fn plan(steps: &[&str]) -> String {
+pub(super) fn plan(steps: &[&str]) -> String {
     steps.iter().enumerate().fold(String::new(), |mut out, (k, s)| {
         let _ = writeln!(out, "{}. {s}", k + 1);
         out
@@ -44,7 +44,7 @@ fn plan(steps: &[&str]) -> String {
 
 /// [`LAMP`] with `n` comment lines (`(* note 0 *)` ...) before
 /// `END_PROGRAM`: 0 blocks and `n` lines changed against [`LAMP`].
-fn noted(n: usize) -> String {
+pub(super) fn noted(n: usize) -> String {
     let notes = (0..n).fold(String::new(), |mut out, k| {
         let _ = writeln!(out, "(* note {k} *)");
         out
@@ -53,13 +53,13 @@ fn noted(n: usize) -> String {
 }
 
 /// An answer: a reason, the whole file `code`, and a scenario that holds.
-fn answer(code: &str) -> String {
+pub(super) fn answer(code: &str) -> String {
     format!("Why: as asked.\n\n```st\n{code}```\n\n{}", follows())
 }
 
 /// The page on project `mine` (`main.st` is [`LAMP`], its requirement
 /// test beside it), the Describe tab up in the right panel.
-fn page() -> Harness {
+pub(super) fn page() -> Harness {
     let mut v = PlaygroundView::with_storage(Box::new(crate::sim_projects::MemStorage::default()));
     v.chat.receive(crate::claude::Incoming::Proxy(true));
     v.proj.create("mine", None);
@@ -79,26 +79,26 @@ fn page() -> Harness {
     h
 }
 
-fn sim(h: &mut Harness) -> &mut PlaygroundView {
+pub(super) fn sim(h: &mut Harness) -> &mut PlaygroundView {
     h.app.sim.as_mut().expect("the simulation")
 }
 
-fn main_st(h: &Harness) -> String {
+pub(super) fn main_st(h: &Harness) -> String {
     h.app.sim.as_ref().unwrap().proj.files["main.st"].clone()
 }
 
 /// How many requests the page has sent the Agent.
-fn requests(h: &mut Harness) -> usize {
+pub(super) fn requests(h: &mut Harness) -> usize {
     sim(h).link.sent.len()
 }
 
 /// How many versions the project's History holds.
-fn versions(h: &mut Harness) -> usize {
+pub(super) fn versions(h: &mut Harness) -> usize {
     sim(h).proj.revisions().len()
 }
 
 /// What a request body asks in its messages: every string in them.
-fn said(body: &str) -> String {
+pub(super) fn said(body: &str) -> String {
     fn strings(v: &serde_json::Value, out: &mut String) {
         match v {
             serde_json::Value::String(s) => {
@@ -122,7 +122,7 @@ fn said(body: &str) -> String {
 }
 
 /// What the last request the page sent asks.
-fn asked_last(h: &mut Harness) -> String {
+pub(super) fn asked_last(h: &mut Harness) -> String {
     let (_, req) = sim(h).link.sent.last().cloned().expect("a request");
     said(&req.body)
 }
@@ -133,7 +133,7 @@ fn squash(text: &str) -> String {
 
 /// The text the last frame drew inside the control `key`, white space
 /// squashed to single spaces.
-fn text_of(h: &Harness, key: &str) -> String {
+pub(super) fn text_of(h: &Harness, key: &str) -> String {
     fn walk(s: &eframe::egui::Shape, r: eframe::egui::Rect, out: &mut String) {
         match s {
             eframe::egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, r, out)),
@@ -153,7 +153,7 @@ fn text_of(h: &Harness, key: &str) -> String {
 }
 
 /// Every piece of text the last frame drew, squashed.
-fn screen_text(h: &Harness) -> String {
+pub(super) fn screen_text(h: &Harness) -> String {
     fn walk(s: &eframe::egui::Shape, out: &mut String) {
         match s {
             eframe::egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
@@ -172,7 +172,7 @@ fn screen_text(h: &Harness) -> String {
 }
 
 /// Types `instruction` into the box and presses Send.
-fn type_and_send(h: &mut Harness, instruction: &str) {
+pub(super) fn type_and_send(h: &mut Harness, instruction: &str) {
     let at = h.rect("agent instruction").center();
     h.click(at);
     h.frame(vec![Event::Text(instruction.into())]);
@@ -182,7 +182,7 @@ fn type_and_send(h: &mut Harness, instruction: &str) {
 
 /// The Agent answers the request in flight with `text`; frames until the
 /// page has taken it in. How many requests the page sent after it.
-fn answered(h: &mut Harness, text: &str) -> usize {
+pub(super) fn answered(h: &mut Harness, text: &str) -> usize {
     let n = requests(h);
     reply(sim(h), text);
     h.wait(0.3);
@@ -207,7 +207,7 @@ fn assert_no_refusal(h: &Harness, when: &str) {
 /// The page with [`INSTRUCTION`] sent and answered over the cap, the plan
 /// asked for and answered with `steps`, and step 1 asked for; the
 /// requests sent before the plan's, after the over-cap answer.
-fn to_step_one_asked(h: &mut Harness, steps: &[&str]) {
+pub(super) fn to_step_one_asked(h: &mut Harness, steps: &[&str]) {
     type_and_send(h, INSTRUCTION);
     assert_eq!(requests(h), 1, "Send asked the Agent once");
     let more = answered(h, &answer(&noted(31)));
@@ -249,7 +249,7 @@ fn assert_nothing_held(h: &Harness, when: &str) {
 /// cap: written at once as its own version, and step 2 asked for with no
 /// press (Nick, 2026-12-05: "I don't want them to have to hit enter a
 /// million times").
-fn step_one_written(h: &mut Harness) {
+pub(super) fn step_one_written(h: &mut Harness) {
     to_step_one_asked(h, &STEPS);
     let before = versions(h);
     let more = answered(h, &answer(&noted(10)));
@@ -431,7 +431,7 @@ fn a_step_that_cannot_be_split_is_tried_again_by_itself_with_no_press() {
 /// Step 2 ran out of room, could not be split, and is asked for once
 /// more. That answer runs out of room the same way. The [`plan`]'s
 /// steps go on failing: cut off, its split the one step.
-fn step_two_fails_twice(h: &mut Harness) {
+pub(super) fn step_two_fails_twice(h: &mut Harness) {
     let n = requests(h);
     crate::steps_tests::cut_off(sim(h));
     h.wait(0.3);
@@ -618,7 +618,7 @@ fn the_end_of_a_plan_tried_twice_keeps_the_notes_of_the_steps_written() {
 
 /// An answer with `code` and a scenario of its own that never holds on
 /// it (the lamp does not latch): the step fails its checks.
-fn red(code: &str) -> String {
+pub(super) fn red(code: &str) -> String {
     format!(
         "Why: as asked.\n\n```st\n{code}```\n\n{}",
         crate::instruct_tests::latches()
@@ -627,7 +627,7 @@ fn red(code: &str) -> String {
 
 /// Step 2 is answered red on its first request and on every fix the page
 /// asks for after it. How many requests went out after the last red one.
-fn step_two_red_on_every_fix(h: &mut Harness) -> usize {
+pub(super) fn step_two_red_on_every_fix(h: &mut Harness) -> usize {
     let mut more = 0;
     for _ in 0..=crate::verify::RETRIES {
         more = answered(h, &red(&noted(20)));
@@ -1524,7 +1524,7 @@ fn a_one_step_plan_for_an_answer_over_the_cap_stops_without_saying_it_ran_out_of
 
 /// Every piece of text the last frame drew, one line per piece, in lower
 /// case.
-fn screen_lines(h: &Harness) -> Vec<String> {
+pub(super) fn screen_lines(h: &Harness) -> Vec<String> {
     fn walk(s: &eframe::egui::Shape, out: &mut Vec<String>) {
         match s {
             eframe::egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
@@ -1541,7 +1541,7 @@ fn screen_lines(h: &Harness) -> Vec<String> {
 
 /// The text that appears, in lower case, with the pointer resting on
 /// `key`: its tip, joined.
-fn tip_of(h: &mut Harness, key: &str) -> String {
+pub(super) fn tip_of(h: &mut Harness, key: &str) -> String {
     let away = eframe::egui::pos2(2.0, 2.0);
     h.frame(vec![Event::PointerMoved(away)]);
     h.wait(0.3);
@@ -1882,7 +1882,7 @@ fn assert_written_whole_because(h: &mut Harness, k: usize, size: &str, failed: O
 }
 
 /// [`page`] in a window taller than the default.
-fn tall_page() -> Harness {
+pub(super) fn tall_page() -> Harness {
     let mut h = page();
     h.size.y = 1600.0;
     h.wait(0.3);
@@ -3443,7 +3443,7 @@ fn new_project_ended_early_and_named(
 
 /// Step 1 of a new project's plan, the horn, answered whole with a
 /// scenario that holds.
-fn horn_step() -> String {
+pub(super) fn horn_step() -> String {
     let horn = LAMP
         .replace("  lamp : BOOL;\n", "  lamp : BOOL;\n  horn : BOOL;\n")
         .replace("lamp := start;\n", "lamp := start;\nhorn := start;\n");
