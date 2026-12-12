@@ -558,7 +558,7 @@ impl Sequence {
             let at = first(&|k| now.saturating_sub(k.at_ms) > ANSWER_KEEP_MS)
                 .or_else(|| first(&|k| stop(k) && read(k)))
                 .or_else(|| first(&|k| read(k) && !matches!(k.answer, Answer::Running { .. })))
-                .or_else(|| first(&|k| !(stop(k) && !read(k))))
+                .or_else(|| first(&|k| !stop(k) || read(k)))
                 .unwrap_or(0);
             self.answers.remove(at);
         }
