@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use helmsman_iec::{Port, PortDir};
+use helmsman_io::text::Show;
 use helmsman_io::{Binding, Dir, IoMap, Ty, Value};
 use serde_json::{Value as Json, json};
 
@@ -22,6 +23,8 @@ pub struct SignalInfo {
     pub ty: Ty,
     pub dir: Dir,
     pub unit: Option<String>,
+    /// The display range, limits and decimals the map gives it.
+    pub show: Option<Show>,
     /// Where it comes from or goes to, as JSON (`{"kind":"device",...}`).
     pub binding: Json,
     /// A placeholder no device backs (`sim` in the I/O map).
@@ -96,6 +99,7 @@ impl Catalog {
                 };
                 Some(SignalInfo {
                     unit: table.unit(i).map(str::to_string),
+                    show: table.show(i),
                     safe: table.safe(i),
                     sim: table.is_sim(i),
                     name,

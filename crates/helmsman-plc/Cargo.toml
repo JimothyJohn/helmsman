@@ -286,3 +286,7 @@ required-features = ["box"]
 [[test]]
 name = "sim_points"
 required-features = ["box"]
+
+[[test]]
+name = "display_options"
+required-features = ["box"]

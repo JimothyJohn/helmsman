@@ -18,6 +18,9 @@
 //! (what another controller wrote, 0 or false until then). Another
 //! controller may write a share only if it is a `VAR_INPUT` in a coil or
 //! holding table; [`share_masks`] says which, for the server.
+//!
+//! helmsman-nodesim (the stand-in Skipper) compiles this file as it is,
+//! with `#[path]`: a change here changes the stand-in too.
 
 use alloc::string::String;
 use alloc::vec::Vec;
