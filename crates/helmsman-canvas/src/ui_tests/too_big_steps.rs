@@ -1882,7 +1882,7 @@ fn assert_written_whole_because(h: &mut Harness, k: usize, size: &str, failed: O
 }
 
 /// [`page`] in a window taller than the default.
-fn tall_page() -> Harness {
+pub(super) fn tall_page() -> Harness {
     let mut h = page();
     h.size.y = 1600.0;
     h.wait(0.3);
@@ -3443,7 +3443,7 @@ fn new_project_ended_early_and_named(
 
 /// Step 1 of a new project's plan, the horn, answered whole with a
 /// scenario that holds.
-fn horn_step() -> String {
+pub(super) fn horn_step() -> String {
     let horn = LAMP
         .replace("  lamp : BOOL;\n", "  lamp : BOOL;\n  horn : BOOL;\n")
         .replace("lamp := start;\n", "lamp := start;\nhorn := start;\n");

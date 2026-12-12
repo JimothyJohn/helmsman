@@ -14,6 +14,7 @@ use super::too_big_steps::{
     INSTRUCTION, STEPS, answer, answered, noted, page, plan, red, requests, said, screen_text, sim,
     step_one_written, tip_of, type_and_send, versions,
 };
+use super::too_big_steps::{asked_last, horn_step, main_st, tall_page};
 use crate::instruct_tests::LAMP;
 
 /// Everything the run's outcome says: its status, why and every line.
@@ -55,6 +56,27 @@ fn not_lost(h: &mut Harness, text: &str, n: usize, when: &str) {
         "{when}: no request carried the note, and the outcome does not list it as not sent.\n\
          outcome: {o}\npage: {}",
         screen_text(h)
+    );
+}
+
+/// [`not_lost`] read from the page as drawn: a held change shows its
+/// lines without an outcome.
+#[track_caller]
+fn not_lost_on_screen(h: &mut Harness, text: &str, n: usize, when: &str) {
+    let carried = sim(h).link.sent[n..]
+        .iter()
+        .any(|(_, r)| said(&r.body).contains(text));
+    if carried {
+        return;
+    }
+    let shown = screen_text(h);
+    assert!(
+        !ins(h).busy(),
+        "{when}: the run neither asked again with the note nor ended: {shown}"
+    );
+    assert!(
+        shown.contains(&format!("You added: {text}")) && shown.contains("not sent"),
+        "{when}: no request carried the note, and the page does not list it as not sent: {shown}"
     );
 }
 
@@ -458,5 +480,166 @@ fn eight_long_notes_leave_the_history_records_why_and_result_whole() {
         record.contains("(test_lamp_follows.st): passed"),
         "the Result is whole: …{}",
         &record[record.len().saturating_sub(600)..]
+    );
+}
+
+// ---- A plan on a copy (a new project, a design batch) that ends early
+// after a note (the coordinator, 2026-12-12) ----
+
+/// A new project (the example `blink`) in two steps: step 1 passes on
+/// the copy, a note comes while step 2 is asked, step 2 runs out of room,
+/// is split into itself and asked again; a second note comes while that
+/// last try is out, and it runs out of room again: the plan ends early
+/// and the program is named. Each note is carried by a later request or
+/// listed as not sent, the outcome lists both, and no History record of
+/// the new project lists a note no request carried.
+#[test]
+fn a_new_project_plan_that_ends_early_after_notes_lists_them_and_history_only_what_was_sent() {
+    use crate::steps_tests::{PLAN, cut_off};
+    let mut h = tall_page();
+    sim(&mut h).open_project("blink");
+    h.wait(0.2);
+    assert_eq!(sim(&mut h).scope(), crate::scope::Scope::NewProject);
+    type_and_send(&mut h, "add a horn and latch the lamp");
+    cut_off(sim(&mut h));
+    h.wait(0.3);
+    crate::instruct_tests::reply(sim(&mut h), PLAN);
+    h.wait(0.3);
+    assert!(
+        asked_last(&mut h).contains("Step 1 of 2"),
+        "{}",
+        asked_last(&mut h)
+    );
+    assert_eq!(answered(&mut h, &horn_step()), 1, "step 2 asked");
+    let first = requests(&mut h);
+    note(&mut h, "sound it twice");
+    cut_off(sim(&mut h));
+    h.wait(0.3);
+    assert!(
+        asked_last(&mut h).contains("Do not write any code"),
+        "step 2 is split: {}",
+        asked_last(&mut h)
+    );
+    assert_eq!(
+        answered(&mut h, &plan(&["Latch the lamp until power off."])),
+        1,
+        "asked again by itself"
+    );
+    note(&mut h, "keep it quiet at night");
+    let n = requests(&mut h);
+    let mut tries = 0;
+    while ins(&h).busy() && sim(&mut h).program_name.is_none() && tries < 8 {
+        tries += 1;
+        if requests(&mut h) > n && asked_last(&mut h).contains("Do not write any code") {
+            let _ = answered(&mut h, &plan(&["Latch the lamp until power off."]));
+        } else {
+            cut_off(sim(&mut h));
+            h.wait(0.3);
+        }
+    }
+    h.wait(0.3);
+    assert!(
+        sim(&mut h).program_name.is_some(),
+        "the name of the new program is asked: {}",
+        screen_text(&h)
+    );
+    sim(&mut h).program_name.as_mut().unwrap().input = "horned".into();
+    h.frame(vec![]);
+    h.press("program ok");
+    h.wait(0.5);
+    assert!(!ins(&h).busy(), "the plan ended: {}", screen_text(&h));
+    not_lost_on_screen(&mut h, "sound it twice", first, "a new project ended early");
+    not_lost_on_screen(&mut h, "keep it quiet at night", n, "a new project ended early");
+    let shown = screen_text(&h);
+    assert!(
+        shown.contains("You added: sound it twice") && shown.contains("You added: keep it quiet at night"),
+        "the page lists every note with the outcome: {shown}"
+    );
+    history_lists_only_sent_notes(&mut h, 0, &["sound it twice", "keep it quiet at night"]);
+}
+
+/// A three-step design built on the copy: step 1 passes, step 2 runs out
+/// of room and is asked again; a note comes while that last try is out,
+/// and it runs out of room again: the batch ends early, held for the
+/// arrow. The note is listed as not sent (no request carried it), and the
+/// version the arrow writes does not list it.
+#[test]
+fn a_design_batch_that_ends_early_after_a_late_note_lists_it_as_not_sent_and_history_does_not() {
+    let mut h = page();
+    sim(&mut h).proj.files.insert(
+        crate::design_step::DESIGN_FILE.into(),
+        crate::design_page_tests::three_step_design(),
+    );
+    sim(&mut h).proj.save();
+    sim(&mut h).design.set_base("https://design.example");
+    sim(&mut h)
+        .design_link
+        .inbox
+        .push(crate::claude::Incoming::DesignStatus(
+            r#"{"open": true, "agents": ["design"], "design": {"open": true}}"#.into(),
+        ));
+    h.wait(0.3);
+    assert!(h.has("design build"), "{}", screen_text(&h));
+    let before = versions(&mut h);
+    h.press("design build");
+    h.wait(0.3);
+    assert_eq!(answered(&mut h, &horn_step()), 1, "step 2 asked");
+    let k = requests(&mut h);
+    crate::steps_tests::cut_off(sim(&mut h));
+    h.wait(0.3);
+    assert_eq!(requests(&mut h), k + 1, "step 2 asked again");
+    note(&mut h, "keep it quiet at night");
+    let n = requests(&mut h);
+    crate::steps_tests::cut_off(sim(&mut h));
+    h.wait(0.3);
+    let mut tries = 0;
+    while ins(&h).busy() && tries < 6 {
+        tries += 1;
+        if asked_last(&mut h).contains("Do not write any code") {
+            let _ = answered(&mut h, &plan(&["Latch the lamp until power off."]));
+        } else {
+            crate::steps_tests::cut_off(sim(&mut h));
+            h.wait(0.3);
+        }
+    }
+    assert!(!ins(&h).busy(), "the batch ended: {}", screen_text(&h));
+    not_lost_on_screen(&mut h, "keep it quiet at night", n, "a design batch ended early");
+    assert!(
+        ins(&h).pending.is_some(),
+        "held for the arrow: {}",
+        screen_text(&h)
+    );
+    h.press("agent deploy");
+    h.wait(0.5);
+    assert_ne!(main_st(&h), LAMP, "the arrow wrote the steps finished");
+    history_lists_only_sent_notes(&mut h, before, &["keep it quiet at night"]);
+}
+
+// ---- Probes of the fix (the coordinator, 2026-12-12) ----
+
+/// A note carried by a request that never reached the service (the link
+/// could not reach it): it was not used, so unless a later request
+/// carries it, the outcome lists it as not sent.
+#[test]
+fn a_note_whose_request_never_reached_the_service_is_not_counted_as_sent() {
+    let mut h = working("make the lamp latch");
+    note(&mut h, "keep it short");
+    let _ = answered(&mut h, &red(LAMP));
+    assert!(
+        last_message(&mut h).contains("keep it short"),
+        "the fix carries the note"
+    );
+    let (seq, _) = sim(&mut h).link.sent.last().cloned().expect("a request");
+    sim(&mut h).link.inbox.push(crate::claude::Incoming::Unreachable {
+        seq,
+        why: "connection refused".into(),
+    });
+    h.wait(0.5);
+    let n = requests(&mut h);
+    not_lost(
+        &mut h,
+        "keep it short",
+        n,
+        "the request never reached the service",
     );
 }

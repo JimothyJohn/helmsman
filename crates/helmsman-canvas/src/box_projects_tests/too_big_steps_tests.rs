@@ -1363,7 +1363,7 @@ fn on_a_box_a_split_that_stops_any_other_way_gives_the_stop_or_the_boxs_why() {
 
 /// An answer whose code does not compile (an unknown variable): the step
 /// fails its checks.
-fn broken() -> String {
+pub(super) fn broken() -> String {
     format!(
         "Why: a comment.\n\n```st\nPROGRAM lamp_p\nlamp := ghost;\nEND_PROGRAM\n```\n\n{}",
         follows()

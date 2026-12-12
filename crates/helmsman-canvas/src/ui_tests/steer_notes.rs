@@ -501,19 +501,103 @@ fn a_note_during_the_last_step_holds_its_answer_and_asks_it_again() {
     );
 }
 
+/// Everything the run's outcome says.
+fn outcome_of(h: &Harness) -> String {
+    ins(h).outcome.as_ref().map_or_else(String::new, |o| {
+        format!(
+            "{}\n{}\n{}",
+            o.status,
+            o.why.clone().unwrap_or_default(),
+            o.problems.join("\n")
+        )
+    })
+}
+
+/// The record of every version after the first `from`.
+fn records_from(h: &mut Harness, from: usize) -> Vec<String> {
+    sim(h).proj.revisions()[from..]
+        .iter()
+        .map(|r| format!("{}\n{}", r.what, r.page.clone().unwrap_or_default()))
+        .collect()
+}
+
+/// A History record lists only the notes a request of that change
+/// carried (docs/UI.md "One button": "the change's History entry keeps
+/// the ones a request carried; a run that ends by any path lists every
+/// note with its outcome"; the coordinator's rule, 2026-12-12). The note
+/// typed while step 1 is asked is carried by step 2's request only; step
+/// 2 fails and the plan ends: step 1's record has no "You added", the
+/// outcome lists the note, and as step 2's request carried it, no line
+/// says it was not sent.
 #[test]
 fn a_plan_that_ends_early_keeps_its_notes_in_what_it_leaves() {
     let mut h = page();
     to_step_one_asked(&mut h, &STEPS);
+    let before = versions(&mut h);
     note(&mut h, "number the notes from one");
     assert_eq!(answered(&mut h, &answer(&noted(10))), 1, "step 2 asked");
+    assert!(last_message(&mut h).contains("number the notes from one"));
     step_two_fails_twice(&mut h);
     h.wait(0.3);
     assert!(!ins(&h).busy(), "the plan ended: {}", screen_text(&h));
-    let record = last_record(&mut h);
+    let records = records_from(&mut h, before);
+    assert_eq!(records.len(), 1, "step 1's version only: {records:?}");
     assert!(
-        record.contains("number the notes from one"),
-        "the version the plan left keeps the note: {record}"
+        !records[0].contains("You added"),
+        "step 1's request did not carry the note, so its record lists none: {}",
+        records[0]
+    );
+    let o = outcome_of(&h);
+    assert!(
+        o.contains("You added: number the notes from one"),
+        "the outcome lists the note: {o}"
+    );
+    assert!(
+        !o.contains("not sent"),
+        "step 2's request carried the note: no not-sent line: {o}"
+    );
+}
+
+/// The same note, and step 2 (whose request carried it) is written before
+/// step 3 ends the plan: step 2's record lists it, step 1's does not.
+#[test]
+fn a_plan_that_ends_early_lists_the_note_on_the_step_that_carried_it() {
+    let mut h = page();
+    to_step_one_asked(&mut h, &STEPS);
+    let before = versions(&mut h);
+    note(&mut h, "number the notes from one");
+    assert_eq!(answered(&mut h, &answer(&noted(10))), 1, "step 2 asked");
+    assert_eq!(answered(&mut h, &answer(&noted(20))), 1, "step 3 asked");
+    // Step 3 runs out of room, is split into itself, and runs out again.
+    let n = requests(&mut h);
+    crate::steps_tests::cut_off(sim(&mut h));
+    h.wait(0.3);
+    assert_eq!(requests(&mut h), n + 1, "step 3 is split");
+    assert_eq!(answered(&mut h, &plan(&STEPS[2..3])), 1, "asked again by itself");
+    let n = requests(&mut h);
+    crate::steps_tests::cut_off(sim(&mut h));
+    h.wait(0.3);
+    if requests(&mut h) > n {
+        assert_eq!(answered(&mut h, &plan(&STEPS[2..3])), 0, "no third try");
+    }
+    h.wait(0.3);
+    assert!(!ins(&h).busy(), "the plan ended: {}", screen_text(&h));
+    let records = records_from(&mut h, before);
+    assert_eq!(records.len(), 2, "steps 1 and 2: {records:?}");
+    assert!(
+        !records[0].contains("You added"),
+        "step 1's record lists no note: {}",
+        records[0]
+    );
+    assert!(
+        records[1].contains("You added: number the notes from one"),
+        "step 2's request carried the note, so its record lists it: {}",
+        records[1]
+    );
+    let o = outcome_of(&h);
+    assert!(
+        o.contains("You added: number the notes from one") && !o.contains("not sent"),
+        "the outcome lists the note, sent: {o}"
     );
 }
 
