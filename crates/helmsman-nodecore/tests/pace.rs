@@ -127,7 +127,7 @@ fn a_period_of_nothing_or_a_huge_gap_still_gives_way_at_once() {
         }
     );
     let n = next(P, 0, 1 << 60);
-    assert!(n.at_us >= (1 << 60) + MIN_GAP_US && n.at_us % P == 0, "{n:?}");
+    assert!(n.at_us >= (1 << 60) + MIN_GAP_US && n.at_us.is_multiple_of(P), "{n:?}");
 }
 
 proptest! {
