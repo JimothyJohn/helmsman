@@ -1052,6 +1052,21 @@ pub fn deploy_refused_after(name: &str, errors: &[String], state: &str) -> Respo
     )
 }
 
+/// The reply when a deploy did not compile on a node whose program was
+/// running, and that program could not be loaded again: nothing is loaded
+/// now.
+#[must_use]
+pub fn deploy_refused_unloaded(errors: &[String]) -> Response {
+    Response::json(
+        422,
+        &json!({
+            "status": { "state": "stopped" },
+            "error": "the program does not compile, so it was not deployed. The program that was running was stopped for the check and no longer compiles, so no program is loaded now: deploy one",
+            "errors": errors,
+        }),
+    )
+}
+
 /// The reply when a [`Effect::Deploy`] compiled but could not be kept
 /// (no flash to write it to, or too big for the slot): it runs until the
 /// next restart.

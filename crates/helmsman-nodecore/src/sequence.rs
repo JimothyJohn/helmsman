@@ -33,6 +33,7 @@
 //! [`Sequence::fetched`]. Scan only while [`Sequence::scans`] is true.
 
 use alloc::vec::Vec;
+use core::cell::Cell;
 use core::fmt;
 
 use crate::program::Found;
@@ -42,10 +43,21 @@ use crate::runstate::{self, Boot, OnFlash, RunState, Stopped, Why};
 pub const START_BURST: u32 = 20;
 /// Once the burst is spent, one more start every this many ms.
 pub const START_EVERY_MS: u64 = 60_000;
-/// Answers kept for reading, the newest; an older one is gone. A reply
-/// reads its answer within seconds of it, so a handful is plenty, and
-/// the log never grows however many requests a node takes.
-pub const ANSWERS_KEPT: usize = 16;
+/// Answers kept at most (about 600 bytes), however requests arrive. Only
+/// once the log is full does an answer go: first one past every reply's
+/// wait ([`ANSWER_KEEP_MS`]), then a Stop's (one read already first), then
+/// one read already that is not a start's, and only then the oldest.
+/// Stops are the only requests that come in a flood (never refused, never
+/// queued), and a Stop's reply reads its answer within one 10 ms poll, so
+/// four connections leave at most four unread. Every other request is one
+/// job at a time and holds its connection until its reply, so 24 answers
+/// that are not Stops' take more than a reply's wait to arrive unless
+/// starts come faster than about 48 a second.
+pub const ANSWERS_KEPT: usize = 24;
+/// An answer this old (by the clock [`Sequence::ask`] is given) is past
+/// every reply's wait: a deploy's is 5 s, a start's 5 s and then 500 ms
+/// for its first scan. Twice that and more, for slack.
+pub const ANSWER_KEEP_MS: u64 = 15_000;
 
 /// One request taken; its answer is read with [`Sequence::answer`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -239,6 +251,34 @@ struct Job {
     too_big: bool,
     /// The program was stopped when the deploy began.
     was_stopped: bool,
+    /// The request has its answer already (a save's `Restarting`, before
+    /// its last write).
+    answered: bool,
+}
+
+/// Whether a kept answer was read. Not part of the state: two sequences
+/// that differ only in what was read are equal.
+#[derive(Debug, Clone, Default)]
+struct Seen(Cell<bool>);
+
+impl PartialEq for Seen {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for Seen {}
+
+/// A request's answer, kept for its reply.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Kept {
+    ticket: Ticket,
+    answer: Answer,
+    /// A start: the fault count when it started ([`Answer::Faulted`]).
+    start: Option<u32>,
+    /// When it was answered, by the latest clock [`Sequence::ask`] had.
+    at_ms: u64,
+    read: Seen,
 }
 
 /// The step given and not yet done.
@@ -278,10 +318,11 @@ pub struct Sequence {
     fault_due: bool,
     pass: Option<Pass>,
     job: Option<Job>,
-    answers: Vec<(Ticket, Answer)>,
+    answers: Vec<Kept>,
     /// Faults so far, and the count at each start.
     faults: u32,
-    starts: Vec<(Ticket, u32)>,
+    /// The latest clock [`Sequence::ask`] was given.
+    now_ms: u64,
     tokens: u32,
     refilled_ms: Option<u64>,
     boot_write: u8,
@@ -315,7 +356,7 @@ impl Sequence {
             job: None,
             answers: Vec::new(),
             faults: 0,
-            starts: Vec::new(),
+            now_ms: 0,
             tokens: START_BURST,
             refilled_ms: None,
             boot_write: u8::from(found.stored().is_some() && run.recorded != Some(true)),
@@ -378,6 +419,7 @@ impl Sequence {
     /// Why a request other than Stop was not taken.
     pub fn ask(&mut self, ask: Ask, now_ms: u64) -> Result<Ticket, Refused> {
         self.refill(now_ms);
+        self.now_ms = self.now_ms.max(now_ms);
         match ask {
             Ask::Stop => {
                 let t = self.ticket();
@@ -434,6 +476,7 @@ impl Sequence {
             compiled: false,
             too_big: false,
             was_stopped: self.run.stopped,
+            answered: false,
         });
         t
     }
@@ -487,21 +530,45 @@ impl Sequence {
     /// since is [`Answer::Faulted`].
     #[must_use]
     pub fn answer(&self, ticket: Ticket) -> Option<Answer> {
-        let a = self.answers.iter().find(|(t, _)| *t == ticket).map(|(_, a)| *a)?;
-        if let Answer::Running { .. } = a
-            && self
-                .starts
-                .iter()
-                .any(|(t, at)| *t == ticket && *at != self.faults)
+        let k = self.answers.iter().find(|k| k.ticket == ticket)?;
+        k.read.0.set(true);
+        if let Answer::Running { .. } = k.answer
+            && k.start.is_some_and(|at| at != self.faults)
         {
             return Some(Answer::Faulted);
         }
-        Some(a)
+        Some(k.answer)
     }
 
     fn answer_with(&mut self, ticket: Ticket, a: Answer) {
-        self.answers.retain(|(t, _)| *t != ticket);
-        keep_last(&mut self.answers, (ticket, a));
+        if let Some(j) = self.job.as_mut()
+            && j.ticket == ticket
+        {
+            j.answered = true;
+        }
+        self.answers.retain(|k| k.ticket != ticket);
+        if self.answers.len() >= ANSWERS_KEPT {
+            // Full: first one past every reply's wait, then a Stop's (read
+            // already first), then one read already that is not a start's
+            // (a start's is read again after its first scan), and only
+            // then the oldest.
+            let now = self.now_ms;
+            let first = |f: &dyn Fn(&Kept) -> bool| self.answers.iter().position(f);
+            let stop = |k: &Kept| matches!(k.answer, Answer::Stopped { .. });
+            let at = first(&|k| now.saturating_sub(k.at_ms) > ANSWER_KEEP_MS)
+                .or_else(|| first(&|k| stop(k) && k.read.0.get()))
+                .or_else(|| first(&stop))
+                .or_else(|| first(&|k| k.read.0.get() && !matches!(k.answer, Answer::Running { .. })))
+                .unwrap_or(0);
+            self.answers.remove(at);
+        }
+        self.answers.push(Kept {
+            ticket,
+            answer: a,
+            start: None,
+            at_ms: self.now_ms,
+            read: Seen::default(),
+        });
     }
 
     /// The fetch of an update ended.
@@ -825,9 +892,11 @@ impl Sequence {
         let j = self.job?;
         self.run.stopped = false;
         let kept = self.run.kept;
-        self.starts.retain(|(t, _)| *t != j.ticket);
-        keep_last(&mut self.starts, (j.ticket, self.faults));
         self.end_job(Answer::Running { kept });
+        let faults = self.faults;
+        if let Some(k) = self.answers.iter_mut().find(|k| k.ticket == j.ticket) {
+            k.start = Some(faults);
+        }
         Some(Step::Start { reset })
     }
 
@@ -1056,7 +1125,7 @@ impl Sequence {
                         Ask::Run => Phase::Start { reset: false },
                         Ask::Restart => Phase::Start { reset: true },
                         Ask::Save(Save::Other) | Ask::Update => {
-                            if self.answers.iter().any(|(t, _)| *t == j.ticket) {
+                            if j.answered {
                                 // Already changed: the write was the last
                                 // check before the reset.
                                 Phase::Reset
@@ -1076,7 +1145,7 @@ impl Sequence {
                     let a = Answer::NotSaved {
                         stopped_saved: self.run.recorded == Some(true),
                     };
-                    if self.answers.iter().any(|(t, _)| *t == j.ticket) {
+                    if j.answered {
                         // Changed and answered, but the last write failed:
                         // no reset on a record that does not say stopped.
                         self.job = None;
@@ -1116,12 +1185,4 @@ impl Sequence {
             _ => {}
         }
     }
-}
-
-/// Pushes `item`, dropping the oldest once [`ANSWERS_KEPT`] are held.
-fn keep_last<T>(log: &mut Vec<T>, item: T) {
-    if log.len() >= ANSWERS_KEPT {
-        log.remove(0);
-    }
-    log.push(item);
 }

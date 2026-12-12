@@ -848,7 +848,12 @@ impl Runner {
         };
         let result = match (what, j) {
             (What::Stored, _) => s.write_flag(stopped),
-            (What::Deploy(_), Some(Job::Deploy { name, source })) => s.write_program(&name, &source, stopped),
+            // Beside the list this boot runs on, never flash's: after a
+            // frame that failed but landed, flash may hold a list the
+            // program was never loaded with.
+            (What::Deploy(_), Some(Job::Deploy { name, source })) => {
+                s.write_record(&name, &source, &self.boot_list, stopped)
+            }
             (What::Map(_), Some(Job::Map(text))) => s.write_map(&text, stopped),
             (What::DeployMap(_), Some(Job::DeployMap { name, source, map })) => {
                 s.write_record(&name, &source, &map, stopped)
@@ -859,7 +864,11 @@ impl Runner {
             println!("flash: not written ({e})");
         }
         let recorded = s.reread().recorded();
-        let stored = s.program().map(|p| (p.name.clone(), p.source.clone()));
+        // Kept: flash holds the loaded program with the list it runs on.
+        let stored = s
+            .program()
+            .filter(|p| p.map == self.boot_list)
+            .map(|p| (p.name.clone(), p.source.clone()));
         let loaded = self.program.is_some();
         let kept = state::with(self.shared, |live| {
             loaded

@@ -1456,11 +1456,22 @@ stopped; press Run. With the list the node already has, it is a plain
 deploy.
 
 **A program that does not compile** is not deployed (422, with the
-checker's `errors`). On a stopped node nothing changes. On a running node
-the reply says what became of the program that was running (`module` and
-`status.state`): a deploy with a new list stopped it before the check, and
-it stays stopped; a plain deploy loads it again and restarts it from its
-start, so its counters and timers begin again.
+checker's `errors`). The node makes room for the check by unloading the
+program it has and loads that program again afterwards, so its variables
+and memory (%M) start again from their initial values. On a stopped node
+the program stays stopped, and the next Run starts it from its initial
+values. On a running node the reply says what became of the program that
+was running (`module` and `status.state`): a deploy with a new list
+leaves it stopped; a plain deploy starts it again from its beginning, so
+its counters and timers begin again. If that program no longer compiles,
+no program is loaded and the reply says to deploy one.
+
+A frame whose write reports a failure may still have reached flash. A
+deploy with a new list, or a list save, then says the new record is
+stored and loads at the next restart, instead of that nothing changed.
+The program in memory stays stopped on the list it was running with, and
+a plain deploy before the restart is written beside that list, never
+beside the stored one, and so replaces the stored record.
 
 **A stored program that cannot be read** (neither flash copy reads, and
 they are not blank) is never written over by anything but a deploy. A Stop

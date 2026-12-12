@@ -292,7 +292,7 @@ async fn perform(effect: Effect, ctx: &Ctx) -> Response {
             router::time_set(unix_ms)
         }
         Effect::SaveIoMap { text, page } => {
-            let t = match take(ctx, Ask::Save(Save::Map), Some(Job::Map(text))) {
+            let t = match take(ctx, Ask::Save(Save::Map), Some(Job::Map(text.clone()))) {
                 Ok(t) => t,
                 Err(r) if page => {
                     return router::io_map_not_saved(page, &ctx.view(), ctx.settings, router::refusal(r).1);
@@ -301,16 +301,24 @@ async fn perform(effect: Effect, ctx: &Ctx) -> Response {
             };
             match answer(ctx, t).await {
                 Some(Answer::Restarting) => router::io_map_saved(page, true),
-                Some(Answer::NotSaved { .. }) => router::io_map_not_saved(
-                    page,
-                    &ctx.view(),
-                    ctx.settings,
-                    if unreadable(ctx) {
+                Some(Answer::NotSaved { .. }) => {
+                    // A frame whose write failed may still have landed.
+                    let landed = ctx
+                        .store
+                        .lock()
+                        .await
+                        .borrow()
+                        .as_ref()
+                        .is_some_and(|s| s.program().is_some_and(|p| p.map == text));
+                    let why = if landed {
+                        LIST_LANDED
+                    } else if unreadable(ctx) {
                         UNREADABLE_LIST
                     } else {
                         "the list could not be written to flash; nothing was changed and the program is stopped"
-                    },
-                ),
+                    };
+                    router::io_map_not_saved(page, &ctx.view(), ctx.settings, why)
+                }
                 _ => router::not_finished("list save"),
             }
         }
@@ -411,14 +419,19 @@ fn refusal_reply(ctx: &Ctx, t: Ticket, was_running: bool) -> Response {
     if !was_running {
         return router::deploy_refused(&errors);
     }
-    let (name, running) = state::with(ctx.shared, |live| {
+    let (name, running, unloaded) = state::with(ctx.shared, |live| {
+        let steps = live.steps.as_ref();
         (
             live.module.name.clone(),
-            live.steps
-                .as_ref()
-                .is_some_and(helmsman_nodecore::sequence::Sequence::scans),
+            steps.is_some_and(helmsman_nodecore::sequence::Sequence::scans),
+            steps
+                .and_then(helmsman_nodecore::sequence::Sequence::stopped)
+                .is_some_and(|s| s.why == helmsman_nodecore::runstate::Why::NotLoaded),
         )
     });
+    if unloaded {
+        return router::deploy_refused_unloaded(&errors);
+    }
     router::deploy_refused_after(&name, &errors, if running { "running" } else { "stopped" })
 }
 
@@ -431,7 +444,8 @@ fn unreadable(ctx: &Ctx) -> bool {
     })
 }
 
-const DEPLOY_MAP_LANDED: &str = "the node could not confirm that the program and the list were written to flash, but they are there now; it did not restart onto them. The program that was loaded before, if any, is loaded again, stopped, and the new program and list load at the node's next restart";
+const DEPLOY_MAP_LANDED: &str = "the node could not confirm that the program and the list were written to flash, but they are there now; it did not restart onto them. The program that was loaded before, if any, is loaded again, stopped, and the new program and list load at the node's next restart. A program deployed before then is stored with the list the node runs on now, which replaces them";
+const LIST_LANDED: &str = "the node could not confirm that the list was written to flash, but it is there now; it did not restart onto it. The program is stopped, on the list it had until the node restarts, and the new list loads at the next restart. A program deployed before then is stored with the list the node runs on now, which replaces the new one";
 const UNREADABLE_SETTINGS: &str = "the program stored on this node cannot be read, so the settings were not saved and nothing was changed. Deploy a program to repair the store, then save the settings again";
 const UNREADABLE_LIST: &str = "the program stored on this node cannot be read, so the list was not saved and nothing was changed. Deploy a program with this list to repair the store";
 
