@@ -940,7 +940,7 @@ Each menu item prints its key. Reserved, not built (TODO card
   card's tooltip and its detail line; an operator never sees them (an
   overrun in the last minute shows for everyone).
 - **Toolbar.** Crumbs on the left (the top one reads "All programs"), the
-  transport on the right in one framed group beside "Scan detail" (an
+  transport right after them in one framed group, then "Scan detail" (an
   engineer's): the same controls, keys and tooltips as before. On a phone
   it goes under the crumbs.
 - **Devices (box only; `monitor device {name}`), last on the page.** One

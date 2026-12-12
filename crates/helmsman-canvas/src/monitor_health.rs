@@ -334,7 +334,7 @@ fn device_issues(devices: &[Device], out: &mut Vec<Issue>, causes: &mut Vec<(Str
             DeviceState::Restarting => out.push(Issue {
                 level: Level::Attention,
                 what: format!("{} is restarting to take its new configuration.", d.name),
-                check: "This takes about half a minute, and the controller connects to it again by itself."
+                check: "This can take up to two minutes, and the controller connects to it again by itself."
                     .into(),
             }),
             DeviceState::Checking => out.push(Issue {
