@@ -1,0 +1,14 @@
+{
+  "id": "edit-fill-timeout",
+  "tags": [
+    "edit",
+    "timer",
+    "fault"
+  ],
+  "instruction": "add a timeout: if filling takes longer than 10 s close the valve and set an output fill_fault until a new input reset is pressed",
+  "expect": "code",
+  "scope": {
+    "kind": "file",
+    "file": "main.st"
+  }
+}

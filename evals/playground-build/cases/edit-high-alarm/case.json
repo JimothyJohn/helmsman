@@ -1,0 +1,14 @@
+{
+  "id": "edit-high-alarm",
+  "tags": [
+    "edit",
+    "analog",
+    "hysteresis"
+  ],
+  "instruction": "add a high alarm output level_high: on when the level is above 80 %, clears once it is back below 75 %",
+  "expect": "code",
+  "scope": {
+    "kind": "file",
+    "file": "main.st"
+  }
+}

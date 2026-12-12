@@ -1,0 +1,15 @@
+{
+  "id": "select-timer-line",
+  "tags": [
+    "selection",
+    "timer"
+  ],
+  "instruction": "5 seconds",
+  "expect": "code",
+  "scope": {
+    "kind": "lines",
+    "file": "main.st",
+    "from": 14,
+    "to": 14
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "id": "new-blinker",
+  "tags": [
+    "new",
+    "timer"
+  ],
+  "instruction": "make a lamp output called lamp blink, 1 s on 1 s off, whenever the input enable is on. off when enable is off",
+  "expect": "code",
+  "scope": {
+    "kind": "new"
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "id": "tests-keep-latch",
+  "tags": [
+    "tests",
+    "easy"
+  ],
+  "instruction": "add an output idle_lamp that is on whenever the motor is NOT running",
+  "expect": "code",
+  "scope": {
+    "kind": "file",
+    "file": "main.st"
+  }
+}

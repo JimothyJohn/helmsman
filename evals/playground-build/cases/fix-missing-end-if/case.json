@@ -1,0 +1,12 @@
+{
+  "id": "fix-missing-end-if",
+  "tags": [
+    "fix"
+  ],
+  "instruction": "fix the errors",
+  "expect": "code",
+  "scope": {
+    "kind": "file",
+    "file": "main.st"
+  }
+}
