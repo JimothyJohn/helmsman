@@ -1965,6 +1965,13 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
       id: steer-live-run
       asked: 2026-12-12
       by: session 18eea7e8
+- [ ] **Browser smoke: one WebKit page error with no cause found** — on #759 the CI job `canvas-browsers (webkit, software)` failed once with a page error, "access to a null reference" inside a browser callback of the page (run 48966174223, 63 screenshots taken before it, artifact `canvas-smoke-webkit-software`). The same commit passed WebKit in default mode, the rerun of the job passed, and the change touched no callback code. Seen once; the log does not say which step of the smoke raised it.
+      result: the smoke names the step a page error came from; the cause is found (a callback firing after its page is gone is the guess), or the tester writes down why it cannot be
+      est: 3h
+      difficulty: high
+      id: webkit-null-reference-page-error
+      asked: 2026-12-12
+      by: session 18eea7e8
 
 
 ## Accounts and organizations (interview 2026-12-05)
