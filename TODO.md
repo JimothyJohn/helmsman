@@ -429,6 +429,33 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   id: playground-eval-real-instructions
   asked: 2026-12-12
   by: session 88fb31a1
+- [ ] **May the bench Skipper be flashed to prove the stop fix?** — the firmware fix that keeps a stopped program stopped across a restart (it only starts on power-up when Start was pressed, except the approved autostart case) can be built and tested without hardware. Proving it on the bench Skipper (press-5, 192.168.33.56) means flashing it, which replaces what runs there now.
+  options: no — build and test only, the bench proof waits | yes — flash press-5 once the tests pass and report the round trip
+  recommend: yes — it is the only way to see a restart keep the stop
+  stakes: low
+  id: flash-bench-skipper-for-stop-fix
+  asked: 2026-12-07
+  by: session 18eea7e8
+- [ ] **Monitor: should the bottom trend panel start collapsed?** — the redesigned Monitor (#757) leads with one verdict and four cards; the trend panel under it takes a third of the screen before any signal is picked.
+  options: collapsed — the verdict and tiles get the room, one click opens trends | open — as today
+  recommend: collapsed — an operator reads the verdict first and the panel is empty until signals are picked
+  stakes: low
+  id: monitor-trend-collapsed
+  asked: 2026-12-07
+  by: session 18eea7e8
+- [ ] **Should the staging demo require an account?** — staging.helmsman.advin.io is behind one shared password. `DEMO_REQUIRE=account` would make Describe on staging ask for a signed-in account as production will.
+  options: unset — the shared password is enough, as today | account — staging behaves like the release, testers need an account
+  recommend: account — staging should show what the release does
+  stakes: low
+  id: staging-demo-require-account
+  asked: 2026-12-07
+  by: session 18eea7e8
+- [ ] **Draft PR #745 `feat/tag-limits`: whose is it, and should it be finished?** — signal display range, warn and alarm limits and decimals; six commits, last touched 2026-12-07, with a 12 GB build directory in worktree `tag-limits`. It is not in this session's notes, so it was left alone.
+  options: finish — tester, review and merge it in the queue | leave — another session owns it | drop — close the PR and remove the worktree
+  stakes: low
+  id: tag-limits-pr-745
+  asked: 2026-12-12
+  by: session 18eea7e8
 
 ## Needs your hands
 
@@ -1809,6 +1836,91 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   id: fill-width-helper
   asked: 2026-12-02
   by: session 18df2551
+- [ ] **Describe: the limit sentences say "relay steps" and "model turns"** — when a controller ends a plan's step at its limit of turns (#756), the status reads "It reached the limit of 30 relay steps for one answer…". Both words are internals, and the Voice section says not to feature the relay. Only a rare limit stop on a controller shows it. A test asserts the words "model turns", so the tester changes it with the text.
+      result: the sentence says it in plain words, e.g. the most back-and-forth one answer may take
+      est: 1h
+      difficulty: low
+      id: describe-limit-words
+      asked: 2026-12-12
+      by: session 18eea7e8
+- [ ] **Describe: a "Not done" line can sit under "N checks did not pass:"** — after a plan that ended early is applied with a real failed check as well (#756), the head ends "1 check did not pass:" and the two lines under it are the first two problems, so the second can be "Not done: step 2: …". The count is right; the list under the colon is mixed.
+      result: under the colon only failed checks; the steps not done are listed apart
+      est: 1h
+      difficulty: low
+      id: describe-not-done-under-checks
+      asked: 2026-12-12
+      by: session 18eea7e8
+- [ ] **Describe: after the instruction is put back, emptying the box leaves recall empty** — after a new project that ended early is named (#756) the instruction goes back in the box and the remembered one is cleared so the button shows Send. If the engineer then empties the box, Up brings nothing back until the next Send. The reviewer's way: keep the remembered instruction and give the blank-box check a one-shot flag.
+      result: Up still recalls the instruction after it was put back and cleared by hand
+      est: 1h
+      difficulty: low
+      id: describe-recall-after-put-back
+      asked: 2026-12-12
+      by: session 18eea7e8
+- [ ] **Describe: a long reason clips the kept-steps advice from the head line** — the per-step end of a plan (#756) heads with "Step k of n applied; step k+1 was not done and changed nothing. {reason} The steps applied are kept: the green arrow deploys them. Send the instruction again for the rest." A failed head is clipped at 300 characters, so a reason of a few check failures cuts the advice off. Messages has the whole text.
+      result: the advice survives the clip (clip the reason, not the sentence after it)
+      est: 1h
+      difficulty: low
+      id: describe-head-clips-advice
+      asked: 2026-12-12
+      by: session 18eea7e8
+- [ ] **Describe: a single instruction that times out on a controller keeps the controller's wording** — outside a plan, a time stop on a controller reads "… stopped at the time budget; send another message to continue." It does say it timed out (pinned in #756), but "send another message" is the controller's own text, not the page's. Also untested on a controller: a real failed check beside "Not done" lines.
+      result: the page's own sentence: it timed out, nothing was changed, send the instruction again
+      est: 1h
+      difficulty: low
+      id: describe-box-time-stop-wording
+      asked: 2026-12-12
+      by: session 18eea7e8
+- [ ] **Describe: an error, a timeout or Stop during the automatic retry on a controller adds no "Not done" lines** — when the retry of a failed step itself ends on a relay error, a timeout or Stop (#756), the outcome has no "Not done: step k" lines, unlike the end after two failed tries.
+      result: every early end of a plan lists the steps not done
+      needs: a tester's red test first
+      est: 2h
+      difficulty: med
+      id: describe-retry-ends-without-not-done
+      asked: 2026-12-12
+      by: session 18eea7e8
+- [ ] **Monitor: the pinned "No data" line appears a frame late and the page jumps** — when the verdict scrolls off (#757) the pinned line shows one frame later and the content shifts 53 pt and back, because whether the verdict is gone is worked out after the scroll area is drawn. Cosmetic; it cannot oscillate.
+      result: no jump: read the scroll offset before laying out, or reserve the line's height
+      est: 2h
+      difficulty: med
+      id: monitor-no-data-line-jump
+      asked: 2026-12-12
+      by: session 18eea7e8
+- [ ] **Header: a long program name overlaps "Sign in" at tablet width** — at 601 pt wide a 28-character program name with its state runs past the window edge and covers "Sign in" and "?". Not from #757 (the header is unchanged there), found by its tester. No Monitor test looks at the header.
+      result: the name is cut with … before the sign-in at every width, with a test at 601 pt
+      est: 2h
+      difficulty: med
+      id: header-long-name-overlap
+      asked: 2026-12-12
+      by: session 18eea7e8
+- [ ] **"Controller" and "box" are mixed on the Editor and in the help** — the Monitor says "the controller" everywhere (#757), and the Editor toolbar's Stop/Run/Restart tooltips with it, while the rest of the Editor, the lost-connection popup, the alarm and the help's Stop/Restart paragraph say "box". docs/UI.md also still calls the simulation mark on the Monitor "a neutral chip"; it is part of the sub line.
+      result: one word per page an operator reads; UI.md matches
+      est: 2h
+      difficulty: low
+      id: controller-or-box-wording
+      asked: 2026-12-12
+      by: session 18eea7e8
+- [ ] **Monitor: green OK cards beside a "No data" verdict** — on a controller with no program running the verdict reads "No data: No program is running" while the Signals and Scan cards beside it show a green OK ("none set by hand", "on time"). Seen in the #757 smoke screenshot. Not wrong, but it reads oddly; and is "No data" the right word when the page knows nothing is running?
+      result: Nick looks at it on staging; then either the cards go neutral with nothing running or the verdict gets its own word
+      est: 1h
+      difficulty: med
+      id: monitor-ok-beside-no-data
+      asked: 2026-12-12
+      by: session 18eea7e8
+- [ ] **Monitor: the link advice matches exact error strings** — the advice under a lost connection (#757) is picked by comparing the exact text of each connection error. A rewording of one changes the advice shown, never the verdict level, and nothing pins the pairs.
+      result: the advice hangs on the kind of failure, with a test per kind
+      est: 2h
+      difficulty: med
+      id: monitor-link-advice-by-kind
+      asked: 2026-12-12
+      by: session 18eea7e8
+- [ ] **`wip/sim-points-bench` holds nothing dev lacks** — the branch is only merges of #628 to #632, all in dev. Drop it.
+      result: the branch is deleted
+      est: 10m
+      difficulty: low
+      id: drop-wip-sim-points-bench
+      asked: 2026-12-12
+      by: session 18eea7e8
 
 
 ## Accounts and organizations (interview 2026-12-05)
