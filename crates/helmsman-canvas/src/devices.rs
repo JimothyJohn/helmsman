@@ -1554,10 +1554,11 @@ impl DevicesUi {
                                 crate::glyphs::ROW,
                                 write.is_ok() && editable_device,
                                 false,
-                                write.as_ref().err().map_or(
-                                    "Rename: opens the name of this input or output, in io.map and in the program.",
-                                    String::as_str,
-                                ),
+                                match (&write, editable_device) {
+                                    (Err(why), _) => why.as_str(),
+                                    (Ok(()), false) => "The pencil renames inputs and outputs of Modbus TCP and EtherNet/IP devices. Rename this one with Rename… on its right-click menu.",
+                                    (Ok(()), true) => "Rename: opens the name of this input or output, in io.map and in the program.",
+                                },
                             );
                             chrome.hit(format!("rename point {}", p.signal), e.rect);
                             (row(ui), e.clicked())
@@ -1566,7 +1567,7 @@ impl DevicesUi {
                     })
                     .inner;
                 chrome.hit(format!("point {}", p.signal), r.rect);
-                if line && write.is_ok() && (r.double_clicked() || (pencil && editable_device)) {
+                if line && write.is_ok() && editable_device && (r.double_clicked() || pencil) {
                     self.renaming = Some((p.signal.clone(), p.signal.clone()));
                 }
                 let (mut renamed, mut pick) = (false, false);

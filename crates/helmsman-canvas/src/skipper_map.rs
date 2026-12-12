@@ -327,23 +327,16 @@ pub struct ForSkipper {
     /// Among them a device named by an identity no scan has given an
     /// address for: a scan may find it.
     pub unfound: bool,
-    /// Kept for callers; always empty now: a project point on a Skipper
-    /// point's channel renames that point (the project's names win), so
-    /// the program is never told to use the Skipper's name.
-    pub same: Vec<(String, String)>,
     /// A project point left out of `map` for a reason that stops a deploy
     /// whose program uses it: its lower-case name and the words. Not used
     /// by the program, it is only said (a note) and its line stays in the
     /// project.
     pub held: Vec<(String, String)>,
-    /// Among them, those on a device the Skipper has, whose line stays in
-    /// the project's `io.map` (lower-case names).
-    pub kept: Vec<String>,
-    /// Among the devices of those points, the project's own names for
-    /// the Skipper's devices (lower case), with the Skipper's name for
-    /// each: the project keeps their lines with the points, for the
-    /// points to load.
-    pub kept_devices: Vec<(String, String)>,
+    /// The Skipper's points the project names otherwise: the Skipper's
+    /// name, the project's, and where the point is (device and channel,
+    /// as the list sent has them). A program port under the Skipper's
+    /// name has no point in `map` any more.
+    pub renamed: Vec<(String, String, String)>,
 }
 
 /// What the project's names change in the Skipper's own lines.
@@ -354,10 +347,10 @@ struct Names {
     /// A Skipper point (its device and name, lower case) to the project's
     /// name for it.
     points: BTreeMap<(String, String), String>,
-    /// Skipper points (device, name; lower case) a project point of the
-    /// same name is not: out of the map, so it never binds the name to a
-    /// channel the project did not give it (the merge is refused anyway).
-    dropped: BTreeSet<(String, String)>,
+    /// A Skipper point (its device and name, lower case) to the options
+    /// of the project's line for it (`unit=`, `min=`, ...), which go in
+    /// place of the Skipper's.
+    opts: BTreeMap<(String, String), Vec<String>>,
 }
 
 /// `line` with its `n`th word (from 0) replaced.
@@ -385,6 +378,43 @@ fn with_word(line: &str, n: usize, new: &str) -> String {
     out
 }
 
+/// A Skipper point line (`tail`: its words after the address) with the
+/// project's options `opts` in place of its own shown ones: what the
+/// Skipper keeps for itself (`poll_ms=`, `safe=`, ...) stays unless the
+/// project says it too. Unchanged, word for word, when they agree.
+fn with_options(line: &str, tail: &[String], opts: &[String]) -> String {
+    let key = |t: &str| t.split_once('=').map_or(t, |(k, _)| k).to_string();
+    let mine: Vec<String> = opts.iter().map(|t| key(t)).collect();
+    let mut next: Vec<String> = tail
+        .iter()
+        .filter(|t| {
+            let k = key(t);
+            !SHOWN.contains(&k.as_str()) && !mine.contains(&k)
+        })
+        .cloned()
+        .collect();
+    next.extend(opts.iter().cloned());
+    let mut was = tail.to_vec();
+    let mut now = next.clone();
+    was.sort();
+    now.sort();
+    if was == now {
+        return line.to_string();
+    }
+    let (code, comment) = line.split_once('#').map_or((line, None), |(c, r)| (c, Some(r)));
+    let head: Vec<&str> = code.split_whitespace().take(5).collect();
+    let mut out = head.join(" ");
+    for t in &next {
+        out.push(' ');
+        out.push_str(t);
+    }
+    if let Some(r) = comment {
+        out.push_str(" #");
+        out.push_str(r);
+    }
+    out
+}
+
 /// A line of the Skipper's own list under the project's names (a name the
 /// same but for case stays the Skipper's spelling).
 fn renamed(line: &str, names: &Names) -> String {
@@ -407,6 +437,9 @@ fn renamed(line: &str, names: &Names) -> String {
         if let Some(new) = new_of(&s.device, names.devices.get(&dev)) {
             l = with_word(&l, 3, &new);
         }
+        if let Some(opts) = names.opts.get(&(dev, s.name.to_ascii_lowercase())) {
+            l = with_options(&l, &s.tail, opts);
+        }
         return l;
     }
     line.to_string()
@@ -426,6 +459,10 @@ impl ForSkipper {
         (!self.notes.is_empty()).then(|| self.notes.join(" "))
     }
 }
+
+/// The options of a point line that are the project's to say: what the
+/// point is shown as (helmsman-nodecore `iomap.rs`), and its wiring.
+const SHOWN: [&str; 7] = ["unit", "min", "max", "warn", "alarm", "decimals", "wired"];
 
 /// The devices of a map: name and host (empty for an identity).
 #[must_use]
@@ -575,16 +612,6 @@ pub fn for_skipper(
     // The Skipper's own lines, under the project's names for them.
     let mut map = node
         .lines()
-        .filter(|l| {
-            iomap::skim(l.split('#').next().unwrap_or(""))
-                .signals
-                .first()
-                .is_none_or(|p| {
-                    !names
-                        .dropped
-                        .contains(&(p.device.to_ascii_lowercase(), p.name.to_ascii_lowercase()))
-                })
-        })
         .map(|l| renamed(l, &names))
         .collect::<Vec<_>>()
         .join("\n")
@@ -598,6 +625,22 @@ pub fn for_skipper(
     }
     map.push('\n');
     out.map = map;
+    for ((dev, old), new) in &names.points {
+        if new.eq_ignore_ascii_case(old) {
+            continue;
+        }
+        let Some(p) = c
+            .theirs
+            .signals
+            .iter()
+            .find(|p| p.device.eq_ignore_ascii_case(dev) && p.name.eq_ignore_ascii_case(old))
+        else {
+            continue;
+        };
+        let device = names.devices.get(dev).unwrap_or(&p.device);
+        out.renamed
+            .push((p.name.clone(), new.clone(), format!("{device} {}", p.point)));
+    }
     out
 }
 
@@ -966,7 +1009,7 @@ fn point(
                 && let Some(ch) = s.point.strip_prefix("ch:")
             {
                 out.refused
-                    .push(format!("{name}: {} has no channel {ch} on {driver}", s.device));
+                    .push(format!("{name}: {} has no channel {ch}", s.device));
                 return;
             }
             // The Skipper's point this one is: its own, under its name, or
@@ -977,9 +1020,6 @@ fn point(
                     && at.as_deref().map(|a| canon(driver, a)) == Some(canon(driver, &q.point));
                 if !same {
                     out.refused.push(clash(s, at.as_deref(), q));
-                    names
-                        .dropped
-                        .insert((q.device.to_ascii_lowercase(), q.name.to_ascii_lowercase()));
                     // The point on its own channel still takes the
                     // project's name, so the map shows where it is.
                     if let Some(p) = at.as_ref().and_then(|at| {
@@ -1017,7 +1057,26 @@ fn point(
                         "{name} and {first} are on one channel of {}. Give each point its own channel",
                         s.device
                     )),
+                    _ if !s.ty.eq_ignore_ascii_case(&p.ty) => out.refused.push(format!(
+                        "{name} is {} in the project, and the Skipper's point on that channel of {} ({}) is {}. Give {name} the type {} in the project's I/O list",
+                        s.ty, s.device, p.point, p.ty, p.ty
+                    )),
                     _ => {
+                        // The project's options go with its name; on a
+                        // bool a Skipper takes only `unit=` and `wired=`.
+                        let bool_point = s.ty.eq_ignore_ascii_case("bool");
+                        let mut opts = Vec::new();
+                        for t in &s.tail {
+                            let k = t.split_once('=').map_or(t.as_str(), |(k, _)| k);
+                            if bool_point && SHOWN.contains(&k) && k != "unit" {
+                                out.notes.push(format!(
+                                    "{name}: {k}= is left out of the list sent, because a Skipper shows a range and limits only on int and real points."
+                                ));
+                            } else {
+                                opts.push(t.clone());
+                            }
+                        }
+                        names.opts.insert(key.clone(), opts);
                         names.points.insert(key, name.to_string());
                     }
                 }
@@ -1025,10 +1084,6 @@ fn point(
                 out.notes.push(format!(
                     "{name} is left out: its device is the Skipper's {n}, whose points are its own."
                 ));
-                out.kept.push(lname.clone());
-                if !s.device.eq_ignore_ascii_case(n) {
-                    out.kept_devices.push((s.device.to_ascii_lowercase(), n.clone()));
-                }
                 out.held.push((
                     lname,
                     format!(
@@ -1057,9 +1112,6 @@ fn point(
             let at = at(channels, driver);
             if let Some(q) = q {
                 out.refused.push(clash(s, at.as_deref(), q));
-                names
-                    .dropped
-                    .insert((q.device.to_ascii_lowercase(), q.name.to_ascii_lowercase()));
                 return;
             }
             if name.len() > NAME_MAX {
@@ -1069,7 +1121,7 @@ fn point(
             let Some(at) = at else {
                 let c = s.point.strip_prefix("ch:").unwrap_or(&s.point);
                 out.refused
-                    .push(format!("{name}: {} has no channel {c} on {driver}", s.device));
+                    .push(format!("{name}: {} has no channel {c}", s.device));
                 return;
             };
             let dir = if s.dir == "in" { "in " } else { "out" };
@@ -1086,9 +1138,6 @@ fn point(
             // Skipper says which).
             if let Some(q) = q {
                 out.refused.push(clash(s, None, q));
-                names
-                    .dropped
-                    .insert((q.device.to_ascii_lowercase(), q.name.to_ascii_lowercase()));
             } else if name.len() > NAME_MAX {
                 too_long(name, out);
             } else {
