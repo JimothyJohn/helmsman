@@ -710,7 +710,8 @@ fn deploy_source(view: &NodeView, name: &str, source: String) -> Outcome {
 
 /// `POST /api/deploy`: `{"name", "source", "io_map", "base_io_map_sha256"}`.
 fn deploy_with_map(req: &Request, view: &NodeView, settings: &Settings) -> Outcome {
-    const WANT: &str = "want {\"name\", \"source\", \"io_map\", \"base_io_map_sha256\"}, all text, and nothing else";
+    const WANT: &str =
+        "want {\"name\", \"source\", \"io_map\", \"base_io_map_sha256\"}, all text, and nothing else";
     if let Err(e) = authorize(req.bearer(), settings) {
         return Outcome::Reply(e);
     }
@@ -722,9 +723,12 @@ fn deploy_with_map(req: &Request, view: &NodeView, settings: &Settings) -> Outco
         return Outcome::Reply(Response::error(400, WANT));
     }
     let text = |k: &str| obj.get(k).and_then(serde_json::Value::as_str);
-    let (Some(name), Some(source), Some(io_map), Some(base)) =
-        (text("name"), text("source"), text("io_map"), text("base_io_map_sha256"))
-    else {
+    let (Some(name), Some(source), Some(io_map), Some(base)) = (
+        text("name"),
+        text("source"),
+        text("io_map"),
+        text("base_io_map_sha256"),
+    ) else {
         return Outcome::Reply(Response::error(400, WANT));
     };
     if base.len() != 64 || !base.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
@@ -790,7 +794,10 @@ pub fn deployed_on_map(name: &str, io_map: &str) -> Response {
 /// The reply to a Stop when no program is loaded: nothing was stopped.
 #[must_use]
 pub fn nothing_to_stop() -> Response {
-    Response::error(404, "no program is loaded on this node, so there was nothing to stop")
+    Response::error(
+        404,
+        "no program is loaded on this node, so there was nothing to stop",
+    )
 }
 
 /// The reply to a Stop: program `name` is stopped, `saved` says whether
@@ -817,10 +824,9 @@ pub fn stopped(name: &str, saved: bool, outputs: &[(&str, crate::zeros::Took)]) 
         if !note.is_empty() {
             note.push(' ');
         }
-        note.push_str(&alloc::format!(
-            "No device confirmed the outputs were switched off for {}: check the machine is safe.",
-            unconfirmed.join(", ")
-        ));
+        note.push_str("No device confirmed the outputs were switched off for ");
+        note.push_str(&unconfirmed.join(", "));
+        note.push_str(": check the machine is safe.");
     }
     Response::json(
         200,
@@ -863,7 +869,14 @@ pub fn start_not_saved(name: &str, action: Control, stopped_saved: bool) -> Resp
 /// The reply to a request the node did not take; nothing was changed.
 #[must_use]
 pub fn refused(why: Refused) -> Response {
-    let (status, text) = match why {
+    let (status, text) = refusal(why);
+    Response::error(status, text)
+}
+
+/// A refusal's status and plain words.
+#[must_use]
+pub const fn refusal(why: Refused) -> (u16, &'static str) {
+    match why {
         Refused::Busy => (
             503,
             "the node is busy with another start, deploy or save; nothing was changed. Try again in a moment",
@@ -876,10 +889,7 @@ pub fn refused(why: Refused) -> Response {
             503,
             "the node is updating its firmware; nothing was changed. Try again when the update is done",
         ),
-        Refused::Scanning => (
-            409,
-            "the program is running: stop it first (nothing was changed)",
-        ),
+        Refused::Scanning => (409, "the program is running: stop it first (nothing was changed)"),
         Refused::MapUnusable => (
             409,
             "the I/O list saved on this node cannot run here, so nothing starts; save a list that works (nothing was changed)",
@@ -889,8 +899,67 @@ pub fn refused(why: Refused) -> Response {
             "too many starts in a short time; nothing was changed. Wait a minute and try again",
         ),
         Refused::NoProgram => (404, "there is no program on this node to start; deploy one"),
-    };
-    Response::error(status, text)
+    }
+}
+
+/// A request the node took but did not finish in time: it may still
+/// happen, so it is neither done nor refused.
+#[must_use]
+pub fn not_finished(what: &str) -> Response {
+    Response::error(
+        504,
+        &format!(
+            "the node did not finish the {what} in time; it may still happen, so read GET /api/modules before trying again"
+        ),
+    )
+}
+
+/// A start or deploy a Stop overtook: not done, and it never will be.
+#[must_use]
+pub fn cancelled(what: &str) -> Response {
+    Response::error(
+        409,
+        &format!("a Stop came first: the {what} was not done and will not be; the program is stopped"),
+    )
+}
+
+/// A start whose program faulted on its first scan.
+#[must_use]
+pub fn faulted_at_start(name: &str, action: &str) -> Response {
+    Response::json(
+        500,
+        &json!({
+            "module": name,
+            "action": action,
+            "status": { "state": "faulted" },
+            "error": "the program started and faulted on its first scan; it is stopped and its outputs are off",
+        }),
+    )
+}
+
+/// A Stop that holds (the program is stopped, its outputs zeroed) but
+/// that the node has not yet written down.
+#[must_use]
+pub fn stop_pending(name: &str) -> Response {
+    Response::json(
+        202,
+        &json!({
+            "module": name,
+            "action": "stop",
+            "status": { "state": "stopped" },
+            "saved": false,
+            "error": "the program is stopped and its outputs are off, but the node has not confirmed yet that it wrote this down; if it restarts now it still comes back stopped",
+        }),
+    )
+}
+
+/// A deploy on a new list whose program and list could not be written.
+#[must_use]
+pub fn deploy_on_map_not_saved() -> Response {
+    Response::error(
+        500,
+        "the program and the list could not be written to flash; nothing was changed and the program is stopped",
+    )
 }
 
 /// The reply once a [`Effect::Deploy`] compiled and runs.

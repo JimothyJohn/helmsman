@@ -192,6 +192,8 @@ enum Phase {
     },
     /// After a failed start: "stopped" is written back.
     Back,
+    /// A refused deploy left nothing loaded: "stopped" is written down.
+    Unloaded,
     Compile,
     /// The compiled program is loaded; zeros next.
     Zero,
@@ -253,6 +255,7 @@ struct Pass {
 
 /// The step machine.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools)] // each flag is a separate fact the steps read
 pub struct Sequence {
     run: RunState,
     why: Why,
@@ -330,7 +333,8 @@ impl Sequence {
     fn restarting(&self) -> bool {
         self.reset
             || self.job.is_some_and(|j| {
-                matches!(j.ask, Ask::Save(_) | Ask::DeployMap) || matches!(j.phase, Phase::Flush | Phase::Reset)
+                matches!(j.ask, Ask::Save(_) | Ask::DeployMap)
+                    || matches!(j.phase, Phase::Flush | Phase::Reset)
             })
     }
 
@@ -370,9 +374,9 @@ impl Sequence {
                 if ask != Ask::Deploy && !self.loaded {
                     return Err(Refused::NoProgram);
                 }
-                // Spent when the start begins: one a Stop cancels first
-                // costs no flash.
-                if self.tokens == 0 {
+                // Only a start that writes to flash spends the budget, and
+                // when it begins: one a Stop cancels first costs nothing.
+                if self.tokens == 0 && self.costs(ask) {
                     return Err(Refused::TooSoon);
                 }
                 Ok(self.take(ask))
@@ -393,8 +397,15 @@ impl Sequence {
         }
     }
 
+    /// The start writes to flash.
+    fn costs(&self, ask: Ask) -> bool {
+        ask == Ask::Deploy || runstate::next(self.run, runstate::Event::Run).1.is_some()
+    }
+
     fn take(&mut self, ask: Ask) -> Ticket {
         let t = self.ticket();
+        // A fetch heard of belongs to the update before.
+        self.fetched = None;
         self.job = Some(Job {
             ticket: t,
             ask,
@@ -474,7 +485,12 @@ impl Sequence {
 
     /// The fetch of an update ended.
     pub fn fetched(&mut self, ok: bool) {
-        if self.job.is_some_and(|j| j.ask == Ask::Update) {
+        // Only the fetch under way: one heard before its step is not this
+        // update's.
+        if self
+            .job
+            .is_some_and(|j| j.ask == Ask::Update && j.phase == Phase::Fetching)
+        {
             self.fetched = Some(ok);
         }
     }
@@ -498,21 +514,23 @@ impl Sequence {
         let Some(j) = self.job else { return false };
         let stopped_after = self.fault_due
             || self.stops.iter().any(|t| *t > j.ticket)
-            || self.pass.as_ref().is_some_and(|p| p.tickets.iter().any(|t| *t > j.ticket));
+            || self
+                .pass
+                .as_ref()
+                .is_some_and(|p| p.tickets.iter().any(|t| *t > j.ticket));
         if !stopped_after {
             return false;
         }
         match (j.ask, j.phase) {
             // "stopped" is being written back already.
             (Ask::Run | Ask::Restart, Phase::Back)
+            | (Ask::Deploy, Phase::Unloaded)
             | (Ask::Deploy | Ask::DeployMap, Phase::Restore { .. } | Phase::Flush | Phase::Reset) => false,
-            (Ask::Run | Ask::Restart, _) => {
-                self.end_job(Answer::Cancelled);
-                true
-            }
-            // Its frame is on flash (or one copy of it): it stays loaded,
-            // stopped, and the Stop writes "stopped" down.
-            (Ask::Deploy | Ask::DeployMap, Phase::Start { .. } | Phase::Frame { tries: 2.. }) => {
+            // A start; or a deploy whose frame is on flash (or one copy of
+            // it): it stays loaded, stopped, and the Stop writes "stopped"
+            // down.
+            (Ask::Run | Ask::Restart, _)
+            | (Ask::Deploy | Ask::DeployMap, Phase::Start { .. } | Phase::Frame { tries: 2.. }) => {
                 self.end_job(Answer::Cancelled);
                 true
             }
@@ -614,20 +632,24 @@ impl Sequence {
         None
     }
 
+    #[allow(clippy::unnecessary_wraps)] // every arm of job_step returns it
     fn give(&mut self, phase: Phase, step: Step) -> Option<Step> {
         self.job_phase(phase);
         self.out = Some(Out::Job);
         Some(step)
     }
 
+    #[allow(clippy::too_many_lines)] // one arm a phase
     fn job_step(&mut self) -> Option<Step> {
         let j = self.job?;
         let t = j.ticket;
         match (j.ask, j.phase) {
             (_, Phase::Restore { .. }) => self.give(j.phase, Step::Restore),
             (Ask::Run | Ask::Restart, Phase::New) => {
-                self.tokens = self.tokens.saturating_sub(1);
                 let (_, write) = runstate::next(self.run, runstate::Event::Run);
+                if write.is_some() {
+                    self.tokens = self.tokens.saturating_sub(1);
+                }
                 let reset = j.ask == Ask::Restart;
                 match write {
                     Some(want) => self.give(
@@ -643,9 +665,9 @@ impl Sequence {
             (Ask::Deploy | Ask::DeployMap, Phase::New) => {
                 if j.ask == Ask::Deploy {
                     self.tokens = self.tokens.saturating_sub(1);
-                    // The deploy frees the program to compile its own.
-                    self.run.stopped = true;
                 }
+                // The compile takes the program's place in memory.
+                self.run.stopped = true;
                 self.give(Phase::Compile, Step::Compile(t))
             }
             (Ask::Save(_), Phase::New) | (Ask::Deploy | Ask::DeployMap, Phase::Zero) => {
@@ -692,6 +714,13 @@ impl Sequence {
             ),
             (_, Phase::Back) => self.give(
                 Phase::Back,
+                Step::Write {
+                    what: What::Stored,
+                    stopped: true,
+                },
+            ),
+            (_, Phase::Unloaded) => self.give(
+                Phase::Unloaded,
                 Step::Write {
                     what: What::Stored,
                     stopped: true,
@@ -835,7 +864,7 @@ impl Sequence {
             }
             (Phase::Compile, Done::Compiled(c)) => {
                 if let Some(job) = self.job.as_mut() {
-                    job.compiled = matches!(c, Compiled::Fits | Compiled::TooBig) && j.ask == Ask::Deploy;
+                    job.compiled = matches!(c, Compiled::Fits | Compiled::TooBig);
                     job.too_big = c == Compiled::TooBig;
                 }
                 match c {
@@ -850,27 +879,34 @@ impl Sequence {
                         self.job_phase(Phase::Zero);
                     }
                     Compiled::TooBig => {
+                        // A new list's program that cannot be kept: the old
+                        // one is loaded again, stopped.
                         let stopped_saved = self.run.recorded == Some(true);
-                        self.end_job(Answer::NotSaved { stopped_saved });
+                        self.stop_now(Why::Asked);
+                        self.job_phase(Phase::Restore {
+                            then: Answer::NotSaved { stopped_saved },
+                        });
                     }
                     Compiled::Refused { restored } => {
-                        if j.ask == Ask::Deploy {
-                            self.loaded = restored;
-                            if restored {
-                                // The program before it goes on as it was.
-                                self.run.stopped = j.was_stopped;
-                            } else {
-                                self.run.kept = false;
-                                self.why = Why::NotLoaded;
-                                self.zero_due = true;
+                        self.loaded &= restored;
+                        if !restored {
+                            // Nothing to run: zeroed, and "stopped" written
+                            // down before the answer.
+                            self.run.kept = false;
+                            self.stop_now(Why::NotLoaded);
+                            self.why = Why::NotLoaded;
+                            if self.run.recorded != Some(true) {
+                                self.job_phase(Phase::Unloaded);
+                                return;
                             }
                         }
-                        if j.ask == Ask::DeployMap {
+                        if j.ask == Ask::Deploy {
+                            // The program before it goes on as it was.
+                            self.run.stopped = j.was_stopped;
+                        } else {
                             // A list change stops first; a program that
                             // does not compile leaves it stopped (T10).
-                            if !self.run.stopped {
-                                self.stop_now(Why::Asked);
-                            }
+                            self.stop_now(Why::Asked);
                         }
                         self.end_job(Answer::DeployRefused);
                     }
@@ -897,7 +933,7 @@ impl Sequence {
                     return;
                 }
                 if j.ask == Ask::Deploy {
-                    if f.recorded == Some(false) {
+                    if f.ok && f.recorded == Some(false) {
                         self.run = RunState {
                             stopped: true,
                             recorded: f.recorded,
@@ -948,7 +984,8 @@ impl Sequence {
             }
             (Phase::Flag { want, tries }, Done::Wrote(f)) => {
                 self.wrote(f);
-                if f.recorded == Some(want) {
+                // "running" counts only from a write that says it went.
+                if f.recorded == Some(want) && (f.ok || want) {
                     let next = match j.ask {
                         Ask::Run => Phase::Start { reset: false },
                         Ask::Restart => Phase::Start { reset: true },
@@ -987,6 +1024,10 @@ impl Sequence {
                     self.why = Why::SaveFailed;
                     self.job_phase(Phase::Back);
                 }
+            }
+            (Phase::Unloaded, Done::Wrote(f)) => {
+                self.wrote(f);
+                self.end_job(Answer::DeployRefused);
             }
             (Phase::Back, Done::Wrote(f)) => {
                 self.wrote(f);

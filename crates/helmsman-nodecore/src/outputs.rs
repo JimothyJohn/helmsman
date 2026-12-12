@@ -86,32 +86,34 @@ impl<const N: usize> Outputs<N> {
     /// controller may write (it asked for those values, and they stay),
     /// and the next scan's output image.
     pub fn zero(&mut self) {
+        self.keep_only(self.bank.writable);
+        self.sent = [0; N];
+        self.epoch = self.epoch.wrapping_add(1);
+        self.clear_q = true;
+    }
+
+    /// Clears the bank but for the bytes of the shares in `bits`.
+    fn keep_only(&mut self, bits: u32) {
         let mut keep = [0u8; SHARE_BYTES];
         for (k, s) in self.shares.iter().enumerate() {
-            if k >= 32 || self.bank.writable >> k & 1 == 0 {
+            if k >= 32 || bits >> k & 1 == 0 {
                 continue;
             }
             let from = usize::from(s.at.byte);
-            match s.at.bit {
-                Some(bit) => {
-                    if let Some(b) = keep.get_mut(from) {
-                        *b |= 1u8 << (bit & 7);
-                    }
+            if let Some(bit) = s.at.bit {
+                if let Some(b) = keep.get_mut(from) {
+                    *b |= 1u8 << (bit & 7);
                 }
-                None => {
-                    let to = (from + usize::from(s.at.bytes)).min(SHARE_BYTES);
-                    if let Some(dst) = keep.get_mut(from..to) {
-                        dst.fill(0xFF);
-                    }
+            } else {
+                let to = (from + usize::from(s.at.bytes)).min(SHARE_BYTES);
+                if let Some(dst) = keep.get_mut(from..to) {
+                    dst.fill(0xFF);
                 }
             }
         }
         for (b, k) in self.bank.image.iter_mut().zip(keep) {
             *b &= k;
         }
-        self.sent = [0; N];
-        self.epoch = self.epoch.wrapping_add(1);
-        self.clear_q = true;
     }
 
     /// A cold start of the same program: [`Outputs::zero`], and the flags.
@@ -122,12 +124,16 @@ impl<const N: usize> Outputs<N> {
 
     /// A program was compiled to run: which shares it lets another
     /// controller write and which it has a variable for. Its first scan
-    /// starts from a cleared output image, share bank and flags: nothing
-    /// another controller wrote for the program before it is kept.
+    /// starts from a cleared output image and flags, and a share bank
+    /// that keeps only what another controller wrote to a share the old
+    /// and the new program both let it write.
     pub fn load(&mut self, writable: u32, bound: u32) {
+        let both = self.bank.writable & writable;
         self.bank.writable = writable;
         self.bank.bound = bound;
         self.restart();
-        self.bank.image = [0; SHARE_BYTES];
+        // An input in both programs keeps what was written to it; every
+        // other share starts from nothing.
+        self.keep_only(both);
     }
 }

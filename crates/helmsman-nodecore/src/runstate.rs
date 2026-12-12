@@ -234,7 +234,8 @@ pub fn next(s: RunState, event: Event) -> (RunState, Option<bool>) {
 #[must_use]
 pub fn settle(now: RunState, planned: RunState, stop_seen: bool, on_flash: OnFlash) -> RunState {
     let base = if stop_seen { now } else { planned };
-    let known = on_flash.recorded.is_some() && on_flash.recorded == planned.recorded && on_flash.kept == planned.kept;
+    let known =
+        on_flash.recorded.is_some() && on_flash.recorded == planned.recorded && on_flash.kept == planned.kept;
     let stopped = stop_seen || base.stopped || !on_flash.ok || !known;
     RunState {
         stopped,
