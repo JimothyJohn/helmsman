@@ -7,9 +7,6 @@ use serde_json::{Value, json};
 use crate::fixtures::{BROKEN, FAULTY, LIT, MAP, MAP_2, MAP_BAD, PRESS, TIMED};
 use crate::harness::{Start, TOKEN, find, wait, when};
 
-/// The node's own refusal texts (router.rs `refusal`, 9ed8eabf).
-const NO_PROGRAM: &str = "there is no program on this node to start; deploy one";
-
 /// Round 3. node.rs:339-369 loads the stored program and 406-411 shows it
 /// stopped: no boot starts it (node.rs:14-16). `--program` is a record on
 /// flash that says stopped (as the bench seed writes it, node.rs:291-303),

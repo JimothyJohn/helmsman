@@ -14,7 +14,7 @@
 //! lists, settings, updates and failed writes (the tests beside this one
 //! cover those against the firmware's replies).
 
-use helmsman_nodecore::program::{self, Found, SLOT_LEN, Slot};
+use helmsman_nodecore::program::{self, Found, SLOT_LEN};
 use helmsman_nodecore::restart::Cause;
 use helmsman_nodecore::runstate::{self, Boot, OnFlash};
 use helmsman_nodecore::sequence::{Answer, Ask, Compiled, Done, Refused, Sequence, Step, Ticket, What};
@@ -138,7 +138,10 @@ impl Model {
         }
         let mut frame = vec![0xFF; SLOT_LEN];
         program::encode(&name, &source, &map, stopped, n, &mut frame).unwrap();
-        self.slots[usize::from(slot == Slot::B)] = frame;
+        // The slot `next` names, by where it sits: the first one is where
+        // `next` puts a first record.
+        let first = program::offset(program::next(None).0);
+        self.slots[usize::from(program::offset(slot) != first)] = frame;
     }
 
     /// Carries out every step the sequence has, as the Runner does.

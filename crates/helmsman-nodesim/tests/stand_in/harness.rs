@@ -630,18 +630,6 @@ impl Sim {
         )
     }
 
-    /// `PUT /api/settings` with `body`.
-    #[track_caller]
-    pub fn put_settings(&self, token: &str, body: &Value) -> Reply {
-        self.ask(
-            "PUT",
-            "/api/settings",
-            Some(token),
-            Some("application/json"),
-            &body.to_string(),
-        )
-    }
-
     #[track_caller]
     pub fn state(&self) -> Value {
         self.ctl("GET", "/state", "").expect(200)
