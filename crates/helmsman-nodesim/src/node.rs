@@ -575,7 +575,6 @@ impl Sim {
         self.release_cv.notify_all();
     }
 
-
     /// Resets the node: every connection ends now, the API stays down for
     /// `reboot_ms`, a hold ends, and the next boot starts from the flash.
     /// `cause` is what the next boot is told. Returns false when a reset is

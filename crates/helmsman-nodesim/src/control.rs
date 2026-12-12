@@ -327,10 +327,7 @@ fn scan(sim: &Sim) -> Response {
     } else {
         *lock(&sim.current().waiting)
     };
-    Response::json(
-        200,
-        &json!({"hold": hold.map(Hold::word), "waiting": waiting}),
-    )
+    Response::json(200, &json!({"hold": hold.map(Hold::word), "waiting": waiting}))
 }
 
 /// `POST /clock`: exactly `{"advance_ms": N}`, 1 to a day.

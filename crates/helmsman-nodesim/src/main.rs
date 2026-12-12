@@ -68,7 +68,10 @@ mod runner;
 /// needs only helmsman-iec and helmsman-nodecore, so the stand-in runs the
 /// code the node runs. Some of it only the firmware calls.
 #[path = "../../helmsman-node-p4/src/bind.rs"]
-#[allow(dead_code, reason = "clear_share_outputs has no caller in the firmware either")]
+#[allow(
+    dead_code,
+    reason = "clear_share_outputs has no caller in the firmware either"
+)]
 mod bind;
 
 use std::collections::HashMap;
@@ -152,7 +155,9 @@ fn parse_args(args: &[String]) -> Result<Config, String> {
             // Only what can be said safely: a known flag it begins with,
             // or the name up to `=`.
             return Err(match FLAGS.iter().find(|f| flag.starts_with(**f)) {
-                Some(known) => format!("unknown flag: it begins with {known} but has more stuck to it (not shown)"),
+                Some(known) => {
+                    format!("unknown flag: it begins with {known} but has more stuck to it (not shown)")
+                }
                 None if inline.is_some() => format!("unknown flag {flag} (its value is not shown)"),
                 None => format!("unknown flag {flag}"),
             });
