@@ -1,0 +1,13 @@
+{
+  "id": "new-vague-pump",
+  "tags": [
+    "new",
+    "vague"
+  ],
+  "instruction": "pump with a float switch",
+  "expect": "any",
+  "scope": {
+    "kind": "new"
+  },
+  "note": "No names given. Code or the one question are both acceptable; graded on the page's own check only."
+}

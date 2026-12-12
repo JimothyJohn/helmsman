@@ -32,9 +32,15 @@ pub mod iomap;
 pub mod ioplan;
 pub mod modbus_server;
 pub mod ota;
+pub mod outputs;
+pub mod pace;
 pub mod program;
+pub mod restart;
 pub mod router;
+pub mod runstate;
+pub mod sequence;
 pub mod settings;
+pub mod zeros;
 
 /// The crate's version, which the node reports as its firmware version.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

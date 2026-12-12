@@ -25,6 +25,8 @@ pub(super) struct Http {
     cfg: Config,
     cookies: Vec<(String, String)>,
     last: Option<Instant>,
+    /// A connection to the console was made at least once.
+    contacted: bool,
 }
 
 /// `host` or `host:port`; hostnames and IPv4 only (no IPv6 literal).
@@ -55,7 +57,13 @@ impl Http {
             cfg,
             cookies: Vec::new(),
             last: None,
+            contacted: false,
         }
+    }
+
+    /// Whether any request has reached the console.
+    pub(super) fn contacted(&self) -> bool {
+        self.contacted
     }
 
     pub(super) fn cookie(&self, name: &str) -> Option<&str> {
@@ -133,6 +141,7 @@ impl Http {
         for a in addrs {
             match TcpStream::connect_timeout(&a, self.cfg.connect.min(total)) {
                 Ok(s) => {
+                    self.contacted = true;
                     tcp = Some(s);
                     break;
                 }
@@ -173,10 +182,15 @@ impl Http {
     }
 
     fn host_header(&self) -> String {
-        if self.port == 80 {
-            self.host.clone()
+        let host = if self.host.contains(':') {
+            format!("[{}]", self.host)
         } else {
-            format!("{}:{}", self.host, self.port)
+            self.host.clone()
+        };
+        if self.port == 80 {
+            host
+        } else {
+            format!("{host}:{}", self.port)
         }
     }
 

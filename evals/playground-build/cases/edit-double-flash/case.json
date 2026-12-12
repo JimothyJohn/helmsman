@@ -1,0 +1,15 @@
+{
+  "id": "edit-double-flash",
+  "tags": [
+    "edit",
+    "timer",
+    "dialect"
+  ],
+  "instruction": "double flash the amber light while warning is on, 2 s period",
+  "expect": "code",
+  "scope": {
+    "kind": "file",
+    "file": "main.st"
+  },
+  "note": "The dialect has BLINK_PATTERN mode 4 for this; timers are accepted too, so the on-time band is wide."
+}

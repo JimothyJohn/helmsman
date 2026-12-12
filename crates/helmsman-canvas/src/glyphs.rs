@@ -66,6 +66,9 @@ pub enum Icon {
     History,
     /// i in a ring: an info message (Nick, 2026-11-13: levels as icons).
     Info,
+    /// The Enter key's return arrow: down, then left (Nick, 2026-12-01:
+    /// the question's first answer is the one Enter picks).
+    Enter,
     /// ! in a triangle: a warning.
     Warning,
     /// × in a ring: an error.
@@ -174,18 +177,30 @@ pub fn send_off(ui: &mut egui::Ui, width: f32) -> Response {
 pub const DEPLOY_W: f32 = ROW * 1.7;
 
 /// Deploy as a button that reads as one (Nick, 2026-11-23) without
-/// outgrowing its row (Nick, 2026-11-24: "too big, green, and awkward"):
-/// the height of the glyphs beside it, filled in the brand yellow with a
-/// black arrow, as Send is. The caller tips it.
+/// outgrowing its row (Nick, 2026-11-24): the height of the glyphs beside
+/// it, filled green with a black arrow (Nick, 2026-12-03: "a bold green
+/// play or deploy button"; yellow is Send's), gray when there is nothing
+/// to deploy. The caller tips it.
 pub fn deploy(ui: &mut egui::Ui, enabled: bool) -> Response {
-    let size = Vec2::new(DEPLOY_W, ROW);
+    let r = deploy_sized(ui, enabled, Vec2::new(DEPLOY_W, ROW));
+    badge(ui, r.rect, Some(Action::Deploy));
+    r
+}
+
+/// [`deploy`] the height of an [`action`] button and `width` points wide:
+/// the one beside Send in the Describe tab.
+pub fn deploy_wide(ui: &mut egui::Ui, enabled: bool, width: f32) -> Response {
+    deploy_sized(ui, enabled, Vec2::new(width, TAP * 0.75))
+}
+
+fn deploy_sized(ui: &mut egui::Ui, enabled: bool, size: Vec2) -> Response {
     let sense = if enabled { Sense::click() } else { Sense::hover() };
     let (rect, r) = ui.allocate_exact_size(size, sense);
     let t = theme(ui);
     let (fill, ink) = if enabled {
         (
             crate::theme::mix(
-                YELLOW,
+                GREEN,
                 Color32::BLACK,
                 0.15 * crate::theme::ease(ui, &r, "hover", r.hovered()),
             ),
@@ -199,14 +214,13 @@ pub fn deploy(ui: &mut egui::Ui, enabled: bool) -> Response {
     if enabled {
         crate::theme::focus_ring(ui, &r, rect, 5);
     }
-    let side = rect.height() * 0.5;
+    let side = (rect.height() * 0.5).min(rect.width() * 0.5);
     draw(
         painter,
         Rect::from_center_size(rect.center(), Vec2::new(side * 1.3, side)),
         Icon::Deploy,
         ink,
     );
-    badge(ui, rect, Some(Action::Deploy));
     r
 }
 
@@ -218,6 +232,34 @@ pub const ROW: f32 = TAP * 0.6;
 /// One glyph button; `on` tints it as active.
 pub fn button(ui: &mut egui::Ui, icon: Icon, enabled: bool, on: bool, tip: &str) -> Response {
     button_sized(ui, icon, SIZE, enabled, on, tip)
+}
+
+/// Whether a box's Run/Stop control was pressed this frame: the pointer
+/// went down on it (a Stop leaves as the press goes down, not on the
+/// click), or the control was used from the keyboard. Read from the raw
+/// pointer, so a press counts only where the control itself is the top
+/// thing under it: a menu item or a dialog button drawn over it is not a
+/// press on it.
+#[must_use]
+pub fn pressed(ui: &egui::Ui, r: &Response) -> bool {
+    let at = ui.input(|i| {
+        i.pointer
+            .primary_pressed()
+            .then(|| i.pointer.interact_pos())
+            .flatten()
+    });
+    let ctx = ui.ctx();
+    let down = at.is_some_and(|p| {
+        r.rect.contains(p)
+            && ctx.layer_id_at(p).is_none_or(|l| {
+                // A modal's backdrop answers for the whole screen but its
+                // area is the dialog alone: only a press inside the dialog
+                // is on what lies over the control.
+                l == r.layer_id || ctx.memory(|m| m.area_rect(l.id)).is_none_or(|a| !a.contains(p))
+            })
+    });
+    let by_key = r.clicked() && !ui.input(|i| i.pointer.primary_released());
+    down || by_key
 }
 
 /// [`button`] for a control whose shortcut is not its glyph's usual one:
@@ -386,12 +428,32 @@ pub fn badges(ctx: &egui::Context) -> Vec<(Action, String, Rect)> {
 /// one that gains a shortcut shows it with no new code. Painted over, on
 /// an opaque chip, and no widget: nothing moves and no click is eaten.
 pub fn badge(ui: &egui::Ui, rect: Rect, action: Option<Action>) {
-    let ctx = ui.ctx();
     let Some(action) = action else { return };
+    badge_text(ui, rect, action, &crate::hotkeys::short(ui.ctx(), action));
+}
+
+/// [`badge`] with the chip's left edge at `rect`'s, for a control at the
+/// left edge of its pane, where a chip hung off its right corner would
+/// run out of the pane.
+pub fn badge_inside(ui: &egui::Ui, rect: Rect, action: Action) {
+    let text = crate::hotkeys::short(ui.ctx(), action);
+    let w = ui
+        .painter()
+        .layout_no_wrap(text.clone(), egui::FontId::proportional(BADGE), theme(ui).accent)
+        .size()
+        .x;
+    let at = Rect::from_min_size(rect.min, Vec2::new(w + 6.0, rect.height()));
+    badge_text(ui, at, action, &text);
+}
+
+/// [`badge`] with the text given: for a key the table has more than one
+/// meaning for (Space over a side pane sets its width).
+pub fn badge_text(ui: &egui::Ui, rect: Rect, action: Action, text: &str) {
+    let ctx = ui.ctx();
     if !ctx.data(|d| d.get_temp::<bool>(flag())).unwrap_or(false) {
         return;
     }
-    let text = crate::hotkeys::short(ctx, action);
+    let text = text.to_string();
     if text.is_empty() {
         return;
     }
@@ -903,6 +965,18 @@ fn draw(p: &egui::Painter, b: Rect, icon: Icon, color: Color32) {
                 ],
                 stroke,
             ));
+        }
+        Icon::Enter => {
+            // Down from the right edge, along the bottom to the left, an
+            // open arrowhead at its end.
+            let inset = w * 0.7;
+            let y = c.y + b.height() * 0.12;
+            let to = Pos2::new(l + inset, y);
+            p.add(egui::Shape::line(
+                vec![Pos2::new(r - inset, t + inset), Pos2::new(r - inset, y), to],
+                stroke,
+            ));
+            head(p, to, Vec2::new(-1.0, 0.0), b.width() * 0.3, stroke);
         }
         Icon::Info => {
             p.circle_stroke(c, b.width() * 0.5 - w * 0.5, stroke);

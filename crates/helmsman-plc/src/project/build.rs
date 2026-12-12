@@ -347,6 +347,52 @@ fn kept_problems(files: &Files) -> Vec<Diag> {
         .collect()
 }
 
+/// The non-blocking problems of one compiled source, in the order the
+/// project check lists them: the compiler's notes, then the lint findings
+/// (an overridden one says so). `at` places a source line (file, line; line
+/// 0 is the whole project, which has no column); a diagnostic already in
+/// `seen` is left out. One place, so the draft check and the project check
+/// cannot drift.
+pub fn warning_diags(
+    src: &str,
+    notes: Vec<helmsman_iec::Diagnostic>,
+    at: impl Fn(u32) -> (String, u32),
+    seen: &mut BTreeSet<Diag>,
+) -> Vec<Diag> {
+    let mut out = Vec::new();
+    let mut keep = |d: Diag| {
+        if seen.insert(d.clone()) {
+            out.push(d);
+        }
+    };
+    for w in notes {
+        let (file, line) = at(w.pos.line);
+        keep(Diag {
+            file,
+            line,
+            col: if line == 0 { 0 } else { w.pos.col },
+            message: w.msg,
+            ..Diag::default()
+        });
+    }
+    for l in helmsman_iec::lint::lints(src) {
+        let (file, line) = at(l.pos.line);
+        keep(Diag {
+            file,
+            line,
+            col: if line == 0 { 0 } else { l.pos.col },
+            message: match &l.overridden {
+                Some(r) => format!("{} (overridden: {r})", l.msg),
+                None => l.msg.clone(),
+            },
+            id: Some(l.id.to_string()),
+            blocking: l.blocking,
+            overridden: l.overridden.clone(),
+        });
+    }
+    out
+}
+
 /// Builds `files` (project `name`) into the change set a deploy applies:
 /// `base`'s calendar, the project's map and one module per
 /// PROGRAM, each compiled and held to its manifest.
@@ -454,37 +500,12 @@ fn build_into(
             m,
         };
         let (compiled, warnings) = compile_warned(&src, sizes);
-        for w in warnings {
-            let (file, line) = locate(&segments, w.pos.line).unwrap_or(("", 0));
-            let d = Diag {
-                file: file.to_string(),
-                line,
-                col: if line == 0 { 0 } else { w.pos.col },
-                message: w.msg,
-                ..Diag::default()
-            };
-            if warned.insert(d.clone()) {
-                problems.push(d);
-            }
-        }
-        for l in helmsman_iec::lint::lints(&src) {
-            let (file, line) = locate(&segments, l.pos.line).unwrap_or(("", 0));
-            let d = Diag {
-                file: file.to_string(),
-                line,
-                col: if line == 0 { 0 } else { l.pos.col },
-                message: match &l.overridden {
-                    Some(r) => format!("{} (overridden: {r})", l.msg),
-                    None => l.msg.clone(),
-                },
-                id: Some(l.id.to_string()),
-                blocking: l.blocking,
-                overridden: l.overridden.clone(),
-            };
-            if warned.insert(d.clone()) {
-                problems.push(d);
-            }
-        }
+        problems.extend(warning_diags(
+            &src,
+            warnings,
+            |l| locate(&segments, l).map_or((String::new(), 0), |(f, n)| (f.to_string(), n)),
+            &mut warned,
+        ));
         let program = match compiled {
             Ok(p) => p,
             Err(errs) => {

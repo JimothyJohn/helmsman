@@ -339,20 +339,20 @@ impl IoConnection {
     }
 
     /// Block until the T->O data equals `expected`, or `timeout` passes.
-    /// Returns the last input seen either way.
+    /// `Some` is always the input that matched; a wait that timed out is
+    /// `None`, so it cannot be taken for a result ([`Self::latest_input`]
+    /// has the last input seen, for a message).
     #[must_use]
     pub fn wait_for_input_eq(&self, expected: &[u8], timeout: Duration) -> Option<Input> {
         let start = Instant::now();
-        let mut last = None;
         while start.elapsed() < timeout {
-            if let Some(i) = self.wait_for_input(timeout.saturating_sub(start.elapsed())) {
-                if i.data == expected {
-                    return Some(i);
-                }
-                last = Some(i);
+            if let Some(i) = self.wait_for_input(timeout.saturating_sub(start.elapsed()))
+                && i.data == expected
+            {
+                return Some(i);
             }
         }
-        last
+        None
     }
 
     #[must_use]

@@ -1325,7 +1325,13 @@ publishing, or when it is told to (`POST /api/firmware/confirm`). An image
 that boots and then fails to confirm is taken out again by the node: at the
 fourth boot without a confirmation it selects the previous image and
 restarts into that. A bad image therefore costs a few restarts, and the old
-program comes back with the settings, the program and the I/O map it had.
+image comes back with the settings, the program and the I/O map it had.
+Whether the program then comes back stopped depends on that old image: one
+that keeps a Stop over a restart (see the next section) comes back stopped.
+The first update to such an image is the exception: if that image never
+confirms, the node returns to the image before it, which starts the stored
+program at boot. An update is taken only while no program runs: Stop
+first, or the node answers 409.
 
 **Once per board, over USB.** The flash layout changes to two 2 MiB program
 slots, the boot selector and a small record of the trial (`partitions.csv`
@@ -1401,6 +1407,109 @@ trial record) runs on the host against simulated flash with
 the power cut at every write of a whole update, in each of the ways a write
 can be cut; the proptests cover hostile URLs, response heads, truncated,
 oversized and corrupted images.
+
+### A Stop survives any restart (2026-12-12)
+
+No boot starts the program. After a power cut, a save that restarts the
+node, an update or a crash, the stored program is loaded and shown stopped
+until someone presses Run or Restart or deploys. Its outputs are written as
+zero once its devices are reachable again; until their links are back,
+devices keep the outputs they last had, and with a saved list this board
+cannot run no zeros are sent at all. A drive that is already moving keeps
+moving until it is told to stop: use the drive's own stop. Both boards, the P4 and the ESP32; `GET /api/node` says
+`"keeps_stop": true` on a node that does this.
+
+**A Stop is written down before its reply.** The node zeroes its outputs at
+once, waits for the zeros to reach the devices (a Modbus TCP device's
+answer to the write, or an EtherNet/IP packet sent, for at most half a
+second), then writes "stopped" to flash and reads both copies back. The
+reply says whether it was written (`saved`) and, device by device, what
+became of the zeros: `answered` (the device answered the write), `sent`
+(EtherNet/IP: sent, with no answer to prove it arrived), `not_sent`,
+`link_down` or `no_outputs`. A Stop is never refused and never waits behind a start.
+
+**Why it is stopped.** `GET /api/node` has `stopped: {"why", "saved"}`, or
+null while the program runs. `why` is one of `asked` (Stop was pressed),
+`fault`, `unexpected_restart` (it was running when the node restarted),
+`recorded` (flash says stopped), `doubt` (flash could not say for certain),
+`map` (the saved list cannot run on this board), `not_loaded` (the stored
+program no longer compiles), `save_failed` (a start could not be written
+down, so it did not start) or `no_program`. `saved` is false when flash
+does not yet say stopped. A Stop makes up to two writes before it
+answers; after that, the node writes "stopped" again only at the next Stop,
+a fault, or before a planned restart, and a planned restart does not happen until
+flash says stopped.
+
+**Starts are written down first.** Run, Restart and a deploy write
+"running" before the program starts, and a start that cannot be written
+does not happen (500, the program stays stopped). Starts that write are
+limited to a burst of 20, then one a minute, to spare the flash; a Stop is
+never limited. A start's reply comes after the program's first scan, so a
+program that faults at once is answered as faulted.
+
+**A program with a new list, in one go.** `POST /api/deploy` with
+`{"name", "source", "io_map", "base_io_map_sha256"}` (the SHA-256 of the
+list the sender read; 412 and nothing deployed when the node's list has
+changed since) compiles the program, writes program and list together in
+one record, stopped, and restarts the node into them. It comes back
+stopped; press Run. With the list the node already has, it is a plain
+deploy.
+
+**A program that does not compile** is not deployed (422, with the
+checker's `errors`). The node makes room for the check by unloading the
+program it has and loads that program again afterwards, so its variables
+and memory (%M) start again from their initial values. On a stopped node
+the program stays stopped, and the next Run starts it from its initial
+values. On a running node the reply says what became of the program that
+was running (`module` and `status.state`): a deploy with a new list
+leaves it stopped; a plain deploy starts it again from its beginning, so
+its counters and timers begin again. If the program loaded before cannot
+be loaded again, on a running or a stopped node, no program is loaded and
+the reply says to deploy one.
+
+**A write is judged by what flash holds.** After every write the node
+reads both copies back. If they hold exactly the record it meant to write
+(program, list and flag, as the newer of two records in a row), the write
+counts as done even when the flash driver reported an error, and the node
+goes on as after any save: a deploy with a new list or a list save
+restarts onto the stored pair. Anything else, including a read-back that
+fails, counts as not written.
+
+Rarely, a write that reports an error leaves one copy with the new record
+and the other unreadable. A deploy with a new list, or a list save, then
+says the new record is stored and loads at the next restart, instead of
+that nothing changed. The program in memory stays stopped on the list it
+was running with. A plain deploy before the restart is written beside that
+list, never beside the stored one, and so replaces the stored record. A
+list save before the restart is refused before anything else happens: it
+changes nothing and stops nothing, and the reply says that what is stored
+differs from what runs, to restart the node and then save the list. The
+same holds after a plain deploy whose write failed that way, once the
+program before it is loaded again.
+
+**A stored program that cannot be read** (neither flash copy reads, and
+they are not blank) is never written over by anything but a deploy. A Stop
+still stops the program and zeroes its outputs, but answers `saved: false`;
+a settings save or a list save is refused with a message that says so, and
+nothing is changed. Deploying a program (with its list, `POST /api/deploy`)
+writes a new record and repairs it.
+
+**A saved list this board cannot run** (one that does not read, or more
+than one block on the ESP32) is kept as it is and shown with its reason
+(`GET /api/io_map`, `"error"`). The node makes no devices from it and
+starts nothing until another list is saved. An empty list still means the
+factory list.
+
+**A panic restarts the ESP32 too** (`custom_halt` in its `lib.rs`, as on
+the P4), and it comes back stopped.
+
+Not covered: a hang (no watchdog runs on either board), a CPU exception the panic
+handler does not see, and a drive or other device that keeps doing what it
+last did while the node restarts and its links come back. Not yet measured
+on the bench: how long the zeros take to reach each kind of device, the
+flash write's time, the reset reason each board reports after a power cut,
+the reset button and a panic, and how long one scan can run with a Stop
+waiting (it is bounded only by the program's instruction budget).
 
 ### PROFINET on the P4 (2026-11-11)
 

@@ -1,0 +1,14 @@
+{
+  "id": "same-extract-block",
+  "tags": [
+    "unchanged",
+    "refactor"
+  ],
+  "instruction": "pull the latch into a function block and use it for both motors, same behaviour",
+  "expect": "code",
+  "scope": {
+    "kind": "file",
+    "file": "main.st"
+  },
+  "hidden_passes_on_start": true
+}

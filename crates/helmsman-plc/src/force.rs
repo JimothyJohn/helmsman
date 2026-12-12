@@ -174,6 +174,8 @@ struct Inner {
 #[derive(Default)]
 pub struct Forces {
     inner: Mutex<Inner>,
+    /// When each force (by id) was made, on the sessions' monotonic clock.
+    made: Mutex<std::collections::HashMap<u64, std::time::Instant>>,
     /// What the scan applies; replaced whole on each change.
     published: Mutex<Arc<Vec<Force>>>,
     generation: AtomicU64,
@@ -237,6 +239,23 @@ impl Forces {
         inner.list.push(f.clone());
         self.publish(&inner.list);
         Ok((f, replaced))
+    }
+
+    /// Notes that force `id` was made at `at`.
+    pub fn note_made(&self, id: u64, at: std::time::Instant) {
+        self.made
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(id, at);
+    }
+
+    /// When each of `ids` was made; one not noted is taken as made at `now`
+    /// (and noted), and the notes of forces no longer held are dropped.
+    #[must_use]
+    pub fn made_at(&self, ids: &[u64], now: std::time::Instant) -> Vec<std::time::Instant> {
+        let mut m = self.made.lock().unwrap_or_else(PoisonError::into_inner);
+        m.retain(|id, _| ids.contains(id));
+        ids.iter().map(|id| *m.entry(*id).or_insert(now)).collect()
     }
 
     /// Releases the forces `keep` says no to; the released ones.

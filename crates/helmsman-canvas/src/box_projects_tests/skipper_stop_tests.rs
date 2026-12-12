@@ -1,25 +1,30 @@
-//! A deploy that renames a point the Skipper's running program uses stops
-//! that program first (owner's decision, 2026-11-29, PR #684).
+//! What a deploy to a Skipper does about its running program.
 //!
-//! The contract:
-//! - When the map the deploy will send renames or removes a point the
-//!   program now on the Skipper uses, the deploy sheet says before Deploy
-//!   that the Skipper's program will be stopped while the new I/O list and
-//!   program are sent.
-//! - On Deploy the page stops the Skipper's module, waits until it is
-//!   stopped, then checks and saves the map, then sends the program; the
-//!   new program is left as a deploy leaves it (running).
-//! - A stop the Skipper refuses saves nothing and sends no program.
-//! - A program the Skipper refuses leaves it stopped, and the refusal says
-//!   so.
-//! - When the map renames nothing the running program uses, the deploy
-//!   goes as before: no stop, no extra sentence.
+//! PR #684 first pinned the owner's decision of 2026-11-29: a deploy that
+//! renames a point the Skipper's running program uses has the page stop
+//! that program first, and says so on the sheet. That was never built
+//! (a38f4b7a took it out of FEATURES.md: the firmware then started the
+//! stored program at every boot, so a Stop from the page did not hold).
+//! Since #761 (Nick, 2026-11-30, docs/EDGE.md "A Stop survives any
+//! restart") the Skipper does it itself: saving an I/O list zeroes its
+//! outputs, writes "stopped" down, and restarts it stopped, so the old
+//! program never runs on the new list, and a Stop is never refused. The
+//! tests of the page's own Stop and of a refused Stop went with that.
+//!
+//! The contract left:
+//! - The page sends no Stop or Run of its own: the I/O list's check, its
+//!   save, then the program; the new program is left as a deploy leaves
+//!   it (running).
+//! - A program the Skipper refuses after the list was saved leaves it
+//!   stopped: the page sends no Run or Restart after it, and the deploy
+//!   ends refused with the compiler's line.
 //!
 //! The projects are the bench box's (the real API). The Skipper is
 //! helmsman-nodecore's router over a view the test holds, with what its
 //! firmware does on each effect: a control changes the module's state, a
-//! map check asks every device (each answers), a save replaces the map, a
-//! program compiles and runs, or is refused and changes nothing.
+//! map check asks every device (each answers), a save replaces the map and
+//! leaves the program stopped, a program compiles and runs, or is refused
+//! and leaves a running program running and a stopped one stopped.
 
 use super::*;
 use helmsman_nodecore::api::{self as node, NodeView, State};
@@ -45,11 +50,12 @@ const PROJECT_MAP: &str = "device IO device:moxa-iologik-e1213 192.168.33.60\nin
 
 const E1213_PROFILE: &str = include_str!("../../../../docs/devices/moxa-iologik-e1213.device");
 
+/// The compiler's line for a program the Skipper refuses.
+const REFUSED_LINE: &str = "main.st:3:1: lamp_on is not declared";
+
 /// How the Skipper answers, and what the page asked of it.
 struct Board {
     view: NodeView,
-    /// Its answer to a stop: refused when set.
-    refuse_stop: bool,
     /// Its answer to a program: refused (does not compile) when set.
     refuse_program: bool,
     /// The deploy's calls in order: `stop`, `run`, `restart`, `check`,
@@ -70,7 +76,6 @@ impl Board {
         view.devices.clear();
         Self {
             view,
-            refuse_stop: false,
             refuse_program: false,
             log: Vec::new(),
         }
@@ -129,16 +134,12 @@ impl Board {
             }
             Outcome::Effect(Effect::Control { name, action }) => {
                 self.log.push(action.name());
-                if self.refuse_stop && action == router::Control::Stop {
-                    helmsman_nodecore::http::Response::error(503, "the module did not stop")
-                } else {
-                    let (st, word) = match action {
-                        router::Control::Stop => (State::Stopped, "stopped"),
-                        _ => (State::Running, "running"),
-                    };
-                    self.view.module.as_mut().unwrap().state = st;
-                    router::controlled(&name, action, word)
-                }
+                let (st, word) = match action {
+                    router::Control::Stop => (State::Stopped, "stopped"),
+                    _ => (State::Running, "running"),
+                };
+                self.view.module.as_mut().unwrap().state = st;
+                router::controlled(&name, action, word)
             }
             Outcome::Effect(Effect::CheckIoMap { text, .. }) => {
                 self.log.push("check");
@@ -152,21 +153,37 @@ impl Board {
                 router::check_started(false)
             }
             Outcome::Effect(Effect::SaveIoMap { text, .. }) => {
+                // A planned restart: "stopped" is on flash before it, and
+                // no boot starts the program.
                 self.log.push("save");
                 self.view.io_map = text;
                 self.view.check = Some(Check::default());
+                self.view.module.as_mut().unwrap().state = State::Stopped;
+                self.view.stopped = Some(helmsman_nodecore::runstate::Stopped {
+                    why: helmsman_nodecore::runstate::Why::Recorded,
+                    saved: true,
+                });
                 router::io_map_saved(false, true)
             }
             Outcome::Effect(Effect::Deploy { name, source }) => {
                 self.log.push("program");
+                let errors = [REFUSED_LINE.to_string()];
                 if self.refuse_program {
-                    router::deploy_refused(&["main.st:3:1: lamp_on is not declared".to_string()])
+                    // A running program is started again from its
+                    // beginning; a stopped one stays stopped.
+                    let m = self.view.module.as_ref().unwrap();
+                    if m.state == State::Running {
+                        router::deploy_refused_after(&m.name, &errors, "running")
+                    } else {
+                        router::deploy_refused(&errors)
+                    }
                 } else {
                     let n = source.len();
                     let m = self.view.module.as_mut().unwrap();
                     m.name.clone_from(&name);
                     m.source = source;
                     m.state = State::Running;
+                    self.view.stopped = None;
                     router::deployed(&name, n)
                 }
             }
@@ -318,47 +335,33 @@ fn confirm(b: &Bench, jar: &Jar, sk: &mut Board, h: &mut Harness) {
     }
 }
 
-/// A line of the sheet that names the Skipper and its stop, case aside.
-fn says_stop(sheet: &str) -> bool {
-    sheet.lines().any(|l| {
-        let l = l.to_ascii_lowercase();
-        l.contains("skipper") && l.contains("stop")
-    })
+/// The page's calls that change what the Skipper runs or has, in order.
+fn writes(sk: &Board) -> Vec<&'static str> {
+    sk.log
+        .iter()
+        .copied()
+        .filter(|c| ["stop", "run", "restart", "check", "save", "program"].contains(c))
+        .collect()
 }
 
-/// Any line of the sheet that speaks of stopping.
-fn any_stop(sheet: &str) -> bool {
-    sheet.to_ascii_lowercase().contains("stop")
-}
-
-/// A deploy that renames the point the running program reads: the sheet
-/// says the Skipper's program will be stopped; on Deploy the Skipper is
-/// stopped, then the map is checked and saved, then the program is sent,
-/// and the new program runs.
+/// A deploy whose map renames the point the running program reads: the
+/// page sends the list's check, its save, then the program, and no Stop or
+/// Run of its own (the Skipper stops itself to take the list); the new
+/// program runs on the new list.
 #[test]
-fn renaming_a_point_the_skipper_runs_with_stops_it_first_and_says_so() {
+fn a_deploy_that_renames_a_point_sends_no_stop_of_its_own() {
     let b = Bench::new();
     let jar = Jar::default();
     let mut sk = Board::new(RUNNING_USES_DI_00);
     let mut h = skipper_page(&b, &jar, &mut sk);
     let sheet = open_sheet(&b, &jar, &mut sk, &mut h);
-    assert!(
-        says_stop(&sheet),
-        "the sheet says, in one sentence, that the Skipper's program will be stopped: {sheet:?}"
-    );
     assert!(!sheet.to_ascii_lowercase().contains("agent"), "{sheet:?}");
     assert!(sk.log.is_empty(), "nothing sent before Deploy: {:?}", sk.log);
     confirm(&b, &jar, &mut sk, &mut h);
-    let order: Vec<&str> = sk
-        .log
-        .iter()
-        .copied()
-        .filter(|c| ["stop", "check", "save", "program"].contains(c))
-        .collect();
     assert_eq!(
-        order,
-        ["stop", "check", "save", "program"],
-        "stop, then the map, then the program: {:?} ({:?})",
+        writes(&sk),
+        ["check", "save", "program"],
+        "the map, then the program, nothing else: {:?} ({:?})",
         sk.log,
         h.bv().projects.deploy
     );
@@ -372,37 +375,12 @@ fn renaming_a_point_the_skipper_runs_with_stops_it_first_and_says_so() {
     assert!(sk.view.io_map.contains("light_switch"), "{}", sk.view.io_map);
 }
 
-/// A stop the Skipper refuses: no map is saved and no program is sent;
-/// the deploy stops in words.
+/// The new program refused after the map was saved: the Skipper, stopped
+/// by the save, is left stopped. The page sends no Run or Restart after
+/// the refusal, never back on its old program against renamed points, and
+/// the deploy ends refused with the compiler's line.
 #[test]
-fn a_refused_stop_saves_no_map_and_sends_no_program() {
-    let b = Bench::new();
-    let jar = Jar::default();
-    let mut sk = Board::new(RUNNING_USES_DI_00);
-    sk.refuse_stop = true;
-    let mut h = skipper_page(&b, &jar, &mut sk);
-    let _ = open_sheet(&b, &jar, &mut sk, &mut h);
-    let map_before = sk.view.io_map.clone();
-    confirm(&b, &jar, &mut sk, &mut h);
-    assert!(sk.log.contains(&"stop"), "a stop was asked: {:?}", sk.log);
-    assert!(
-        !sk.log.contains(&"save") && !sk.log.contains(&"program"),
-        "nothing saved or sent after a refused stop: {:?}",
-        sk.log
-    );
-    assert_eq!(sk.view.io_map, map_before, "the Skipper's map is as it was");
-    assert!(
-        matches!(&h.bv().projects.deploy, Deploy::Failed(w) if w.contains("Skipper")),
-        "{:?}",
-        h.bv().projects.deploy
-    );
-}
-
-/// The new program refused after the map was saved: the Skipper is left
-/// stopped, never back on its old program against renamed points, and the
-/// refusal says it is stopped.
-#[test]
-fn a_program_refused_after_the_stop_leaves_the_skipper_stopped_and_says_so() {
+fn a_program_refused_after_the_list_save_leaves_the_skipper_stopped() {
     let b = Bench::new();
     let jar = Jar::default();
     let mut sk = Board::new(RUNNING_USES_DI_00);
@@ -410,50 +388,19 @@ fn a_program_refused_after_the_stop_leaves_the_skipper_stopped_and_says_so() {
     let mut h = skipper_page(&b, &jar, &mut sk);
     let _ = open_sheet(&b, &jar, &mut sk, &mut h);
     confirm(&b, &jar, &mut sk, &mut h);
-    assert!(sk.log.contains(&"program"), "the program was sent: {:?}", sk.log);
-    let after: Vec<&str> = sk.log.iter().copied().skip_while(|c| *c != "program").collect();
-    assert!(
-        !after.contains(&"run") && !after.contains(&"restart"),
-        "the old program is not run again: {:?}",
+    for _ in 0..20 {
+        step(&b, &jar, &mut sk, &mut h);
+    }
+    assert_eq!(
+        writes(&sk),
+        ["check", "save", "program"],
+        "no Run or Restart after the refusal: {:?}",
         sk.log
     );
     assert_eq!(sk.state(), State::Stopped, "left stopped");
+    assert!(sk.source().contains("iologik_e1213_di_00"), "{}", sk.source());
     let Deploy::Failed(why) = h.bv().projects.deploy.clone() else {
         panic!("refused: {:?}", h.bv().projects.deploy)
     };
-    assert!(
-        why.to_ascii_lowercase().contains("stopped"),
-        "the refusal says the Skipper is stopped: {why}"
-    );
-}
-
-/// A map that renames nothing the running program uses: no sentence on
-/// the sheet, no stop, and the deploy goes as before (map, then program).
-#[test]
-fn a_map_that_renames_nothing_the_skipper_runs_with_deploys_with_no_stop() {
-    let b = Bench::new();
-    let jar = Jar::default();
-    let mut sk = Board::new(RUNNING_USES_ENABLED);
-    let mut h = skipper_page(&b, &jar, &mut sk);
-    let sheet = open_sheet(&b, &jar, &mut sk, &mut h);
-    assert!(!any_stop(&sheet), "no sentence about stopping: {sheet:?}");
-    confirm(&b, &jar, &mut sk, &mut h);
-    assert!(
-        !sk.log.contains(&"stop"),
-        "no stop when nothing it uses is renamed: {:?}",
-        sk.log
-    );
-    let order: Vec<&str> = sk
-        .log
-        .iter()
-        .copied()
-        .filter(|c| ["check", "save", "program"].contains(c))
-        .collect();
-    assert_eq!(order, ["check", "save", "program"], "{:?}", sk.log);
-    assert!(
-        matches!(h.bv().projects.deploy, Deploy::Done(_)),
-        "{:?}",
-        h.bv().projects.deploy
-    );
-    assert_eq!(sk.state(), State::Running);
+    assert!(why.contains(REFUSED_LINE), "the compiler's line: {why}");
 }

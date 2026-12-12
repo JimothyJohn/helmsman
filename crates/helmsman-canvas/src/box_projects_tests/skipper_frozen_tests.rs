@@ -13,8 +13,10 @@
 //!   ran, and nobody who saw a mistake and typed over it finds the mistake
 //!   running.
 //! - Once the list is saved the Skipper restarts with its old program on
-//!   the new list. Nothing the page does then may leave it like that: the
-//!   program that was replayed with that list still goes.
+//!   the new list, stopped (no boot starts a program, #761), so a Run
+//!   there would run the old program on the new list. Nothing the page
+//!   does then may leave it like that: the program that was replayed with
+//!   that list still goes.
 //! - A deploy another project or a sign-out ends, ends at once, not when
 //!   its slow answer comes, which may be never.
 //!
@@ -762,7 +764,7 @@ fn the_pair_is_whole(r: &mut Rig, case: &str) {
     r.not_busy(case);
 }
 
-/// After the save the Skipper runs its old program on the new list.
+/// After the save the Skipper has its old program on the new list, stopped.
 /// Whatever the page does then, the program replayed with that list goes,
 /// and nothing else.
 #[track_caller]

@@ -145,6 +145,13 @@ pub struct NodeView {
     /// The firmware half (`GET /api/firmware`); `None` on a board that
     /// cannot update itself over the network.
     pub firmware: Option<crate::ota::status::Firmware>,
+    /// A Stop on this node survives any restart: it is written down
+    /// before the reply, and no boot starts the program.
+    pub keeps_stop: bool,
+    /// Why the program is stopped, while it is.
+    pub stopped: Option<crate::runstate::Stopped>,
+    /// Why the stored I/O list cannot run here, if it cannot.
+    pub map_error: Option<String>,
 }
 
 impl NodeView {
@@ -274,7 +281,12 @@ pub fn devices(view: &NodeView) -> Json {
 /// `GET /api/io_map`.
 #[must_use]
 pub fn io_map(view: &NodeView) -> Json {
-    let mut j = json!({ "snapshot": "node", "text": view.io_map });
+    let mut j = json!({
+        "snapshot": "node",
+        "text": view.io_map,
+        "error": view.map_error,
+        "sha256": text_sha256(&view.io_map),
+    });
     // The values this node shares on its own Modbus TCP tables (a box's
     // reply has none): the server is on exactly when there are some.
     j["modbus_port"] = if view.shares.is_empty() {
@@ -309,6 +321,15 @@ pub fn io_map(view: &NodeView) -> Json {
         );
     }
     j
+}
+
+/// Lowercase hex of the SHA-256 of `text`'s bytes: what `GET /api/io_map`
+/// says as `sha256`, and what `POST /api/deploy` checks its base against.
+#[must_use]
+pub fn text_sha256(text: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let d: [u8; 32] = Sha256::digest(text.as_bytes()).into();
+    crate::ota::request::encode_hex32(&d)
 }
 
 /// The `values` event the canvas's live view is built from.
@@ -406,6 +427,8 @@ pub fn node(view: &NodeView, settings: &Settings) -> Json {
         "net": net_json(settings.net),
         "program_bytes": view.module.as_ref().map_or(0, |m| m.source.len()),
         "log_sink": settings.log_sink.map(|(ip, port)| format!("{}:{port}", ip_text(ip))),
+        "keeps_stop": view.keeps_stop,
+        "stopped": view.stopped.map(|s| json!({ "why": s.why.word(), "saved": s.saved })),
     })
 }
 
@@ -833,6 +856,9 @@ pub(crate) fn sample_view() -> NodeView {
             trial: crate::ota::status::Trial::Confirmed,
             fetch: crate::ota::status::Fetch::Idle,
         }),
+        keeps_stop: false,
+        stopped: None,
+        map_error: None,
     }
 }
 

@@ -370,6 +370,79 @@ fn a_refusal_from_the_relay_is_one_quiet_line() {
     assert!(h.has("start send"), "and it can be asked again");
 }
 
+/// The start-values line keeps the whole failure, advice and all (Nick,
+/// 2026-12-04): a key not accepted, a network with no answer and a long
+/// message from the service each end in what to do, not cut before it.
+#[test]
+fn a_failed_request_keeps_its_advice_on_the_start_line() {
+    let long = "z".repeat(10_000);
+    let cases: Vec<(Incoming, &str)> = vec![
+        (
+            Incoming::Status {
+                seq: 0,
+                status: 401,
+                body: r#"{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}"#.into(),
+            },
+            "If this computer is set up with a key of its own, check it",
+        ),
+        (
+            Incoming::Status {
+                seq: 0,
+                status: 403,
+                body: r#"{"type":"error","error":{"type":"permission_error","message":"no"}}"#.into(),
+            },
+            "If this computer is set up with a key of its own, check it",
+        ),
+        (
+            Incoming::Unreachable {
+                seq: 0,
+                why: "TypeError: Failed to fetch".into(),
+            },
+            "the service may also be down, so try again in a moment",
+        ),
+        (
+            Incoming::Status {
+                seq: 0,
+                status: 400,
+                body: serde_json::json!({"type":"error","error":{"type":"invalid_request_error","message":"bad"}}).to_string(),
+            },
+            "Say it another way, or report this if it keeps happening",
+        ),
+        (
+            Incoming::Status {
+                seq: 0,
+                status: 500,
+                body: serde_json::json!({"type":"error","error":{"type":"api_error","message":long}}).to_string(),
+            },
+            "Try again in a moment",
+        ),
+    ];
+    for (incoming, advice) in cases {
+        let mut h = served(CELL);
+        type_and_send(&mut h, "all good");
+        let v = h.app.sim.as_mut().unwrap();
+        let seq = v.start_link.sent.last().unwrap().0;
+        v.start_link.inbox.push(match incoming {
+            Incoming::Status { status, body, .. } => Incoming::Status { seq, status, body },
+            Incoming::Unreachable { why, .. } => Incoming::Unreachable { seq, why },
+            other => other,
+        });
+        h.wait(0.3);
+        let line = h.app.sim.as_ref().unwrap().start.line.clone().expect("a line");
+        assert!(line.starts_with("No answer: "), "{line}");
+        assert!(line.contains(advice), "the advice is whole: {line}");
+        // The start values are not the Describe tab: no advice names it.
+        assert!(!line.contains("Describe"), "{line}");
+        assert!(
+            line.chars().count() <= 260,
+            "one quiet line: {} chars",
+            line.chars().count()
+        );
+        assert!(h.drew("No answer:"), "{line}");
+        assert!(h.has("start send"), "and it can be asked again");
+    }
+}
+
 #[test]
 fn a_hostile_description_cannot_close_the_envelope() {
     let mut h = served(CELL);

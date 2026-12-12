@@ -37,9 +37,9 @@ struct Base {
 /// A time to show, and where it came from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Shown {
-    /// `14:03:27`, in the browser's time zone.
+    /// `2:03:27 PM`, in the browser's time zone.
     pub time: String,
-    /// `2026-11-26 14:03:27`.
+    /// `2026-11-26 2:03:27 PM`.
     pub dated: String,
     /// The Skipper's own clock said it (else the browser's did).
     pub from_node: bool,
@@ -51,6 +51,8 @@ pub struct SkipperClock {
     asked: Option<f64>,
     set_at: Option<f64>,
     out: Vec<PReq>,
+    /// The last node info said `"keeps_stop": true`.
+    keeps_stop: bool,
 }
 
 impl SkipperClock {
@@ -74,12 +76,16 @@ impl SkipperClock {
         if a.status != 200 {
             return;
         }
+        // Only a whole node info (its uptime a count) says the Skipper
+        // keeps a Stop; any other 200 says it does not.
+        self.keeps_stop = false;
         let Ok(j) = serde_json::from_str::<Json>(&a.body) else {
             return;
         };
         let Some(uptime_ms) = j["uptime_ms"].as_u64() else {
             return;
         };
+        self.keeps_stop = j["keeps_stop"] == Json::Bool(true);
         let theirs = j["unix_ms"].as_u64();
         self.base = Some(Base {
             uptime_ms,
@@ -97,6 +103,15 @@ impl SkipperClock {
                 &serde_json::json!({ "unix_ms": wall_ms }),
             ));
         }
+    }
+
+    /// The Skipper said it keeps a Stop across any restart (no boot starts
+    /// its program); false until its node info was read. No panel reads
+    /// it yet.
+    #[must_use]
+    #[allow(dead_code)] // what a test reads
+    pub const fn keeps_stop(&self) -> bool {
+        self.keeps_stop
     }
 
     /// The answer to `PUT /api/time`: read the node info again at once.
@@ -188,7 +203,13 @@ fn parts(unix_ms: u64) -> (i64, u32, u32, u32, u32, u32) {
 
 fn clock_text(unix_ms: u64) -> String {
     let (_, _, _, h, m, s) = parts(unix_ms);
-    format!("{h:02}:{m:02}:{s:02}")
+    let (h12, half) = match h % 24 {
+        0 => (12, "AM"),
+        h @ 1..=11 => (h, "AM"),
+        12 => (12, "PM"),
+        h => (h - 12, "PM"),
+    };
+    format!("{h12}:{m:02}:{s:02} {half}")
 }
 
 fn date_text(unix_ms: u64) -> String {

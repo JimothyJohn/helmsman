@@ -20,6 +20,9 @@ pub const BANNER: &str = "Proposed change, not applied: the machine runs the cur
 
 /// The proposed program, ready to draw.
 pub struct Shown {
+    /// The project the change is for: two projects can hold a file of the
+    /// same name and text, so a drawing is only ever the one project's.
+    pub project: String,
     /// The file the change writes.
     pub file: String,
     /// That file as proposed.
@@ -44,6 +47,7 @@ impl Shown {
             drawn.old.unwrap_or(helmsman_diagram::Module { pous: Vec::new() }),
         ));
         Some(Self {
+            project: apply.project.clone(),
             file: apply.file.clone(),
             marks: StMarks::of(old.get(&apply.file).map_or("", String::as_str), &apply.text),
             text: apply.text.clone(),

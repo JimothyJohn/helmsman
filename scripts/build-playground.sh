@@ -15,6 +15,10 @@
 #   HELMSMAN_DESIGN_URL=https://...  the design entry's address (the relay's
 #     DemoDesignUrl, no trailing slash): the Agent tab then offers "Design a
 #     machine" while that entry says it is open. Unset: no design entry.
+#   HELMSMAN_ACCOUNTS_URL=https://...  the accounts service's address (the
+#     relay's accounts function, no trailing slash): the header offers Sign
+#     in, the free chat then needs someone signed in, and programs, settings
+#     and habits follow the person. Unset: no accounts, the page as before.
 # Needs: trunk (`cargo install trunk --locked`); adds the wasm32 target.
 # The built files are committed: Pages builds nothing, it serves docs/ as is,
 # and nothing goes live until dev is merged to master.
@@ -45,6 +49,16 @@ if [ -n "$design" ]; then
     fi
     export HELMSMAN_DESIGN_URL="$design"
 fi
+# The accounts service: the same rules again, a third connect-src origin.
+accounts="${HELMSMAN_ACCOUNTS_URL:-}"
+accounts="${accounts%/}"
+if [ -n "$accounts" ]; then
+    if ! printf '%s' "$accounts" | grep -Eq '^https?://[A-Za-z0-9.-]+(:[0-9]+)?$'; then
+        echo "HELMSMAN_ACCOUNTS_URL must be https://host (no path): got '$accounts'" >&2
+        exit 1
+    fi
+    export HELMSMAN_ACCOUNTS_URL="$accounts"
+fi
 rustup target add wasm32-unknown-unknown >/dev/null
 # Smaller wasm for a public page (6.2 MB -> 4.7 MB on 2026-10-31), for this
 # build only: the workspace's release profile (the box) is untouched.
@@ -69,13 +83,14 @@ grep -qF "$key_csp" "$dist/index.html" \
 connect="'self'"
 [ -z "$free" ] || connect="$connect $free"
 [ -z "$design" ] || connect="$connect $design"
+[ -z "$accounts" ] || connect="$connect $accounts"
 if [ "connect-src $connect;" != "$key_csp" ]; then
     sed -i.bak "s|$key_csp|connect-src $connect;|" "$dist/index.html"
     rm -f "$dist/index.html.bak"
     grep -qF "connect-src $connect;" "$dist/index.html" \
         || { echo "could not set the page's connect-src to $connect" >&2; exit 1; }
 fi
-for url in "$free" "$design"; do
+for url in "$free" "$design" "$accounts"; do
     case "$url" in
         "" | https://*) ;;
         *) echo "warning: $url is not https; a page served over https cannot call it" >&2 ;;
@@ -90,6 +105,11 @@ if [ -n "$design" ]; then
     echo "Design entry: at $design (the page may also connect there)"
 else
     echo "Design entry: none (HELMSMAN_DESIGN_URL is not set)"
+fi
+if [ -n "$accounts" ]; then
+    echo "Accounts: at $accounts (the page may also connect there; the free chat needs someone signed in)"
+else
+    echo "Accounts: none (HELMSMAN_ACCOUNTS_URL is not set)"
 fi
 rm -rf "$out"
 mkdir -p "$out"

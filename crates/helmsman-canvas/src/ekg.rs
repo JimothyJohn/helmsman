@@ -15,7 +15,6 @@
 use eframe::egui::{self, Color32, CornerRadius, FontId, Painter, Pos2, Rect, Stroke};
 
 use crate::playground_view::{LANE_HANDLE_W, SCALE_W, lane_points, scale_labels};
-use crate::st_view::brand;
 use crate::theme::Theme;
 
 /// The blank ahead of the head, as a share of the window.
@@ -278,7 +277,8 @@ pub fn pin_auto(
 /// What a signal is, as far as a lane's look and number go.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
-    /// TRUE draws green and filled, FALSE a flat grey line.
+    /// TRUE draws filled in the lane's colour, FALSE a flat thin line in
+    /// a muted shade of it.
     Bool,
     /// Whole numbers.
     Int,
@@ -398,10 +398,10 @@ pub fn paint_lane(
         painter.rect_filled(band, CornerRadius::ZERO, t.accent.gamma_multiply(0.30 * lane.pop));
     }
     // The name, one row, cut with an ellipsis where it would run on into
-    // the trace. Inter (a name is not a live value). A BOOL lane's trace is
-    // green or grey whatever its palette colour, so its name is plain ink:
-    // "run" in red beside a green trace read as a fault.
-    let ink = if lane.kind == Kind::Bool { t.fg } else { lane.color };
+    // the trace. Inter (a name is not a live value). Every lane, a BOOL's
+    // too, is its own colour on the Trend: name, trace, head and value
+    // (Nick, 2026-12-01).
+    let ink = lane.color;
     let mut job = egui::text::LayoutJob::simple_singleline(
         lane.name.to_ascii_lowercase(),
         FontId::proportional(crate::theme::MIN_TEXT),
@@ -449,8 +449,8 @@ pub fn paint_lane(
     );
     let base = y_of(lo);
     let on_y = y_of(hi);
-    let green = t.ink(brand::GREEN);
-    let flat = t.muted.gamma_multiply(0.7);
+    // A BOOL lane's FALSE: the lane's own hue, drawn back toward the chart.
+    let flat = lane.color.lerp_to_gamma(t.chart, 0.5);
     for (k, run) in runs.iter().enumerate() {
         let pts = lane_points(run.iter().map(|&(s, v)| (x_of(s), y_of(v))));
         if pts.len() < 2 {
@@ -462,7 +462,7 @@ pub fn paint_lane(
                 continue;
             }
             if lane.kind == Kind::Bool {
-                paint_bool(painter, t.dark, &seg, (on_y, base), green, flat, alpha);
+                paint_bool(painter, t.dark, &seg, (on_y, base), lane.color, flat, alpha);
             } else {
                 fill_under(painter, &seg, base, lane.color.gamma_multiply(alpha), 0.25);
                 painter.add(egui::Shape::line(
@@ -475,16 +475,16 @@ pub fn paint_lane(
     let Some(&(_, now_v)) = runs[1].last().or_else(|| runs[0].last()) else {
         return;
     };
-    let tip_color = if lane.kind == Kind::Bool {
-        if now_v == 0.0 { flat } else { green }
-    } else {
-        lane.color
-    };
+    // The head: a FALSE BOOL's point is the muted shade with no halo. The
+    // value beside it is text, so it keeps the lane's full colour either way.
+    let off = lane.kind == Kind::Bool && now_v == 0.0;
+    let point = if off { flat } else { lane.color };
+    let tip_color = lane.color;
     let tip = Pos2::new(head_x, y_of(now_v));
-    if lane.kind != Kind::Bool || now_v != 0.0 {
-        painter.circle_filled(tip, 8.0, tip_color.gamma_multiply(0.25));
+    if !off {
+        painter.circle_filled(tip, 8.0, point.gamma_multiply(0.25));
     }
-    painter.circle_filled(tip, 3.5, tip_color.lerp_to_gamma(Color32::WHITE, 0.55));
+    painter.circle_filled(tip, 3.5, point.lerp_to_gamma(Color32::WHITE, 0.55));
     if let Some(v) = lane.value {
         let number = value_text(lane.kind, v, range, lane.unit);
         let galley = painter.layout_no_wrap(number, FontId::monospace(crate::theme::MIN_TEXT), tip_color);
@@ -534,15 +534,15 @@ fn fill_under(painter: &Painter, pts: &[Pos2], base: f32, color: Color32, a_top:
     }
 }
 
-/// A BOOL lane's band: a flat grey line while FALSE, and while TRUE a
-/// filled green step (a glow under it on the dark page, a heavier line on
-/// the light one), the same look as a TRUE wire.
+/// A BOOL lane's band in the lane's colour `on`: a flat thin line in its
+/// muted shade `flat` while FALSE, and while TRUE a filled step (a glow
+/// under it on the dark page, a heavier line on the light one).
 fn paint_bool(
     painter: &Painter,
     dark: bool,
     seg: &[Pos2],
     (on_y, base): (f32, f32),
-    green: Color32,
+    on_color: Color32,
     flat: Color32,
     alpha: f32,
 ) {
@@ -557,18 +557,18 @@ fn paint_bool(
         }
         let run = seg[start..=end].to_vec();
         if on {
-            fill_under(painter, &run, base, green.gamma_multiply(alpha), 0.3);
+            fill_under(painter, &run, base, on_color.gamma_multiply(alpha), 0.3);
             if dark {
                 for (w, a) in [(9.0, 0.08), (4.5, 0.18)] {
                     painter.add(egui::Shape::line(
                         run.clone(),
-                        Stroke::new(w, green.gamma_multiply(a * alpha)),
+                        Stroke::new(w, on_color.gamma_multiply(a * alpha)),
                     ));
                 }
             }
             painter.add(egui::Shape::line(
                 run,
-                Stroke::new(if dark { 1.8 } else { 2.4 }, green.gamma_multiply(alpha)),
+                Stroke::new(if dark { 1.8 } else { 2.4 }, on_color.gamma_multiply(alpha)),
             ));
         } else {
             painter.add(egui::Shape::line(

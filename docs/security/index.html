@@ -48,7 +48,7 @@
       <li><h4>Sign-in for everything</h4>Reading programs, live values or the I/O map needs a sign-in, and so does every change. A request without one is refused before it reaches anything.</li>
       <li><h4>Roles and approval</h4>Operators, engineers and integrators each get what their role allows. A change that can affect an output needs an engineer, and a site policy can only make these rules stricter.</li>
       <li><h4>Guessing gets locked out</h4>Wrong passwords lock the account for a time that doubles with each miss, up to an hour, and the whole controller slows down a flood of attempts across accounts.</li>
-      <li><h4>Sessions end</h4>A sign-in lasts an hour at most and ends after 15 minutes unused. Disabling an account or changing its password ends its sessions too.</li>
+      <li><h4>Sessions end</h4>A sign-in with a name and password lasts a working day (12 hours). A PIN sign-in lasts an hour at most and ends after 15 minutes unused. An input someone forced is released when they sign out, 15 minutes after their page stops reaching the controller, or an hour after it was forced, whichever comes first. Disabling an account or changing its password ends its sessions too.</li>
       <li><h4>A complete record</h4>Every change, approval and sign-in goes into an append-only audit log with the person and the time.</li>
       <li><h4>Existing PLCs stay untouched</h4>Helmsman can read tags from the PLCs you already run. It has no way to write to them.</li>
     </ul>

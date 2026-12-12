@@ -1,0 +1,17 @@
+{
+  "id": "offer-rename-output",
+  "tags": [
+    "no-code",
+    "rename"
+  ],
+  "instruction": "rename motor to conveyor_motor",
+  "expect": "rename",
+  "scope": {
+    "kind": "file",
+    "file": "main.st"
+  },
+  "rename": {
+    "old": "motor",
+    "new": "conveyor_motor"
+  }
+}

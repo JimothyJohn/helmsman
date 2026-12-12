@@ -1,11 +1,12 @@
 //! The HTTP server: two connections at a time on the API port (one may be
 //! a canvas's values stream), each request read whole, routed by
 //! helmsman-nodecore's router against the live state, and the router's
-//! effects carried out here: a deploy compiles and is written to flash
-//! and handed to the scan loop, a control is handed to the scan loop, a
-//! settings save is written to flash and the node restarts.
+//! effects carried out here: a deploy, a control and a list or settings
+//! save are taken by the node's step machine
+//! ([`helmsman_nodecore::sequence`], which the scan loop drives) and
+//! answered by their ticket; the rest are done here.
 
-use alloc::string::{String, ToString};
+use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 use core::cell::RefCell;
@@ -16,20 +17,25 @@ use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::mutex::Mutex;
 use embassy_time::{Duration, Timer, with_timeout};
 use embedded_io_async::Write;
-use esp_println::println;
 use helmsman_iec::ImageSizes;
 use helmsman_nodecore::api;
 use helmsman_nodecore::http::{self, Read as HttpRead, Response};
 use helmsman_nodecore::router::{self, Control, Effect, Outcome};
+use helmsman_nodecore::sequence::{Answer, Ask, Refused, Save, Ticket};
 use helmsman_nodecore::settings::Settings;
 
 use crate::flash::Store;
-use crate::state::{self, Pending, Shared};
+use crate::state::{self, Job, Shared};
 
 /// Reads from a peer that stall longer than this end the connection.
 pub const READ_TIMEOUT: Duration = Duration::from_secs(5);
-/// How long the scan loop has to take a deploy or a control.
-pub const APPLY_TIMEOUT: Duration = Duration::from_secs(2);
+/// How long a request waits for its answer before it says the result is
+/// not known yet: a Stop's zeros take up to half a second and a flash
+/// write a few hundred ms more.
+pub const APPLY_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long a start waits for its first scan, so a program that faults at
+/// once is not answered as running (U13).
+const FIRST_SCAN: Duration = Duration::from_millis(500);
 /// How often the values stream looks for a new publication.
 pub const STREAM_POLL: Duration = Duration::from_millis(100);
 
@@ -101,15 +107,22 @@ async fn serve(socket: &mut TcpSocket<'_>, ctx: &Ctx) {
         Outcome::Stream => stream(socket, ctx).await,
         Outcome::Effect(effect) => {
             let reply = perform(effect, ctx).await;
-            send(socket, &reply.0).await;
-            if reply.1 {
+            send(socket, &reply).await;
+            // A save that restarts the node waits for this reply to leave
+            // (the sequence's Flush step); the reset itself is the scan
+            // loop's, after flash says stopped.
+            if restarting(&reply) {
                 let _ = with_timeout(Duration::from_millis(500), socket.flush()).await;
-                Timer::after(Duration::from_millis(300)).await;
-                println!("settings saved; restarting");
-                esp_hal::system::software_reset();
+                state::with(ctx.shared, |live| live.flushed = true);
             }
         }
     }
+}
+
+/// The reply says the node restarts now (a save, a deploy on a new list).
+fn restarting(r: &Response) -> bool {
+    const SAYS: &[u8] = b"\"restarting\":true";
+    r.status == 303 || r.body.windows(SAYS.len()).any(|w| w == SAYS)
 }
 
 async fn send(socket: &mut TcpSocket<'_>, r: &Response) {
@@ -143,66 +156,175 @@ async fn stream(socket: &mut TcpSocket<'_>, ctx: &Ctx) {
     }
 }
 
-/// Carries an effect out; the reply, and whether the node restarts after
-/// sending it.
-async fn perform(effect: Effect, ctx: &Ctx) -> (Response, bool) {
-    match effect {
-        Effect::Deploy { name, source } => (deploy(name, source, ctx).await, false),
-        Effect::Control { name, action } => (control(&name, action, ctx).await, false),
-        Effect::SaveSettings { settings, page } => {
-            let written = {
-                let store = ctx.store.lock().await;
-                let mut store = store.borrow_mut();
-                match store.as_mut() {
-                    Some(s) => s.write_settings(&settings).map_err(|e| e.to_string()),
-                    None => Err(String::from("no flash store")),
+/// Hands a request to the step machine with what it carries; wakes the
+/// scan loop to carry it out.
+fn take(ctx: &Ctx, ask: Ask, job: Option<Job>) -> Result<Ticket, Refused> {
+    take_seen(ctx, ask, job).map(|(t, ..)| t)
+}
+
+/// [`take`], and whether a program was running, and whether one was
+/// loaded, when the request was taken (read in the same lock hold).
+fn take_seen(ctx: &Ctx, ask: Ask, job: Option<Job>) -> Result<(Ticket, bool, bool), Refused> {
+    let now = embassy_time::Instant::now().as_millis();
+    state::with(ctx.shared, |live| take_locked(live, ask, job, now))
+}
+
+/// [`take`] for a list save, or `None` (nothing taken, nothing stopped)
+/// while a failed write has parted what is stored from what runs; checked
+/// in the same lock hold.
+fn take_list(ctx: &Ctx, job: Job) -> Option<Result<Ticket, Refused>> {
+    let now = embassy_time::Instant::now().as_millis();
+    state::with(ctx.shared, |live| {
+        if live.diverged {
+            return None;
+        }
+        live.list_refused = false;
+        Some(take_locked(live, Ask::Save(Save::Map), Some(job), now).map(|(t, ..)| t))
+    })
+}
+
+fn take_locked(
+    live: &mut state::Live,
+    ask: Ask,
+    job: Option<Job>,
+    now: u64,
+) -> Result<(Ticket, bool, bool), Refused> {
+    let steps = live.steps.as_mut().ok_or(Refused::Busy)?;
+    let running = steps.scans();
+    let loaded = live.module.state.is_some();
+    let t = steps.ask(ask, now)?;
+    if let Some(job) = job {
+        // One request at a time is under way: what came before is done.
+        live.jobs.clear();
+        live.jobs.push((t, job));
+    }
+    live.flushed = false;
+    Ok((t, running, loaded))
+}
+
+/// Waits for `ticket`'s answer, up to [`APPLY_TIMEOUT`]. A start's answer
+/// is read again after the program's first scan.
+async fn answer(ctx: &Ctx, ticket: Ticket) -> Option<Answer> {
+    let start = embassy_time::Instant::now();
+    while start.elapsed() < APPLY_TIMEOUT {
+        let got = state::with(ctx.shared, |live| {
+            live.steps
+                .as_ref()
+                .and_then(|s| s.answer(ticket))
+                .map(|a| (a, live.module.scans))
+        });
+        if let Some((a, scans)) = got {
+            if let Answer::Running { .. } = a {
+                let first = embassy_time::Instant::now();
+                while first.elapsed() < FIRST_SCAN
+                    && state::with(ctx.shared, |live| live.module.scans) == scans
+                {
+                    Timer::after(Duration::from_millis(5)).await;
                 }
+                return state::with(ctx.shared, |live| {
+                    live.steps.as_ref().and_then(|s| s.answer(ticket))
+                });
+            }
+            return Some(a);
+        }
+        Timer::after(Duration::from_millis(10)).await;
+    }
+    None
+}
+
+/// Carries an effect out; the reply.
+async fn perform(effect: Effect, ctx: &Ctx) -> Response {
+    match effect {
+        Effect::Deploy { name, source } => deploy(name, source, ctx).await,
+        Effect::DeployMap { name, source, io_map } => deploy_map(name, source, io_map, ctx).await,
+        Effect::Control { name, action } => control(&name, action, ctx).await,
+        Effect::SaveSettings { settings, page } => {
+            let t = match take(ctx, Ask::Save(Save::Other), Some(Job::Settings(settings))) {
+                Ok(t) => t,
+                Err(r) if page => {
+                    return router::settings_not_saved(page, &ctx.view(), ctx.settings, router::refusal(r).1);
+                }
+                Err(r) => return router::refused(r),
             };
-            match written {
-                Ok(()) => (router::settings_saved(page, true), true),
-                Err(why) => (
-                    router::settings_not_saved(page, &ctx.view(), ctx.settings, &why),
-                    false,
+            match answer(ctx, t).await {
+                Some(Answer::Restarting) => router::settings_saved(page, true),
+                Some(Answer::NotSaved { .. }) => router::settings_not_saved(
+                    page,
+                    &ctx.view(),
+                    ctx.settings,
+                    if unreadable(ctx) {
+                        UNREADABLE_SETTINGS
+                    } else {
+                        "the settings could not be written to flash; nothing was changed and the program is stopped"
+                    },
                 ),
+                _ => router::not_finished("settings save"),
             }
         }
         // The Xtensa boards keep one app slot (the ESP32 boards are closed,
         // card node-ota); the router answers 404 before it gets here.
-        Effect::FirmwareFetch { .. } | Effect::FirmwareConfirm => (
-            Response::error(404, "this board cannot update its firmware over the network"),
-            false,
-        ),
+        Effect::FirmwareFetch { .. } | Effect::FirmwareConfirm => {
+            Response::error(404, "this board cannot update its firmware over the network")
+        }
         // Never asked for here: this board's view has no check, so the
         // router saves its maps unasked.
-        Effect::CheckIoMap { .. } => (
-            Response::error(404, "this board saves a map without asking its devices"),
-            false,
-        ),
+        Effect::CheckIoMap { .. } => {
+            Response::error(404, "this board saves a map without asking its devices")
+        }
         // Never asked for here: a one-block board's map takes no sim point
         // (`IoMap::one_block` refuses it), so the router finds none to set.
-        Effect::SetSim { .. } => (Response::error(409, "this board has no sim points"), false),
+        Effect::SetSim { .. } => Response::error(409, "this board has no sim points"),
         Effect::SetTime { unix_ms } => {
             let up = embassy_time::Instant::now().as_millis();
-            state::with(ctx.shared, |live| live.clock_offset_ms = Some(unix_ms.saturating_sub(up)));
-            (router::time_set(unix_ms), false)
+            state::with(ctx.shared, |live| {
+                live.clock_offset_ms = Some(unix_ms.saturating_sub(up))
+            });
+            router::time_set(unix_ms)
         }
         Effect::SaveIoMap { text, page } => {
-            // Beside the program on flash; the restart makes the I/O task
-            // drive the block it names.
-            let written = {
-                let store = ctx.store.lock().await;
-                let mut store = store.borrow_mut();
-                match store.as_mut() {
-                    Some(s) => s.write_map(&text).map_err(|e| e.to_string()),
-                    None => Err(String::from("no flash store")),
-                }
+            let Some(taken) = take_list(ctx, Job::Map(text.clone())) else {
+                // A store that no longer reads is the truer cause.
+                let bad = ctx
+                    .store
+                    .lock()
+                    .await
+                    .borrow()
+                    .as_ref()
+                    .is_none_or(|s| matches!(s.found(), helmsman_nodecore::program::Found::Bad));
+                let why = if bad { UNREADABLE_LIST } else { DIVERGED_LIST };
+                return router::io_map_not_saved(page, &ctx.view(), ctx.settings, why);
             };
-            match written {
-                Ok(()) => (router::io_map_saved(page, true), true),
-                Err(why) => (
-                    router::io_map_not_saved(page, &ctx.view(), ctx.settings, &why),
-                    false,
-                ),
+            let t = match taken {
+                Ok(t) => t,
+                Err(r) if page => {
+                    return router::io_map_not_saved(page, &ctx.view(), ctx.settings, router::refusal(r).1);
+                }
+                Err(r) => return router::refused(r),
+            };
+            match answer(ctx, t).await {
+                Some(Answer::Restarting) => router::io_map_saved(page, true),
+                Some(Answer::NotSaved { .. }) => {
+                    // A frame whose write failed may still have landed.
+                    let landed = ctx
+                        .store
+                        .lock()
+                        .await
+                        .borrow()
+                        .as_ref()
+                        .is_some_and(|s| s.program().is_some_and(|p| p.map == text));
+                    let refused = state::with(ctx.shared, |live| core::mem::take(&mut live.list_refused));
+                    let why = if refused {
+                        DIVERGED_LIST_STOPPED
+                    } else if landed {
+                        LIST_LANDED
+                    } else if unreadable(ctx) {
+                        UNREADABLE_LIST
+                    } else {
+                        "the list could not be written to flash; nothing was changed and the program is stopped"
+                    };
+                    router::io_map_not_saved(page, &ctx.view(), ctx.settings, why)
+                }
+                _ => router::not_finished("list save"),
             }
         }
     }
@@ -210,56 +332,184 @@ async fn perform(effect: Effect, ctx: &Ctx) -> (Response, bool) {
 
 async fn deploy(name: String, source: String, ctx: &Ctx) -> Response {
     let bytes = source.len();
-    state::with(ctx.shared, |live| {
-        live.deployed = None;
-        live.pending = Some(Pending::Deploy {
+    let (t, was_running, was_loaded) = match take_seen(
+        ctx,
+        Ask::Deploy,
+        Some(Job::Deploy {
+            name: name.clone(),
+            source,
+        }),
+    ) {
+        Ok(t) => t,
+        Err(r) => return router::refused(r),
+    };
+    let got = answer(ctx, t).await;
+    if got.is_none() {
+        // Timed out: errors a refusal leaves later are not read.
+        let _ = take_errors(ctx, t);
+    }
+    match got {
+        Some(Answer::Running { kept: true }) => router::deployed(&name, bytes),
+        Some(Answer::Running { kept: false }) => router::deployed_not_kept(
+            &name,
+            "too big to keep on flash: it runs until the node restarts, then the program before it is loaded, stopped",
+        ),
+        Some(Answer::Faulted) => router::faulted_at_start(&name, "deploy"),
+        Some(Answer::DeployRefused) => refusal_reply(ctx, t, was_running, was_loaded),
+        Some(Answer::NotSaved { stopped_saved }) => {
+            router::start_not_saved(&name, Control::Restart, stopped_saved)
+        }
+        Some(Answer::Cancelled | Answer::Stopped { .. }) => router::cancelled("deploy"),
+        _ => router::not_finished("deploy"),
+    }
+}
+
+async fn deploy_map(name: String, source: String, io_map: String, ctx: &Ctx) -> Response {
+    let (t, was_running, was_loaded) = match take_seen(
+        ctx,
+        Ask::DeployMap,
+        Some(Job::DeployMap {
             name: name.clone(),
             source: source.clone(),
-        });
-    });
-    if !wait_applied(ctx).await {
-        return Response::error(503, "the scan loop did not take the program in time");
-    }
-    match state::with(ctx.shared, |live| live.deployed.take()) {
-        Some(Ok(())) => {}
-        Some(Err(errors)) => return router::deploy_refused(&errors),
-        None => return Response::error(500, "the scan loop reported nothing"),
-    }
-    // It runs; keep it. A program that did not compile never reaches flash.
-    let kept = {
-        let store = ctx.store.lock().await;
-        let mut store = store.borrow_mut();
-        match store.as_mut() {
-            Some(s) => s.write_program(&name, &source).map_err(|e| e.to_string()),
-            None => Err(String::from("no flash store")),
-        }
+            map: io_map.clone(),
+        }),
+    ) {
+        Ok(t) => t,
+        Err(r) => return router::refused(r),
     };
-    match kept {
-        Ok(()) => router::deployed(&name, bytes),
-        Err(why) => router::deployed_not_kept(&name, &why),
+    let got = answer(ctx, t).await;
+    if got.is_none() {
+        let _ = take_errors(ctx, t);
     }
+    match got {
+        Some(Answer::Restarting) => router::deployed_on_map(&name, &io_map),
+        Some(Answer::DeployRefused) => refusal_reply(ctx, t, was_running, was_loaded),
+        Some(Answer::NotSaved { .. }) => {
+            // A frame whose write failed may still have landed: then the
+            // pair is on flash and the next restart loads it.
+            let landed = ctx.store.lock().await.borrow().as_ref().is_some_and(|s| {
+                s.program()
+                    .is_some_and(|p| p.name == name && p.source == source && p.map == io_map)
+            });
+            if landed {
+                Response::error(500, DEPLOY_MAP_LANDED)
+            } else {
+                router::deploy_on_map_not_saved()
+            }
+        }
+        Some(Answer::Cancelled) => router::cancelled("deploy"),
+        _ => router::not_finished("deploy"),
+    }
+}
+
+/// A deploy that did not compile: nothing changed on a node that was
+/// stopped; on one that ran, the reply says what became of its program.
+fn refusal_reply(ctx: &Ctx, t: Ticket, was_running: bool, was_loaded: bool) -> Response {
+    let errors = take_errors(ctx, t);
+    let (name, running, unloaded) = state::with(ctx.shared, |live| {
+        let steps = live.steps.as_ref();
+        (
+            live.module.name.clone(),
+            steps.is_some_and(helmsman_nodecore::sequence::Sequence::scans),
+            steps
+                .and_then(helmsman_nodecore::sequence::Sequence::stopped)
+                .is_some_and(|s| s.why == helmsman_nodecore::runstate::Why::NotLoaded),
+        )
+    });
+    if unloaded && was_loaded {
+        return router::deploy_refused_unloaded(&errors);
+    }
+    if !was_running {
+        return router::deploy_refused(&errors);
+    }
+    router::deploy_refused_after(&name, &errors, if running { "running" } else { "stopped" })
+}
+
+/// Neither program slot reads ([`helmsman_nodecore::sequence::Sequence::unreadable`]).
+fn unreadable(ctx: &Ctx) -> bool {
+    state::with(ctx.shared, |live| {
+        live.steps
+            .as_ref()
+            .is_some_and(helmsman_nodecore::sequence::Sequence::unreadable)
+    })
+}
+
+const DEPLOY_MAP_LANDED: &str = "the node could not confirm that the program and the list were written to flash, but they are there now; it did not restart onto them. The program that was loaded before, if any, is loaded again, stopped, and the new program and list load at the node's next restart. A program deployed before then is stored with the list the node runs on now, which replaces them";
+const LIST_LANDED: &str = "the node could not confirm that the list was written to flash, but it is there now; it did not restart onto it. The program is stopped, on the list it had until the node restarts, and the new list loads at the next restart. A program deployed before then is stored with the list the node runs on now, which replaces the new one";
+const DIVERGED_LIST: &str = "the list was not saved and nothing was changed: what is stored on this node differs from what it runs, since an earlier save could not be confirmed. Restart the node to load what is stored, then save the list again";
+const DIVERGED_LIST_STOPPED: &str = "the list was not saved and the program is stopped: what is stored on this node differs from what it runs, since an earlier save could not be confirmed. Restart the node to load what is stored, then save the list again";
+const UNREADABLE_SETTINGS: &str = "the program stored on this node cannot be read, so the settings were not saved and nothing was changed. Deploy a program to repair the store, then save the settings again";
+const UNREADABLE_LIST: &str = "the program stored on this node cannot be read, so the list was not saved and nothing was changed. Deploy a program with this list to repair the store";
+
+fn take_errors(ctx: &Ctx, t: Ticket) -> Vec<String> {
+    state::with(ctx.shared, |live| {
+        let at = live.refused.iter().position(|(k, _)| *k == t);
+        at.map(|k| live.refused.swap_remove(k).1).unwrap_or_default()
+    })
 }
 
 async fn control(name: &str, action: Control, ctx: &Ctx) -> Response {
-    state::with(ctx.shared, |live| {
-        live.controlled = None;
-        live.pending = Some(Pending::Control(action));
-    });
-    if !wait_applied(ctx).await {
-        return Response::error(503, "the scan loop did not take the control in time");
+    if action == Control::Stop {
+        return stop(ctx).await;
     }
-    let state = state::with(ctx.shared, |live| live.controlled.unwrap_or("unknown"));
-    router::controlled(name, action, state)
+    let ask = if action == Control::Run {
+        Ask::Run
+    } else {
+        Ask::Restart
+    };
+    let t = match take(ctx, ask, None) {
+        Ok(t) => t,
+        Err(r) => return router::refused(r),
+    };
+    match answer(ctx, t).await {
+        Some(Answer::Running { .. }) => router::controlled(name, action, "running"),
+        Some(Answer::Faulted) => router::faulted_at_start(name, action.name()),
+        Some(Answer::NotSaved { stopped_saved }) => router::start_not_saved(name, action, stopped_saved),
+        Some(Answer::Cancelled) => router::cancelled(action.name()),
+        _ => router::not_finished(action.name()),
+    }
 }
 
-/// Waits for the scan loop to clear the pending slot.
-async fn wait_applied(ctx: &Ctx) -> bool {
-    let start = embassy_time::Instant::now();
-    while start.elapsed() < APPLY_TIMEOUT {
-        if state::with(ctx.shared, |live| live.pending.is_none()) {
-            return true;
+/// A Stop: taken always. The outputs are zeroed in the same lock hold as
+/// the request is taken, and the program it stops is named there.
+async fn stop(ctx: &Ctx) -> Response {
+    let now = embassy_time::Instant::now().as_millis();
+    let t = state::with(ctx.shared, |live| {
+        let name = live.module.state.as_ref().map(|_| live.module.name.clone());
+        let t = live.steps.as_mut().and_then(|s| s.ask(Ask::Stop, now).ok());
+        // Stopped from here on, not from the zero step a tick later.
+        if t.is_some() && live.module.state == Some(api::State::Running) {
+            live.module.state = Some(api::State::Stopped);
         }
-        Timer::after(Duration::from_millis(10)).await;
+        live.out.zero();
+        live.zeros.begin(now);
+        if let Some(t) = t {
+            live.stop_names.push((t, name));
+        }
+        t
+    });
+    let Some(t) = t else {
+        return Response::error(500, "the node is not ready to take requests yet");
+    };
+    let got = answer(ctx, t).await;
+    let (name, devices) = state::with(ctx.shared, |live| {
+        let at = live.stop_names.iter().position(|(k, _)| *k == t);
+        let name = at.and_then(|k| live.stop_names.swap_remove(k).1);
+        let report = live.zeros.report();
+        let devices: Vec<(String, helmsman_nodecore::zeros::Took)> =
+            core::iter::once(live.device.name.clone())
+                .filter(|n| !n.is_empty())
+                .zip(report)
+                .collect();
+        (name, devices)
+    });
+    let Some(name) = name else {
+        return router::nothing_to_stop();
+    };
+    let outputs: Vec<(&str, helmsman_nodecore::zeros::Took)> =
+        devices.iter().map(|(d, t)| (d.as_str(), *t)).collect();
+    match got {
+        Some(Answer::Stopped { saved }) => router::stopped(&name, saved, &outputs),
+        _ => router::stop_pending(&name),
     }
-    false
 }

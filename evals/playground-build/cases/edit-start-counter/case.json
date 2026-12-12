@@ -1,0 +1,13 @@
+{
+  "id": "edit-start-counter",
+  "tags": [
+    "edit",
+    "counter"
+  ],
+  "instruction": "add an output starts (INT) that counts how many times the motor has started",
+  "expect": "code",
+  "scope": {
+    "kind": "file",
+    "file": "main.st"
+  }
+}

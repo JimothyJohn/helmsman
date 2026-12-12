@@ -1,0 +1,13 @@
+{
+  "id": "edit-alternate-pumps",
+  "tags": [
+    "edit",
+    "sequence"
+  ],
+  "instruction": "add a second pump output pump2 and alternate: each new demand runs the other pump, starting with pump1",
+  "expect": "code",
+  "scope": {
+    "kind": "file",
+    "file": "main.st"
+  }
+}

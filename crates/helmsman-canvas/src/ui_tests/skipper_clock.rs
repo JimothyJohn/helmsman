@@ -197,13 +197,16 @@ fn the_time_shown_is_the_skippers_own_else_the_browsers() {
     tick(&mut c, &mut sk, 200.0, NOW + 500, false);
     let w = c.wall(UPTIME + 5_000).unwrap();
     assert!(w.from_node);
-    assert_eq!(
-        (w.time.as_str(), w.dated.as_str()),
-        ("14:03:32", "2026-11-26 14:03:32")
+    // 12-hour time (Nick, 2026-11-29); the dated form carries the same.
+    assert_eq!(w.time, "2:03:32 PM");
+    assert!(
+        w.dated.contains("2026-11-26") && w.dated.contains("2:03:32 PM") && !w.dated.contains("14:03"),
+        "{:?}",
+        w.dated
     );
     let w0 = c.wall(UPTIME).unwrap();
     assert_eq!(
-        w0.time, "14:03:27",
+        w0.time, "2:03:27 PM",
         "the Skipper's time, not the browser's (500 ms on)"
     );
     // No clock on the Skipper and no token: the browser's clock at the
@@ -213,7 +216,7 @@ fn the_time_shown_is_the_skippers_own_else_the_browsers() {
     tick(&mut c, &mut sk, 200.0, NOW, false);
     let w = c.wall(UPTIME + 2_000).unwrap();
     assert!(!w.from_node);
-    assert_eq!(w.time, "14:03:29");
+    assert_eq!(w.time, "2:03:29 PM");
     assert_eq!(
         c.uptime_now(203.5),
         Some(UPTIME + 3_500),
@@ -227,10 +230,12 @@ fn the_time_shown_is_the_skippers_own_else_the_browsers() {
     let its = SkipperClock::tip(&c2.wall(UPTIME).unwrap(), "The Skipper's clock");
     assert_ne!(mine, its);
     assert!(mine.to_lowercase().contains("browser"), "{mine}");
-    assert!(
-        mine.contains("2026-11-26 14:03:27") && its.contains("2026-11-26 14:03:27"),
-        "{mine} / {its}"
-    );
+    for tip in [&mine, &its] {
+        assert!(
+            tip.contains("2026-11-26") && tip.contains("2:03:27 PM") && !tip.contains("14:03:27"),
+            "the date and the label's own 12-hour time: {mine} / {its}"
+        );
+    }
     // Before any reading, nothing to show.
     assert_eq!(SkipperClock::default().wall(UPTIME), None);
 }
@@ -270,7 +275,7 @@ fn a_hostile_answer_is_read_without_harm() {
             }
         }
         if let Some(w) = c.wall(100_000) {
-            assert_eq!(w.time.len(), 8, "{body}: {w:?}");
+            assert!(twelve_hour(&w.time), "{body}: {w:?}");
         }
     }
 }
@@ -305,6 +310,347 @@ fn a_skippers_toolbar_shows_its_time_and_a_boxs_keeps_seconds() {
         v.clock.node_info(&answer(status, &body), now, NOW, true);
     }
     h.wait(0.3);
-    assert!(h.drew("14:03:27"), "the Skipper's time of day");
+    assert!(h.drew("2:03:27 PM"), "the Skipper's time of day, 12-hour");
+    assert!(!h.drew("14:03:27"), "not 24-hour");
     assert!(!h.drew("t="), "not seconds since it started");
+}
+
+// ---- 12-hour time (Nick, 2026-11-29) ----------------------------------------
+//
+// The toolbar clock reads like a wall clock: `4:30:45 PM`, the hour with
+// no leading zero (12 at midnight and at noon), minutes and seconds two
+// digits, then AM or PM. The tooltip may say the date too, but its time
+// is the label's.
+
+/// 2026-11-26T00:00:00Z, the midnight before [`NOW`].
+const MIDNIGHT: u64 = NOW - (14 * 3600 + 3 * 60 + 27) * 1000;
+
+/// Whether `s` is a 12-hour time and nothing else: `H:MM:SS AM` or
+/// `H:MM:SS PM`, H 1 to 12 with no leading zero.
+fn twelve_hour(s: &str) -> bool {
+    let Some((hms, half)) = s.split_once(' ') else {
+        return false;
+    };
+    let parts: Vec<&str> = hms.split(':').collect();
+    let [h, m, sec] = parts.as_slice() else {
+        return false;
+    };
+    let digits = |t: &str| !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit());
+    matches!(half, "AM" | "PM")
+        && digits(h)
+        && !h.starts_with('0')
+        && h.parse::<u32>().is_ok_and(|h| (1..=12).contains(&h))
+        && m.len() == 2
+        && digits(m)
+        && m.parse::<u32>().is_ok_and(|m| m < 60)
+        && sec.len() == 2
+        && digits(sec)
+        && sec.parse::<u32>().is_ok_and(|s| s < 60)
+}
+
+/// The naive 12-hour time of day of `unix_ms` (UTC, as the native build
+/// shows it: [`NOW`] is 14:03:27Z and showed as 14:03:27).
+fn naive(unix_ms: u64) -> String {
+    let day = (unix_ms / 1000) % 86_400;
+    let (h, m, s) = (day / 3600, day / 60 % 60, day % 60);
+    let h12 = if h % 12 == 0 { 12 } else { h % 12 };
+    let half = if h < 12 { "AM" } else { "PM" };
+    format!("{h12}:{m:02}:{s:02} {half}")
+}
+
+/// A clock that has read a Skipper whose own clock says `unix_ms` at
+/// uptime [`UPTIME`], the page not holding its token.
+fn read_at(unix_ms: u64) -> SkipperClock {
+    let mut c = SkipperClock::default();
+    assert_eq!(c.step(0.0, true).len(), 1, "it asks for the node info first");
+    let body = format!(r#"{{"uptime_ms": {UPTIME}, "unix_ms": {unix_ms}}}"#);
+    c.node_info(&answer(200, &body), 0.0, NOW, false);
+    c
+}
+
+#[test]
+fn the_clock_shows_12_hour_time_with_am_or_pm() {
+    for ((h, m, s), want) in [
+        ((0, 0, 0), "12:00:00 AM"),
+        ((0, 0, 1), "12:00:01 AM"),
+        ((0, 59, 59), "12:59:59 AM"),
+        ((1, 0, 0), "1:00:00 AM"),
+        ((9, 5, 7), "9:05:07 AM"),
+        ((10, 0, 0), "10:00:00 AM"),
+        ((11, 59, 59), "11:59:59 AM"),
+        ((12, 0, 0), "12:00:00 PM"),
+        ((12, 59, 59), "12:59:59 PM"),
+        ((13, 0, 0), "1:00:00 PM"),
+        ((14, 3, 27), "2:03:27 PM"),
+        ((16, 30, 45), "4:30:45 PM"),
+        ((22, 58, 58), "10:58:58 PM"),
+        ((23, 59, 59), "11:59:59 PM"),
+    ] {
+        let unix = MIDNIGHT + (h * 3600 + m * 60 + s) * 1000;
+        let c = read_at(unix);
+        let w = c.wall(UPTIME).expect("a time once read");
+        assert!(w.from_node, "{want}: the Skipper's own clock");
+        assert_eq!(w.time, want, "{h:02}:{m:02}:{s:02}Z");
+        // The last millisecond of that second is still that second.
+        assert_eq!(
+            c.wall(UPTIME + 999).unwrap().time,
+            want,
+            "{h:02}:{m:02}:{s:02}.999Z"
+        );
+    }
+}
+
+/// Every second of one day against the naive 12-hour form.
+#[test]
+fn every_second_of_a_day_is_the_naive_12_hour_time() {
+    let c = read_at(MIDNIGHT);
+    let mut bad = Vec::new();
+    for k in 0..86_400u64 {
+        let w = c.wall(UPTIME + k * 1000).unwrap();
+        let want = naive(MIDNIGHT + k * 1000);
+        if w.time != want || !twelve_hour(&w.time) {
+            bad.push(format!("{k} s after midnight: {:?}, want {want:?}", w.time));
+        }
+        if bad.len() > 8 {
+            break;
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+    // The day after starts at 12 AM again.
+    assert_eq!(c.wall(UPTIME + 86_400_000).unwrap().time, "12:00:00 AM");
+}
+
+/// The tooltip says the same time as the label, in the same 12-hour form,
+/// never the 24-hour one beside it.
+#[test]
+fn the_tooltip_says_the_labels_time_never_a_24_hour_one() {
+    for (h, m, s) in [
+        (0, 0, 0),
+        (0, 59, 59),
+        (9, 5, 7),
+        (12, 0, 0),
+        (13, 0, 0),
+        (16, 30, 45),
+        (23, 59, 59),
+    ] {
+        let c = read_at(MIDNIGHT + (h * 3600 + m * 60 + s) * 1000);
+        let w = c.wall(UPTIME).unwrap();
+        let tip = SkipperClock::tip(&w, "The Skipper's clock");
+        assert!(tip.contains(&w.time), "{tip:?} against the label {:?}", w.time);
+        assert!(w.dated.contains(&w.time), "{:?} against {:?}", w.dated, w.time);
+        let h24 = format!("{h:02}:{m:02}:{s:02}");
+        if !(10..=12).contains(&h) {
+            // (10, 11 and 12 o'clock read the same up to the seconds.)
+            assert!(!tip.contains(&h24), "no 24-hour {h24} in {tip:?}");
+            assert!(!w.dated.contains(&h24), "no 24-hour {h24} in {:?}", w.dated);
+        }
+    }
+}
+
+/// Hostile readings: the far past and future, and values a u64 can hold
+/// but no calendar uses. Whatever is shown is a well-formed 12-hour time,
+/// and when the Skipper's own clock said it, that time of day.
+#[test]
+fn any_reading_shows_a_well_formed_12_hour_time_or_none() {
+    let mut shown = 0;
+    for unix in [
+        0,
+        1,
+        999,
+        43_199_999,
+        43_200_000,
+        86_399_999,
+        86_400_000,
+        253_402_300_799_000, // 9999-12-31T23:59:59Z
+        253_402_300_800_000, // 10000-01-01T00:00:00Z
+        1 << 53,
+        (1 << 53) + 1,
+        u64::from(u32::MAX) * 1000,
+        i64::MAX.unsigned_abs(),
+        u64::MAX / 2,
+        u64::MAX - UPTIME,
+        u64::MAX,
+    ] {
+        let c = read_at(unix);
+        for at in [UPTIME, UPTIME + 1, 0] {
+            let Some(w) = c.wall(at) else { continue };
+            shown += 1;
+            assert!(twelve_hour(&w.time), "{unix} at {at}: {:?}", w.time);
+            if w.from_node && at == UPTIME {
+                assert_eq!(w.time, naive(unix), "{unix}");
+            }
+            let tip = SkipperClock::tip(&w, "The Skipper's clock");
+            assert!(tip.contains(&w.time), "{unix}: {tip:?}");
+        }
+    }
+    assert!(shown >= 20, "most of these show a time: {shown}");
+}
+
+/// A box page reading a Skipper whose clock says `unix_ms`, `width` pt
+/// wide: the header as drawn, and where the clock's text is (if drawn).
+fn toolbar_at(width: f32, unix_ms: u64) -> (Harness, Option<eframe::egui::Rect>) {
+    toolbar_with(width, unix_ms, false)
+}
+
+/// [`toolbar_at`], with an engineer signed in and a project open when
+/// `working` (what a person at the bench has on the page).
+fn toolbar_with(width: f32, unix_ms: u64, working: bool) -> (Harness, Option<eframe::egui::Rect>) {
+    use eframe::egui::Shape;
+    fn walk(s: &Shape, want: &str, out: &mut Option<eframe::egui::Rect>) {
+        match s {
+            Shape::Vec(v) => v.iter().for_each(|s| walk(s, want, out)),
+            Shape::Text(t) if t.galley.job.text.contains(want) => {
+                assert_eq!(t.galley.rows.len(), 1, "the clock is one line: {want:?}");
+                assert!(!t.galley.elided, "the clock is not cut: {want:?}");
+                *out = Some(t.galley.rect.translate(t.pos.to_vec2()));
+            }
+            _ => {}
+        }
+    }
+    let bench = crate::box_tests::Bench::new();
+    let (state, _) = crate::box_tests::watch(&bench);
+    let mut h = Harness::new(App::boxed());
+    h.size.x = width;
+    h.app.boxv.as_mut().unwrap().state = state;
+    h.wait(0.3);
+    {
+        let r = h.app.review.as_mut().unwrap();
+        r.remote = Some("http://192.168.33.56:8080".into());
+        r.token_held = true;
+        if working {
+            r.state.session = Some(crate::review::Session {
+                user: Some("alice".into()),
+                role: "engineer".into(),
+            });
+        }
+    }
+    if working {
+        let v = h.app.boxv.as_mut().unwrap();
+        v.projects.available = Some(true);
+        v.projects.open = Some(crate::box_projects::OpenProject {
+            name: "conveyor_line_2".into(),
+            ..crate::box_projects::OpenProject::default()
+        });
+    }
+    h.wait(0.1);
+    let now = h.time;
+    {
+        let v = h.app.boxv.as_mut().unwrap();
+        v.state.scan = None;
+        let body = format!(r#"{{"uptime_ms": {UPTIME}, "unix_ms": {unix_ms}}}"#);
+        v.clock.node_info(&answer(200, &body), now, NOW, true);
+    }
+    h.wait(0.3);
+    let want = naive(unix_ms);
+    let mut at = None;
+    for c in &h.shapes {
+        walk(&c.shape, &want, &mut at);
+    }
+    (h, at)
+}
+
+/// The wider 12-hour label leaves the header one row and overlaps nothing
+/// in it, at every width where the 24-hour label it replaces did (1400 pt,
+/// the toolbar test's own, down to 760 pt; on 2026-11-29 the 24-hour label
+/// already ran into the project's title at 740 pt and the Editor switch at
+/// 700, so those widths are not this change's to hold).
+#[test]
+fn the_12_hour_clock_keeps_the_header_one_row_and_clear_of_its_controls() {
+    // 10:58:58 PM and 12:58:58 AM: the widest labels a day has.
+    for unix in [
+        MIDNIGHT + (22 * 3600 + 58 * 60 + 58) * 1000,
+        MIDNIGHT + (58 * 60 + 58) * 1000,
+    ] {
+        let mut drawn_at = Vec::new();
+        for width in [1400.0, 1200.0, 1000.0, 900.0, 800.0, 760.0] {
+            let (h, clock) = toolbar_at(width, unix);
+            let header = h.rect("header");
+            let others: Vec<(String, eframe::egui::Rect)> = h
+                .app
+                .chrome
+                .hits
+                .iter()
+                .filter(|(k, r)| {
+                    k != "header" && header.contains_rect(*r) && r.height() < header.height() + 1.0
+                })
+                .cloned()
+                .collect();
+            for (i, (a, ra)) in others.iter().enumerate() {
+                for (b, rb) in &others[i + 1..] {
+                    assert!(
+                        !ra.shrink(0.5).intersects(rb.shrink(0.5)),
+                        "{a} {ra:?} overlaps {b} {rb:?} at {width} pt"
+                    );
+                }
+            }
+            let Some(c) = clock else { continue };
+            drawn_at.push(width);
+            assert!(
+                c.left() >= 0.0 && c.right() <= width + 0.5,
+                "{} at {c:?} is off a {width} pt page",
+                naive(unix)
+            );
+            assert!(
+                header.contains_rect(c),
+                "{c:?} outside the header {header:?} at {width} pt"
+            );
+            for (k, r) in &others {
+                assert!(
+                    !c.shrink(0.5).intersects(r.shrink(0.5)),
+                    "the clock {} {c:?} overlaps {k} {r:?} at {width} pt",
+                    naive(unix)
+                );
+            }
+            // One row: the clock sits level with the mark and the help.
+            for key in ["mark", "help"] {
+                let r = h.rect(key);
+                assert!(
+                    (r.center().y - c.center().y).abs() <= 6.0,
+                    "the clock {c:?} is not on {key}'s row {r:?} at {width} pt: the header wrapped"
+                );
+            }
+        }
+        assert_eq!(
+            drawn_at,
+            [1400.0, 1200.0, 1000.0, 900.0, 800.0, 760.0],
+            "{} is drawn at every width the 24-hour label was",
+            naive(unix)
+        );
+    }
+}
+
+/// The header keeps the project's title on an ordinary laptop's window
+/// beside the widest 12-hour label, a person signed in and a project open
+/// (the reviewer's read of PR #682: the title now goes whenever less than
+/// its room is left, at any width).
+#[test]
+fn the_title_stays_beside_the_12_hour_clock_at_laptop_widths() {
+    let widest = MIDNIGHT + (22 * 3600 + 58 * 60 + 58) * 1000;
+    let mut missing = Vec::new();
+    for width in [1400.0, 1280.0, 1200.0] {
+        let (h, clock) = toolbar_with(width, widest, true);
+        let clock = clock.unwrap_or_else(|| panic!("no clock drawn at {width} pt"));
+        let Some(title) = h.app.chrome.rect("title") else {
+            let header = h.rect("header");
+            let drawn: Vec<String> = h
+                .app
+                .chrome
+                .hits
+                .iter()
+                .filter(|(k, r)| k != "header" && header.contains_rect(*r))
+                .map(|(k, r)| format!("{k} {:.0}..{:.0}", r.left(), r.right()))
+                .collect();
+            missing.push(format!(
+                "{width} pt: no title; clock {:.0}..{:.0}; header {drawn:?}",
+                clock.left(),
+                clock.right()
+            ));
+            continue;
+        };
+        assert!(
+            title.width() > 8.0 && !title.intersects(clock),
+            "{width} pt: the title {title:?} beside the clock {clock:?}"
+        );
+    }
+    assert!(missing.is_empty(), "{}", missing.join("\n"));
 }

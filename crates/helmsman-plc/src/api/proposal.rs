@@ -10,7 +10,7 @@
 //! iterates on the same errors a person would get. Nothing here applies
 //! anything.
 
-use helmsman_iec::{ImageSizes, Port, compile};
+use helmsman_iec::{ImageSizes, Port, compile, compile_warned};
 use helmsman_io::{Ty, Value};
 use serde::Deserialize;
 use serde_json::{Value as Json, json};
@@ -154,6 +154,9 @@ pub fn check(
             ));
         }
     };
+    if p.get("warnings").is_none() {
+        p["warnings"] = json!([]);
+    }
     p["note"] = json!(note);
     p["watch"] = json!(watch);
     p["dropins"] = json!(new.dropins.clone().unwrap_or_default());
@@ -295,12 +298,35 @@ fn module(new: &New, catalog: &Catalog, memory: usize) -> Result<(Json, Files), 
         "manifest": render::manifest(&m),
         "source": code.st(),
         "wasm": code.wasm().map(render::wasm),
+        "warnings": warnings(&code, &m, memory),
     });
     let files = ModuleFiles {
         manifest: text.clone(),
         code,
     };
     Ok((j, Some((m.name, files))))
+}
+
+/// A module's `warnings` as the project check lists them (same shape,
+/// `severity: "warning"`): the compiler's notes and the lint findings of
+/// its ST source, none of which stops a proposal. A WASM module has none.
+fn warnings(code: &Code, m: &Manifest, memory: usize) -> Vec<Json> {
+    let Code::St(source) = code else {
+        return Vec::new();
+    };
+    let sizes = ImageSizes {
+        i: m.i.map_or(0, |w| w.len),
+        q: m.q.map_or(0, |w| w.len),
+        m: m.m.unwrap_or(memory),
+    };
+    let (_, notes) = compile_warned(source, sizes);
+    let found = crate::project::build::warning_diags(
+        source,
+        notes,
+        |l| (manifest::SOURCE.to_string(), l),
+        &mut std::collections::BTreeSet::new(),
+    );
+    super::projects::diags_json(&found, "warning")
 }
 
 /// The program's ports: ST compiled against the manifest's windows, WASM
