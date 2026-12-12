@@ -761,3 +761,112 @@ fn stop_is_never_offered_over_a_typed_note() {
     assert!(!ins(&h).busy());
     assert_eq!(requests(&mut h), 1);
 }
+
+// ---- Round 2 (2026-12-12): the coder's fix at 696a26fe ----
+
+/// A note whose words are already in the instruction is still sent: a
+/// note is the engineer saying it again, on purpose.
+#[test]
+fn a_note_whose_words_are_in_the_instruction_is_still_sent() {
+    let mut h = working("make the lamp latch");
+    note(&mut h, "lamp");
+    assert_eq!(answered(&mut h, &red(LAMP)), 1, "a fix is asked");
+    assert_eq!(
+        listed(&last_message(&mut h)).1,
+        vec!["lamp".to_string()],
+        "the note is listed: {}",
+        last_message(&mut h)
+    );
+}
+
+/// A words-only reply asked again after a note, answered with words
+/// again: the run ends on that question, it shows, and the engineer's
+/// answer typed in the box goes out with the question it answers.
+#[test]
+fn a_question_after_a_words_only_reply_asked_again_shows_and_can_be_answered() {
+    for with_note in [false, true] {
+        let mut h = working("make the lamp latch");
+        if with_note {
+            note(&mut h, "it is the lamp on the left");
+            assert_eq!(
+                answered(&mut h, "Which lamp do you mean? There is only one."),
+                1,
+                "asked again with the note"
+            );
+        }
+        let more = answered(&mut h, "Should it stay on after a power cycle, yes or no?");
+        assert_eq!(more, 0, "with a note {with_note}: the run ends on the question");
+        assert!(!ins(&h).busy());
+        assert!(
+            h.drew("Should it stay on after a power cycle"),
+            "with a note {with_note}: the question shows: {}",
+            screen_text(&h)
+        );
+        let n = requests(&mut h);
+        note(&mut h, "no, it starts off");
+        assert_eq!(
+            requests(&mut h),
+            n + 1,
+            "with a note {with_note}: the answer is sent"
+        );
+        let (_, req) = sim(&mut h).link.sent.last().cloned().unwrap();
+        let all = said(&req.body);
+        assert!(
+            all.contains("no, it starts off"),
+            "with a note {with_note}: {all}"
+        );
+        assert!(
+            all.contains("Should it stay on after a power cycle"),
+            "with a note {with_note}: the answer goes with the question it answers"
+        );
+    }
+}
+
+/// "Your note was not sent" only when a note really was not sent: a note
+/// added while the request that failed was out (not carried) says so; a
+/// note an earlier request carried, then a failure, lists the note but
+/// does not say it was not sent; no note, no such line.
+#[test]
+fn the_note_was_not_sent_line_shows_only_when_a_note_was_not_sent() {
+    const NOT_SENT: &str = "not sent";
+    // No note: no such line.
+    let mut h = working("make the lamp latch");
+    fail(&mut h);
+    assert!(!ins(&h).busy());
+    assert!(
+        !screen_text(&h).contains(NOT_SENT),
+        "no note: {}",
+        screen_text(&h)
+    );
+    // A note added while the failed request was out: it was not sent.
+    let mut h = working("make the lamp latch");
+    note(&mut h, "it is the lamp on the left");
+    fail(&mut h);
+    let page = screen_text(&h);
+    assert!(
+        page.contains("it is the lamp on the left"),
+        "the note is listed: {page}"
+    );
+    assert!(
+        page.contains("Your note was not sent"),
+        "it says it was not sent: {page}"
+    );
+    // A note a fix request carried, then that request fails: it was sent.
+    let mut h = working("make the lamp latch");
+    note(&mut h, "it is the lamp on the left");
+    assert_eq!(answered(&mut h, &red(LAMP)), 1, "a fix is asked");
+    assert!(
+        last_message(&mut h).contains("it is the lamp on the left"),
+        "the fix carries it"
+    );
+    fail(&mut h);
+    let page = screen_text(&h);
+    assert!(
+        page.contains("it is the lamp on the left"),
+        "the note is listed: {page}"
+    );
+    assert!(
+        !page.contains(NOT_SENT),
+        "the note was sent with the fix; nothing says it was not: {page}"
+    );
+}

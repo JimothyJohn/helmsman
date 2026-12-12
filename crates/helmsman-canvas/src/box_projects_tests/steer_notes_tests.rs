@@ -289,3 +289,174 @@ fn on_a_box_the_answer_asked_again_after_a_note_carries_it() {
         "the request asking again carries the note: {msg}"
     );
 }
+
+// ---- Round 2 (2026-12-12): the coder's fix at 696a26fe ----
+
+/// The line that opens the full list of the run's notes in a request, as
+/// observed on the page.
+const ALL_NOTES: &str = "The engineer added, while this was under way:";
+
+/// The "- " lines after the last full list of notes in `message`, and how
+/// many full lists it has.
+fn listed(message: &str) -> (usize, Vec<String>) {
+    let lines: Vec<&str> = message.lines().collect();
+    let opens: Vec<usize> = (0..lines.len())
+        .filter(|&k| lines[k].trim() == ALL_NOTES)
+        .collect();
+    let mut out = Vec::new();
+    if let Some(&k) = opens.last() {
+        for l in &lines[k + 1..] {
+            match l.strip_prefix("- ") {
+                Some(n) => out.push(n.to_string()),
+                None => break,
+            }
+        }
+    }
+    (opens.len(), out)
+}
+
+/// On a box, the request that asks again after a late note carries the
+/// note once: the box keeps the conversation, and the request already
+/// names the note that came late, so it is not listed a second time.
+#[test]
+fn on_a_box_the_answer_asked_again_lists_each_note_once() {
+    let b = Bench::new();
+    let jar = Jar::default();
+    let mut h = box_page(&b, &jar);
+    let mut sent = Vec::new();
+    h.bv().instruct.draft = "invert the lamp".into();
+    h.frame(vec![]);
+    h.press("agent send");
+    sent.extend(settle_box(&b, &jar, &mut h));
+    note(&mut h, "keep the start input as it is");
+    assert_eq!(
+        answered(&b, &jar, &mut h, &mut sent, &answer(&noted(3))),
+        1,
+        "asked again"
+    );
+    let msg = asked_last(&mut h);
+    let times = msg.matches("keep the start input as it is").count();
+    assert_eq!(times, 1, "the note is carried once: {msg}");
+}
+
+/// On a box, a note whose words are already in the step's request (the
+/// plan names the whole change) is still sent with step 2.
+#[test]
+fn on_a_box_a_note_whose_words_are_in_the_request_is_still_sent_with_the_next_step() {
+    let b = Bench::new();
+    let jar = Jar::default();
+    let mut h = box_page(&b, &jar);
+    let mut sent = Vec::new();
+    box_step_one_asked(&b, &jar, &mut h, &mut sent);
+    note(&mut h, "before the end");
+    assert_eq!(
+        answered(&b, &jar, &mut h, &mut sent, &answer(&noted(10))),
+        1,
+        "step 2 asked"
+    );
+    let msg = asked_last(&mut h);
+    assert!(msg.contains(NAMES[1]), "step 2: {msg}");
+    assert_eq!(
+        listed(&msg).1,
+        vec!["before the end".to_string()],
+        "the note is listed with step 2: {msg}"
+    );
+}
+
+/// On a box, a note that is part of another note is sent too.
+#[test]
+fn on_a_box_a_note_inside_another_note_is_still_sent_with_the_next_step() {
+    let b = Bench::new();
+    let jar = Jar::default();
+    let mut h = box_page(&b, &jar);
+    let mut sent = Vec::new();
+    box_step_one_asked(&b, &jar, &mut h, &mut sent);
+    note(&mut h, "number them from one, not zero");
+    note(&mut h, "number them from one");
+    assert_eq!(
+        answered(&b, &jar, &mut h, &mut sent, &answer(&noted(10))),
+        1,
+        "step 2 asked"
+    );
+    let msg = asked_last(&mut h);
+    assert_eq!(
+        listed(&msg).1,
+        vec![
+            "number them from one, not zero".to_string(),
+            "number them from one".to_string()
+        ],
+        "both notes are listed with step 2: {msg}"
+    );
+}
+
+/// A note sent while a step's save is on its way is listed as "You
+/// added: ..." from the moment Send took it, as a note sent while a
+/// request is out is: the button just said it adds it.
+#[test]
+fn on_a_box_a_note_sent_while_a_step_saves_is_listed_at_once() {
+    let b = Bench::new();
+    let jar = Jar::default();
+    let mut h = box_page(&b, &jar);
+    let mut sent = Vec::new();
+    box_step_one_asked(&b, &jar, &mut h, &mut sent);
+    let held = answer_and_hold_the_save(&b, &jar, &mut h, &answer(&noted(10)));
+    type_in(&mut h, "comment it");
+    gap_tap(&mut h, egui::Key::Enter);
+    h.frame(vec![]);
+    assert_eq!(h.bv().instruct.notes, vec!["comment it".to_string()], "taken");
+    let mut shown = Vec::new();
+    for _ in 0..10 {
+        h.frame(vec![]);
+        shown.push(h.drew("You added: comment it"));
+    }
+    let in_gap = screen_text(&h);
+    gap_ends(&b, &jar, &mut h, &mut sent, held);
+    let after = h.drew("You added: comment it");
+    assert!(
+        shown.iter().all(|s| *s),
+        "listed in every frame while the save is on its way: {shown:?} (after the save, step 2 asked: {after}): {in_gap}"
+    );
+    assert!(after, "listed once step 2 is asked: {}", screen_text(&h));
+}
+
+/// On a box, every later turn of the run (a fix after a failed check,
+/// here) carries the notes in one list, never two.
+#[test]
+fn on_a_box_a_fix_after_a_note_lists_the_notes_once() {
+    let b = Bench::new();
+    let jar = Jar::default();
+    let mut h = box_page(&b, &jar);
+    let mut sent = Vec::new();
+    h.bv().instruct.draft = "make the lamp latch".into();
+    h.frame(vec![]);
+    h.press("agent send");
+    sent.extend(settle_box(&b, &jar, &mut h));
+    note(&mut h, "keep the start input as it is");
+    note(&mut h, "name it HOLD");
+    let red = format!(
+        "Why: as asked.\n\n```st\n{}```\n\n{}",
+        crate::instruct_tests::LAMP,
+        crate::instruct_tests::latches()
+    );
+    for k in 0..2 {
+        let more = answered(&b, &jar, &mut h, &mut sent, &red);
+        if more == 0 {
+            assert!(
+                k > 0,
+                "a fix is asked after the first red answer: {}",
+                screen_text(&h)
+            );
+            break;
+        }
+        let msg = asked_last(&mut h);
+        let (opens, notes) = listed(&msg);
+        assert!(opens <= 1, "turn {k}: at most one full list: {msg}");
+        for n in ["keep the start input as it is", "name it HOLD"] {
+            assert!(msg.contains(n), "turn {k}: carries {n:?}: {msg}");
+            assert!(
+                notes.iter().filter(|x| *x == n).count() <= 1,
+                "turn {k}: {n:?} once in the list: {notes:?}"
+            );
+        }
+    }
+}
