@@ -241,6 +241,7 @@ enum Phase {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools)] // each flag is a separate fact the steps read
 struct Job {
     ticket: Ticket,
     ask: Ask,
