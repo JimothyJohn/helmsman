@@ -276,3 +276,48 @@ fn a_flash_body_that_is_not_one_is_refused() {
     sim.power_cycle();
     assert_eq!(sim.source("press"), PRESS, "nothing was armed");
 }
+
+/// server.rs:418-454 (P4), the texts at 488-493 and router.rs
+/// `deploy_on_map_not_saved`: a deploy on a new list whose frame write
+/// fails is 500 and the node does not restart. It reads the store to say
+/// which: nothing landed (`refuse`), or the pair is on flash all the same
+/// (`half`: "they are there now ... the new program and list load at the
+/// node's next restart"). The program before is loaded again, stopped, on
+/// the list it runs; a cut of the power loads what flash holds.
+#[test]
+fn a_deploy_on_a_new_list_not_confirmed_says_whether_the_pair_landed() {
+    const NOT_SAVED: &str = "the program and the list could not be written to flash; nothing was changed and the program is stopped";
+    const LANDED: &str = "the node could not confirm that the program and the list were written to flash, but they are there now; it did not restart onto them. The program that was loaded before, if any, is loaded again, stopped, and the new program and list load at the node's next restart. A program deployed before then is stored with the list the node runs on now, which replaces them";
+    for (mode, landed) in [("refuse", false), ("half", true)] {
+        let sim = Start::with(MAP, ("press", PRESS)).start_running();
+        sim.pass_check(MAP_2);
+        sim.fault(&json!({ "step": "save", "mode": mode }));
+        let r = sim.deploy_with("other", OTHER, MAP_2, MAP);
+        let want = if landed { LANDED } else { NOT_SAVED };
+        assert_eq!(r.expect(500), json!({ "error": want }), "{mode}");
+        // Longer than a restart takes to begin.
+        sim.events().take(15);
+        assert_eq!(sim.boots(), 1, "{mode}: it did not restart");
+        assert_eq!(sim.map_text(), MAP, "{mode}: it runs on the list it had");
+        let s = sim.state();
+        assert_eq!(
+            (&s["module"], &s["run"]),
+            (&json!("press"), &json!("stopped")),
+            "{mode}: {s}"
+        );
+        if !landed {
+            // Loaded, so a Run starts it ("nothing was changed").
+            sim.run("press");
+            sim.control("press", "stop").expect(200);
+        }
+        sim.power_cycle();
+        let (map, name, source) = if landed {
+            (MAP_2, "other", OTHER)
+        } else {
+            (MAP, "press", PRESS)
+        };
+        assert_eq!(sim.map_text(), map, "{mode}: what flash holds");
+        assert_eq!(sim.source(name), source, "{mode}");
+        assert_eq!(sim.state()["run"], "stopped", "{mode}");
+    }
+}

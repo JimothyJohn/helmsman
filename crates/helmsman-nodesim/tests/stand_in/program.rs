@@ -542,6 +542,9 @@ fn a_run_after_a_fault_goes_on_and_a_restart_starts_clean() {
     sim.wait_signal("latched", true);
     sim.set("trip", true);
     sim.wait_run("faulted");
+    // A start taken before the fault's stop has begun to be written is
+    // cancelled by it (sequence.rs `cancel`: `fault_due`), so wait for it.
+    sim.wait_stopped("fault", true);
     let scans = sim.scans();
     // Round 3: its cause is still there, so it faults on the first scan of
     // the run, and the run is answered as faulted (U13).
@@ -554,8 +557,7 @@ fn a_run_after_a_fault_goes_on_and_a_restart_starts_clean() {
         when(s["run"] == "faulted" && s["scans"].as_u64() > Some(scans), s)
     });
 
-    // A start taken before the fault's stop has begun to be written is
-    // cancelled by it (sequence.rs `cancel`: `fault_due`), so wait for it.
+    // The Run above faulted again: wait for that fault's stop too.
     sim.wait_stopped("fault", true);
     sim.set("trip", false);
     sim.set("go", false);

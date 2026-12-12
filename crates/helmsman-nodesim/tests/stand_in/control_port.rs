@@ -266,6 +266,8 @@ fn the_control_port_takes_nothing_from_a_web_page() {
         .iter()
         .map(|host| format!("Host: {host}\r\n")),
     );
+    // No name at all is not its own name either (brief R5).
+    heads.push(String::new());
     // Two names are one too many, whichever comes first.
     heads.push(format!("Host: {own}\r\nHost: evil.example\r\n"));
     heads.push(format!("Host: evil.example\r\nHost: {own}\r\n"));
@@ -652,4 +654,42 @@ fn the_state_and_the_outputs_have_their_shape() {
     assert_eq!((&s["module"], &s["scans"]), (&Value::Null, &json!(0)), "{s}");
     let o = none.ctl("GET", "/outputs", "").expect(200);
     assert_eq!(o["do0"], false, "the factory map's outputs: {o}");
+}
+
+/// P4 flash.rs `write_settings`: a driver error returns before any
+/// read-back, so a settings write that failed is failed even when its
+/// record landed (server.rs:253-275, router.rs `settings_not_saved`): 500,
+/// no restart, the settings in use unchanged. The record that landed is
+/// the newer of the two (settings.rs `next`), so the next boot is on it;
+/// one refused leaves the old settings for the next boot.
+#[test]
+fn a_settings_write_that_failed_but_landed_is_in_force_from_the_next_boot() {
+    for (mode, landed) in [("refuse", false), ("refuse_written", true)] {
+        let sim = Start::with(MAP, ("press", PRESS)).start_running();
+        let name = sim.get("/api/settings")["name"].clone();
+        assert_ne!(name, json!("press-9"));
+        sim.fault(&json!({ "step": "save", "mode": mode }));
+        let r = sim.ask(
+            "PUT",
+            "/api/settings",
+            Some(TOKEN),
+            Some("application/json"),
+            r#"{"name":"press-9"}"#,
+        );
+        let j = r.expect(500);
+        if !landed {
+            assert_eq!(
+                j,
+                json!({ "error": "the settings could not be written to flash; nothing was changed and the program is stopped" })
+            );
+        }
+        // Longer than a restart takes to begin.
+        sim.events().take(15);
+        assert_eq!(sim.boots(), 1, "{mode}: it did not restart");
+        assert_eq!(sim.get("/api/settings")["name"], name, "{mode}: in use");
+        assert_eq!(sim.state()["run"], "stopped", "{mode}");
+        sim.power_cycle();
+        let want = if landed { json!("press-9") } else { name };
+        assert_eq!(sim.get("/api/settings")["name"], want, "{mode}: the next boot");
+    }
 }
