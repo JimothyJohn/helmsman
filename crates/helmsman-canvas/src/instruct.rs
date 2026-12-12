@@ -1516,7 +1516,7 @@ impl Instruct {
         let not_done: Vec<String> = plan.steps[k..]
             .iter()
             .enumerate()
-            .map(|(i, s)| format!("Not done: step {}: {}", before + k + i + 1, clean(s, MAX_REASON)))
+            .map(|(i, s)| format!("{NOT_DONE}{}: {}", before + k + i + 1, clean(s, MAX_REASON)))
             .collect();
         let tried = if twice {
             format!("tried twice: {}", why.trim_end_matches('.'))
@@ -2376,6 +2376,12 @@ impl Instruct {
     pub fn answer_applied(&mut self, apply: &Apply, undo: Option<Undo>) {
         self.run = None;
         self.applied(apply, undo);
+        // A plan that ended early wrote only the steps it finished: its
+        // instruction is back in the box, to send again for the rest, and
+        // Send takes the button for it (the box is not blank: Enter sends).
+        if self.ended_early.is_some() && self.recall_text(&apply.instruction) {
+            self.last.clear();
+        }
     }
 
     /// [`Self::not_written`] for the answer of the request in flight: that
@@ -2684,6 +2690,10 @@ pub fn limit_reached(why: &str) -> Option<String> {
         _ => None,
     }
 }
+
+/// How each step a plan that ended early did not do is listed, before
+/// its number ([`Instruct::end_plan`]).
+const NOT_DONE: &str = "Not done: step ";
 
 /// Why a split request failed, when its answer ran out of room.
 pub const SPLIT_CUT_OFF: &str = "the answer ran out of room before it was finished";
@@ -3921,6 +3931,21 @@ pub fn answer(o: &Outcome) -> Answer {
                 |w| format!("Done: {}", sentence(&clean(w, MAX_REASON))),
             ),
         ),
+        Kind::Applied if o.problems.iter().any(|p| p.starts_with(NOT_DONE)) => {
+            // A plan that ended early, with the steps it finished written:
+            // its status says which step was not done and what to do
+            // next, and only the checks that failed count as such.
+            let checks = o.problems.iter().filter(|p| !p.starts_with(NOT_DONE)).count();
+            let mut head = clean(body, MAX_SAID);
+            match checks {
+                0 => {}
+                1 => head.push_str(" 1 check did not pass:"),
+                n => {
+                    let _ = write!(head, " {n} checks did not pass:");
+                }
+            }
+            (Tone::Warn, head)
+        }
         Kind::Applied => (
             Tone::Warn,
             match o.problems.len() {
