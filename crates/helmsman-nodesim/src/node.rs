@@ -1,15 +1,18 @@
 //! The node itself: what one boot of the firmware holds (the live state the
-//! scan loop, the I/O tasks and the HTTP server share), the scan loop, the
-//! flash it boots from, and the reboot.
+//! scan loop, the link tasks and the HTTP server share), the boot, the scan
+//! loop and the reboot.
 //!
 //! Each part says which firmware code it follows. The boot is
-//! `crates/helmsman-node-p4/src/bin/node.rs` (`main`), the shared state is
-//! `state.rs`, the flash is `flash.rs` with `helmsman-nodecore`'s record
-//! layout (`program.rs`) deciding what fits. A reboot is a fresh [`Boot`]: the
-//! live state starts over from what is "on flash" (the [`Store`]), which is
-//! also how the firmware's `software_reset` behaves.
+//! `crates/helmsman-node-p4/src/bin/node.rs` (`main`, 260-442), the shared
+//! state is `state.rs`, the scan loop node.rs:592-751. The order requests
+//! are carried out in is not here: it is helmsman-nodecore's `Sequence`,
+//! which the firmware drives, driven here by [`crate::runner::Runner`] as
+//! the P4's `Runner` does. A reboot is a fresh [`Boot`]: the live state
+//! starts over from the [`Flash`], which is also how the firmware's
+//! `software_reset` behaves.
 
 use std::collections::HashMap;
+use std::net::TcpStream;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -17,50 +20,60 @@ use std::time::{Duration, Instant};
 use helmsman_iec::{Image, ImageSizes, Program, compile};
 use helmsman_nodecore::api::{self, SignalValue, SignalView, Spread, State, Timing};
 use helmsman_nodecore::check::{Check, Verdict, off_subnet};
-use helmsman_nodecore::iomap::{self, Dir, IoMap, Share};
+use helmsman_nodecore::iomap::{self, Dir, IoMap, Share, StoredMap};
 use helmsman_nodecore::ioplan::{self, Plan};
-use helmsman_nodecore::modbus_server::ShareBank;
-use helmsman_nodecore::program::{self, Stored};
-use helmsman_nodecore::router::Control;
-use helmsman_nodecore::settings::Settings;
+use helmsman_nodecore::outputs::Outputs;
+use helmsman_nodecore::pace;
+use helmsman_nodecore::restart::Cause;
+use helmsman_nodecore::runstate;
+use helmsman_nodecore::sequence::{Sequence, Ticket};
+use helmsman_nodecore::settings::{Net, Settings};
+use helmsman_nodecore::zeros::{Kind, Zeros};
 
 use crate::bind;
+use crate::flash::{Flash, SaveFault};
+use crate::runner::Runner;
 
-/// Bytes of the process image the I/O tasks move each way
-/// (state.rs:23).
+/// Bytes of the process image the I/O tasks move each way (state.rs:25).
 pub const IO_BYTES: usize = iomap::IMAGE_BYTES;
-/// The image a program is compiled against (node.rs:77-81).
+/// The image a program is compiled against (node.rs:90-94).
 pub const SIZES: ImageSizes = ImageSizes {
     i: IO_BYTES,
     q: IO_BYTES,
     m: 64,
 };
-/// The scan period (node.rs:65).
+/// The scan period (node.rs:76).
 pub const SCAN: Duration = Duration::from_millis(10);
-/// How long the scan loop has to take a deploy or a control (server.rs:35).
-pub const APPLY_TIMEOUT: Duration = Duration::from_secs(2);
-/// The factory network address and prefix, no gateway (settings.rs:46-49).
-/// What the node reports as its own; nothing is bound to it.
+/// The report line's period (node.rs:87): the node's link and address are
+/// known to `/api/node` from the first one on.
+pub const REPORT_EVERY_MS: u64 = 10_000;
+/// A Stop on this board is written down before its reply (state.rs:28).
+pub const KEEPS_STOP: bool = true;
+/// The MAC the stand-in reports (a locally administered one).
 pub const MAC: [u8; 6] = [0x02, 0x48, 0x4d, 0x4e, 0x53, 0x01];
-/// The board the stand-in reports. The firmware's is "Waveshare ESP32-P4-ETH"
-/// (board.rs:21); nothing in the canvas keys on it.
+/// The board the stand-in reports. The firmware's is "Waveshare
+/// ESP32-P4-ETH" (board.rs); nothing in the canvas keys on it.
 pub const BOARD: &str = "Skipper stand-in (helmsman-nodesim)";
-/// The heap the firmware has (node.rs:55), for the node's report.
+/// The heap the firmware has (node.rs:66), for the node's report.
 pub const HEAP_SIZE: usize = 288 * 1024;
-/// The factory block's address (node.rs:58-61), for a node with no map.
+/// The factory block's address (node.rs:69-72), for a node with no list.
 const FACTORY_HOST: [u8; 4] = [192, 168, 3, 60];
 
 pub fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+fn ms(d: Duration) -> u64 {
+    u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
+}
+
 // ---------------------------------------------------------------------
 // Shared state (state.rs).
 
-/// Scans the timing numbers cover (state.rs:25).
+/// Scans the timing numbers cover (state.rs:30).
 const WINDOW: usize = 128;
 
-/// A ring of the newest scans' times, µs (state.rs:28-79, copied).
+/// A ring of the newest scans' times, µs (state.rs:32-84, copied).
 pub struct Ring {
     buf: [u32; WINDOW],
     n: usize,
@@ -109,7 +122,7 @@ impl Ring {
     }
 }
 
-/// The one module (state.rs:83-94).
+/// The one module (state.rs:86-99).
 #[derive(Default)]
 pub struct ModuleLive {
     pub name: String,
@@ -124,7 +137,7 @@ pub struct ModuleLive {
     pub signals: Vec<SignalView>,
 }
 
-/// One device's link (state.rs:98-105).
+/// One device's link (state.rs:101-110).
 #[derive(Default)]
 pub struct DeviceLive {
     pub name: String,
@@ -134,28 +147,45 @@ pub struct DeviceLive {
     pub error: Option<String>,
 }
 
-/// What a request asked the scan loop to do (state.rs:128-139).
-pub enum Pending {
-    Deploy { name: String, source: String },
-    Control(Control),
+/// What a request taken by the [`Sequence`] carries (state.rs:132-150; no
+/// firmware update here).
+#[derive(Clone)]
+pub enum Job {
+    Deploy {
+        name: String,
+        source: String,
+    },
+    DeployMap {
+        name: String,
+        source: String,
+        map: String,
+    },
+    Map(String),
+    Settings(Settings),
 }
 
-/// What became of a deploy (state.rs:143).
-pub type DeployResult = Result<(), Vec<String>>;
-
+/// state.rs:152-200, less the firmware half.
+#[allow(clippy::struct_excessive_bools)] // each flag is a separate fact a task reads
 pub struct Live {
     pub inputs: [u8; IO_BYTES],
-    pub outputs: [u8; IO_BYTES],
+    pub out: Outputs<IO_BYTES>,
     pub module: ModuleLive,
     pub devices: Vec<DeviceLive>,
     pub io_map: String,
     pub shares: Vec<Share>,
-    pub bank: ShareBank,
     pub seq: u64,
     pub at: Option<Instant>,
-    pub pending: Option<Pending>,
-    pub controlled: Option<&'static str>,
-    pub deployed: Option<DeployResult>,
+    pub steps: Option<Sequence>,
+    pub jobs: Vec<(Ticket, Job)>,
+    pub stop_names: Vec<(Ticket, Option<String>)>,
+    pub refused: Vec<(Ticket, Vec<String>)>,
+    pub diverged: bool,
+    pub list_refused: bool,
+    pub zeros: Zeros,
+    pub flushed: bool,
+    pub map_error: Option<String>,
+    pub link_up: bool,
+    pub ip: Option<[u8; 4]>,
     pub check: Check,
     pub clock_offset_ms: Option<u64>,
 }
@@ -164,31 +194,53 @@ impl Default for Live {
     fn default() -> Self {
         Self {
             inputs: [0; IO_BYTES],
-            outputs: [0; IO_BYTES],
+            out: Outputs::new(Vec::new()),
             module: ModuleLive::default(),
             devices: Vec::new(),
             io_map: String::new(),
             shares: Vec::new(),
-            bank: ShareBank::default(),
             seq: 0,
             at: None,
-            pending: None,
-            controlled: None,
-            deployed: None,
+            steps: None,
+            jobs: Vec::new(),
+            stop_names: Vec::new(),
+            refused: Vec::new(),
+            diverged: false,
+            list_refused: false,
+            zeros: Zeros::new(&[]),
+            flushed: false,
+            map_error: None,
+            link_up: false,
+            ip: None,
             check: Check::default(),
             clock_offset_ms: None,
         }
     }
 }
 
-/// How a device's link stands, for the points on it (state.rs:325-330).
+/// How a device's link stands, for the points on it (state.rs:356-362).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LinkState {
     pub down: bool,
     pub error: Option<String>,
 }
 
-/// The node's signals (state.rs:358-401, copied).
+/// state.rs:364-380.
+fn link_states(live: &Live) -> Vec<LinkState> {
+    live.devices
+        .iter()
+        .map(|d| LinkState {
+            down: d.up == Some(false),
+            error: if d.up == Some(false) {
+                d.error.clone()
+            } else {
+                None
+            },
+        })
+        .collect()
+}
+
+/// The node's signals (state.rs:382-433, copied).
 #[must_use]
 pub fn signals_of(
     program: &Program,
@@ -235,81 +287,8 @@ pub fn signals_of(
 }
 
 // ---------------------------------------------------------------------
-// The flash (flash.rs). Only the program slots and what fits them: the
-// settings record is fixed (see `Sim::settings`).
-
-/// Why a write to flash failed (flash.rs:22-42; the texts are the
-/// firmware's).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum StoreError {
-    TooBig,
-}
-
-impl std::fmt::Display for StoreError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::TooBig => write!(f, "the program does not fit its flash slot"),
-        }
-    }
-}
-
-/// The program slots in the `nvs` partition, as last written. A slot is
-/// valid when [`program::encode`] can frame it, which is the firmware's own
-/// limit (flash.rs:238-241); there is no flash to wear or fail.
-#[derive(Default)]
-pub struct Store {
-    program: Option<Stored>,
-}
-
-impl Store {
-    /// A store holding `name`, `source` and `map` as a first write (what a
-    /// flag of the command line stands for: a node that was set up before).
-    pub fn seeded(name: &str, source: &str, map: &str) -> Result<Self, StoreError> {
-        let mut s = Self::default();
-        s.write_slot(name, source, map)?;
-        Ok(s)
-    }
-
-    #[must_use]
-    pub const fn program(&self) -> Option<&Stored> {
-        self.program.as_ref()
-    }
-
-    /// flash.rs:217-221.
-    pub fn write_program(&mut self, name: &str, source: &str) -> Result<(), StoreError> {
-        let map = self.program.as_ref().map(|p| p.map.clone()).unwrap_or_default();
-        self.write_slot(name, source, &map)
-    }
-
-    /// flash.rs:229-236.
-    pub fn write_map(&mut self, map: &str) -> Result<(), StoreError> {
-        let (name, source) = self
-            .program
-            .as_ref()
-            .map(|p| (p.name.clone(), p.source.clone()))
-            .unwrap_or_default();
-        self.write_slot(&name, &source, map)
-    }
-
-    /// flash.rs:238-263 without the flash driver.
-    fn write_slot(&mut self, name: &str, source: &str, map: &str) -> Result<(), StoreError> {
-        let (slot, seq) = program::next(self.program.as_ref());
-        let mut frame = vec![0xFFu8; program::SLOT_LEN];
-        program::encode(name, source, map, seq, &mut frame).map_err(|_| StoreError::TooBig)?;
-        self.program = Some(Stored {
-            slot,
-            seq,
-            name: name.to_string(),
-            source: source.to_string(),
-            map: map.to_string(),
-        });
-        Ok(())
-    }
-}
-
-// ---------------------------------------------------------------------
-// The test tool's own state: faults, device answers, the log. All of it
-// survives a reboot.
+// The test tool's own state: faults, device answers, holds, the log. All
+// of it but the hold survives a reboot.
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Step {
@@ -337,8 +316,25 @@ impl Step {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
     Refuse,
+    /// Save only: the write lands and the driver reports an error.
+    RefuseWritten,
+    /// Save only: the frame lands, the other slot stops reading.
+    Half,
     Delay(u64),
     Drop,
+}
+
+impl Mode {
+    /// The fault a save's own write takes, if this is one.
+    #[must_use]
+    pub const fn write_fault(self) -> Option<SaveFault> {
+        match self {
+            Self::Refuse => Some(SaveFault::Refuse),
+            Self::RefuseWritten => Some(SaveFault::Written),
+            Self::Half => Some(SaveFault::Half),
+            Self::Delay(_) | Self::Drop => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -357,6 +353,26 @@ pub enum Answer {
 /// The error a device answered "down" with when the test gave none.
 pub const DEFAULT_DOWN: &str = "connection timed out";
 
+/// `POST /scan`'s hold.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Hold {
+    /// The flash store is busy: a step that needs it waits.
+    Store,
+    /// The next slow step does not end until release, and holds the
+    /// executor meanwhile.
+    Step,
+}
+
+impl Hold {
+    #[must_use]
+    pub const fn word(self) -> &'static str {
+        match self {
+            Self::Store => "store",
+            Self::Step => "step",
+        }
+    }
+}
+
 pub struct LogEntry {
     pub method: String,
     pub path: String,
@@ -368,13 +384,20 @@ pub struct Boot {
     pub started: Instant,
     pub alive: AtomicBool,
     pub live: Mutex<Live>,
-    /// Held by the scan loop from taking a request to publishing its
-    /// result. The firmware's single executor cannot run a request's task
-    /// between those two points; threads can, so the request waits here.
-    pub applying: Mutex<()>,
+    /// The executor the scan loop and the HTTP tasks share
+    /// (node.rs:238, 536-541): held by the scan loop through a slow step
+    /// under a `step` hold, and taken for a moment by an API connection
+    /// before each thing it does, so nothing happens on the API port
+    /// while a step holds it.
+    pub exec: Mutex<()>,
     pub map: IoMap,
+    pub plans: Vec<Plan>,
     pub settings: Settings,
-    pub conns: Mutex<HashMap<u64, std::net::TcpStream>>,
+    pub conns: Mutex<HashMap<u64, TcpStream>>,
+    /// `POST /clock`'s advance of the node's ms clock.
+    pub advance_ms: AtomicU64,
+    /// The slow step held by `POST /scan`, if one is.
+    pub waiting: Mutex<Option<&'static str>>,
 }
 
 impl Boot {
@@ -387,16 +410,33 @@ impl Boot {
         f(&mut lock(&self.live))
     }
 
+    /// Ms since this boot began.
+    #[must_use]
     pub fn uptime_ms(&self) -> u64 {
-        u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX)
+        ms(self.started.elapsed())
+    }
+
+    /// The node's ms clock: what `Sequence::ask` and the zeros' wait read
+    /// (embassy's `Instant::now().as_millis()`, server.rs:180, 527;
+    /// node.rs:815), moved on by `POST /clock`.
+    #[must_use]
+    pub fn node_ms(&self) -> u64 {
+        self.uptime_ms()
+            .saturating_add(self.advance_ms.load(Ordering::SeqCst))
+    }
+
+    /// Waits for the executor: nothing on the API port happens while a
+    /// held step has it.
+    pub fn turn(&self) {
+        drop(lock(&self.exec));
     }
 }
 
 /// The whole stand-in: what outlives a boot.
 pub struct Sim {
-    pub settings: Settings,
     pub reboot_ms: u64,
-    pub store: Mutex<Store>,
+    pub report_ms: u64,
+    pub flash: Mutex<Flash>,
     pub faults: Mutex<HashMap<Step, Fault>>,
     pub answers: Mutex<HashMap<String, Answer>>,
     pub log: Mutex<Vec<LogEntry>>,
@@ -408,6 +448,8 @@ pub struct Sim {
     pub released: Mutex<u64>,
     pub release_cv: Condvar,
     pub conn_ids: AtomicU64,
+    pub hold: Mutex<Option<Hold>>,
+    pub hold_cv: Condvar,
 }
 
 impl Sim {
@@ -416,11 +458,15 @@ impl Sim {
         lock(&self.boot).clone()
     }
 
-    /// Takes the armed fault of `step` for one request, if there is one.
-    pub fn take_fault(&self, step: Step) -> Option<Mode> {
+    /// Takes the armed fault of `step` for one request, if there is one
+    /// and `takes` says this request uses it.
+    pub fn take_fault_if(&self, step: Step, takes: impl FnOnce(Mode) -> bool) -> Option<Mode> {
         let mut faults = lock(&self.faults);
         let f = faults.get_mut(&step)?;
         let mode = f.mode;
+        if !takes(mode) {
+            return None;
+        }
         f.times -= 1;
         if f.times == 0 {
             faults.remove(&step);
@@ -428,8 +474,17 @@ impl Sim {
         Some(mode)
     }
 
-    /// The answer a device of this name is set to (the test tool's, not the
-    /// firmware's).
+    pub fn take_fault(&self, step: Step) -> Option<Mode> {
+        self.take_fault_if(step, |_| true)
+    }
+
+    /// The fault a save's own write takes now, if one is armed.
+    pub fn save_write_fault(&self) -> Option<SaveFault> {
+        self.take_fault_if(Step::Save, |m| m.write_fault().is_some())
+            .and_then(Mode::write_fault)
+    }
+
+    /// The answer a device of this name is set to.
     pub fn answer(&self, name: &str) -> Answer {
         let answers = lock(&self.answers);
         answers
@@ -442,6 +497,50 @@ impl Sim {
             })
             .cloned()
             .unwrap_or(Answer::Up)
+    }
+
+    #[must_use]
+    pub fn hold(&self) -> Option<Hold> {
+        *lock(&self.hold)
+    }
+
+    pub fn set_hold(&self, hold: Option<Hold>) {
+        *lock(&self.hold) = hold;
+        self.hold_cv.notify_all();
+    }
+
+    /// Waits while the hold is `step`; false when the boot ended first.
+    pub fn wait_step_released(&self, boot: &Boot) -> bool {
+        let mut g = lock(&self.hold);
+        while *g == Some(Hold::Step) {
+            if !boot.is_alive() {
+                return false;
+            }
+            g = self
+                .hold_cv
+                .wait_timeout(g, Duration::from_millis(20))
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+        boot.is_alive()
+    }
+
+    /// Waits while the hold is `store` (a read of the store by a request
+    /// waits for it as the async mutex makes it: server.rs:326, 347, 441);
+    /// false when the boot ended first.
+    pub fn wait_store_free(&self, boot: &Boot) -> bool {
+        let mut g = lock(&self.hold);
+        while *g == Some(Hold::Store) {
+            if !boot.is_alive() {
+                return false;
+            }
+            g = self
+                .hold_cv
+                .wait_timeout(g, Duration::from_millis(20))
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+        boot.is_alive()
     }
 
     /// Waits `ms`, or until `DELETE /faults` or the boot ends.
@@ -468,9 +567,10 @@ impl Sim {
     }
 
     /// Resets the node: every connection ends now, the API stays down for
-    /// `reboot_ms`, and the next boot starts from what is on flash. Returns
-    /// false when a reset is already under way.
-    pub fn reboot(self: &Arc<Self>) -> bool {
+    /// `reboot_ms`, a hold ends, and the next boot starts from the flash.
+    /// `cause` is what the next boot is told. Returns false when a reset is
+    /// already under way.
+    pub fn reboot(self: &Arc<Self>, cause: Cause) -> bool {
         if self.rebooting.swap(true, Ordering::SeqCst) {
             return false;
         }
@@ -479,11 +579,12 @@ impl Sim {
         for (_, s) in lock(&old.conns).drain() {
             let _ = s.shutdown(std::net::Shutdown::Both);
         }
+        self.set_hold(None);
         self.release_cv.notify_all();
         let sim = Arc::clone(self);
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(sim.reboot_ms));
-            let next = boot(&sim);
+            let next = boot(&sim, cause);
             *lock(&sim.boot) = next;
             sim.rebooting.store(false, Ordering::SeqCst);
         });
@@ -491,17 +592,46 @@ impl Sim {
     }
 }
 
-/// What a boot does with the flash (node.rs:243-355, 505-520) and the
-/// tasks it starts. The link tasks are the test tool's answers: every
-/// device is up unless told otherwise, and a Modbus device the map names no
-/// point of has nothing to say about its link (io.rs:236-241).
+/// A boot (node.rs:260-442): the settings and the program from flash, a
+/// record that does not say stopped written so first, the list, the
+/// compile, the step machine, then the steps boot still has to write
+/// down, for up to 3 s, before the network; then the scan loop.
+#[allow(clippy::too_many_lines)]
 #[must_use]
-pub fn boot(sim: &Arc<Sim>) -> Arc<Boot> {
-    let settings = sim.settings.clone();
-    let stored = lock(&sim.store).program().cloned();
+pub fn boot(sim: &Arc<Sim>, cause: Cause) -> Arc<Boot> {
+    let mut flash = lock(&sim.flash);
+    let settings = flash.settings.clone();
+    let found = flash.reread().clone();
+    let saved_map = found.stored().map(|s| s.map.clone()).unwrap_or_default();
+    let map_ok = !matches!(iomap::stored_map(&saved_map, false), StoredMap::Unusable(_));
+    let early = runstate::before_compile(&found, cause, map_ok);
+    if early.write {
+        match flash.write_flag(true) {
+            Ok(()) => eprintln!("program: written down as stopped before it is loaded"),
+            Err(e) => eprintln!("program: could not write it down as stopped ({e})"),
+        }
+    }
+    let found = flash.reread().clone();
+    drop(flash);
+    let saved_map = found.stored().map(|s| s.map.clone()).unwrap_or_default();
+    let mut map_error = None;
+    let map = match iomap::stored_map(&saved_map, false) {
+        StoredMap::Factory => IoMap::factory(FACTORY_HOST, "rio"),
+        StoredMap::Runs(m) => m,
+        StoredMap::Unusable(why) => {
+            eprintln!("io map: the saved list cannot run here ({why}); no devices, and nothing starts");
+            map_error = Some(why);
+            IoMap {
+                devices: Vec::new(),
+                points: Vec::new(),
+                shares: Vec::new(),
+                text: saved_map.clone(),
+            }
+        }
+    };
     let mut program: Option<(String, String, Program)> = None;
-    if let Some(stored) = &stored {
-        match compile(&stored.source, SIZES) {
+    match found.stored().filter(|s| !s.source.trim().is_empty()) {
+        Some(stored) if map_error.is_none() => match compile(&stored.source, SIZES) {
             Ok(p) => program = Some((stored.name.clone(), stored.source.clone(), p)),
             Err(diags) => {
                 eprintln!("program: the stored program no longer compiles:");
@@ -509,80 +639,143 @@ pub fn boot(sim: &Arc<Sim>) -> Arc<Boot> {
                     eprintln!("  {}: {}", d.pos, d.msg);
                 }
             }
-        }
+        },
+        Some(_) | None => {}
     }
-    let stored_map = stored.map(|p| p.map).unwrap_or_default();
-    let map = if stored_map.trim().is_empty() {
-        IoMap::factory(FACTORY_HOST, "rio")
-    } else {
-        match iomap::parse(&stored_map) {
-            Ok(m) => m,
-            Err(e) => {
-                eprintln!("io map: the stored map no longer parses ({e}); the factory map");
-                IoMap::factory(FACTORY_HOST, "rio")
-            }
-        }
-    };
+    let steps = Sequence::boot(
+        &found,
+        runstate::Boot {
+            loads: program.is_some(),
+            map_ok: map_error.is_none(),
+            cause,
+            was_running: early.was_running,
+        },
+    );
+    let plans: Vec<Plan> = (0..map.devices.len()).map(|k| map.plan(k)).collect();
     let devices = map
         .devices
         .iter()
-        .enumerate()
-        .map(|(k, d)| {
-            let no_points =
-                matches!(map.plan(k), Plan::Modbus(p) if p.reads.is_empty() && p.writes.is_empty());
-            let answer = sim.answer(&d.id);
-            let (up, error) = match answer {
-                Answer::Down(e) => (Some(false), Some(e.unwrap_or_else(|| DEFAULT_DOWN.to_string()))),
-                _ if no_points => (None, None),
-                _ => (Some(true), None),
-            };
-            DeviceLive {
-                name: d.id.clone(),
-                address: format!(
-                    "{}.{}.{}.{}:{}",
-                    d.host[0], d.host[1], d.host[2], d.host[3], d.port
-                ),
-                up,
-                error,
-            }
+        .map(|d| DeviceLive {
+            name: d.id.clone(),
+            address: format!(
+                "{}.{}.{}.{}:{}",
+                d.host[0], d.host[1], d.host[2], d.host[3], d.port
+            ),
+            ..DeviceLive::default()
         })
         .collect();
     let mut live = Live {
         devices,
         io_map: map.text.clone(),
         shares: map.shares.clone(),
+        out: Outputs::new(map.shares.clone()),
+        zeros: Zeros::new(&kinds(&plans)),
+        map_error,
+        steps: Some(steps),
         ..Live::default()
     };
     if let Some((name, source, p)) = &program {
         live.module.name.clone_from(name);
         live.module.source.clone_from(source);
-        live.module.state = Some(State::Running);
+        live.module.state = Some(State::Stopped);
         live.module.signals = signals_of(p, &map, &[0; IO_BYTES], &[0; IO_BYTES], &[]);
     }
-    let boots = sim.boots.fetch_add(1, Ordering::SeqCst) + 1;
-    let _ = boots;
+    sim.boots.fetch_add(1, Ordering::SeqCst);
     let boot = Arc::new(Boot {
         started: Instant::now(),
         alive: AtomicBool::new(true),
         live: Mutex::new(live),
-        applying: Mutex::new(()),
+        exec: Mutex::new(()),
         map,
+        plans,
         settings,
         conns: Mutex::new(HashMap::new()),
+        advance_ms: AtomicU64::new(0),
+        waiting: Mutex::new(None),
     });
-    let b = Arc::clone(&boot);
-    std::thread::spawn(move || scan_loop(&b, program.map(|(_, _, p)| p)));
+    links(sim, &boot);
+    let mut runner = Runner::new(Arc::clone(sim), Arc::clone(&boot), saved_map);
+    if let Some((_, _, p)) = program {
+        runner.load(p);
+    }
+    // node.rs:433-442: what boot still has to write down, before the
+    // network (the API is not up until this returns).
+    let boot_steps = Instant::now();
+    while boot_steps.elapsed() < Duration::from_secs(3) && boot.is_alive() {
+        if runner.drive() {
+            continue;
+        }
+        if !runner.is_waiting() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let (s, b) = (Arc::clone(sim), Arc::clone(&boot));
+    std::thread::spawn(move || scan_loop(&s, &b, runner));
     boot
 }
 
-/// The box API view of the state right now (state.rs:231-322). No heap
-/// figures of its own (an ESP heap has no meaning here), no firmware half
-/// (a board with one app slot answers 404), and the link as up.
+/// How each device takes its outputs (io.rs:192-204, copied).
+fn kinds(plans: &[Plan]) -> Vec<Kind> {
+    plans
+        .iter()
+        .map(|p| match p {
+            Plan::Modbus(m) if m.writes.is_empty() => Kind::NoOutputs,
+            Plan::Modbus(_) => Kind::Answers,
+            Plan::Enip(e) if e.link.o_to_t_len == 0 => Kind::NoOutputs,
+            Plan::Enip(_) => Kind::Silent,
+        })
+        .collect()
+}
+
+/// The link tasks (io.rs), as the test tool's answers: an up device's
+/// round goes, so its link is up and zeroed outputs it owes reach it (a
+/// Modbus write answered, an EtherNet/IP packet sent); a down one's link
+/// is down with its error; a held one says nothing new and takes nothing.
+/// A Modbus device the map names no point of has nothing to say about its
+/// link (io.rs:243-247). Runs every scan tick and once at boot.
+pub fn links(sim: &Sim, boot: &Boot) {
+    let answers: Vec<Answer> = boot.map.devices.iter().map(|d| sim.answer(&d.id)).collect();
+    boot.with(|live| {
+        for (k, answer) in answers.into_iter().enumerate() {
+            let silent = matches!(
+                boot.plans.get(k),
+                Some(Plan::Modbus(p)) if p.reads.is_empty() && p.writes.is_empty()
+            );
+            if silent {
+                continue;
+            }
+            let Some(d) = live.devices.get_mut(k) else {
+                continue;
+            };
+            match answer {
+                Answer::Down(e) => {
+                    d.up = Some(false);
+                    d.error = Some(e.unwrap_or_else(|| DEFAULT_DOWN.to_string()));
+                    live.zeros.link(k, false);
+                }
+                Answer::Up => {
+                    d.up = Some(true);
+                    d.error = None;
+                    live.zeros.link(k, true);
+                    if live.zeros.due(k) {
+                        let g = live.zeros.generation();
+                        live.zeros.went(k, g);
+                    }
+                }
+                Answer::Hold => {}
+            }
+        }
+    });
+}
+
+/// The box API view of the state right now (state.rs:258-354). No heap
+/// figures (an ESP heap has no meaning here) and no firmware half (a
+/// board with one app slot answers 404).
 #[must_use]
 pub fn view(boot: &Boot) -> api::NodeView {
     let now = Instant::now();
-    let since_boot =
-        |t: Instant| u64::try_from(t.saturating_duration_since(boot.started).as_millis()).unwrap_or(0);
+    let since_boot = |t: Instant| ms(t.saturating_duration_since(boot.started));
     boot.with(|live| {
         let module = live.module.state.as_ref().map(|state| api::ModuleView {
             name: live.module.name.clone(),
@@ -593,7 +786,7 @@ pub fn view(boot: &Boot) -> api::NodeView {
             last_overrun_ms_ago: live
                 .module
                 .last_overrun
-                .map(|t| u64::try_from(now.saturating_duration_since(t).as_millis()).unwrap_or(u64::MAX)),
+                .map(|t| ms(now.saturating_duration_since(t))),
             timing: match (live.module.exec.spread(), live.module.lateness.spread()) {
                 (Some(exec), Some(late)) => Some(Timing {
                     window: live.module.exec.len() as u64,
@@ -626,9 +819,9 @@ pub fn view(boot: &Boot) -> api::NodeView {
                 name: s.name.clone(),
                 ty: s.ty.word(),
                 address: s.token(),
-                writable: live.bank.writable >> k & 1 == 1,
-                bound: live.bank.bound >> k & 1 == 1,
-                value: ioplan::value_slot(&live.bank.image, s.fmt, s.at),
+                writable: live.out.bank.writable >> k & 1 == 1,
+                bound: live.out.bank.bound >> k & 1 == 1,
+                value: ioplan::value_slot(&live.out.bank.image, s.fmt, s.at),
             })
             .collect();
         api::NodeView {
@@ -644,8 +837,8 @@ pub fn view(boot: &Boot) -> api::NodeView {
             heap_size: HEAP_SIZE,
             heap_external: None,
             mac: MAC,
-            ip: Some(helmsman_nodecore::settings::FACTORY_IP),
-            link_up: true,
+            ip: live.ip,
+            link_up: live.link_up,
             version: helmsman_nodecore::VERSION,
             board: BOARD,
             io_map: live.io_map.clone(),
@@ -653,179 +846,85 @@ pub fn view(boot: &Boot) -> api::NodeView {
             one_block: false,
             check: Some(live.check.clone()),
             firmware: None,
+            keeps_stop: KEEPS_STOP,
+            stopped: live.steps.as_ref().and_then(Sequence::stopped),
+            map_error: live.map_error.clone(),
         }
     })
 }
 
-/// The links as the signals list needs them (state.rs:334-348).
-fn link_states(live: &Live) -> Vec<LinkState> {
-    live.devices
-        .iter()
-        .map(|d| LinkState {
-            down: d.up == Some(false),
-            error: if d.up == Some(false) {
-                d.error.clone()
-            } else {
-                None
-            },
-        })
-        .collect()
-}
-
-/// Tells the Modbus server which shares a program's ports make writable
-/// (node.rs:753-759); there is no server here, but the view shows them.
-fn publish_share_masks(boot: &Boot, binds: &[bind::ShareBind], list: &[Share]) {
-    let (writable, bound) = bind::share_masks(binds, list);
-    boot.with(|live| {
-        live.bank.writable = writable;
-        live.bank.bound = bound;
-    });
-}
-
-/// The scan loop (node.rs:505-709): the one thread that owns the program.
-/// It takes a deploy or a control at the start of a scan, runs the program
-/// unless stopped, and publishes the outputs and every tenth scan the
-/// signals. The bench and report parts are left out.
+/// The scan loop (node.rs:592-751): the link tasks' turn, the steps the
+/// requests need, then the scan while the step machine says the program
+/// runs, paced by `pace::next`. The bench and the report line are left
+/// out; the report's link and address are kept.
 #[allow(clippy::too_many_lines)]
-fn scan_loop(boot: &Boot, first: Option<Program>) {
+fn scan_loop(sim: &Sim, boot: &Boot, mut runner: Runner) {
     let map = &boot.map;
     let shares: &[Share] = &map.shares;
     let mut image = Image::new(SIZES);
-    let mut running = first;
-    let mut binds = running
-        .as_ref()
-        .map(|p| bind::binds_of(p, map))
-        .unwrap_or_default();
-    let mut share_binds = running
-        .as_ref()
-        .map(|p| bind::share_binds_of(p, map))
-        .unwrap_or_default();
-    publish_share_masks(boot, &share_binds, shares);
-    let mut stopped = false;
     let start = Instant::now();
-    let mut tick = start + SCAN;
+    let us = |t: Instant| u64::try_from(t.saturating_duration_since(start).as_micros()).unwrap_or(u64::MAX);
+    let period_us = u64::try_from(SCAN.as_micros()).unwrap_or(10_000);
+    let mut due_us = period_us;
+    let mut last_report = start;
     let mut scan_count: u64 = 0;
-    while boot.is_alive() {
-        let wait = tick.saturating_duration_since(Instant::now());
+    loop {
+        let due = start + Duration::from_micros(due_us);
+        let wait = due.saturating_duration_since(Instant::now());
         if !wait.is_zero() {
             std::thread::sleep(wait);
         }
         if !boot.is_alive() {
             return;
         }
-        let deadline = tick;
-        tick += SCAN;
         let t0 = Instant::now();
-        let late_us = u32::try_from(t0.saturating_duration_since(deadline).as_micros()).unwrap_or(u32::MAX);
-        let was_late = t0 > deadline + SCAN;
+        let late_us = u32::try_from(t0.saturating_duration_since(due).as_micros()).unwrap_or(u32::MAX);
+        let was_late = t0 > due + SCAN;
 
-        let applying = lock(&boot.applying);
-        let pending = boot.with(|live| live.pending.take());
-        match pending {
-            Some(Pending::Deploy { name, source }) => {
-                let old_source = boot.with(|live| live.module.source.clone());
-                running = None;
-                let result = match compile(&source, SIZES) {
-                    Ok(p) => {
-                        binds = bind::binds_of(&p, map);
-                        share_binds = bind::share_binds_of(&p, map);
-                        publish_share_masks(boot, &share_binds, shares);
-                        running = Some(p);
-                        stopped = false;
-                        boot.with(|live| {
-                            live.module.name.clone_from(&name);
-                            live.module.source = source;
-                            live.module.state = Some(State::Running);
-                            live.module.scans = 0;
-                            live.module.late = 0;
-                            live.module.over = 0;
-                            live.module.last_overrun = None;
-                            live.module.exec = Ring::default();
-                            live.module.lateness = Ring::default();
-                        });
-                        Ok(())
-                    }
-                    Err(diags) => {
-                        let errors: Vec<String> =
-                            diags.iter().map(|d| format!("{}: {}", d.pos, d.msg)).collect();
-                        if !old_source.is_empty() {
-                            match compile(&old_source, SIZES) {
-                                Ok(p) => {
-                                    binds = bind::binds_of(&p, map);
-                                    share_binds = bind::share_binds_of(&p, map);
-                                    publish_share_masks(boot, &share_binds, shares);
-                                    running = Some(p);
-                                }
-                                Err(_) => boot.with(|live| {
-                                    live.module.state = Some(State::Faulted(String::from(
-                                        "deploy refused and the previous program could not be restored",
-                                    )));
-                                    live.outputs = [0; IO_BYTES];
-                                    bind::clear_share_outputs(&share_binds, shares, &mut live.bank.image);
-                                }),
-                            }
-                        }
-                        Err(errors)
-                    }
-                };
-                boot.with(|live| live.deployed = Some(result));
+        links(sim, boot);
+        for _ in 0..8 {
+            if !runner.drive() {
+                break;
             }
-            Some(Pending::Control(action)) => {
-                let state = match (action, running.as_mut()) {
-                    (Control::Stop, Some(_)) => {
-                        stopped = true;
-                        image.q.fill(0);
-                        "stopped"
-                    }
-                    (Control::Run, Some(_)) => {
-                        stopped = false;
-                        "running"
-                    }
-                    (Control::Restart, Some(p)) => {
-                        p.reset();
-                        image.q.fill(0);
-                        stopped = false;
-                        "running"
-                    }
-                    (_, None) => "unknown",
-                };
-                boot.with(|live| {
-                    live.controlled = Some(state);
-                    live.module.state = match state {
-                        "stopped" => Some(State::Stopped),
-                        "running" => Some(State::Running),
-                        _ => live.module.state.clone(),
-                    };
-                    if state == "stopped" {
-                        live.outputs = [0; IO_BYTES];
-                        bind::clear_share_outputs(&share_binds, shares, &mut live.bank.image);
-                    }
-                });
-            }
-            None => {}
         }
-        drop(applying);
+        if !boot.is_alive() {
+            return;
+        }
 
-        if let Some(p) = running.as_mut().filter(|_| !stopped) {
-            let (inputs, bank_in) = boot.with(|live| (live.inputs, live.bank.image));
+        let scans = boot.with(|live| live.steps.as_ref().is_some_and(Sequence::scans));
+        let Runner {
+            program,
+            binds,
+            share_binds,
+            ..
+        } = &mut runner;
+        if let Some(p) = program.as_mut().filter(|_| scans) {
+            let (inputs, bank_in, scan) = boot.with(|live| {
+                let scan = live.out.begin(&mut image.q, &mut image.m);
+                (live.inputs, live.out.bank.image, scan)
+            });
             image.i[..IO_BYTES].copy_from_slice(&inputs);
             let now = start.elapsed();
-            bind::apply_inputs(&binds, p, map, &inputs);
-            bind::apply_share_inputs(&share_binds, p, shares, &bank_in);
+            bind::apply_inputs(binds, p, map, &inputs);
+            bind::apply_share_inputs(share_binds, p, shares, &bank_in);
             let result = p.scan_at(&mut image, now);
             let mut bank_out = [0u8; iomap::SHARE_BYTES];
             if result.is_ok() {
-                bind::apply_outputs(&binds, p, map, &mut image.q[..IO_BYTES]);
-                bind::apply_share_outputs(&share_binds, p, shares, &mut bank_out);
+                bind::apply_outputs(binds, p, map, &mut image.q[..IO_BYTES]);
+                bind::apply_share_outputs(share_binds, p, shares, &mut bank_out);
             }
-            let share_ok = result.is_ok();
             let exec_us = u32::try_from(t0.elapsed().as_micros()).unwrap_or(u32::MAX);
             scan_count += 1;
             let outputs: [u8; IO_BYTES] = image.q[..IO_BYTES].try_into().unwrap_or([0; IO_BYTES]);
             let refresh = scan_count.is_multiple_of(10);
+            let signals = refresh.then(|| {
+                let links = boot.with(|live| link_states(live));
+                signals_of(p, map, &inputs, &outputs, &links)
+            });
             let faulted = result.as_ref().err().map(|f| format!("{f}"));
+            let next = pace::next(period_us, due_us, us(Instant::now()));
+            let node_ms = boot.node_ms();
             boot.with(|live| {
-                let signals = refresh.then(|| signals_of(p, map, &inputs, &outputs, &link_states(live)));
                 live.module.scans += 1;
                 live.module.exec.push(exec_us);
                 live.module.lateness.push(late_us);
@@ -833,19 +932,20 @@ fn scan_loop(boot: &Boot, first: Option<Program>) {
                     live.module.late += 1;
                     live.module.last_overrun = Some(t0);
                 }
-                if t0.elapsed() > SCAN {
+                if t0.elapsed() > SCAN || next.missed > 0 {
                     live.module.over += 1;
                 }
-                match &faulted {
-                    Some(text) => {
-                        live.module.state = Some(State::Faulted(text.clone()));
-                        live.outputs = [0; IO_BYTES];
-                        bind::clear_share_outputs(&share_binds, shares, &mut live.bank.image);
+                if let Some(text) = &faulted {
+                    live.module.state = Some(State::Faulted(text.clone()));
+                    live.out.zero();
+                    live.zeros.begin(node_ms);
+                    if let Some(s) = live.steps.as_mut() {
+                        s.fault();
                     }
-                    None => live.outputs = outputs,
-                }
-                if share_ok {
-                    bind::publish_share_outputs(&share_binds, shares, &bank_out, &mut live.bank.image);
+                } else {
+                    live.out.publish(scan, &outputs, |bank| {
+                        bind::publish_share_outputs(share_binds, shares, &bank_out, bank);
+                    });
                 }
                 if let Some(s) = signals {
                     live.module.signals = s;
@@ -853,25 +953,41 @@ fn scan_loop(boot: &Boot, first: Option<Program>) {
                     live.at = Some(t0);
                 }
             });
-            if faulted.is_some() {
-                stopped = true;
+            if let Some(text) = faulted {
+                eprintln!("fault: {text}");
             }
-        } else if scan_count.is_multiple_of(10) {
-            scan_count += 1;
-            boot.with(|live| {
-                live.seq += 1;
-                live.at = Some(t0);
-            });
+            due_us = next.at_us;
         } else {
+            if scan_count.is_multiple_of(10) {
+                boot.with(|live| {
+                    live.seq += 1;
+                    live.at = Some(t0);
+                });
+            }
             scan_count += 1;
+            due_us = pace::next(period_us, due_us, us(Instant::now())).at_us;
+        }
+        if ms(last_report.elapsed()) >= sim.report_ms {
+            last_report = Instant::now();
+            // node.rs:712-720: the link and the address as the stack has
+            // them. The stand-in has the settings' static address, and no
+            // DHCP lease to report.
+            let ip = match boot.settings.net {
+                Net::Static { ip, .. } => Some(ip),
+                Net::Dhcp => None,
+            };
+            boot.with(|live| {
+                live.link_up = true;
+                live.ip = ip;
+            });
         }
     }
 }
 
-/// The comms check, as the node's check task runs it (check.rs:45-131),
+/// The comms check, as the node's check task runs it (check.rs),
 /// asking the test tool's answers where the firmware dials a device. A
 /// device outside the node's subnet is failed first with the firmware's
-/// reason, whatever its answer (check.rs:84-86).
+/// reason, whatever its answer.
 pub fn run_check(sim: &Arc<Sim>, boot: &Arc<Boot>) {
     let text = boot.with(|live| live.check.text.clone());
     if let Ok(map) = iomap::parse(&text) {

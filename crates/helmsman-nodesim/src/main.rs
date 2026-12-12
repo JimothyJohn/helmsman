@@ -47,13 +47,16 @@ extern crate alloc;
 
 mod api;
 mod control;
+mod flash;
 mod node;
+mod runner;
 
 /// The firmware's own glue between a program's ports and the I/O map
 /// (crates/helmsman-node-p4/src/bind.rs), compiled here unchanged: it
 /// needs only helmsman-iec and helmsman-nodecore, so the stand-in runs the
-/// code the node runs.
+/// code the node runs. Some of it only the firmware calls.
 #[path = "../../helmsman-node-p4/src/bind.rs"]
+#[allow(dead_code)]
 mod bind;
 
 use std::collections::HashMap;
@@ -64,9 +67,11 @@ use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Instant;
 
+use helmsman_nodecore::restart::Cause;
 use helmsman_nodecore::settings::Settings;
 
-use node::{Boot, Live, Sim, Store};
+use flash::Flash;
+use node::{Boot, Live, Sim};
 
 /// What the command line asked for.
 struct Config {
@@ -99,6 +104,18 @@ fn read_file(flag: &str, path: &str) -> Result<String, String> {
     std::fs::read_to_string(path).map_err(|e| format!("{flag}: cannot read {path:?}: {e}"))
 }
 
+const FLAGS: [&str; 6] = [
+    "--listen",
+    "--control",
+    "--token",
+    "--io-map",
+    "--program",
+    "--reboot-ms",
+];
+
+/// Reads the command line. A refusal names the flag, argument or file at
+/// fault and never repeats what an unknown flag or a stray argument
+/// carried (it may be a token typed in the wrong place).
 fn parse_args(args: &[String]) -> Result<Config, String> {
     let mut cfg = Config {
         listen: SocketAddr::new(IpAddr::from([127, 0, 0, 1]), 0),
@@ -110,15 +127,28 @@ fn parse_args(args: &[String]) -> Result<Config, String> {
     };
     let mut it = args.iter();
     while let Some(arg) = it.next() {
+        if !arg.starts_with("--") {
+            return Err(String::from(
+                "unexpected argument (not shown); every value follows its flag",
+            ));
+        }
         let (flag, inline) = match arg.split_once('=') {
-            Some((f, v)) if f.starts_with("--") => (f, Some(v.to_string())),
-            _ => (arg.as_str(), None),
+            Some((f, v)) => (f, Some(v.to_string())),
+            None => (arg.as_str(), None),
         };
-        if !matches!(
-            flag,
-            "--listen" | "--control" | "--token" | "--io-map" | "--program" | "--reboot-ms"
-        ) {
-            return Err(format!("unknown flag {arg:?}"));
+        if !FLAGS.contains(&flag) {
+            // Only what can be said safely: a known flag it begins with,
+            // or the name up to `=`.
+            return Err(match FLAGS.iter().find(|f| flag.starts_with(**f)) {
+                Some(known) => format!("unknown flag: it begins with {known} but has more stuck to it (not shown)"),
+                None if inline.is_some() => format!("unknown flag {flag} (its value is not shown)"),
+                None => format!("unknown flag {flag}"),
+            });
+        }
+        if flag == "--token" && inline.is_some() {
+            return Err(String::from(
+                "--token: give the token as the next argument, not after = (not shown)",
+            ));
         }
         let value = match inline {
             Some(v) => v,
@@ -152,8 +182,11 @@ fn parse_args(args: &[String]) -> Result<Config, String> {
     Ok(cfg)
 }
 
-/// A node that was set up before: the factory record with the token the
-/// flag gives, and whatever program and map the flags put "on flash".
+/// A node that was set up before: the factory settings record with the
+/// token the flag gives, and on flash what the flags say. `--program` is
+/// that program on two records in a row, both stopped, as the bench seed
+/// writes it (node.rs:291-303), beside `--io-map`'s list if there is one;
+/// `--io-map` alone is one record of an empty program and that list.
 fn build(cfg: &Config) -> Result<Arc<Sim>, String> {
     let mut settings = Settings::factory();
     settings.token.clone_from(&cfg.token);
@@ -162,36 +195,35 @@ fn build(cfg: &Config) -> Result<Arc<Sim>, String> {
         // `Invalid` names the field and never the value.
         return Err(format!("--token: {e}"));
     }
-    let store = match (&cfg.program, &cfg.io_map) {
-        (None, None) => Store::default(),
-        (program, map) => {
-            let (name, source) = program
-                .as_ref()
-                .map_or(("", ""), |(n, s)| (n.as_str(), s.as_str()));
-            let map = map.as_deref().unwrap_or("");
-            Store::seeded(name, source, map).map_err(|e| {
-                let flag = if cfg.program.is_some() {
-                    "--program"
-                } else {
-                    "--io-map"
-                };
-                format!("{flag}: {e}")
-            })?
-        }
+    let mut flash = Flash::new(settings.clone());
+    let map = cfg.io_map.as_deref().unwrap_or("");
+    let seeded = match &cfg.program {
+        Some((name, source)) => flash
+            .write_record(name, source, map, true, || None)
+            .and_then(|()| flash.write_record(name, source, map, true, || None))
+            .map_err(|e| format!("--program: {e}")),
+        None if cfg.io_map.is_some() => flash
+            .write_record("", "", map, true, || None)
+            .map_err(|e| format!("--io-map: {e}")),
+        None => Ok(()),
     };
+    seeded?;
     let placeholder = Arc::new(Boot {
         started: Instant::now(),
         alive: AtomicBool::new(false),
         live: Mutex::new(Live::default()),
-        applying: Mutex::new(()),
+        exec: Mutex::new(()),
         map: helmsman_nodecore::iomap::IoMap::factory([0; 4], "rio"),
-        settings: settings.clone(),
+        plans: Vec::new(),
+        settings,
         conns: Mutex::new(HashMap::new()),
+        advance_ms: AtomicU64::new(0),
+        waiting: Mutex::new(None),
     });
     let sim = Arc::new(Sim {
-        settings,
         reboot_ms: cfg.reboot_ms,
-        store: Mutex::new(store),
+        report_ms: node::REPORT_EVERY_MS,
+        flash: Mutex::new(flash),
         faults: Mutex::new(HashMap::new()),
         answers: Mutex::new(HashMap::new()),
         log: Mutex::new(Vec::new()),
@@ -201,8 +233,10 @@ fn build(cfg: &Config) -> Result<Arc<Sim>, String> {
         released: Mutex::new(0),
         release_cv: Condvar::new(),
         conn_ids: AtomicU64::new(0),
+        hold: Mutex::new(None),
+        hold_cv: Condvar::new(),
     });
-    let first = node::boot(&sim);
+    let first = node::boot(&sim, Cause::PowerOn);
     *node::lock(&sim.boot) = first;
     Ok(sim)
 }
@@ -247,7 +281,7 @@ fn main() -> ExitCode {
         let _ = out.flush();
     }
     let for_control = Arc::clone(&sim);
-    std::thread::spawn(move || control::accept_loop(&for_control, &control_listener));
+    std::thread::spawn(move || control::accept_loop(&for_control, &control_listener, control_at));
     api::accept_loop(&sim, &api_listener);
     ExitCode::SUCCESS
 }
