@@ -1463,15 +1463,26 @@ the program stays stopped, and the next Run starts it from its initial
 values. On a running node the reply says what became of the program that
 was running (`module` and `status.state`): a deploy with a new list
 leaves it stopped; a plain deploy starts it again from its beginning, so
-its counters and timers begin again. If that program no longer compiles,
-no program is loaded and the reply says to deploy one.
+its counters and timers begin again. If the program loaded before cannot
+be loaded again, on a running or a stopped node, no program is loaded and
+the reply says to deploy one.
 
-A frame whose write reports a failure may still have reached flash. A
-deploy with a new list, or a list save, then says the new record is
-stored and loads at the next restart, instead of that nothing changed.
-The program in memory stays stopped on the list it was running with, and
-a plain deploy before the restart is written beside that list, never
-beside the stored one, and so replaces the stored record.
+**A write is judged by what flash holds.** After every write the node
+reads both copies back. If they hold exactly the record it meant to write
+(program, list and flag, as the newer of two records in a row), the write
+counts as done even when the flash driver reported an error, and the node
+goes on as after any save: a deploy with a new list or a list save
+restarts onto the stored pair. Anything else, including a read-back that
+fails, counts as not written.
+
+Rarely, a write that reports an error leaves one copy with the new record
+and the other unreadable. A deploy with a new list, or a list save, then
+says the new record is stored and loads at the next restart, instead of
+that nothing changed. The program in memory stays stopped on the list it
+was running with. A plain deploy before the restart is written beside that
+list, never beside the stored one, and so replaces the stored record. A
+list save before the restart is refused: what is stored differs from what
+runs, so the reply says to restart the node and then save the list.
 
 **A stored program that cannot be read** (neither flash copy reads, and
 they are not blank) is never written over by anything but a deploy. A Stop

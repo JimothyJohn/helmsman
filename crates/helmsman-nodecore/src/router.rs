@@ -979,7 +979,7 @@ pub fn faulted_at_start(name: &str, action: &str) -> Response {
             "module": name,
             "action": action,
             "status": { "state": "faulted" },
-            "error": "the program started and faulted on its first scan; it is stopped and its outputs are off",
+            "error": "the program started and faulted on its first scan; it is stopped and its outputs are being set to zero (a device keeps its last outputs until its link is back)",
         }),
     )
 }
@@ -995,7 +995,7 @@ pub fn stop_pending(name: &str) -> Response {
             "action": "stop",
             "status": { "state": "stopped" },
             "saved": false,
-            "error": "the program is stopped and its outputs are off, but the node has not confirmed yet that it wrote this down; if it restarts now it still comes back stopped",
+            "error": "the program is stopped and its outputs are being set to zero, but the node has not confirmed yet that it wrote this down; if it restarts now it still comes back stopped",
         }),
     )
 }
@@ -1033,7 +1033,8 @@ pub fn deploy_refused(errors: &[String]) -> Response {
 /// program `name` is in now. "stopped": a deploy with a new list stopped
 /// it first; "running": the program before it was loaded again and
 /// started from its beginning. [`deploy_refused`] is for a node that was
-/// stopped already, where nothing changed.
+/// stopped already: its program stays stopped, loaded again for the check
+/// (its variables start from their initial values at the next Run).
 #[must_use]
 pub fn deploy_refused_after(name: &str, errors: &[String], state: &str) -> Response {
     let error = if state == "running" {
@@ -1052,16 +1053,15 @@ pub fn deploy_refused_after(name: &str, errors: &[String], state: &str) -> Respo
     )
 }
 
-/// The reply when a deploy did not compile on a node whose program was
-/// running, and that program could not be loaded again: nothing is loaded
-/// now.
+/// The reply when a deploy did not compile and the program loaded before
+/// it could not be loaded again: nothing is loaded now.
 #[must_use]
 pub fn deploy_refused_unloaded(errors: &[String]) -> Response {
     Response::json(
         422,
         &json!({
             "status": { "state": "stopped" },
-            "error": "the program does not compile, so it was not deployed. The program that was running was stopped for the check and no longer compiles, so no program is loaded now: deploy one",
+            "error": "the program does not compile, so it was not deployed. The program that was loaded before could not be loaded again, so no program is loaded now: deploy one",
             "errors": errors,
         }),
     )

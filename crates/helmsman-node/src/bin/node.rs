@@ -846,7 +846,13 @@ impl Runner {
                 kept: false,
             };
         };
+        let before = s.program().map(|p| (p.slot, p.seq));
+        let diverged = state::with(self.shared, |live| live.diverged);
         let result = match (what, j) {
+            (What::Map(_), _) if diverged => {
+                println!("flash: list not saved; what is stored differs from what runs since a save failed");
+                Err(flash::StoreError::Flash)
+            }
             (What::Stored, _) => s.write_flag(stopped),
             // Beside the list this boot runs on, never flash's: after a
             // frame that failed but landed, flash may hold a list the
@@ -870,11 +876,20 @@ impl Runner {
             .filter(|p| p.map == self.boot_list)
             .map(|p| (p.name.clone(), p.source.clone()));
         let loaded = self.program.is_some();
+        let changed = s.program().map(|p| (p.slot, p.seq)) != before;
         let kept = state::with(self.shared, |live| {
-            loaded
+            let kept = loaded
                 && stored
                     .as_ref()
-                    .is_some_and(|(n, src)| *n == live.module.name && *src == live.module.source)
+                    .is_some_and(|(n, src)| *n == live.module.name && *src == live.module.source);
+            // A failed write that still changed the record parts flash
+            // from what runs; flash holding what runs joins them again.
+            if result.is_err() && changed && !kept {
+                live.diverged = true;
+            } else if kept {
+                live.diverged = false;
+            }
+            kept
         });
         OnFlash {
             ok: result.is_ok(),

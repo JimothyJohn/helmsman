@@ -45,14 +45,15 @@ pub const START_BURST: u32 = 20;
 pub const START_EVERY_MS: u64 = 60_000;
 /// Answers kept at most (about 600 bytes), however requests arrive. Only
 /// once the log is full does an answer go: first one past every reply's
-/// wait ([`ANSWER_KEEP_MS`]), then a Stop's (one read already first), then
-/// one read already that is not a start's, and only then the oldest.
-/// Stops are the only requests that come in a flood (never refused, never
-/// queued), and a Stop's reply reads its answer within one 10 ms poll, so
-/// four connections leave at most four unread. Every other request is one
-/// job at a time and holds its connection until its reply, so 24 answers
-/// that are not Stops' take more than a reply's wait to arrive unless
-/// starts come faster than about 48 a second.
+/// wait ([`ANSWER_KEEP_MS`]), then a Stop's that was read, then one read
+/// that is not a start's (a start's is read again after its first scan),
+/// then the oldest that is not an unread Stop's. A Stop's unread answer
+/// goes only past its wait, or if every kept answer is one. Each of the
+/// four connections waits for one reply at a time, so at most four Stops'
+/// answers are unread within a reply's wait, and 24 leaves room for every
+/// other answer that can still be read. A start's answer can go before
+/// its first-scan read only if more than 20 answers that are not Stops'
+/// come within that 500 ms.
 pub const ANSWERS_KEPT: usize = 24;
 /// An answer this old (by the clock [`Sequence::ask`] is given) is past
 /// every reply's wait: a deploy's is 5 s, a start's 5 s and then 500 ms
@@ -549,17 +550,15 @@ impl Sequence {
         }
         self.answers.retain(|k| k.ticket != ticket);
         if self.answers.len() >= ANSWERS_KEPT {
-            // Full: first one past every reply's wait, then a Stop's (read
-            // already first), then one read already that is not a start's
-            // (a start's is read again after its first scan), and only
-            // then the oldest.
+            // Full: see [`ANSWERS_KEPT`] for the order.
             let now = self.now_ms;
             let first = |f: &dyn Fn(&Kept) -> bool| self.answers.iter().position(f);
             let stop = |k: &Kept| matches!(k.answer, Answer::Stopped { .. });
+            let read = |k: &Kept| k.read.0.get();
             let at = first(&|k| now.saturating_sub(k.at_ms) > ANSWER_KEEP_MS)
-                .or_else(|| first(&|k| stop(k) && k.read.0.get()))
-                .or_else(|| first(&stop))
-                .or_else(|| first(&|k| k.read.0.get() && !matches!(k.answer, Answer::Running { .. })))
+                .or_else(|| first(&|k| stop(k) && read(k)))
+                .or_else(|| first(&|k| read(k) && !matches!(k.answer, Answer::Running { .. })))
+                .or_else(|| first(&|k| !(stop(k) && !read(k))))
                 .unwrap_or(0);
             self.answers.remove(at);
         }

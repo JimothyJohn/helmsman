@@ -223,7 +223,19 @@ impl Store {
     ) -> Result<(), StoreError> {
         self.fresh()?;
         let written = self.write_slot(name, source, map, stopped);
-        self.reread();
+        // Judged by what flash holds: a write whose call failed but whose
+        // frame is there, read back from both slots as the newest of two
+        // records in a row, is written (S8: the record is known). A re-read
+        // that fails is `Bad` here, so it never matches.
+        let landed = matches!(
+            self.reread(),
+            ProgramFound::Good(p)
+                if p.name == name && p.source == source && p.map == map && p.stopped == stopped
+        );
+        if written.is_err() && landed {
+            println!("flash: the write reported an error, but both slots read back the record it meant");
+            return Ok(());
+        }
         written
     }
 

@@ -175,6 +175,11 @@ pub struct Live {
     pub stop_names: Vec<(Ticket, Option<String>)>,
     /// A deploy's checker lines, for its reply.
     pub refused: Vec<(Ticket, Vec<String>)>,
+    /// A write failed in this boot and left flash holding a record other
+    /// than the one before it, and flash does not hold the loaded program
+    /// on the list it runs on: a list save would pair a list with a
+    /// program nobody ran with it, so it is refused until the restart.
+    pub diverged: bool,
     /// The zeros' way to the devices.
     pub zeros: Zeros,
     /// The reply of the request being saved went out.
@@ -206,6 +211,7 @@ impl Default for Live {
             jobs: Vec::new(),
             stop_names: Vec::new(),
             refused: Vec::new(),
+            diverged: false,
             zeros: Zeros::new(&[]),
             flushed: false,
             map_error: None,

@@ -171,16 +171,17 @@ async fn stream(socket: &mut TcpSocket<'_>, ctx: &Ctx) {
 /// Hands a request to the step machine with what it carries; wakes the
 /// scan loop to carry it out.
 fn take(ctx: &Ctx, ask: Ask, job: Option<Job>) -> Result<Ticket, Refused> {
-    take_seen(ctx, ask, job).map(|(t, _)| t)
+    take_seen(ctx, ask, job).map(|(t, ..)| t)
 }
 
-/// [`take`], and whether the program was running when the request was
-/// taken (read in the same lock hold).
-fn take_seen(ctx: &Ctx, ask: Ask, job: Option<Job>) -> Result<(Ticket, bool), Refused> {
+/// [`take`], and whether a program was running, and whether one was
+/// loaded, when the request was taken (read in the same lock hold).
+fn take_seen(ctx: &Ctx, ask: Ask, job: Option<Job>) -> Result<(Ticket, bool, bool), Refused> {
     let now = embassy_time::Instant::now().as_millis();
     state::with(ctx.shared, |live| {
         let steps = live.steps.as_mut().ok_or(Refused::Busy)?;
         let running = steps.scans();
+        let loaded = live.module.state.is_some();
         let t = steps.ask(ask, now)?;
         if let Some(job) = job {
             // One request at a time is under way: what came before is done.
@@ -188,7 +189,7 @@ fn take_seen(ctx: &Ctx, ask: Ask, job: Option<Job>) -> Result<(Ticket, bool), Re
             live.jobs.push((t, job));
         }
         live.flushed = false;
-        Ok((t, running))
+        Ok((t, running, loaded))
     })
 }
 
@@ -310,7 +311,10 @@ async fn perform(effect: Effect, ctx: &Ctx) -> Response {
                         .borrow()
                         .as_ref()
                         .is_some_and(|s| s.program().is_some_and(|p| p.map == text));
-                    let why = if landed {
+                    let diverged = state::with(ctx.shared, |live| live.diverged);
+                    let why = if diverged && !landed {
+                        DIVERGED_LIST
+                    } else if landed {
                         LIST_LANDED
                     } else if unreadable(ctx) {
                         UNREADABLE_LIST
@@ -342,7 +346,7 @@ fn firmware_fetch(fetch: FetchRequest, ctx: &Ctx) -> Response {
 
 async fn deploy(name: String, source: String, ctx: &Ctx) -> Response {
     let bytes = source.len();
-    let (t, was_running) = match take_seen(
+    let (t, was_running, was_loaded) = match take_seen(
         ctx,
         Ask::Deploy,
         Some(Job::Deploy {
@@ -365,7 +369,7 @@ async fn deploy(name: String, source: String, ctx: &Ctx) -> Response {
             "too big to keep on flash: it runs until the node restarts, then the program before it is loaded, stopped",
         ),
         Some(Answer::Faulted) => router::faulted_at_start(&name, "deploy"),
-        Some(Answer::DeployRefused) => refusal_reply(ctx, t, was_running),
+        Some(Answer::DeployRefused) => refusal_reply(ctx, t, was_running, was_loaded),
         Some(Answer::NotSaved { stopped_saved }) => {
             router::start_not_saved(&name, Control::Restart, stopped_saved)
         }
@@ -375,7 +379,7 @@ async fn deploy(name: String, source: String, ctx: &Ctx) -> Response {
 }
 
 async fn deploy_map(name: String, source: String, io_map: String, ctx: &Ctx) -> Response {
-    let (t, was_running) = match take_seen(
+    let (t, was_running, was_loaded) = match take_seen(
         ctx,
         Ask::DeployMap,
         Some(Job::DeployMap {
@@ -393,7 +397,7 @@ async fn deploy_map(name: String, source: String, io_map: String, ctx: &Ctx) -> 
     }
     match got {
         Some(Answer::Restarting) => router::deployed_on_map(&name, &io_map),
-        Some(Answer::DeployRefused) => refusal_reply(ctx, t, was_running),
+        Some(Answer::DeployRefused) => refusal_reply(ctx, t, was_running, was_loaded),
         Some(Answer::NotSaved { .. }) => {
             // A frame whose write failed may still have landed: then the
             // pair is on flash and the next restart loads it.
@@ -414,11 +418,8 @@ async fn deploy_map(name: String, source: String, io_map: String, ctx: &Ctx) -> 
 
 /// A deploy that did not compile: nothing changed on a node that was
 /// stopped; on one that ran, the reply says what became of its program.
-fn refusal_reply(ctx: &Ctx, t: Ticket, was_running: bool) -> Response {
+fn refusal_reply(ctx: &Ctx, t: Ticket, was_running: bool, was_loaded: bool) -> Response {
     let errors = take_errors(ctx, t);
-    if !was_running {
-        return router::deploy_refused(&errors);
-    }
     let (name, running, unloaded) = state::with(ctx.shared, |live| {
         let steps = live.steps.as_ref();
         (
@@ -429,8 +430,11 @@ fn refusal_reply(ctx: &Ctx, t: Ticket, was_running: bool) -> Response {
                 .is_some_and(|s| s.why == helmsman_nodecore::runstate::Why::NotLoaded),
         )
     });
-    if unloaded {
+    if unloaded && was_loaded {
         return router::deploy_refused_unloaded(&errors);
+    }
+    if !was_running {
+        return router::deploy_refused(&errors);
     }
     router::deploy_refused_after(&name, &errors, if running { "running" } else { "stopped" })
 }
@@ -446,6 +450,7 @@ fn unreadable(ctx: &Ctx) -> bool {
 
 const DEPLOY_MAP_LANDED: &str = "the node could not confirm that the program and the list were written to flash, but they are there now; it did not restart onto them. The program that was loaded before, if any, is loaded again, stopped, and the new program and list load at the node's next restart. A program deployed before then is stored with the list the node runs on now, which replaces them";
 const LIST_LANDED: &str = "the node could not confirm that the list was written to flash, but it is there now; it did not restart onto it. The program is stopped, on the list it had until the node restarts, and the new list loads at the next restart. A program deployed before then is stored with the list the node runs on now, which replaces the new one";
+const DIVERGED_LIST: &str = "the list was not saved and nothing was changed: what is stored on this node differs from what it runs, since an earlier save could not be confirmed. Restart the node to load what is stored, then save the list again";
 const UNREADABLE_SETTINGS: &str = "the program stored on this node cannot be read, so the settings were not saved and nothing was changed. Deploy a program to repair the store, then save the settings again";
 const UNREADABLE_LIST: &str = "the program stored on this node cannot be read, so the list was not saved and nothing was changed. Deploy a program with this list to repair the store";
 
