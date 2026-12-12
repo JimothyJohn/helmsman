@@ -2066,6 +2066,20 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
       id: nodesim-review-leftovers
       asked: 2026-12-12
       by: session 18eea7e8
+- [ ] **A dropped connection in the device-setup client sometimes reports a raw I/O error** — `helmsman-devconf`'s test `a_read_is_not_retried_twice` failed once on CI's macOS job (dev run 49004753897, 2026-12-12): the client answered `Io(InvalidInput)` where "no response" is expected, and its neighbour `a_dropped_connection_is_never_retried_on_a_write` flaked the same way on 2026-11-29. Read from the log, not reproduced: on macOS a write that races the far end's close returns EINVAL, and the client seems to map only a read-side close to "no response". If so the fault is in the client's error mapping, and an engineer would see a raw system error where the device simply dropped the connection.
+      result: the race reproduced in a loop on macOS; a dropped connection reports "no response" whichever side notices first; both tests pass 200 runs in a row
+      est: 3h
+      difficulty: med
+      id: devconf-dropped-connection-io-error
+      asked: 2026-12-12
+      by: session 18eea7e8
+- [ ] **Two green PRs broke dev together** — #745 (tag limits) and #761 (Skipper stop fix) each passed their checks and merged on 2026-12-12; together a test in helmsman-io no longer compiled and dev's gate went red until a follow-up fix. dev stopped requiring branches to be up to date on 2026-11-06 and nothing updates an open PR when dev moves (2026-12-03), so a PR opened days earlier (#745 was a draft from before #761) is checked against a dev that no longer exists. A cheap guard: when a draft is marked ready, or a PR is more than a day behind dev, its checks run on the merge with today's dev before auto-merge.
+      result: a stale PR cannot merge on checks from an old dev; or the decision that the red push run on dev is guard enough, written in CLAUDE.md
+      est: 3h
+      difficulty: med
+      id: stale-pr-merges-on-old-checks
+      asked: 2026-12-12
+      by: session 18eea7e8
 
 
 ## Accounts and organizations (interview 2026-12-05)
