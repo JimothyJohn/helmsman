@@ -9365,6 +9365,7 @@ mod too_big_steps_tests;
 // 2026-12-05) ----
 
 mod steer_notes_tests;
+mod steer_notes_lost_tests;
 
 // ---- Enter for the deployment, on a box (Nick, 2026-12-03) ----
 

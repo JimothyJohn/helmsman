@@ -28,12 +28,12 @@ const MAX: usize = 8;
 /// The words the page puts before the notes in a request, as observed.
 const ENVELOPE: &str = "The engineer added";
 
-fn ins(h: &Harness) -> &Instruct {
+pub(super) fn ins(h: &Harness) -> &Instruct {
     &h.app.sim.as_ref().expect("the simulation").instruct
 }
 
 /// Which of the row's end buttons the last frame drew.
-fn end_buttons(h: &Harness) -> Vec<&'static str> {
+pub(super) fn end_buttons(h: &Harness) -> Vec<&'static str> {
     ["agent stop", "agent send", "agent deploy"]
         .into_iter()
         .filter(|k| h.has(k))
@@ -50,21 +50,21 @@ fn assert_only(h: &Harness, key: &str, when: &str) {
     );
 }
 
-fn focus_box(h: &mut Harness) {
+pub(super) fn focus_box(h: &mut Harness) {
     let at = h.rect("agent instruction").center();
     h.click(at);
     h.frame(vec![]);
 }
 
 /// Types `text` into the box, as a person does.
-fn type_in(h: &mut Harness, text: &str) {
+pub(super) fn type_in(h: &mut Harness, text: &str) {
     focus_box(h);
     h.frame(vec![Event::Text(text.into())]);
     h.frame(vec![]);
 }
 
 /// Empties the box with the keyboard: select all, then Backspace.
-fn clear_box(h: &mut Harness) {
+pub(super) fn clear_box(h: &mut Harness) {
     focus_box(h);
     let all = |pressed| Event::Key {
         key: Key::A,
@@ -81,7 +81,7 @@ fn clear_box(h: &mut Harness) {
 
 /// Shift+Tab from nothing focused, one move and an idle frame at a time,
 /// until the keyboard is on `key` (Tab in the box is a tab character).
-fn tab_onto(h: &mut Harness, key: &str) {
+pub(super) fn tab_onto(h: &mut Harness, key: &str) {
     h.ctx
         .memory_mut(|m| m.surrender_focus(m.focused().unwrap_or(eframe::egui::Id::NULL)));
     h.frame(vec![]);
@@ -96,14 +96,14 @@ fn tab_onto(h: &mut Harness, key: &str) {
 }
 
 /// Types `text` into the box and presses Enter in it.
-fn note(h: &mut Harness, text: &str) {
+pub(super) fn note(h: &mut Harness, text: &str) {
     type_in(h, text);
     tap_key(h, Key::Enter);
     h.frame(vec![]);
 }
 
 /// The text of the last message of the last request.
-fn last_message(h: &mut Harness) -> String {
+pub(super) fn last_message(h: &mut Harness) -> String {
     let (_, req) = sim(h).link.sent.last().cloned().expect("a request");
     let body: serde_json::Value = serde_json::from_str(&req.body).expect("a JSON body");
     let m = body["messages"]
@@ -118,7 +118,7 @@ fn last_message(h: &mut Harness) -> String {
 /// The notes a message lists: the "- " lines straight after the last
 /// line that opens a list of notes (an answer asked again names the late
 /// notes first, then all of them), and how many such openings there are.
-fn listed(message: &str) -> (usize, Vec<String>) {
+pub(super) fn listed(message: &str) -> (usize, Vec<String>) {
     let lines: Vec<&str> = message.lines().collect();
     let opens: Vec<usize> = (0..lines.len())
         .filter(|&k| lines[k].trim_start().starts_with(ENVELOPE))
@@ -136,13 +136,13 @@ fn listed(message: &str) -> (usize, Vec<String>) {
 }
 
 /// The record of the newest version in History: its title and its page.
-fn last_record(h: &mut Harness) -> String {
+pub(super) fn last_record(h: &mut Harness) -> String {
     let rev = sim(h).proj.revisions().last().cloned().expect("a version");
     format!("{}\n{}", rev.what, rev.page.unwrap_or_default())
 }
 
 /// The page with `instruction` sent, the request out.
-fn working(instruction: &str) -> Harness {
+pub(super) fn working(instruction: &str) -> Harness {
     let mut h = page();
     type_and_send(&mut h, instruction);
     assert!(ins(&h).busy(), "the run is under way");
@@ -151,7 +151,7 @@ fn working(instruction: &str) -> Harness {
 }
 
 /// A failure of the request in flight: the service answered 500.
-fn fail(h: &mut Harness) {
+pub(super) fn fail(h: &mut Harness) {
     let v = sim(h);
     let (seq, _) = v.link.sent.last().cloned().expect("a request");
     v.link.inbox.push(crate::claude::Incoming::Status {

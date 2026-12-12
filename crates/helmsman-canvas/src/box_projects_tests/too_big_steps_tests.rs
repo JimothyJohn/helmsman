@@ -2043,7 +2043,14 @@ fn on_a_box_a_step_cut_off_that_splits_saves_its_parts_and_the_plan_goes_on() {
 
 /// The box's Agent ends the turn in flight with `stop` and `why` halfway
 /// through the code. How many messages the page sent after it.
-fn box_stopped(b: &Bench, jar: &Jar, h: &mut Harness, sent: &mut Vec<PReq>, stop: &str, why: &str) -> usize {
+pub(super) fn box_stopped(
+    b: &Bench,
+    jar: &Jar,
+    h: &mut Harness,
+    sent: &mut Vec<PReq>,
+    stop: &str,
+    why: &str,
+) -> usize {
     use crate::box_agent::Incoming;
     let n = asked(h);
     let seq = h.bv().chat_sent.last().expect("a message").seq;

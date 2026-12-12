@@ -11,7 +11,7 @@ use super::too_big_steps_tests::{
 };
 use super::*;
 
-fn type_in(h: &mut Harness, text: &str) {
+pub(super) fn type_in(h: &mut Harness, text: &str) {
     let at = h.rect("agent instruction").center();
     h.click(at);
     h.frame(vec![]);
@@ -19,14 +19,14 @@ fn type_in(h: &mut Harness, text: &str) {
     h.frame(vec![]);
 }
 
-fn note(h: &mut Harness, text: &str) {
+pub(super) fn note(h: &mut Harness, text: &str) {
     type_in(h, text);
     gap_tap(h, egui::Key::Enter);
     h.frame(vec![]);
 }
 
 /// Every text the last frame drew.
-fn texts(h: &Harness) -> Vec<String> {
+pub(super) fn texts(h: &Harness) -> Vec<String> {
     fn walk(s: &egui::Shape, out: &mut Vec<String>) {
         match s {
             egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
@@ -42,7 +42,7 @@ fn texts(h: &Harness) -> Vec<String> {
 }
 
 /// The texts a pointer resting on `key` brings up, joined.
-fn tip_of(h: &mut Harness, key: &str) -> String {
+pub(super) fn tip_of(h: &mut Harness, key: &str) -> String {
     let away = egui::pos2(2.0, 2.0);
     h.frame(vec![Event::PointerMoved(away)]);
     h.frame(vec![]);
@@ -66,7 +66,7 @@ fn tip_of(h: &mut Harness, key: &str) -> String {
 }
 
 /// The words of every message the page sent the box's Agent from `from`.
-fn messages_from(h: &mut Harness, from: usize) -> Vec<String> {
+pub(super) fn messages_from(h: &mut Harness, from: usize) -> Vec<String> {
     h.bv().chat_sent[from..]
         .iter()
         .map(|q| {
@@ -298,7 +298,7 @@ const ALL_NOTES: &str = "The engineer added, while this was under way:";
 
 /// The "- " lines after the last full list of notes in `message`, and how
 /// many full lists it has.
-fn listed(message: &str) -> (usize, Vec<String>) {
+pub(super) fn listed(message: &str) -> (usize, Vec<String>) {
     let lines: Vec<&str> = message.lines().collect();
     let opens: Vec<usize> = (0..lines.len())
         .filter(|&k| lines[k].trim() == ALL_NOTES)
