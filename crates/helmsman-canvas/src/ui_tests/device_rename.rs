@@ -395,11 +395,70 @@ fn a_point_renamed_with_a_space_through_the_pencil_is_saved_with_an_underscore()
     assert!(!got.contains("light switch"), "{got}");
 }
 
-/// The point's pencil is enabled as its device's is: on a box's running
-/// map with nobody signed in and no project open, the device's pencil
-/// opens no form, and the point's opens no question.
+/// The texts drawn in the last frame.
+fn drawn(h: &Harness) -> Vec<String> {
+    fn walk(shape: &egui::Shape, out: &mut Vec<String>) {
+        match shape {
+            egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+            egui::Shape::Text(t) => out.push(t.galley.job.text.clone()),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    h.shapes.iter().for_each(|c| walk(&c.shape, &mut out));
+    out
+}
+
+/// A pencil on a point row is enabled whenever the project can be written
+/// (docs/FEATURES.md, "Rename a point with its pencil", changed
+/// 2026-12-12 from "enabled as its device row's pencil is"): a device the
+/// Edit form cannot open (a profile nothing here knows) greys its own
+/// pencil, while its point's pencil, inside the pane's default width,
+/// still opens the rename question a double click opens.
 #[test]
-fn a_point_pencil_is_enabled_as_its_devices_pencil_is() {
+fn a_point_pencil_is_enabled_whenever_the_project_can_be_written() {
+    let mut h = Harness::new(App::sim());
+    {
+        let sim = h.app.sim.as_mut().unwrap();
+        sim.proj.create("mine", None);
+        sim.proj.add_file(
+            helmsman_project::IO_MAP,
+            "device rio device:acme-widget 10.0.0.57\nin part bool rio ch:X\n".into(),
+        );
+    }
+    h.press("pane devices");
+    h.wait(0.3);
+    let left = h.rect("left").right();
+    assert!(
+        left <= crate::editor::LEFT_W + 8.0,
+        "the pane at its default width: it ends at {left}"
+    );
+    h.press("edit device rio");
+    h.wait(0.2);
+    assert!(!h.has("device form"), "setup: the device's own pencil is greyed");
+    assert!(h.has("rename point part"), "a pencil on the point");
+    let r = h.rect("rename point part");
+    assert!(
+        r.left() >= 0.0 && r.right() <= left + 1.0,
+        "the pencil {r:?} is inside the pane, which ends at {left}"
+    );
+    h.press("rename point part");
+    h.wait(0.2);
+    assert!(
+        h.has("rename form"),
+        "the point's pencil opens the rename question though its device's pencil is greyed"
+    );
+    assert!(
+        (h.rect("left").right() - left).abs() <= 1.0,
+        "the pane kept its width"
+    );
+}
+
+/// Where the project cannot be written (a box with nobody signed in, whose
+/// map is a file on the box), the point's pencil is greyed: it opens
+/// nothing, and hovering it says why, never what it would do.
+#[test]
+fn a_point_pencil_is_greyed_with_its_reason_where_the_project_cannot_be_written() {
     let mut h = Harness::new(App::boxed());
     h.wait(0.2);
     h.app.boxv.as_mut().unwrap().state.io_map = Some(
@@ -408,24 +467,28 @@ fn a_point_pencil_is_enabled_as_its_devices_pencil_is() {
     h.wait(0.2);
     h.press("pane devices");
     h.wait(0.3);
-    assert!(h.has("point part"), "the point is listed");
-    assert!(h.has("edit device rio"), "its device's pencil");
-    h.press("edit device rio");
-    h.wait(0.2);
-    let device_opens = h.has("device form");
-    if device_opens {
-        h.press("device cancel");
-        h.wait(0.2);
-    }
+    let left = h.rect("left").right();
     assert!(
-        h.has("rename point part"),
-        "a pencil on the point as on its device"
+        left <= crate::editor::LEFT_W + 8.0,
+        "the pane at its default width: it ends at {left}"
+    );
+    assert!(h.has("rename point part"), "the pencil is shown, greyed");
+    let before = drawn(&h);
+    let at = h.rect("rename point part").center();
+    h.frame(vec![Event::PointerMoved(at)]);
+    h.wait(1.0);
+    let tip: Vec<String> = drawn(&h).into_iter().filter(|t| !before.contains(t)).collect();
+    let tip = tip.join(" ");
+    assert!(!tip.trim().is_empty(), "hovering the greyed pencil says why");
+    assert!(
+        !tip.to_lowercase().starts_with("rename"),
+        "the tip is the reason, not what the pencil would do: {tip}"
     );
     h.press("rename point part");
     h.wait(0.2);
-    assert_eq!(
-        h.has("rename form"),
-        device_opens,
-        "the point's pencil opens its question exactly when the device's opens its form"
+    assert!(!h.has("rename form"), "the greyed pencil opens nothing");
+    assert!(
+        (h.rect("left").right() - left).abs() <= 1.0,
+        "the pane kept its width"
     );
 }

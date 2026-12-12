@@ -877,6 +877,280 @@ fn the_pages_read_of_the_new_list_with_the_save_out_never_says_nothing_was_sent(
     a_save_out_is_never_called_nothing_sent(Ending::ListRead);
 }
 
+/// Two deploys, each ended by typing with its list save out, both saves
+/// held: the first deploy's, then the second's.
+fn two_saves_out() -> Rig {
+    let mut r = Rig::recording();
+    r.deploy_until(is_list_save);
+    r.p().open_file("main.st");
+    r.p().current_mut().unwrap().text = second();
+    r.steps(4);
+    assert!(
+        !r.deploy().busy(),
+        "setup: the first deploy ended: {:?}",
+        r.deploy()
+    );
+    // The Skipper back on the first list; the second deploy has another:
+    // the switch renamed, in the list and the program alike.
+    r.steps(30);
+    r.p().open_file(helmsman_project::IO_MAP);
+    r.p().current_mut().unwrap().text = MAP_IO.replace("light_switch", "switch_one");
+    r.p().open_file("main.st");
+    r.p().current_mut().unwrap().text = MAIN_ST.replace("light_switch", "switch_one");
+    r.steps(4);
+    r.sk.writes.clear();
+    r.deploy_until(is_list_save);
+    assert_eq!(
+        r.sk.late.iter().filter(|(q, _)| is_list_save(q)).count(),
+        2,
+        "setup: both saves are held"
+    );
+    r.p().current_mut().unwrap().text = MAIN_ST.into();
+    r.steps(4);
+    assert!(
+        !r.deploy().busy(),
+        "setup: the second deploy ended: {:?}",
+        r.deploy()
+    );
+    r
+}
+
+/// The held save `nth` (0 the first deploy's, 1 the second's) answered
+/// 500, the firmware's refusal to write the list.
+fn refuse_save(r: &mut Rig, nth: usize) {
+    let at: Vec<usize> =
+        r.sk.late
+            .iter()
+            .enumerate()
+            .filter(|(_, (q, _))| is_list_save(q))
+            .map(|(i, _)| i)
+            .collect();
+    let at = at[nth];
+    r.sk.late[at].1.status = 500;
+    r.sk.late[at].1.body = r#"{"error":"the map could not be written"}"#.into();
+    // Answered before any other held save.
+    let held = r.sk.late.remove(at);
+    r.sk.late.insert(0, held);
+    r.late(is_list_save);
+}
+
+/// The first deploy's save answer comes last, an error: it speaks for the
+/// first deploy only, never for the second, whose own save is still
+/// unanswered.
+#[test]
+fn an_earlier_deploys_late_save_answer_never_speaks_for_a_later_one() {
+    let mut r = two_saves_out();
+    let case = "the second deploy, ended with its save out";
+    refuse_save(&mut r, 0);
+    let why = r.reason(case);
+    assert!(
+        !why.to_lowercase().contains("did not save"),
+        "{case}: the first deploy's answer speaks for it: {why}"
+    );
+    says_the_save_went(&mut r, case, None);
+}
+
+/// The second deploy's own save is answered first, a refusal: that answer
+/// is the second deploy's, and its message says the Skipper did not save
+/// the list, though the first deploy's save is still unanswered.
+#[test]
+fn a_later_deploys_save_refusal_answered_first_speaks_for_it() {
+    let mut r = two_saves_out();
+    let case = "the second deploy's save refused before the first's answer";
+    refuse_save(&mut r, 1);
+    let why = r.reason(case);
+    assert!(
+        why.to_lowercase().contains("did not save"),
+        "{case}: its own refusal: {why}"
+    );
+    says_the_save_went(&mut r, case, Some(Fate::Error));
+}
+
+// ---- Round 4 (the reviewer's round 2 on the save-out endings) ----
+
+/// The Skipper's list read after a save-out ending (the deploy's own
+/// re-reads are over by then).
+fn is_list_read(q: &PReq) -> bool {
+    q.call.on_node() && q.method == "GET" && q.url == "/api/io_map"
+}
+
+/// A recording deploy ended by typing with its list save out, the save's
+/// answer held; with `hold_read`, the list read that follows is held too.
+fn ended_with_the_save_out(hold_read: bool) -> Rig {
+    let mut r = Rig::recording();
+    r.deploy_until(is_list_save);
+    if hold_read {
+        r.sk.hold = Some(is_list_read);
+    }
+    r.p().open_file("main.st");
+    r.p().current_mut().unwrap().text = second();
+    r.steps(4);
+    assert!(!r.deploy().busy(), "setup: it ended: {:?}", r.deploy());
+    r
+}
+
+/// The held answer `pick` picks, given `status` and `body` in its place.
+fn answer_held_as(r: &mut Rig, pick: fn(&PReq) -> bool, status: u16, body: &str) {
+    let at =
+        r.sk.late
+            .iter()
+            .position(|(q, _)| pick(q))
+            .expect("setup: the answer is held");
+    r.sk.late[at].1.status = status;
+    r.sk.late[at].1.body = body.into();
+    r.late(pick);
+}
+
+/// N1. The save's late answer is no refusal when it is no answer at all
+/// (status 0) or the router's 504 "did not finish ... in time; it may
+/// still happen": the list was saved, or still may be. The page says the
+/// Skipper did not say whether it saved, never that it did not save; a
+/// wait that ran out says so. The read that follows decides, and when
+/// that read fails too, the text claims neither.
+#[test]
+fn a_late_save_answer_that_is_no_refusal_never_says_it_did_not_save() {
+    let not_finished = String::from_utf8(helmsman_nodecore::router::not_finished("list save").body).unwrap();
+    for (what, status, body) in [("no answer", 0, String::new()), ("504", 504, not_finished)] {
+        for read_fails in [false, true] {
+            let case = format!("{what}, the read after it fails: {read_fails}");
+            let mut r = ended_with_the_save_out(read_fails);
+            answer_held_as(&mut r, is_list_save, status, &body);
+            if read_fails {
+                answer_held_as(&mut r, is_list_read, 500, r#"{"error":"internal error"}"#);
+            }
+            let why = r.reason(&case);
+            let low = why.to_lowercase();
+            assert!(!low.contains("did not save"), "{case}: {why}");
+            assert!(
+                low.contains("did not say whether"),
+                "{case}: says it did not say: {why}"
+            );
+            if read_fails {
+                assert!(!low.contains("saved the new"), "{case}: claims neither: {why}");
+            }
+            if status == 0 {
+                assert!(
+                    low.contains("timed out") || low.contains("no answer") || low.contains("did not answer"),
+                    "{case}: says no answer came: {why}"
+                );
+            }
+        }
+    }
+}
+
+/// The read that follows a save-out ending gets no answer. The page is
+/// a Skipper's: what it says names the Skipper, never "the box".
+#[test]
+fn a_failed_read_after_a_save_out_ending_speaks_of_the_skipper() {
+    let mut r = ended_with_the_save_out(true);
+    r.late(is_list_save);
+    answer_held_as(&mut r, is_list_read, 0, "");
+    let case = "no answer to the read";
+    let why = r.reason(case);
+    assert!(why.contains("could not be read"), "{case}: {why}");
+    assert!(
+        !why.to_lowercase().contains("the box"),
+        "{case}: the Skipper's page: {why}"
+    );
+}
+
+/// N1, the other side: a definite refusal of the save (409 until the
+/// check passed, 422 a bad line) says it did not save.
+#[test]
+fn a_late_save_refusal_says_it_did_not_save() {
+    for (status, body) in [
+        (409, r#"{"error":"the list was not checked"}"#),
+        (422, r#"{"error":"line 2: no such device"}"#),
+    ] {
+        let case = format!("{status}");
+        let mut r = ended_with_the_save_out(false);
+        answer_held_as(&mut r, is_list_save, status, body);
+        let why = r.reason(&case);
+        assert!(why.to_lowercase().contains("did not save"), "{case}: {why}");
+    }
+}
+
+/// N2. With the save out, the page's own read of the Skipper's list comes
+/// back with exactly the list this deploy sent, before the save's answer
+/// is handled: the save landed. The deploy goes on and sends the program
+/// it replayed with that list (the frozen rule: once the Skipper has the
+/// list, the program replayed with it goes), whether the save's answer
+/// then comes or is lost.
+#[test]
+fn the_skippers_list_read_as_the_one_sent_counts_as_the_save_landed() {
+    for answered in [true, false] {
+        let case = format!("the save's answer comes later: {answered}");
+        let mut r = Rig::recording();
+        r.deploy_until(is_list_save);
+        let saved = r.sk.view.io_map.clone();
+        r.sk.cut_stream = true;
+        for _ in 0..60 {
+            r.steps(1);
+            if r.h.bv().state.io_map.as_deref() == Some(saved.as_str()) {
+                break;
+            }
+        }
+        assert_eq!(
+            r.h.bv().state.io_map.as_deref(),
+            Some(saved.as_str()),
+            "setup: {case}: the page read the list it sent"
+        );
+        if answered {
+            r.late(is_list_save);
+        } else {
+            r.sk.late.retain(|(q, _)| !is_list_save(q));
+        }
+        r.steps(60);
+        assert!(matches!(r.deploy(), Deploy::Done(_)), "{case}: {:?}", r.deploy());
+        the_pair_is_whole(&mut r, &case);
+    }
+}
+
+/// N3. The read after a save-out ending answered 401: the text says the
+/// list could not be read and asks for the Skipper's token, as any 401
+/// from the Skipper does; it never stays "reading ... again".
+#[test]
+fn a_401_to_the_read_after_a_save_out_ending_asks_for_the_token() {
+    let mut r = ended_with_the_save_out(true);
+    r.late(is_list_save);
+    answer_held_as(&mut r, is_list_read, 401, r#"{"error":"a token is needed"}"#);
+    let case = "a 401 to the read";
+    let why = r.reason(case);
+    let low = why.to_lowercase();
+    assert!(
+        !low.contains("reading the skipper's i/o list again"),
+        "{case}: {why}"
+    );
+    assert!(low.contains("could not be read"), "{case}: {why}");
+    assert!(
+        low.contains("token") && low.contains("sign in (top right)"),
+        "{case}: asks for the token: {why}"
+    );
+}
+
+/// N5. After a save-out ending, the module editor deploys a program and
+/// it is done. The ended deploy's late answers (the save's, the read's)
+/// never replace that newer message.
+#[test]
+fn a_late_answer_of_an_ended_deploy_never_replaces_a_newer_message() {
+    let mut r = ended_with_the_save_out(true);
+    // The Skipper back from its restart.
+    r.steps(20);
+    r.sk.hold = None;
+    let source = r.sk.view.module.as_ref().unwrap().source.clone();
+    r.p().track_module("first_time", &source);
+    r.p().module.as_mut().unwrap().text = source.replace("enable := 0;", "enable := 1;");
+    r.p().deploy_module();
+    r.steps(10);
+    let Deploy::Done(done) = r.deploy().clone() else {
+        panic!("setup: the module deploy is done: {:?}", r.deploy())
+    };
+    r.late(is_list_save);
+    assert_eq!(r.deploy(), &Deploy::Done(done.clone()), "the save's late answer");
+    r.late(is_list_read);
+    assert_eq!(r.deploy(), &Deploy::Done(done), "the read's late answer");
+}
+
 /// On until the new list is saved on the Skipper, which is restarting.
 fn until_saved(r: &mut Rig) {
     for _ in 0..60 {

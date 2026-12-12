@@ -6675,6 +6675,75 @@ fn on_a_skippers_page_the_agent_gets_its_io_list() {
     assert!(first.contains("names of at most 32 characters"), "{first}");
 }
 
+/// Round 4 of the #684 salvage (the reviewer's nit): the project names
+/// the drive's in:0.0 `start`, where the Skipper has `light`, and the
+/// Skipper's own `start` is on in:0.1. That merge is refused (a project
+/// point is a Skipper point of its name only as that very point). The
+/// Agent is then told the truth: the Skipper's list as the Skipper has
+/// it, `start` on in:0.1 and `light` on in:0.0, with the refusal naming
+/// `start`, and never the refused line as if the Skipper had it. Without
+/// the Skipper's `start` there, the Agent may reuse that name.
+#[test]
+fn a_refused_list_leaves_the_agent_the_skippers_own_points() {
+    use crate::instruct_tests::LAMP;
+    let line = "device drive enip-io 192.168.33.1 config=1 o2t=112:36 t2o=100:16 rpi_ms=20\n";
+    let b = Bench::new();
+    let jar = Jar::default();
+    let ctx = egui::Context::default();
+    let mut v = page(&b, &jar, Some(("alice", ALICE)));
+    make(
+        &b,
+        &jar,
+        &mut v.projects,
+        "line",
+        &[
+            ("main.st", LAMP),
+            (
+                helmsman_project::IO_MAP,
+                &format!("{line}in  start bool drive in:0.0\n"),
+            ),
+        ],
+    );
+    v.projects.open_file("main.st");
+    settle(&b, &jar, &mut v.projects);
+    v.watches_node = true;
+    v.state.io_map = Some(format!(
+        "{line}in  light bool drive in:0.0\nin  start bool drive in:0.1\n"
+    ));
+    v.state.io_map_node = true;
+    v.tick(&ctx);
+    let made = v
+        .projects
+        .for_skipper()
+        .expect("setup: the Skipper's list is read");
+    assert!(
+        !made.refused.is_empty(),
+        "setup: the merge is refused: {:?}",
+        made.map
+    );
+    v.instruct.draft = "latch the lamp with start and stop".into();
+    v.send_instruction(&ctx);
+    assert_eq!(v.chat_sent.len(), 1, "{:?}", v.instruct.outcome);
+    let j: Json = serde_json::from_str(&v.chat_sent[0].body).unwrap();
+    let message = j["message"].as_str().unwrap().to_string();
+    let devices = message
+        .split_once("<io_devices>")
+        .and_then(|(_, r)| r.split_once("</io_devices>"))
+        .map_or_else(|| panic!("no io_devices: {message}"), |(d, _)| d.to_string());
+    let lines = crate::skipper_map_tests::lines_of(&devices);
+    assert!(
+        devices.contains("cannot go to this Skipper") && devices.contains("start"),
+        "the refusal, naming start: {devices}"
+    );
+    for l in ["in start bool drive in:0.1", "in light bool drive in:0.0"] {
+        assert!(lines.iter().any(|x| x == l), "the Skipper's own `{l}`: {devices}");
+    }
+    assert!(
+        !lines.iter().any(|x| x == "in start bool drive in:0.0"),
+        "the refused line is not the Skipper's: {devices}"
+    );
+}
+
 /// Nick 2026-11-29, from a recording on a Skipper's page: "I want to turn
 /// on the motor" changed the drive's `enable` and Apply was locked. On a
 /// Skipper's page the devices of the Skipper's own I/O list name their
@@ -10865,6 +10934,23 @@ mod skipper_names {
         new: &str,
         channel: &[&str],
     ) {
+        let why = refused_with_nothing_sent(users, main, old);
+        assert!(
+            why.contains(old) && why.contains(new) && channel.iter().any(|c| why.contains(c)),
+            "names {old}, {new} and the channel {channel:?}: {why}"
+        );
+        assert!(
+            why.to_lowercase().contains("in the program"),
+            "says to use {new} in the program (or name the point {old}): {why}"
+        );
+    }
+
+    /// `main` with `users` as io.map, deployed to the recording's Skipper:
+    /// refused before anything reaches it, naming `old`, with io.map on
+    /// the page and on the box exactly the user's (no `sim` line added).
+    /// The reason.
+    #[track_caller]
+    fn refused_with_nothing_sent(users: &str, main: &str, old: &str) -> String {
         let b = Bench::new();
         let jar = Jar::default();
         let mut h = skippers_page(
@@ -10888,20 +10974,14 @@ mod skipper_names {
         let Deploy::Failed(why) = &deploy else {
             panic!("{old}: refused: {deploy:?}")
         };
-        assert!(
-            why.contains(old) && why.contains(new) && channel.iter().any(|c| why.contains(c)),
-            "names {old}, {new} and the channel {channel:?}: {why}"
-        );
-        assert!(
-            why.to_lowercase().contains("in the program"),
-            "says to use {new} in the program (or name the point {old}): {why}"
-        );
+        assert!(why.contains(old), "names {old}: {why}");
         assert_eq!(
             io_map(&mut h).as_deref(),
             Some(users),
             "{old}: io.map is the user's, no sim line ({deploy:?})"
         );
         assert_eq!(b.json("/api/projects/first_time/files/io.map")["text"], users);
+        why.clone()
     }
 
     /// An input: the Skipper's `iologik_e1213_di_00` on di:0, named
@@ -10929,6 +11009,51 @@ mod skipper_names {
             "vmax",
             "speed",
             &["out:8"],
+        );
+    }
+
+    /// R-1's dodges (round 4). The placeholder for the old name is already
+    /// in io.map, saved by an earlier deploy, so the page adds nothing:
+    /// the port would still read a `sim` where the real input is. Refused,
+    /// naming it, nothing sent.
+    #[test]
+    fn a_saved_placeholder_for_a_renamed_skipper_points_old_name_is_refused_never_simulated() {
+        let users = format!(
+            "device IO device:moxa-iologik-e1213 192.168.33.60\nin  start bool IO ch:DI-00\n{}\nin  iologik_e1213_di_00 bool sim\n",
+            crate::placeholders::HEADER
+        );
+        refused_with_nothing_sent(
+            &users,
+            "PROGRAM first_time\nVAR_INPUT\n  iologik_e1213_di_00 : BOOL;\nEND_VAR\nVAR_OUTPUT\n  seen : BOOL;\nEND_VAR\nseen := iologik_e1213_di_00;\nEND_PROGRAM\n",
+            "iologik_e1213_di_00",
+        );
+    }
+
+    /// The output renamed on a device the project renamed too (the
+    /// Skipper's `drive` is the project's `motor`): refused the same way,
+    /// naming both names and the channel.
+    #[test]
+    fn a_program_output_renamed_on_a_renamed_device_is_refused_never_simulated() {
+        a_renamed_skipper_point_the_program_reads_is_refused(
+            "device motor enip-io 192.168.33.1 config=1 o2t=112:36 t2o=100:16 rpi_ms=20\nout speed int motor out:8:u32\n",
+            "PROGRAM first_time\nVAR_OUTPUT\n  vmax : INT;\nEND_VAR\nvmax := 5;\nEND_PROGRAM\n",
+            "vmax",
+            "speed",
+            &["out:8"],
+        );
+    }
+
+    /// The project names the Skipper's di:0 `start` and gives the old
+    /// name `iologik_e1213_di_00` to another point (the drive's in:0.0,
+    /// the Skipper's `enabled`). FEATURES (W1): a point under a real
+    /// Skipper point's name is refused unless it is that point. Refused,
+    /// naming it, nothing sent.
+    #[test]
+    fn the_old_name_of_a_renamed_skipper_point_on_another_point_is_refused() {
+        refused_with_nothing_sent(
+            "device IO device:moxa-iologik-e1213 192.168.33.60\nin  start bool IO ch:DI-00\ndevice drive enip-io 192.168.33.1 config=1 o2t=112:36 t2o=100:16 rpi_ms=20\nin  iologik_e1213_di_00 bool drive in:0.0\n",
+            "PROGRAM first_time\nVAR_INPUT\n  iologik_e1213_di_00 : BOOL;\nEND_VAR\nVAR_OUTPUT\n  seen : BOOL;\nEND_VAR\nseen := iologik_e1213_di_00;\nEND_PROGRAM\n",
+            "iologik_e1213_di_00",
         );
     }
 

@@ -1334,6 +1334,32 @@ fn every_module_refusal_a_skipper_gives_says_what_the_skipper_means() {
     }
 }
 
+/// N4 (review round 2). A 503 to a module deploy whose words are not the
+/// busy refusal's, nor restarting nor updating (older firmware: "the scan
+/// loop did not take the program in time", after which the program may
+/// still run later), shows the Skipper's own words and never claims that
+/// nothing was changed.
+#[test]
+fn an_unknown_503_to_a_module_deploy_shows_the_skippers_words_and_claims_nothing() {
+    let words = "the scan loop did not take the program in time";
+    let reply = helmsman_nodecore::http::Response::error(503, words);
+    for to_node in [false, true] {
+        let (why, dirty) = refused_module(to_node, &reply);
+        let low = why.to_lowercase();
+        assert!(
+            why.contains(words),
+            "to_node {to_node}: the Skipper's words: {why}"
+        );
+        assert!(!low.contains("nothing was changed"), "to_node {to_node}: {why}");
+        assert!(
+            !low.contains("busy"),
+            "to_node {to_node}: not the busy refusal: {why}"
+        );
+        assert!(!low.contains("keeps running"), "to_node {to_node}: {why}");
+        assert!(dirty, "to_node {to_node}: the edits stay");
+    }
+}
+
 /// A box has no module PUT: it answers the editor's deploy with its own
 /// error (`{"error": "method not allowed"}`, 405, as its router answers
 /// any method a path does not take). Nothing was changed on the box, so

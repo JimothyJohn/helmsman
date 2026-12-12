@@ -169,11 +169,29 @@ fn a_device_by_its_profile_at_a_host_needs_no_scan() {
     assert!(m.map.contains("in  n int rio in:2:u32\n"), "{}", m.map);
 }
 
+/// A plant engineer reads the refusal (CLAUDE.md, "Errors a user
+/// meets"): the point, its device and the channel, in plain words. The
+/// transport's io.map keyword (`enip-io`, `modbus-tcp`) is not a word for
+/// them; "EtherNet/IP" or "Modbus TCP" may name it, or nothing.
 #[test]
 fn a_channel_the_profile_lacks_is_refused_by_name() {
     let p = "device rio device:moxa-iologik-e1213 192.168.33.60\nin  x bool rio ch:DI-99\n";
     let m = for_skipper(Some(p), NODE, &profiles, &nothing);
-    assert_eq!(m.refused, ["x: rio has no channel DI-99 on enip-io"]);
+    assert_eq!(m.refused.len(), 1, "{:?}", m.refused);
+    plain_channel_refusal(&m.refused[0], "x", "rio", "DI-99");
+}
+
+/// A refusal of `point` on `device` for a channel the unit lacks, in a
+/// plant engineer's words.
+#[track_caller]
+fn plain_channel_refusal(r: &str, point: &str, device: &str, channel: &str) {
+    assert!(
+        r.contains(point) && r.contains(device) && r.contains(channel) && r.contains("no channel"),
+        "names {point}, {device} and {channel}: {r}"
+    );
+    for id in ["enip-io", "modbus-tcp"] {
+        assert!(!r.contains(id), "the transport's keyword {id}: {r}");
+    }
 }
 
 #[test]
@@ -524,14 +542,12 @@ fn a_skipper_line_that_does_not_parse_does_not_cost_the_project_its_names() {
 fn a_new_point_on_a_channel_the_skippers_device_lacks_is_refused_by_name() {
     let project = "device IO device:moxa-iologik-e1213 192.168.33.60\nin  light_switch bool IO ch:DI-00\nout lamp bool IO ch:DO-99 safe=false\n";
     let m = for_skipper(Some(project), &recorded(), &profiles, &nothing);
-    assert!(
-        m.refused
-            .iter()
-            .any(|r| r.contains("lamp") && r.contains("DO-99")),
-        "refused by name: {:?} (notes {:?})",
-        m.refused,
-        m.notes
-    );
+    let r = m
+        .refused
+        .iter()
+        .find(|r| r.contains("lamp") && r.contains("DO-99"))
+        .unwrap_or_else(|| panic!("refused by name: {:?} (notes {:?})", m.refused, m.notes));
+    plain_channel_refusal(r, "lamp", "IO", "DO-99");
 }
 
 /// `lamp` on a channel of one of the Skipper's devices where the page has
@@ -654,12 +670,15 @@ fn a_project_point_takes_its_own_channel_never_the_skippers_point_of_that_name()
         .into_iter()
         .filter(|l| l.split(' ').nth(1) == Some("start"))
         .collect();
-    assert!(
-        !starts.iter().any(|l| l.ends_with(" in:0.1")),
-        "start is bound to a channel the project did not give it:\n{}",
-        m.map
-    );
+    // A refused map is sent nowhere; what the Agent is told then is
+    // pinned by `a_refused_list_leaves_the_agent_the_skippers_own_points`
+    // (box_projects_tests.rs): the Skipper's own `start` on in:0.1.
     if m.refused.is_empty() {
+        assert!(
+            !starts.iter().any(|l| l.ends_with(" in:0.1")),
+            "start is bound to a channel the project did not give it:\n{}",
+            m.map
+        );
         both_take(&m.map);
         assert_eq!(starts, ["in start bool drive in:0.0"], "{}", m.map);
         let said = format!("{:?} {:?}", m.words(), m.notes);

@@ -690,10 +690,12 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   `box_projects_tests::skipper_names::a_device_the_library_knows_*`,
   `ui_tests::device_io`.
 - **Rename a point with its pencil.** Each point row in the Devices tab
-  has a pencil (`rename point <name>`), enabled as its device row's
-  pencil is, that opens the rename question a double click opens
-  (`rename form`); a name typed with spaces is saved with `_`. The pane
-  keeps its default width. Tests: `ui_tests::device_rename`.
+  has a pencil (`rename point <name>`), enabled whenever the project can
+  be written (as a double click and the menu's Rename are, even on a row
+  whose device pencil is greyed), that opens the rename question a double
+  click opens (`rename form`); where the project cannot be written it is
+  greyed and its tooltip says why. A name typed with spaces is saved with
+  `_`. The pane keeps its default width. Tests: `ui_tests::device_rename`.
 - **A deploy to a Skipper never reaches another device's point** (card
   `skipper-wrong-unit`, 2026-11-30). On a Skipper's page, Deploy and Deploy
   on the sheet compare the project's io.map with the Skipper's I/O list
