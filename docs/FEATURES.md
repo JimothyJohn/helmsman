@@ -417,14 +417,28 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   run and came after a note (a reply of words only, a question,
   included) is asked again with it, and the outcome is the second
   answer's. A failed request is not asked again: its outcome lists the
-  notes and says when one was not sent. A run takes 8 notes: the ninth is refused, what
+  notes and says when one was not sent. A note counts as sent once a
+  request carrying it was answered, an error status included; one whose
+  request never reached the service (connection refused) was not sent.
+  However a run ends (Stop, a failure, a limit, a plan ended early, a
+  plan on a copy held, named or applied) its outcome lists every note
+  as "You added: ..." and says "Your note was not sent ..." (or "notes
+  were") for those no answered request carried; those lines are never
+  counted as checks that did not pass. A run takes 8 notes: the ninth is refused, what
   was typed stays and Send's tip says so. A blank note is no note; a
   note with line breaks or that imitates the list stays one note. A new
   run, or one after Stop, starts with none. The applied change's History
-  record keeps the notes, a stopped or failed run's never reach a later
-  change. On a box the same, step requests and the moment a step is
-  being saved included. Tests:
-  `ui_tests::steer_notes`, `box_projects_tests::steer_notes_tests`.
+  record keeps only the notes a request of that change carried, a
+  stopped or failed run's never reach a later change. On a box the same,
+  step requests and the moment a step is being saved included: the next
+  step carries a note typed then; a note typed while the last step is
+  being saved comes too late, so the plan ends as it would have ("All 3
+  steps applied", nothing more asked, step 3 saved once) and the
+  outcome lists the note as not sent. While a question card waits for
+  its answer the box takes no note and its tip says to answer first.
+  Tests: `ui_tests::steer_notes`, `ui_tests::steer_notes_lost`,
+  `box_projects_tests::steer_notes_tests`,
+  `box_projects_tests::steer_notes_lost_tests`.
 - **Show Changes.** `agent show changes` with a change held: the Code tab
   shows the proposed file read-only (`st proposed`, `changes code note`)
   and the canvas the proposed diagram under the banner "Proposed change,

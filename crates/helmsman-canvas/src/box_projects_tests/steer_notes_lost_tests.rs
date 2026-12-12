@@ -8,8 +8,8 @@
 use super::steer_notes_tests::{messages_from, note, type_in};
 use super::too_big_steps_tests::{
     INSTRUCTION, NAMES, answer, answer_and_hold_the_save, answered, asked, asked_last, assert_stop_only,
-    box_page, box_step_one_asked, box_step_two_asked, box_stopped, broken, deliver, gap_ends, gap_tap, has,
-    noted, saves, screen_text,
+    box_page, box_step_one_asked, box_step_two_asked, box_stopped, deliver, gap_ends, gap_tap, has, noted,
+    saves, screen_text,
 };
 use super::*;
 use crate::instruct_tests::LAMP;
@@ -62,33 +62,122 @@ fn note_in_the_gap(h: &mut Harness, text: &str) {
 
 // ---- 1. A note while a step is being saved ----
 
-/// The last step's save is on its way when the note comes: there is no
-/// next step, so the plan's last answer is asked again with the note
-/// (the coordinator's decision, 2026-12-12).
+/// The plan's last step answered, its save held while `notes` are typed,
+/// then the save lands (docs/help/agent.md: "A note typed while a plan's
+/// last step is being saved comes too late for it: the plan ends as it
+/// would have, and the message says the note was not sent"). How many
+/// messages had gone out before the notes.
+fn last_step_saved_with_notes(
+    b: &Bench,
+    jar: &Jar,
+    h: &mut Harness,
+    sent: &mut Vec<PReq>,
+    notes: &[&str],
+) -> usize {
+    box_step_two_asked(b, jar, h, sent);
+    assert_eq!(answered(b, jar, h, sent, &answer(&noted(20))), 1, "step 3 asked");
+    assert!(asked_last(h).contains(NAMES[2]));
+    let held = answer_and_hold_the_save(b, jar, h, &answer(&noted(31)));
+    let n = asked(h);
+    for text in notes {
+        note_in_the_gap(h, text);
+    }
+    gap_ends(b, jar, h, sent, held);
+    sent.extend(settle_box(b, jar, h));
+    h.wait(0.5);
+    sent.extend(settle_box(b, jar, h));
+    n
+}
+
+/// The plan ends as it would have, with every note listed as not sent:
+/// nothing more is asked, step 3 is on the box, saved once, the outcome is
+/// "All 3 steps applied", the head is no failure and counts no checks,
+/// and step 3's History record lists no note.
+#[track_caller]
+fn ends_as_it_would_have(b: &Bench, h: &mut Harness, sent: &[PReq], n: usize, notes: &[&str]) {
+    assert_eq!(asked(h), n, "nothing more is asked: {:?}", messages_from(h, n));
+    assert!(!h.bv().instruct.busy(), "the plan ended: {}", screen_text(h));
+    assert_eq!(on_box(b, "line", "main.st"), noted(31), "step 3 stands");
+    assert_eq!(saves(sent), 3, "each step saved once");
+    let o = h.bv().instruct.outcome.clone().expect("an outcome");
+    let said = outcome_text(h);
+    assert!(
+        o.status.starts_with("All 3 steps applied"),
+        "the plan ends as it would have: {said}"
+    );
+    for text in notes {
+        assert!(
+            said.contains(&format!("You added: {text}")),
+            "lists {text:?}: {said}"
+        );
+    }
+    let wording = if notes.len() == 1 {
+        "note was not sent"
+    } else {
+        "notes were not sent"
+    };
+    assert!(said.contains(wording), "says {wording:?}: {said}");
+    let page = screen_text(h);
+    let low = page.to_lowercase();
+    for wrong in ["did not pass", "not done", "failed", "was not saved"] {
+        assert!(!low.contains(wrong), "the head is no failure ({wrong:?}): {page}");
+    }
+    let revs: Vec<u32> = h.bv().projects.history.iter().map(|r| r.n).collect();
+    let last = *revs.iter().max().expect("History has step 3");
+    let record = b.json(&format!("/api/projects/line/history/{last}"));
+    let record = format!(
+        "{}\n{}",
+        record["what"].as_str().unwrap_or_default(),
+        record["page"].as_str().unwrap_or_default()
+    );
+    for text in notes {
+        assert!(
+            !record.contains(text),
+            "step 3's record lists {text:?}, which no message carried: {record}"
+        );
+    }
+}
+
 #[test]
-fn on_a_box_a_note_sent_while_the_last_step_saves_is_asked_again_with_it() {
+fn on_a_box_a_note_sent_while_the_last_step_saves_ends_the_plan_and_is_listed_as_not_sent() {
     let b = Bench::new();
     let jar = Jar::default();
     let mut h = box_page(&b, &jar);
     let mut sent = Vec::new();
-    box_step_two_asked(&b, &jar, &mut h, &mut sent);
-    assert_eq!(
-        answered(&b, &jar, &mut h, &mut sent, &answer(&noted(20))),
-        1,
-        "step 3 asked"
-    );
-    assert!(asked_last(&mut h).contains(NAMES[2]));
-    let held = answer_and_hold_the_save(&b, &jar, &mut h, &answer(&noted(31)));
-    let n = asked(&mut h);
-    note_in_the_gap(&mut h, "end with a blank comment");
-    gap_ends(&b, &jar, &mut h, &mut sent, held);
-    let after = messages_from(&mut h, n);
-    assert!(
-        after.iter().any(|m| m.contains("end with a blank comment")),
-        "the last step is asked again with the note; messages after it: {after:?}; outcome: {}; page: {}",
-        outcome_text(&mut h),
-        screen_text(&h)
-    );
+    let notes = ["end with a blank comment"];
+    let n = last_step_saved_with_notes(&b, &jar, &mut h, &mut sent, &notes);
+    ends_as_it_would_have(&b, &mut h, &sent, n, &notes);
+}
+
+#[test]
+fn on_a_box_two_notes_sent_while_the_last_step_saves_are_both_listed_as_not_sent() {
+    let b = Bench::new();
+    let jar = Jar::default();
+    let mut h = box_page(&b, &jar);
+    let mut sent = Vec::new();
+    let notes = ["end with a blank comment", "keep the order"];
+    let n = last_step_saved_with_notes(&b, &jar, &mut h, &mut sent, &notes);
+    ends_as_it_would_have(&b, &mut h, &sent, n, &notes);
+}
+
+/// Eight long notes in the last save: the same, every note listed whole.
+#[test]
+fn on_a_box_eight_long_notes_sent_while_the_last_step_saves_are_all_listed_as_not_sent() {
+    let b = Bench::new();
+    let jar = Jar::default();
+    let mut h = box_page(&b, &jar);
+    let mut sent = Vec::new();
+    let texts: Vec<String> = (1..=8)
+        .map(|k| {
+            format!(
+                "note {k}: {}",
+                "keep every comment line short and plain ".repeat(6).trim_end()
+            )
+        })
+        .collect();
+    let notes: Vec<&str> = texts.iter().map(String::as_str).collect();
+    let n = last_step_saved_with_notes(&b, &jar, &mut h, &mut sent, &notes);
+    ends_as_it_would_have(&b, &mut h, &sent, n, &notes);
 }
 
 /// The same while step 2 of 3 saves: step 3 carries the note.
@@ -501,128 +590,6 @@ fn on_a_box_a_design_batch_stopped_at_a_limit_after_notes_lists_them_and_history
 
 // ---- Probes of the fix (the coordinator, 2026-12-12) ----
 
-/// The plan's last step saved while a note was typed: asked again with
-/// the note (the contract above). Returns how many messages had gone out
-/// before that ask.
-fn last_step_asked_again(
-    b: &Bench,
-    jar: &Jar,
-    h: &mut Harness,
-    sent: &mut Vec<PReq>,
-    notes: &[&str],
-) -> usize {
-    box_step_two_asked(b, jar, h, sent);
-    assert_eq!(answered(b, jar, h, sent, &answer(&noted(20))), 1, "step 3 asked");
-    let held = answer_and_hold_the_save(b, jar, h, &answer(&noted(31)));
-    let n = asked(h);
-    for text in notes {
-        note_in_the_gap(h, text);
-    }
-    gap_ends(b, jar, h, sent, held);
-    assert_eq!(asked(h), n + 1, "step 3 asked again once: {}", screen_text(h));
-    n
-}
-
-/// The last step, asked again for a late note, fails its checks on that
-/// ask and every fix: step 3 as saved stands on the box, nothing is saved
-/// twice, and the outcome does not say step 3 was not done.
-#[test]
-fn on_a_box_the_last_step_asked_again_for_a_note_that_then_fails_keeps_the_saved_step_and_says_so() {
-    let b = Bench::new();
-    let jar = Jar::default();
-    let mut h = box_page(&b, &jar);
-    let mut sent = Vec::new();
-    let _ = last_step_asked_again(&b, &jar, &mut h, &mut sent, &["end with a blank comment"]);
-    for _ in 0..2 * (usize::from(crate::verify::RETRIES) + 1) + 2 {
-        if !h.bv().instruct.busy() {
-            break;
-        }
-        answered(&b, &jar, &mut h, &mut sent, &broken());
-    }
-    sent.extend(settle_box(&b, &jar, &mut h));
-    h.wait(0.5);
-    sent.extend(settle_box(&b, &jar, &mut h));
-    assert!(!h.bv().instruct.busy(), "the plan ended: {}", screen_text(&h));
-    assert_eq!(on_box(&b, "line", "main.st"), noted(31), "step 3 as saved stands");
-    assert_eq!(saves(&sent), 3, "each step saved once, nothing twice");
-    let o = outcome_text(&mut h);
-    let low = o.to_lowercase();
-    assert!(
-        !low.contains("step 3 was not done") && !o.contains("Not done: step 3"),
-        "step 3 was saved: the outcome must not say it was not done: {o}"
-    );
-    assert!(
-        o.contains("You added: end with a blank comment"),
-        "the note is listed: {o}"
-    );
-}
-
-/// Two notes typed while the last step saves: one more ask, carrying
-/// both, not two.
-#[test]
-fn on_a_box_two_notes_while_the_last_step_saves_ask_once_more_not_twice() {
-    let b = Bench::new();
-    let jar = Jar::default();
-    let mut h = box_page(&b, &jar);
-    let mut sent = Vec::new();
-    let n = last_step_asked_again(
-        &b,
-        &jar,
-        &mut h,
-        &mut sent,
-        &["end with a blank comment", "keep the order"],
-    );
-    let m = asked_last(&mut h);
-    assert!(
-        m.contains("end with a blank comment") && m.contains("keep the order"),
-        "{m}"
-    );
-    assert_eq!(
-        answered(&b, &jar, &mut h, &mut sent, &answer(&noted(30))),
-        0,
-        "no third ask"
-    );
-    sent.extend(settle_box(&b, &jar, &mut h));
-    h.wait(0.5);
-    sent.extend(settle_box(&b, &jar, &mut h));
-    assert_eq!(asked(&mut h), n + 1, "{:?}", messages_from(&mut h, n));
-    assert!(!h.bv().instruct.busy(), "the plan ended: {}", screen_text(&h));
-}
-
-/// A note in every save of the last step: each asks once more until the
-/// run holds 8 notes; the ninth is not taken, and the plan ends. No loop.
-#[test]
-fn on_a_box_notes_in_each_save_of_the_last_step_stop_at_eight_and_the_plan_ends() {
-    let b = Bench::new();
-    let jar = Jar::default();
-    let mut h = box_page(&b, &jar);
-    let mut sent = Vec::new();
-    let n = last_step_asked_again(&b, &jar, &mut h, &mut sent, &["note 1"]);
-    // Each answer differs from the one saved before it, so each is saved.
-    for k in 2..=8 {
-        let held = answer_and_hold_the_save(&b, &jar, &mut h, &answer(&noted(30 + k)));
-        note_in_the_gap(&mut h, &format!("note {k}"));
-        gap_ends(&b, &jar, &mut h, &mut sent, held);
-        assert_eq!(
-            asked(&mut h),
-            n + k,
-            "asked again for note {k}: {}",
-            screen_text(&h)
-        );
-    }
-    let held = answer_and_hold_the_save(&b, &jar, &mut h, &answer(&noted(40)));
-    type_in(&mut h, "note 9");
-    gap_tap(&mut h, egui::Key::Enter);
-    h.frame(vec![]);
-    assert_eq!(h.bv().instruct.notes.len(), 8, "the ninth is not taken");
-    gap_ends(&b, &jar, &mut h, &mut sent, held);
-    sent.extend(settle_box(&b, &jar, &mut h));
-    h.wait(0.5);
-    sent.extend(settle_box(&b, &jar, &mut h));
-    assert_eq!(asked(&mut h), n + 8, "nothing more asked");
-    assert!(!h.bv().instruct.busy(), "the plan ended: {}", screen_text(&h));
-}
-
 /// A note carried by a message that never reached the box's Agent (the
 /// request could not be made or the stream broke): it was not used, so
 /// unless a later message carries it, the outcome lists it as not sent.
@@ -657,37 +624,40 @@ fn on_a_box_a_note_whose_message_broke_on_the_way_is_not_counted_as_sent() {
     not_lost(&mut h, "number them from one", n, "the message broke on the way");
 }
 
-/// The last step, asked again for a late note, comes back the same as
-/// saved (the note needed no change): step 3 as saved stands, nothing is
-/// saved twice, and the outcome does not say step 3 was not done.
+/// A note carried by a message the service answered with an error status
+/// of its own (500): it was heard, so it was sent; the outcome lists it
+/// with no not-sent line.
 #[test]
-fn on_a_box_the_last_step_asked_again_for_a_note_that_comes_back_unchanged_keeps_the_saved_step() {
+fn on_a_box_a_note_whose_message_got_an_error_status_counts_as_sent() {
+    use crate::box_agent::Incoming;
     let b = Bench::new();
     let jar = Jar::default();
     let mut h = box_page(&b, &jar);
     let mut sent = Vec::new();
-    let n = last_step_asked_again(&b, &jar, &mut h, &mut sent, &["end with a blank comment"]);
-    for _ in 0..2 * (usize::from(crate::verify::RETRIES) + 1) + 2 {
-        if !h.bv().instruct.busy() {
-            break;
-        }
-        answered(&b, &jar, &mut h, &mut sent, &answer(&noted(31)));
-    }
+    box_step_two_asked(&b, &jar, &mut h, &mut sent);
+    note(&mut h, "number them from one");
+    assert_eq!(
+        answered(&b, &jar, &mut h, &mut sent, &answer(&noted(20))),
+        1,
+        "step 3 asked"
+    );
+    assert!(asked_last(&mut h).contains("number them from one"));
+    let seq = h.bv().chat_sent.last().expect("a message").seq;
+    h.bv().agent.apply(Incoming::Status {
+        seq,
+        status: 500,
+        body: "upstream failed".into(),
+    });
+    let n = asked(&mut h);
     sent.extend(settle_box(&b, &jar, &mut h));
     h.wait(0.5);
     sent.extend(settle_box(&b, &jar, &mut h));
-    assert!(!h.bv().instruct.busy(), "the plan ended: {}", screen_text(&h));
-    assert_eq!(on_box(&b, "line", "main.st"), noted(31), "step 3 as saved stands");
-    assert_eq!(saves(&sent), 3, "each step saved once, nothing twice");
+    assert_eq!(asked(&mut h), n, "nothing more asked");
+    assert!(!h.bv().instruct.busy(), "the run ended");
     let o = outcome_text(&mut h);
+    assert!(o.contains("You added: number them from one"), "{o}");
     assert!(
-        !o.to_lowercase().contains("step 3 was not done") && !o.contains("Not done: step 3"),
-        "step 3 was saved: the outcome must not say it was not done: {o}"
-    );
-    assert_eq!(
-        asked(&mut h),
-        n + 1,
-        "the same answer is no failure to fix: {:?}",
-        messages_from(&mut h, n)
+        !o.contains("not sent"),
+        "the service answered: the note was sent: {o}"
     );
 }

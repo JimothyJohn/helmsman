@@ -643,3 +643,210 @@ fn a_note_whose_request_never_reached_the_service_is_not_counted_as_sent() {
         "the request never reached the service",
     );
 }
+
+// ---- Notes on a plan on a copy, as drawn (the coordinator's grading
+// pass, 2026-12-12) ----
+
+/// The three-step design built on the copy, ended early and held: step
+/// 1 passes, step 2 runs out of room; `carried` are typed while step 2's
+/// first ask is out (its retry carries them), `late` while the retry is
+/// out (no request carries them); the retry runs out of room too.
+fn design_batch_held(carried: &[&str], late: &[&str]) -> Harness {
+    let mut h = page();
+    sim(&mut h).proj.files.insert(
+        crate::design_step::DESIGN_FILE.into(),
+        crate::design_page_tests::three_step_design(),
+    );
+    sim(&mut h).proj.save();
+    sim(&mut h).design.set_base("https://design.example");
+    sim(&mut h)
+        .design_link
+        .inbox
+        .push(crate::claude::Incoming::DesignStatus(
+            r#"{"open": true, "agents": ["design"], "design": {"open": true}}"#.into(),
+        ));
+    h.wait(0.3);
+    h.press("design build");
+    h.wait(0.3);
+    assert_eq!(answered(&mut h, &horn_step()), 1, "step 2 asked");
+    for text in carried {
+        note(&mut h, text);
+    }
+    crate::steps_tests::cut_off(sim(&mut h));
+    h.wait(0.3);
+    for text in late {
+        note(&mut h, text);
+    }
+    let mut tries = 0;
+    while ins(&h).busy() && tries < 6 {
+        tries += 1;
+        if asked_last(&mut h).contains("Do not write any code") {
+            let _ = answered(&mut h, &plan(&["Latch the lamp until power off."]));
+        } else {
+            crate::steps_tests::cut_off(sim(&mut h));
+            h.wait(0.3);
+        }
+    }
+    assert!(!ins(&h).busy(), "the batch ended: {}", screen_text(&h));
+    assert!(ins(&h).pending.is_some(), "held for the arrow");
+    h
+}
+
+/// How many checks the page says did not pass (0 when it says none).
+fn checks_not_passed(h: &Harness) -> usize {
+    let page = screen_text(h);
+    let low = page.to_lowercase();
+    let Some(at) = low.find(" did not pass") else {
+        return 0;
+    };
+    let before: Vec<&str> = low[..at].split_whitespace().collect();
+    let k = before.len();
+    if k >= 2 && before[k - 1].starts_with("check") {
+        before[k - 2].parse().unwrap_or(0)
+    } else {
+        0
+    }
+}
+
+/// The notes are listed, and never counted as checks that did not pass:
+/// held, and after the arrow applies it, the count is the same as the
+/// same batch's without notes.
+#[test]
+fn a_design_batch_with_notes_counts_the_same_checks_as_without_held_and_applied() {
+    let mut plain = design_batch_held(&[], &[]);
+    let mut noted = design_batch_held(&["sound it twice"], &["keep it quiet at night"]);
+    let (p, n) = (checks_not_passed(&plain), checks_not_passed(&noted));
+    assert_eq!(n, p, "held: notes add no check: {}", screen_text(&noted));
+    let page = screen_text(&noted);
+    for text in [
+        "You added: sound it twice",
+        "You added: keep it quiet at night",
+        "not sent",
+    ] {
+        assert!(page.contains(text), "held: the page shows {text:?}: {page}");
+    }
+    plain.press("agent deploy");
+    plain.wait(0.5);
+    noted.press("agent deploy");
+    noted.wait(0.5);
+    let (p, n) = (checks_not_passed(&plain), checks_not_passed(&noted));
+    assert_eq!(n, p, "applied: notes add no check: {}", screen_text(&noted));
+}
+
+/// After the arrow applies a batch that ended early with notes, the tab
+/// still lists them and says which were not sent (docs/UI.md "One button":
+/// a plan on a copy that ends early, "held, named or applied", lists
+/// every note with its outcome and says which were not sent).
+#[test]
+fn a_design_batch_applied_after_notes_still_lists_them_and_the_not_sent_line() {
+    let mut h = design_batch_held(&["sound it twice"], &["keep it quiet at night"]);
+    h.press("agent deploy");
+    h.wait(0.5);
+    let page = screen_text(&h);
+    for text in [
+        "You added: sound it twice",
+        "You added: keep it quiet at night",
+        "not sent",
+    ] {
+        assert!(page.contains(text), "applied: the page shows {text:?}: {page}");
+    }
+}
+
+/// A change applied whose only lines beyond the plain result are notes
+/// that were sent reads Done, with no not-sent line and no check counted.
+#[test]
+fn an_applied_change_whose_only_extra_lines_are_sent_notes_reads_done() {
+    let mut h = working("make the lamp latch");
+    note(&mut h, "first: use a latch");
+    assert_eq!(answered(&mut h, &answer(&noted(3))), 1, "asked again");
+    assert_eq!(answered(&mut h, &answer(&noted(3))), 0, "ends");
+    h.apply_by_arrow();
+    h.wait(0.3);
+    let head = super::too_big_steps::drawn_in(&h, "agent result")
+        .into_iter()
+        .map(|(t, ..)| t)
+        .collect::<Vec<_>>()
+        .join(" ");
+    let page = screen_text(&h);
+    assert!(
+        head.trim_start().starts_with("Done"),
+        "the head reads Done: {head:?}; page: {page}"
+    );
+    assert!(!page.contains("not sent"), "the note was sent: {page}");
+    assert_eq!(checks_not_passed(&h), 0, "{page}");
+}
+
+/// The applied change's tab keeps listing the note it was given ("a run
+/// that ends by any path ... lists every note with its outcome").
+#[test]
+fn an_applied_changes_tab_keeps_listing_its_sent_notes() {
+    let mut h = working("make the lamp latch");
+    note(&mut h, "first: use a latch");
+    assert_eq!(answered(&mut h, &answer(&noted(3))), 1, "asked again");
+    assert_eq!(answered(&mut h, &answer(&noted(3))), 0, "ends");
+    let held = screen_text(&h);
+    assert!(held.contains("You added: first: use a latch"), "held: {held}");
+    h.apply_by_arrow();
+    h.wait(0.3);
+    let page = screen_text(&h);
+    assert!(
+        page.contains("You added: first: use a latch"),
+        "applied: the tab lists the note: {page}"
+    );
+}
+
+/// Eight long notes on a held batch: at the panel's default width each is
+/// drawn whole (wrapped, not cut short) and the panels keep their width.
+#[test]
+fn eight_long_notes_on_a_held_batch_keep_the_panels_width_and_are_not_elided() {
+    let h0 = page();
+    let (left, right) = (h0.rect("left"), h0.rect("right"));
+    drop(h0);
+    let texts: Vec<String> = (1..=8)
+        .map(|k| {
+            format!(
+                "note {k}: {}",
+                "keep every comment line short and plain ".repeat(6).trim_end()
+            )
+        })
+        .collect();
+    let late: Vec<&str> = texts.iter().map(String::as_str).collect();
+    let mut h = design_batch_held(&[], &late);
+    h.wait(0.5);
+    let (l, r) = (
+        h.rect("left").right() - left.right(),
+        right.left() - h.rect("right").left(),
+    );
+    assert!(
+        l.abs() <= 1.0 && r.abs() <= 1.0,
+        "the panels kept their width: left grew {l}, right grew {r}"
+    );
+    let page = screen_text(&h);
+    for k in 1..=8 {
+        let start = format!("note {k}: keep every");
+        assert!(page.contains(&start), "note {k} is drawn: {page}");
+        assert!(!h.elided(&start), "note {k} is cut short");
+    }
+}
+
+/// The same eight long notes on a held batch are drawn whole, so what
+/// the not-sent line asks to send again can be read.
+#[test]
+fn eight_long_notes_on_a_held_batch_are_drawn_whole() {
+    let texts: Vec<String> = (1..=8)
+        .map(|k| {
+            format!(
+                "note {k}: {}",
+                "keep every comment line short and plain ".repeat(6).trim_end()
+            )
+        })
+        .collect();
+    let late: Vec<&str> = texts.iter().map(String::as_str).collect();
+    let mut h = design_batch_held(&[], &late);
+    h.wait(0.5);
+    let shown: String = drawn_texts(&h).join(" ");
+    let squashed: String = shown.split_whitespace().collect::<Vec<_>>().join(" ");
+    for t in &texts {
+        assert!(squashed.contains(t.as_str()), "drawn whole: {t}");
+    }
+}
