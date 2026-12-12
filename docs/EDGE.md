@@ -1435,9 +1435,9 @@ null while the program runs. `why` is one of `asked` (Stop was pressed),
 `map` (the saved list cannot run on this board), `not_loaded` (the stored
 program no longer compiles), `save_failed` (a start could not be written
 down, so it did not start) or `no_program`. `saved` is false when flash
-does not yet say stopped. A Stop tries the write twice more before it
-answers; after that, the node writes "stopped" again only at the next Stop
-or before a planned restart, and a planned restart does not happen until
+does not yet say stopped. A Stop makes up to two writes before it
+answers; after that, the node writes "stopped" again only at the next Stop,
+a fault, or before a planned restart, and a planned restart does not happen until
 flash says stopped.
 
 **Starts are written down first.** Run, Restart and a deploy write
