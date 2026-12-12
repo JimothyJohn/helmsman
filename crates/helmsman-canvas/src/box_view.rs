@@ -929,7 +929,8 @@ impl BoxView {
                 "The Skipper's I/O list. The program's VAR_INPUTs and VAR_OUTPUTs bind to its `in` and `out` points by name: use these names for what they are. A VAR_INPUT or VAR_OUTPUT with no point here is fine: the page adds a placeholder (`sim`) point for it, set from the I/O tab, so do not write io.map lines for it. A Skipper takes names of at most {} characters: keep every VAR_INPUT and VAR_OUTPUT name that short.{}\n{}",
                 crate::skipper_map::NAME_MAX,
                 refused,
-                made.map.trim()
+                // A refused merge is no list: the Skipper's own, as it has it.
+                if made.refused.is_empty() { made.map.trim() } else { n.trim() }
             )
         });
         let env = crate::instruct::Env {

@@ -1023,7 +1023,7 @@ fn point(
                 && let Some(ch) = s.point.strip_prefix("ch:")
             {
                 out.refused
-                    .push(format!("{name}: {} has no channel {ch} on {driver}", s.device));
+                    .push(format!("{name}: {} has no channel {ch}", s.device));
                 return;
             }
             // The Skipper's point this one is: its own, under its name, or
@@ -1141,7 +1141,7 @@ fn point(
             let Some(at) = at else {
                 let c = s.point.strip_prefix("ch:").unwrap_or(&s.point);
                 out.refused
-                    .push(format!("{name}: {} has no channel {c} on {driver}", s.device));
+                    .push(format!("{name}: {} has no channel {c}", s.device));
                 return;
             };
             let dir = if s.dir == "in" { "in " } else { "out" };

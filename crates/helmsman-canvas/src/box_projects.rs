@@ -721,7 +721,7 @@ fn module_refusal(name: &str, status: u16, said: &str) -> Option<String> {
     Some(match status {
         503 if said.contains("restarting") => busy("restarting"),
         503 if said.contains("updating") => busy("updating its firmware"),
-        503 => busy("busy with another start, deploy or save"),
+        503 if said.contains("busy with another") => busy("busy with another start, deploy or save"),
         409 if said.contains("Stop came first") => format!(
             "{name} was not deployed: a Stop came first, so the deploy was not done and will not be. The program is stopped"
         ),
@@ -799,7 +799,7 @@ struct Frozen {
 }
 
 /// What became of a deploy's list save after the deploy ended with it out.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 struct AfterSave {
     run: u64,
     /// Why the deploy ended.
@@ -808,11 +808,32 @@ struct AfterSave {
     map: String,
     base: String,
     /// The save's answer: `None` while none came.
-    saved: Option<Result<(), String>>,
+    saved: Option<Saved>,
     /// The Skipper's list read after the end: `None` while it is read,
     /// `Ok(words)` naming the list it has, `Err(why)` if it was not read.
     list: Option<Result<&'static str, String>>,
+    /// A read the Skipper did not answer (it restarts on a save): why, the
+    /// reads made, and when the next goes (page time, s).
+    retry: Option<(String, u32, Option<f64>)>,
+    /// The words last shown: a newer message is never replaced.
+    shown: String,
 }
+
+/// A late answer to a list save.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Saved {
+    Yes,
+    /// The Skipper refused it: its words.
+    No(String),
+    /// No answer, or one that does not say (a 504: it may still happen).
+    Unknown(String),
+}
+
+/// Reads of the Skipper's list after a save-out ending, while it does not
+/// answer (it restarts on a saved list: back within 8 s on the bench), and
+/// the time between them: 15 reads 2 s apart, about 30 s.
+const LIST_AFTER_READS: u32 = 15;
+const LIST_AFTER_EVERY_S: f64 = 2.0;
 
 impl AfterSave {
     fn words(&self) -> String {
@@ -820,21 +841,40 @@ impl AfterSave {
             None => {
                 " The Skipper may have restarted on the new I/O list, with its program stopped.".to_string()
             }
-            Some(Ok(())) => {
+            Some(Saved::Yes) => {
                 " The Skipper saved the new I/O list and restarts on it, with its program stopped."
                     .to_string()
             }
-            Some(Err(e)) => format!(" The Skipper answered that it did not save the new I/O list ({e})."),
+            Some(Saved::No(e)) => {
+                format!(" The Skipper answered that it did not save the new I/O list ({e}).")
+            }
+            Some(Saved::Unknown(e)) => {
+                format!(" The Skipper did not say whether the new I/O list was saved ({e}).")
+            }
         };
-        let list = match &self.list {
-            None => " The page is reading the Skipper's I/O list again.".to_string(),
-            Some(Ok(which)) => format!(" The Skipper has {which} now."),
-            Some(Err(e)) => format!(" The Skipper's I/O list could not be read ({e}): look at the Skipper."),
+        let list = match (&self.list, &self.retry) {
+            (Some(Ok(which)), _) => format!(" The Skipper has {which} now."),
+            (Some(Err(e)), _) => {
+                format!(" The Skipper's I/O list could not be read ({e}): look at the Skipper.")
+            }
+            (None, Some((e, _, _))) => format!(
+                " The Skipper's I/O list could not be read yet ({e}); the page reads it again while the Skipper restarts."
+            ),
+            (None, None) => " The page is reading the Skipper's I/O list again.".to_string(),
         };
         format!(
             "Not completed: {}, after this deploy had sent the Skipper its new I/O list to save. The new program was not sent.{saved}{list} Deploy again.",
             self.why
         )
+    }
+}
+
+/// Why a call to the watched Skipper failed, in one reason, never empty.
+fn skipper_error(a: &Answer) -> String {
+    if a.status == 0 {
+        "the Skipper did not answer".to_string()
+    } else {
+        error_of(a)
     }
 }
 
@@ -1252,21 +1292,40 @@ impl BoxProjects {
             base: f.base.clone(),
             saved: None,
             list: None,
+            retry: None,
+            shown: String::new(),
         };
+        let mut after = after;
+        after.shown = after.words();
         self.sheet = None;
-        self.end_node(after.words());
+        self.end_node(after.shown.clone());
         self.queue
             .push(PReq::get(PCall::NodeListAfter(after.run), "/api/io_map".into()));
         self.after_save = Some(after);
         true
     }
 
+    /// The Skipper has the list this deploy saved (read back before the
+    /// save's answer): the program goes once the Skipper answers again,
+    /// and the save's own answer, late or never, drives nothing.
+    fn save_landed(&mut self) {
+        self.map_saved = true;
+        if let Some(f) = &mut self.frozen {
+            f.committed = true;
+        }
+        if let Some(m) = &mut self.map_send {
+            m.waiting = None;
+            m.program_at = Some(self.now);
+        }
+    }
+
     /// What the page learnt of an ended deploy's save, said in its reason.
     fn after_save_said(&mut self) {
-        if let Some(a) = &self.after_save
-            && !self.deploy.busy()
+        if let Some(a) = &mut self.after_save
+            && self.deploy == Deploy::Failed(a.shown.clone())
         {
-            self.deploy = Deploy::Failed(a.words());
+            a.shown = a.words();
+            self.deploy = Deploy::Failed(a.shown.clone());
         }
     }
 
@@ -1341,6 +1400,12 @@ impl BoxProjects {
             .as_deref()
             .is_some_and(|n| n.trim() != f.base.trim())
         {
+            // The list this deploy sent, read back while its save is out:
+            // the save landed, and the program replayed with it goes.
+            if f.save_out && self.node_map.as_deref().is_some_and(|n| n.trim() == f.map.trim()) {
+                self.save_landed();
+                return;
+            }
             if self.end_with_save_out(
                 "the page read a changed I/O list on the Skipper while the deploy was under way".into(),
             ) {
@@ -1513,6 +1578,14 @@ impl BoxProjects {
     pub fn tick(&mut self, now: f64) {
         self.now = now;
         self.guard();
+        if let Some(after) = &mut self.after_save
+            && let Some((_, _, at)) = &mut after.retry
+            && at.is_some_and(|t| now >= t)
+        {
+            *at = None;
+            self.queue
+                .push(PReq::get(PCall::NodeListAfter(after.run), "/api/io_map".into()));
+        }
         if self.after_list && self.node_map.is_some() {
             self.after_list = false;
             self.deploy_with(false);
@@ -1556,7 +1629,14 @@ impl BoxProjects {
                 .as_mut()
                 .filter(|s| s.run == run && s.saved.is_none())
         {
-            after.saved = Some(if ok { Ok(()) } else { Err(error_of(a)) });
+            let said = error_of(a);
+            after.saved = Some(match a.status {
+                _ if ok => Saved::Yes,
+                0 => Saved::Unknown("it did not answer before the wait ran out".into()),
+                503 if said.contains("nothing was changed") => Saved::No(said),
+                400..=500 => Saved::No(said),
+                _ => Saved::Unknown(said),
+            });
             if ok {
                 self.map_saved = true;
             }
@@ -3064,6 +3144,17 @@ impl BoxProjects {
             PCall::NodeRecheck if !self.recheck_is_awaited() => return,
             _ => {}
         }
+        if a.status == 401
+            && let PCall::NodeListAfter(run) = &call
+            && let Some(after) = self.after_save.as_mut().filter(|s| s.run == *run)
+        {
+            after.retry = None;
+            after.list = Some(Err(
+                "the Skipper refused the token: enter its token under Sign in (top right)".into(),
+            ));
+            self.after_save_said();
+            return;
+        }
         if a.status == 401 && call.on_node() {
             // The watched node refused its token: the box's session is fine.
             if let Some(m) = &mut self.module {
@@ -3811,12 +3902,31 @@ impl BoxProjects {
             PCall::NodeListAfter(run) => {
                 if let Some(after) = self.after_save.as_mut().filter(|s| s.run == run) {
                     let text = j["text"].as_str().filter(|_| ok);
-                    after.list = Some(match text {
-                        Some(t) if t.trim() == after.map.trim() => Ok("the new I/O list"),
-                        Some(t) if t.trim() == after.base.trim() => Ok("its earlier I/O list"),
-                        Some(_) => Ok("another I/O list, neither its earlier one nor the new one"),
-                        None => Err(error_of(a)),
-                    });
+                    let why = skipper_error(a);
+                    let reads = after.retry.as_ref().map_or(1, |r| r.1 + 1);
+                    match text {
+                        Some(t) if t.trim() == after.map.trim() => after.list = Some(Ok("the new I/O list")),
+                        Some(t) if t.trim() == after.base.trim() => {
+                            after.list = Some(Ok("its earlier I/O list"));
+                        }
+                        Some(_) => {
+                            after.list =
+                                Some(Ok("another I/O list, neither its earlier one nor the new one"));
+                        }
+                        // Restarting on the saved list: read again, a while.
+                        None if matches!(a.status, 0 | 502..=504) && reads < LIST_AFTER_READS => {
+                            after.retry = Some((why, reads, Some(self.now + LIST_AFTER_EVERY_S)));
+                        }
+                        None if matches!(a.status, 0 | 502..=504) => {
+                            after.list = Some(Err(format!(
+                                "{why}, and the wait for it ran out after {reads} reads"
+                            )));
+                        }
+                        None => after.list = Some(Err(why)),
+                    }
+                    if after.list.is_some() {
+                        after.retry = None;
+                    }
                     self.after_save_said();
                 }
             }
