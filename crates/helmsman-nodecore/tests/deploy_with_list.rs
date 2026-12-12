@@ -476,7 +476,11 @@ fn the_refusals_come_in_their_order() {
 /// through, and nothing is taken). A key spelt with escapes is the same
 /// key. The token still comes first. JSON-like text inside a string value
 /// is text, not a key.
+///
+/// One function on purpose: the cases share the field builders and read as
+/// one table.
 #[test]
+#[allow(clippy::many_single_char_names, clippy::too_many_lines)]
 fn a_body_that_names_a_key_twice_is_a_400() {
     let v = view(ONE, Some(State::Running));
     let (base, wrong) = (sha(ONE), sha(NEW));
