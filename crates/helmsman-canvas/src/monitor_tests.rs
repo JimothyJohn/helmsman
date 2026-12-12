@@ -29,6 +29,9 @@ struct Harness {
     size: Vec2,
     /// What the last frame drew.
     shapes: Vec<egui::epaint::ClippedShape>,
+    /// The passes egui ran for the last frame, and why it threw any away.
+    passes: usize,
+    discards: Vec<String>,
 }
 
 impl Harness {
@@ -39,6 +42,8 @@ impl Harness {
             time: 0.0,
             size,
             shapes: Vec::new(),
+            passes: 0,
+            discards: Vec::new(),
         };
         h.frame(vec![]);
         h.frame(vec![]);
@@ -57,6 +62,13 @@ impl Harness {
         let mut out = ctx.run_ui(input, |ui| app.show(ui));
         out.textures_delta.clear();
         self.shapes = out.shapes;
+        self.passes = out.platform_output.num_completed_passes;
+        self.discards = out
+            .platform_output
+            .request_discard_reasons
+            .iter()
+            .map(ToString::to_string)
+            .collect();
     }
 
     /// Whether the last frame drew text containing `needle`.
@@ -128,8 +140,148 @@ impl Harness {
     }
 
     fn press(&mut self, key: &str) {
-        let at = self.rect(key).center();
+        let at = if key.starts_with("tile ") || key.starts_with("outputs ") {
+            self.reveal(key)
+        } else {
+            self.rect(key).center()
+        };
         self.click(at);
+    }
+
+    /// A wheel turn over `at`.
+    fn scroll(&mut self, at: Pos2, dy: f32) {
+        self.frame(vec![Event::PointerMoved(at)]);
+        self.frame(vec![Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: Vec2::new(0.0, dy),
+            modifiers: Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+        }]);
+        self.frame(vec![]);
+    }
+
+    /// The clip a text drawn inside `r` is cut to: the part of the page
+    /// a user can see and tap there (`r` is a tile's title strip).
+    fn clip_of_text_in(&self, r: Rect) -> Option<Rect> {
+        // Texts of the bottom Log and Trend panel, which can sit over a
+        // tile's rect, are not the page's.
+        let panel = self
+            .app
+            .chrome
+            .hits
+            .iter()
+            .filter(|(k, _)| k.starts_with("trend ") || k.starts_with("bottom ") || k == "notice")
+            .map(|(_, r)| r.top())
+            .fold(f32::INFINITY, f32::min);
+        self.shapes
+            .iter()
+            .filter(|c| c.clip_rect.top() < panel - 1.0)
+            .filter(|c| {
+                fn has(s: &egui::Shape, r: Rect) -> bool {
+                    match s {
+                        egui::Shape::Vec(v) => v.iter().any(|s| has(s, r)),
+                        egui::Shape::Text(t) => r.contains(t.pos),
+                        _ => false,
+                    }
+                }
+                has(&c.shape, r)
+            })
+            .map(|c| c.clip_rect)
+            // The page's own scroll area, not one inside it.
+            .max_by(|a, b| a.area().total_cmp(&b.area()))
+    }
+
+    /// Scrolls the page, as a user would, until the middle of `key`'s
+    /// tile is on screen, or as far as the page goes; returns where to
+    /// tap: the middle, or the middle of what shows of it.
+    fn reveal(&mut self, key: &str) -> Pos2 {
+        // The page after a tap lays itself out again (and may set its
+        // scroll back) on the next frames: read the rect once it has.
+        self.frame(vec![]);
+        self.frame(vec![]);
+        let top = self.rect("monitor crumb 0").bottom() + 40.0;
+        let panel = self
+            .app
+            .chrome
+            .hits
+            .iter()
+            .filter(|(k, _)| k.starts_with("trend ") || k.starts_with("bottom ") || k == "notice")
+            .map(|(_, r)| r.top())
+            .fold(self.size.y, f32::min);
+        for _ in 0..80 {
+            let r = self.rect(key);
+            let title = Rect::from_min_max(r.min, Pos2::new(r.right(), r.top() + 40.0));
+            let verdict = self.app.chrome.rect("monitor health");
+            // The page's scrolling window; the clip of the tile's title or
+            // of the verdict where the page draws none of its own.
+            let Some(clip) = self
+                .page_clip()
+                .or_else(|| self.clip_of_text_in(title))
+                .filter(Rect::is_positive)
+                .or_else(|| {
+                    verdict
+                        .and_then(|v| self.clip_of_text_in(v))
+                        .filter(Rect::is_positive)
+                })
+            else {
+                return r.center();
+            };
+            if clip.contains(r.center()) {
+                return r.center();
+            }
+            // The wheel turns over the part of the page that scrolls, not
+            // over a line pinned above it.
+            let lo = top.max(clip.top() + 8.0);
+            let hi = (panel - 20.0).min(clip.bottom() - 8.0).max(lo);
+            let at = Pos2::new(r.center().x, r.top().clamp(lo, hi));
+            self.scroll(
+                at,
+                if r.center().y > clip.bottom() {
+                    -120.0
+                } else {
+                    120.0
+                },
+            );
+            if self.rect(key) == r {
+                // The page goes no further: what shows of the tile is
+                // what a user can tap.
+                let shown = r.intersect(clip);
+                return if shown.is_positive() {
+                    shown.center()
+                } else {
+                    r.center()
+                };
+            }
+        }
+        panic!("could not scroll {key} into view: {:?}", self.rect(key));
+    }
+
+    /// The page's scrolling window as the last frame cut it: the biggest
+    /// clip below the breadcrumb (and any line pinned under it) and above
+    /// the bottom panel.
+    fn page_clip(&self) -> Option<Rect> {
+        let floor = self
+            .app
+            .chrome
+            .hits
+            .iter()
+            .filter(|(k, _)| k.starts_with("monitor crumb") || k == "monitor no data")
+            .map(|(_, r)| r.bottom())
+            .fold(f32::NEG_INFINITY, f32::max);
+        let panel = self
+            .app
+            .chrome
+            .hits
+            .iter()
+            .filter(|(k, _)| k.starts_with("trend ") || k.starts_with("bottom ") || k == "notice")
+            .map(|(_, r)| r.top())
+            .fold(self.size.y, f32::min);
+        self.shapes
+            .iter()
+            .map(|c| c.clip_rect)
+            .filter(|c| c.is_positive() && c.top() >= floor - 1.0 && c.bottom() <= panel + 1.0)
+            .max_by(|a, b| a.area().total_cmp(&b.area()))
     }
 
     fn groups(&mut self) -> Vec<Group> {
@@ -581,6 +733,11 @@ fn stale_data_greys_out_after_the_stream_stops() {
         tile(g, "tile line/S1.").stale.as_deref().unwrap().contains(" s"),
         "the age"
     );
+    assert_eq!(
+        tile(g, "tile line/S1.").stale.as_deref().unwrap(),
+        "stale \u{b7} no data from the controller for 4 s",
+        "the controller, not the box"
+    );
     assert!(
         h.app.chrome.rect("monitor banner").is_some(),
         "the red NO DATA banner"
@@ -594,7 +751,7 @@ fn stale_data_greys_out_after_the_stream_stops() {
     assert!(
         g.tiles
             .iter()
-            .all(|t| t.stale.as_deref().is_some_and(|s| s.contains("box"))),
+            .all(|t| t.stale.as_deref().is_some_and(|s| s.contains("controller"))),
         "{g:?}"
     );
 }
@@ -1135,4 +1292,1739 @@ fn a_fault_message_wraps_and_the_tile_grows_with_it() {
         short.height
     );
     assert_apart(&long, 300.0);
+}
+// ---- the redesigned Monitor (docs/UI.md, "Monitor (phone to wall TV)") ----
+//
+// The owner's brief (2026-12-05): "professional, well-organized ... for
+// the layman that just wants to know if everything is ok and if not why".
+// These read the screen, not the code: what was drawn, where, how big,
+// and what hovering or tapping did.
+
+/// One text the last frame drew, where, how big, and the clip it is cut to.
+#[derive(Clone, Debug)]
+struct Seen {
+    text: String,
+    rect: Rect,
+    clip: Rect,
+    size: f32,
+}
+
+fn seen(h: &Harness) -> Vec<Seen> {
+    fn walk(s: &egui::Shape, clip: Rect, out: &mut Vec<Seen>) {
+        match s {
+            egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, clip, out)),
+            egui::Shape::Text(t) if !t.galley.job.text.trim().is_empty() => {
+                let size = t
+                    .galley
+                    .job
+                    .sections
+                    .iter()
+                    .map(|s| s.format.font_id.size)
+                    .fold(0.0, f32::max);
+                out.push(Seen {
+                    text: t.galley.job.text.clone(),
+                    rect: t.galley.rect.translate(t.pos.to_vec2()),
+                    clip,
+                    size,
+                });
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    for c in &h.shapes {
+        walk(&c.shape, c.clip_rect, &mut out);
+    }
+    out
+}
+
+/// Everything the last frame drew as text, one line each.
+fn visible(h: &Harness) -> String {
+    seen(h).into_iter().map(|s| s.text).collect::<Vec<_>>().join("\n")
+}
+
+/// The top of the first text containing `needle`.
+fn top_of(h: &Harness, needle: &str) -> f32 {
+    seen(h)
+        .iter()
+        .filter(|s| s.text.contains(needle))
+        .map(|s| s.rect.top())
+        .fold(f32::INFINITY, f32::min)
+}
+
+/// Nothing is clipped sideways or off the screen, nothing overlaps, and
+/// every text is at least 16 pt (docs/UI.md: body 18, never under 16).
+fn misfits(h: &Harness, what: &str) -> Vec<String> {
+    misfits_below(h, what, f32::NEG_INFINITY)
+}
+
+/// `misfits` of what is drawn below `top` alone.
+fn misfits_below(h: &Harness, what: &str, top: f32) -> Vec<String> {
+    let all: Vec<Seen> = seen(h)
+        .into_iter()
+        .filter(|s| s.clip.top() >= top - 1.0)
+        .collect();
+    let w = h.size.x;
+    let mut bad = Vec::new();
+    // The Editor's own Log and Trend panel under the page is not the
+    // Monitor's.
+    let panel = h
+        .app
+        .chrome
+        .hits
+        .iter()
+        .filter(|(k, _)| k.starts_with("trend ") || k.starts_with("bottom ") || k == "notice")
+        .map(|(_, r)| r.top())
+        .fold(f32::INFINITY, f32::min);
+    let all: Vec<Seen> = all.into_iter().filter(|s| s.clip.top() < panel - 1.0).collect();
+    for s in &all {
+        let shown = s.rect.intersect(s.clip);
+        if !shown.is_positive() {
+            continue; // scrolled out of sight
+        }
+        if s.rect.left() < s.clip.left() - 1.0
+            || s.rect.right() > s.clip.right() + 1.0
+            || s.rect.left() < -1.0
+            || s.rect.right() > w + 1.0
+        {
+            bad.push(format!(
+                "cut off sideways: {:?} at {:?} (clip {:?}, screen {w})",
+                s.text, s.rect, s.clip
+            ));
+        }
+        if s.size < 15.99 {
+            bad.push(format!("only {} pt: {:?}", s.size, s.text));
+        }
+    }
+    let vis: Vec<(&Seen, Rect)> = all
+        .iter()
+        .map(|s| (s, s.rect.intersect(s.clip)))
+        .filter(|(_, r)| r.is_positive())
+        .collect();
+    for (i, (a, ra)) in vis.iter().enumerate() {
+        for (b, rb) in &vis[i + 1..] {
+            let o = ra.intersect(*rb);
+            if o.width() > 2.0 && o.height() > 2.0 {
+                bad.push(format!("overlap: {:?} {ra:?} and {:?} {rb:?}", a.text, b.text));
+            }
+        }
+    }
+    bad.into_iter()
+        .map(|b| format!("{what} at {w} pt: {b}"))
+        .collect()
+}
+
+fn assert_fits(h: &Harness, what: &str) {
+    let bad = misfits(h, what);
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+/// Whether the verdict card itself says `word` (the cards below it say
+/// "Problem" and "No data" too).
+fn verdict_says(h: &Harness, word: &str) -> bool {
+    text_in(h, h.rect("monitor health")).iter().any(|t| t == word)
+}
+
+fn device_row(name: &str, state: &str, error: Option<&str>) -> crate::remote::DeviceRow {
+    crate::remote::DeviceRow {
+        name: name.into(),
+        state: state.into(),
+        error: error.map(str::to_string),
+        address: None,
+        transport: None,
+        health: None,
+    }
+}
+
+/// The box's device list as `rows`, drawn.
+fn set_devices(h: &mut Harness, b: &Bench, rows: Vec<crate::remote::DeviceRow>) {
+    h.app.boxv.as_mut().unwrap().state.devices = rows;
+    settle(h, b);
+}
+
+thread_local! {
+    /// Whether this test's controller reports a scan that ran late a
+    /// moment ago. The bench's own first scans can run late on a busy
+    /// machine, which would make the healthy state unreproducible.
+    static RAN_LATE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The box's next values arrive, with its late-scan report as the test
+/// says it is (the bench's own timing is not under test).
+fn arrive(h: &mut Harness, b: &Bench) {
+    let now = h.time;
+    let state = &mut h.app.boxv.as_mut().unwrap().state;
+    for (name, data) in b.events("/api/events", 1) {
+        state.apply(Msg::Event(Stream::Values, name, data), now);
+    }
+    let late = RAN_LATE.with(std::cell::Cell::get);
+    for m in &mut state.modules {
+        m.overruns = u64::from(late);
+        m.overrun_ago = late.then_some(5.0);
+    }
+}
+
+/// A few frames with the box's values still arriving, so the data stays
+/// current (a Monitor that stops hearing goes grey after `STALE_AFTER`).
+fn settle(h: &mut Harness, b: &Bench) {
+    for _ in 0..3 {
+        arrive(h, b);
+        h.frame(vec![]);
+    }
+}
+
+/// The pointer rests on `key` for a tooltip, the data kept current.
+fn hover_fresh(h: &mut Harness, b: &Bench, key: &str) {
+    let at = h.rect(key).center();
+    h.frame(vec![Event::PointerMoved(at)]);
+    for _ in 0..4 {
+        for _ in 0..10 {
+            h.frame(vec![]);
+        }
+        arrive(h, b);
+    }
+    h.frame(vec![]);
+}
+
+/// The pointer away from everything.
+fn unhover(h: &mut Harness) {
+    h.frame(vec![Event::PointerMoved(Pos2::new(-5.0, -5.0))]);
+    h.frame(vec![]);
+}
+
+/// Pieces of a driver's or the OS's own error text. None may be on the
+/// Monitor in plain sight: its reader is a plant engineer.
+const INTERNALS: &[&str] = &[
+    "io:",
+    "os error",
+    "connection refused",
+    "connectionrefused",
+    "std::",
+    "error {",
+    "errno",
+    "os {",
+    "kind:",
+    "timedout",
+    "broken pipe",
+    "econnrefused",
+    "econnreset",
+    "panicked",
+    "unwrap",
+    "some(",
+];
+
+fn assert_no_internals(text: &str, what: &str) {
+    let low = text.to_lowercase();
+    for bit in INTERNALS {
+        assert!(
+            !low.contains(bit),
+            "{what}: driver or OS text {bit:?} on screen:\n{text}"
+        );
+    }
+}
+
+/// A cause as a driver or the OS words it, one per hostile shape.
+fn hostile_causes() -> Vec<String> {
+    vec![
+        "io: Connection refused (os error 61)".into(),
+        "ConnectionRefused { kind: ConnectionRefused, error: Os { code: 61, kind: ConnectionRefused, message: \"Connection refused\" } } at std::io::Error".into(),
+        format!("io: os error 110 {}", "timed out waiting for the adapter ".repeat(120)),
+        "io: os error 61 \u{63a5}\u{7d9a}\u{3067}\u{304d}\u{307e}\u{305b}\u{3093} \u{fe0f}\u{26a0} \u{fc}n\u{ef}c\u{f8}d\u{e9}".into(),
+        String::new(),
+    ]
+}
+
+/// A box that is up, whose only trouble is what a test adds.
+fn box_all_well() -> (Bench, Harness) {
+    let (b, mut h, _) = box_line();
+    set_devices(&mut h, &b, vec![device_row("mdrive", "up", None)]);
+    (b, h)
+}
+
+#[test]
+fn a_healthy_monitor_says_all_good_in_words_before_the_cards_and_the_outputs() {
+    let (_b, h) = box_all_well();
+    let mut s = sim_line();
+    s.frame(vec![]);
+    for (what, h) in [("the box", &h), ("the simulation", &s)] {
+        let vis = visible(h);
+        assert!(verdict_says(h, "All good"), "{what}: no plain verdict:\n{vis}");
+        for worse in ["Problem", "Needs attention", "No data"] {
+            // The "No data" card words of a quiet card are not the verdict.
+            assert!(
+                !h.drew(&format!("{worse}\n")) || worse == "No data",
+                "{what} says {worse} while healthy:\n{vis}"
+            );
+        }
+        assert!(
+            h.app.chrome.rect("monitor issue 0").is_none(),
+            "{what}: an issue when all is well"
+        );
+        let verdict = h.rect("monitor health");
+        let cards = h.rect("monitor card programs");
+        let outputs = h.rect("outputs line/");
+        assert!(
+            verdict.bottom() <= cards.top() + 1.0 && cards.bottom() <= outputs.top() + 1.0,
+            "{what}: reading order is verdict {verdict:?}, cards {cards:?}, outputs {outputs:?}"
+        );
+        // And the drawn words agree with the hit boxes.
+        let (said, card, out) = (top_of(h, "All good"), top_of(h, "Programs"), top_of(h, "Outputs"));
+        assert!(said < card && card < out, "{what}: {said} {card} {out}");
+        // The toolbar (the crumbs) is above the verdict.
+        assert!(
+            h.rect("monitor crumb 0").top() < verdict.top(),
+            "{what}: toolbar first"
+        );
+    }
+}
+
+#[test]
+fn a_device_that_does_not_answer_is_a_problem_named_in_plain_words_with_the_cause_on_hover() {
+    let (b, mut h) = box_all_well();
+    for raw in hostile_causes() {
+        set_devices(&mut h, &b, vec![device_row("mdrive", "down", Some(&raw))]);
+        unhover(&mut h);
+        let vis = visible(&h);
+        let what = format!("cause {:?}", raw.chars().take(40).collect::<String>());
+        assert!(
+            verdict_says(&h, "Problem"),
+            "{what}: the verdict is not a Problem:\n{vis}"
+        );
+        assert!(!h.drew("All good"), "{what}: says All good:\n{vis}");
+        assert!(h.drew("mdrive"), "{what}: the device is not named:\n{vis}");
+        let issue = h.rect("monitor issue 0");
+        // The row says what happened (naming the device) and, in a line
+        // of its own, one sentence on what to do about it.
+        let in_issue = text_in(&h, issue);
+        assert!(
+            in_issue.iter().any(|t| t.contains("mdrive")),
+            "{what}: the issue does not name the device: {in_issue:?}"
+        );
+        assert!(
+            in_issue
+                .iter()
+                .any(|t| !t.contains("mdrive") && t.ends_with('.') && t.contains(' ')),
+            "{what}: no sentence on what to check in {in_issue:?}"
+        );
+        assert_fits(&h, &what);
+        // The raw text is for whoever hovers: the issue, or the device's
+        // row. It counts when hovering adds it to what was drawn already.
+        if !raw.is_empty() {
+            let head: String = raw.chars().take(24).collect();
+            let before = visible(&h).matches(&head).count();
+            hover_fresh(&mut h, &b, "monitor issue 0");
+            let mut after = visible(&h).matches(&head).count();
+            if after <= before {
+                unhover(&mut h);
+                hover_fresh(&mut h, &b, "monitor device mdrive");
+                after = visible(&h).matches(&head).count();
+            }
+            assert!(
+                after > before,
+                "{what}: hovering the issue or the device adds no cause ({before} -> {after}):\n{}",
+                visible(&h)
+            );
+            unhover(&mut h);
+        }
+    }
+}
+
+#[test]
+fn no_driver_or_os_text_is_on_screen_for_a_device_that_does_not_answer() {
+    let (b, mut h) = box_all_well();
+    let mut leaks = Vec::new();
+    for raw in hostile_causes() {
+        set_devices(&mut h, &b, vec![device_row("mdrive", "down", Some(&raw))]);
+        unhover(&mut h);
+        let vis = visible(&h);
+        let what = format!("cause {:?}", raw.chars().take(40).collect::<String>());
+        let low = vis.to_lowercase();
+        for bit in INTERNALS {
+            if low.contains(bit) {
+                leaks.push(format!("{what}: {bit:?} is on screen"));
+            }
+        }
+        if raw.len() > 8 {
+            let head: String = raw.chars().take(24).collect();
+            if vis.contains(&head) {
+                leaks.push(format!("{what}: the raw cause is on screen"));
+            }
+        }
+    }
+    assert!(leaks.is_empty(), "{}", leaks.join("\n"));
+}
+
+#[test]
+fn only_three_issues_are_listed_and_more_says_how_many_and_opens_the_rest() {
+    let down = |n: usize| -> Vec<_> {
+        (0..n)
+            .map(|i| {
+                device_row(
+                    &format!("dev{i}"),
+                    "down",
+                    Some("io: Connection refused (os error 61)"),
+                )
+            })
+            .collect()
+    };
+    let (b, mut h) = box_all_well();
+    set_devices(&mut h, &b, down(3));
+    for i in 0..3 {
+        assert!(
+            h.app.chrome.rect(&format!("monitor issue {i}")).is_some(),
+            "issue {i}"
+        );
+    }
+    assert!(
+        !h.drew(" more"),
+        "a +N more with only three issues:\n{}",
+        visible(&h)
+    );
+    for n in [4_usize, 7] {
+        let (b, mut h) = box_all_well();
+        set_devices(&mut h, &b, down(n));
+        let vis = visible(&h);
+        let want = format!("+{} more", n - 3);
+        assert!(h.drew(&want), "{n} issues: no {want:?} in\n{vis}");
+        for i in 0..3 {
+            assert!(
+                h.app.chrome.rect(&format!("monitor issue {i}")).is_some(),
+                "issue {i}"
+            );
+        }
+        assert!(
+            h.app.chrome.rect("monitor issue 3").is_none(),
+            "{n} issues: a fourth is listed before +N more is opened"
+        );
+        // Following it reveals the rest.
+        let more = seen(&h)
+            .into_iter()
+            .find(|s| s.text.contains(&want))
+            .unwrap()
+            .rect
+            .center();
+        h.click(more);
+        h.frame(vec![]);
+        for i in 0..n {
+            assert!(
+                h.app.chrome.rect(&format!("monitor issue {i}")).is_some(),
+                "{n} issues: issue {i} not shown after +N more: {:?}",
+                h.app.chrome.hits.iter().map(|(k, _)| k).collect::<Vec<_>>()
+            );
+        }
+        assert!(!h.drew(&want), "{want:?} still offered once opened");
+    }
+}
+
+#[test]
+fn a_monitor_that_hears_nothing_says_no_data_and_never_all_good() {
+    // Heard, then silent for longer than the limit.
+    let (_b, mut h, _) = box_line();
+    assert!(
+        verdict_says(&h, "All good") || !verdict_says(&h, "No data"),
+        "setup: {}",
+        visible(&h)
+    );
+    let end = h.time + STALE_AFTER + 2.0;
+    while h.time < end {
+        h.frame(vec![]);
+    }
+    let vis = visible(&h);
+    assert!(
+        verdict_says(&h, "No data"),
+        "silent for {STALE_AFTER} s and more, yet:\n{vis}"
+    );
+    assert!(!h.drew("All good"), "silence reads as All good:\n{vis}");
+    assert!(!h.drew("Everything is running normally"), "{vis}");
+    assert_no_internals(&vis, "silent box");
+    // Never heard at all: a box page that has been given nothing.
+    let mut app = App::boxed();
+    app.open_monitor();
+    let mut fresh = Harness::new(app, Vec2::new(1400.0, 860.0));
+    for _ in 0..30 {
+        fresh.frame(vec![]);
+    }
+    let vis = visible(&fresh);
+    assert!(!fresh.drew("All good"), "nothing received, yet All good:\n{vis}");
+    assert!(
+        verdict_says(&fresh, "No data"),
+        "nothing received, and no word on it:\n{vis}"
+    );
+    assert_no_internals(&vis, "box never heard");
+}
+
+/// The words the reader would not use: "box" and "agent" (docs/UI.md,
+/// Voice: a plant engineer says controller).
+fn box_or_agent_lines(text: &str, what: &str) -> Vec<String> {
+    let mut seen_lines: Vec<String> = Vec::new();
+    for line in text.lines() {
+        let said = line.split(|c: char| !c.is_alphanumeric()).any(|w| {
+            matches!(
+                w.to_lowercase().as_str(),
+                "box" | "boxes" | "agent" | "agents" | "agentic"
+            )
+        });
+        let line = format!("{what}: {line}");
+        if said && !seen_lines.contains(&line) {
+            seen_lines.push(line);
+        }
+    }
+    seen_lines
+}
+
+/// All the text on the page and in the tooltip of every Monitor control
+/// and card.
+fn everything_said(h: &mut Harness, b: Option<&Bench>) -> String {
+    let mut all = visible(h);
+    let keys: Vec<String> = h
+        .app
+        .chrome
+        .hits
+        .iter()
+        .map(|(k, _)| k.clone())
+        .filter(|k| {
+            k.starts_with("monitor ")
+                || k.starts_with("tile ")
+                || k.starts_with("outputs ")
+                || k.starts_with("status ")
+                || ["run", "stop", "step", "restart"].contains(&k.as_str())
+        })
+        .collect();
+    for k in keys {
+        if h.app.chrome.rect(&k).is_none() {
+            continue;
+        }
+        if k.starts_with("tile ") || k.starts_with("outputs ") {
+            h.reveal(&k);
+        }
+        match b {
+            Some(b) => hover_fresh(h, b, &k),
+            None => h.hover(&k),
+        }
+        all.push('\n');
+        all.push_str(&visible(h));
+        unhover(h);
+    }
+    all
+}
+
+#[test]
+fn no_text_on_the_monitor_says_box_or_agent() {
+    let mut leaks: Vec<String> = Vec::new();
+    // The simulation, healthy.
+    let mut s = sim_line();
+    let said = everything_said(&mut s, None);
+    leaks.extend(box_or_agent_lines(&said, "the simulation"));
+    // A controller with no devices set up (its Devices card says so).
+    let (b, mut h, _) = box_line();
+    set_devices(&mut h, &b, vec![]);
+    let said = everything_said(&mut h, Some(&b));
+    leaks.extend(box_or_agent_lines(&said, "a controller with no devices"));
+    // One that overran a moment ago.
+    RAN_LATE.with(|c| c.set(true));
+    settle(&mut h, &b);
+    let said = everything_said(&mut h, Some(&b));
+    leaks.extend(box_or_agent_lines(&said, "a controller that overran"));
+    // An engineer signed in: the transport's Stop, Run and Restart tips.
+    h.sign_in(Some("engineer"));
+    settle(&mut h, &b);
+    let mut said = everything_said(&mut h, Some(&b));
+    for k in ["stop", "run", "restart"] {
+        if h.app.chrome.rect(k).is_some() {
+            hover_fresh(&mut h, &b, k);
+            said.push('\n');
+            said.push_str(&visible(&h));
+            unhover(&mut h);
+        }
+    }
+    said.push('\n');
+    said.push_str(crate::monitor::STOP_TIP);
+    let (stop, run, restart) = {
+        let t = crate::monitor::face_tips(false);
+        (t.1, t.2, t.3)
+    };
+    for tip in [stop, run, restart] {
+        said.push('\n');
+        said.push_str(tip);
+    }
+    leaks.extend(box_or_agent_lines(&said, "an engineer's transport"));
+    // One with a device down, a device slow and a signal held.
+    let mut slow = device_row("slowone", "up", None);
+    slow.health = Some("slow".into());
+    set_devices(
+        &mut h,
+        &b,
+        vec![
+            device_row("mdrive", "down", Some("io: Connection refused (os error 61)")),
+            slow,
+        ],
+    );
+    let said = everything_said(&mut h, Some(&b));
+    leaks.extend(box_or_agent_lines(&said, "a controller with trouble"));
+    // One that has gone silent.
+    let end = h.time + STALE_AFTER + 2.0;
+    while h.time < end {
+        h.frame(vec![]);
+    }
+    let mut said = everything_said(&mut h, None);
+    // The grey tiles' own stale line, whether or not the page draws it.
+    let groups = h.groups();
+    let stale: Vec<String> = groups
+        .iter()
+        .flat_map(|g| g.tiles.iter().filter_map(|t| t.stale.clone()))
+        .collect();
+    assert!(!stale.is_empty(), "a silent controller has stale tiles");
+    said.push('\n');
+    said.push_str(&stale.join("\n"));
+    leaks.extend(box_or_agent_lines(&said, "a silent controller"));
+    assert!(
+        leaks.is_empty(),
+        "the words box or agent on the Monitor:\n{}",
+        leaks.join("\n")
+    );
+}
+
+#[test]
+fn nothing_overlaps_or_is_cut_off_and_text_stays_16_pt_from_a_phone_to_a_tv() {
+    let mut bad: Vec<String> = Vec::new();
+    for (w, hh) in [(390.0, 844.0), (1400.0, 860.0), (1920.0, 1080.0)] {
+        let size = Vec2::new(w, hh);
+        // The simulation.
+        let s = sim_line_at(size);
+        bad.extend(misfits(&s, "the simulation, healthy"));
+        // A controller, healthy, then with trouble and a very long cause.
+        let (b, mut h) = box_all_well();
+        h.size = size;
+        settle(&mut h, &b);
+        bad.extend(misfits(&h, "a controller, healthy"));
+        let panels = ["left", "right"].map(|k| h.app.chrome.rect(k));
+        let long = format!("io: os error 61 {}", "a-very-long-unbroken-cause".repeat(80));
+        set_devices(
+            &mut h,
+            &b,
+            (0..5)
+                .map(|i| {
+                    device_row(
+                        &format!("a-device-with-a-rather-long-name-{i}"),
+                        "down",
+                        Some(&long),
+                    )
+                })
+                .collect(),
+        );
+        bad.extend(misfits(
+            &h,
+            "a controller with five devices down and a long cause",
+        ));
+        let after = ["left", "right"].map(|k| h.app.chrome.rect(k));
+        for (before, now) in panels.iter().zip(&after) {
+            if let (Some(a), Some(b)) = (before, now) {
+                assert!(
+                    (a.width() - b.width()).abs() <= 8.0,
+                    "a side panel changed width {a:?} -> {b:?} at {w} pt"
+                );
+            }
+        }
+        // Opened, the rest of the issues fit as well.
+        if let Some(more) = seen(&h).into_iter().find(|s| s.text.contains(" more")) {
+            h.click(more.rect.center());
+            h.frame(vec![]);
+            bad.extend(misfits(&h, "a controller with every issue open"));
+        }
+        // Silent.
+        let end = h.time + STALE_AFTER + 2.0;
+        while h.time < end {
+            h.frame(vec![]);
+        }
+        bad.extend(misfits(&h, "a silent controller"));
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+#[test]
+fn the_new_cards_and_issues_cannot_change_the_machine() {
+    let (b, mut h, mut sent) = box_line();
+    set_devices(
+        &mut h,
+        &b,
+        (0..6)
+            .map(|i| {
+                device_row(
+                    &format!("dev{i}"),
+                    "down",
+                    Some("io: Connection refused (os error 61)"),
+                )
+            })
+            .collect(),
+    );
+    sent.clear();
+    h.app.boxv.as_mut().unwrap().sent.clear();
+    let mut tapped = 0;
+    for _ in 0..3 {
+        let keys: Vec<String> = h
+            .app
+            .chrome
+            .hits
+            .iter()
+            .map(|(k, _)| k.clone())
+            .filter(|k| {
+                k.starts_with("monitor card")
+                    || k.starts_with("monitor issue")
+                    || k.starts_with("monitor device")
+                    || k == "monitor health"
+                    || k == "monitor banner"
+            })
+            .collect();
+        for k in keys {
+            if h.app.chrome.rect(&k).is_some() {
+                h.press(&k);
+                tapped += 1;
+                serve(&mut h, &b, &mut sent);
+                h.frame(vec![]);
+            }
+        }
+        // And the "+N more" link.
+        if let Some(more) = seen(&h).into_iter().find(|s| s.text.contains(" more")) {
+            h.click(more.rect.center());
+            serve(&mut h, &b, &mut sent);
+            h.frame(vec![]);
+        }
+    }
+    assert!(
+        tapped >= 4,
+        "only {tapped} of the new cards and issues were on screen"
+    );
+    for c in &sent {
+        assert!(
+            matches!(
+                c,
+                Cmd::Get(
+                    Fetch::Modules | Fetch::Source(_) | Fetch::Module(_) | Fetch::Devices | Fetch::IoMap | Fetch::Adapter,
+                    u
+                ) if u.starts_with("/api/")
+            ) || matches!(c, Cmd::Listen(..) | Cmd::Close(_)),
+            "a write from a Monitor card: {c:?}"
+        );
+    }
+    let psent = &h.app.boxv.as_ref().unwrap().psent;
+    assert!(
+        psent.iter().all(|r| r.method == "GET" && r.body.is_none()),
+        "{psent:?}"
+    );
+    let review = &h.app.review.as_ref().unwrap().sent;
+    assert!(review.iter().all(|r| r.method == Method::Get), "{review:?}");
+}
+
+// ---- the reviewer's round: what the redesign must still say or hold ----
+
+/// A box with `programs`, its page on the Monitor at `size`, fed until
+/// every program in `want` has tiles.
+fn box_of(programs: &[(&str, &str)], want: &[&str], size: Vec2) -> (Bench, Harness) {
+    let b = Bench::with(programs);
+    let mut app = App::boxed();
+    app.open_monitor();
+    let mut h = Harness::new(app, size);
+    let mut sent = Vec::new();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    loop {
+        serve(&mut h, &b, &mut sent);
+        let now = h.time;
+        let state = &mut h.app.boxv.as_mut().unwrap().state;
+        for (name, data) in b.events("/api/events", 1) {
+            state.apply(Msg::Event(Stream::Values, name, data), now);
+        }
+        for (name, data) in b.events(crate::remote::TRACES_URL, 2) {
+            state.apply(Msg::Event(Stream::Traces, name, data), now);
+        }
+        h.frame(vec![]);
+        let groups = h.groups();
+        if want
+            .iter()
+            .all(|w| groups.iter().any(|g| g.program == *w && g.tiles.len() > 2))
+        {
+            serve(&mut h, &b, &mut sent);
+            settle(&mut h, &b);
+            return (b, h);
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "no tiles for {want:?}: {groups:?}"
+        );
+    }
+}
+
+/// The values stream fails `n` times in a row after delivering: the first
+/// failure is the controller ending it and is retried at once.
+fn lose_link(h: &mut Harness, n: u32) {
+    let now = h.time;
+    let state = &mut h.app.boxv.as_mut().unwrap().state;
+    for _ in 0..=n {
+        state.apply(Msg::Failed(Stream::Values), now);
+    }
+    for _ in 0..3 {
+        h.frame(vec![]);
+    }
+}
+
+/// The controller answers again.
+fn regain_link(h: &mut Harness, b: &Bench) {
+    let now = h.time;
+    h.app
+        .boxv
+        .as_mut()
+        .unwrap()
+        .state
+        .apply(Msg::Opened(Stream::Values), now);
+    settle(h, b);
+}
+
+/// `/api/devices` as the controller wrote it.
+fn post_devices(h: &mut Harness, b: &Bench, json: &str) {
+    let now = h.time;
+    h.app
+        .boxv
+        .as_mut()
+        .unwrap()
+        .state
+        .apply(Msg::Got(Fetch::Devices, Ok(json.into())), now);
+    settle(h, b);
+}
+
+/// The lines of text drawn inside `key`'s hit box.
+fn said_in(h: &Harness, key: &str) -> Vec<String> {
+    text_in(h, h.rect(key))
+}
+
+fn lower(lines: &[String]) -> String {
+    lines.join("\n").to_lowercase()
+}
+
+#[test]
+fn a_device_that_has_not_reported_yet_is_never_all_good() {
+    let (b, mut h) = box_all_well();
+    post_devices(&mut h, &b, r#"[{"name":"mdrive","state":"unknown"}]"#);
+    let vis = visible(&h);
+    assert!(
+        !verdict_says(&h, "All good"),
+        "All good beside a device that has not reported:\n{vis}"
+    );
+    assert!(
+        verdict_says(&h, "Needs attention") || verdict_says(&h, "Problem"),
+        "the verdict is neither Needs attention nor Problem:\n{vis}"
+    );
+    let issue = lower(&said_in(&h, "monitor issue 0"));
+    assert!(
+        issue.contains("mdrive") && issue.contains("yet"),
+        "no plain issue that mdrive has not connected yet: {issue:?}\n{vis}"
+    );
+}
+
+#[test]
+fn a_device_the_controller_restarts_on_purpose_is_attention_and_no_wiring_advice() {
+    let (b, mut h) = box_all_well();
+    post_devices(
+        &mut h,
+        &b,
+        r#"[{"name":"mdrive","state":"down","health":"lost","restarting":true,"error":"restarting for its configuration"}]"#,
+    );
+    let vis = visible(&h);
+    assert!(
+        verdict_says(&h, "Needs attention"),
+        "a deliberate restart is not Needs attention:\n{vis}"
+    );
+    assert!(
+        !verdict_says(&h, "Problem"),
+        "a deliberate restart is a Problem:\n{vis}"
+    );
+    let issue = lower(&said_in(&h, "monitor issue 0"));
+    assert!(
+        issue.contains("restarting") && issue.contains("configuration") && issue.contains("by itself"),
+        "the issue does not say it restarts for its configuration and returns by itself: {issue:?}"
+    );
+    let row = lower(&said_in(&h, "monitor device mdrive"));
+    for (what, text) in [("the issue", &issue), ("the Devices row", &row)] {
+        for advice in ["wiring", "power", "cable", "address", "network", "make sure"] {
+            assert!(
+                !text.contains(advice),
+                "{what} gives wiring advice ({advice:?}): {text:?}"
+            );
+        }
+    }
+}
+
+/// A feed with the programs and the trouble a test hands it.
+struct Hand {
+    runs: Vec<Fresh>,
+    trouble: Option<&'static str>,
+}
+
+impl Feed for Hand {
+    fn programs(&self, _now: f64) -> Vec<Program<'_>> {
+        self.runs
+            .iter()
+            .enumerate()
+            .map(|(i, f)| Program {
+                name: format!("p{i}"),
+                run: Run::Running,
+                period_ms: Some(10.0),
+                scans: 5,
+                src: None,
+                values: None,
+                fresh: f.clone(),
+                note: None,
+                load: None,
+            })
+            .collect()
+    }
+
+    fn trouble(&self, _now: f64) -> Option<String> {
+        self.trouble.map(str::to_string)
+    }
+}
+
+fn claims_fewer_than_all(text: &str) -> bool {
+    // "1 of 2 running": a count that puts programs among those not running.
+    let words: Vec<&str> = text.split(|c: char| !c.is_alphanumeric()).collect();
+    words
+        .windows(3)
+        .any(|w| matches!((w[0].parse::<u32>(), w[1], w[2].parse::<u32>()), (Ok(n), "of", Ok(m)) if n < m))
+}
+
+#[test]
+fn under_no_data_the_line_states_nothing_the_page_does_not_know() {
+    // Pure: the controller cannot be reached, though the last reads said running.
+    let feed = Hand {
+        runs: vec![Fresh::Live, Fresh::Live],
+        trouble: Some("no data"),
+    };
+    let h = crate::monitor_health::health(&feed, 10.0, &[], &[], false);
+    assert_eq!(h.level, crate::monitor_health::Level::NoData);
+    let sub = h.sub.to_lowercase();
+    assert!(
+        !sub.contains("running") && !sub.contains("connected"),
+        "No data, yet the line says {:?}",
+        h.sub
+    );
+    // On screen: silent, and the controller lost.
+    let (b, mut h, _) = box_line();
+    let end = h.time + STALE_AFTER + 2.0;
+    while h.time < end {
+        h.frame(vec![]);
+    }
+    assert!(verdict_says(&h, "No data"));
+    let said = lower(&said_in(&h, "monitor health"));
+    assert!(
+        !said.contains("running") && !said.contains("connected"),
+        "silent controller, and the verdict says: {said:?}"
+    );
+    assert!(
+        said.contains("ago"),
+        "no word on how old the last data is: {said:?}"
+    );
+    settle(&mut h, &b);
+    lose_link(&mut h, 2);
+    let end = h.time + STALE_AFTER + 2.0;
+    while h.time < end {
+        h.frame(vec![]);
+    }
+    assert!(verdict_says(&h, "No data"), "{}", visible(&h));
+    let said = lower(&said_in(&h, "monitor health"));
+    assert!(
+        !said.contains("running") && !said.contains("connected"),
+        "lost controller, and the verdict says: {said:?}"
+    );
+}
+
+#[test]
+fn a_merely_stale_program_is_not_counted_as_not_running() {
+    let feed = Hand {
+        runs: vec![
+            Fresh::Live,
+            Fresh::Stale {
+                age: Some(5.0),
+                why: "no new data".into(),
+            },
+        ],
+        trouble: None,
+    };
+    let h = crate::monitor_health::health(&feed, 10.0, &[], &[], false);
+    assert_ne!(h.level, crate::monitor_health::Level::Good, "stale reads as good");
+    let mut texts = vec![h.sub.clone()];
+    for c in &h.cards {
+        texts.push(format!("{} {} {}", c.word, c.value, c.detail));
+    }
+    for t in &texts {
+        assert!(
+            !claims_fewer_than_all(t),
+            "a program that is only stale is counted as not running: {t:?}"
+        );
+    }
+}
+
+#[test]
+fn an_operator_does_not_see_scan_detail_in_the_scan_cards_tooltip() {
+    let (b, mut h, _) = box_line();
+    h.app.chrome = Chrome::restored("scan=1");
+    h.sign_in(Some("engineer"));
+    settle(&mut h, &b);
+    hover_fresh(&mut h, &b, "monitor card scan");
+    let engineer = visible(&h).to_lowercase();
+    assert!(
+        engineer.contains("jitter"),
+        "the engineer's Scan card shows no jitter, so this test sees nothing:\n{engineer}"
+    );
+    unhover(&mut h);
+    for role in [Some("operator"), Some("viewer"), None] {
+        h.sign_in(role);
+        settle(&mut h, &b);
+        hover_fresh(&mut h, &b, "monitor card scan");
+        let said = visible(&h).to_lowercase();
+        for detail in ["jitter", "scan time"] {
+            assert!(
+                !said.contains(detail),
+                "{role:?} sees {detail:?} in or under the Scan card:\n{said}"
+            );
+        }
+        unhover(&mut h);
+    }
+}
+
+/// Frames until the page stops moving: a long wheel turn scrolls on for
+/// a while after the event, as it does for a user.
+fn still(h: &mut Harness) {
+    let at = |h: &Harness| h.app.chrome.hits.clone();
+    let mut same = 0;
+    for _ in 0..600 {
+        let before = at(h);
+        h.frame(vec![]);
+        let wheel = h.ctx.input(egui::InputState::is_scrolling);
+        same = if at(h) == before && !wheel { same + 1 } else { 0 };
+        if same == 3 {
+            return;
+        }
+    }
+    panic!("the page never stopped moving");
+}
+
+/// The page-level word that there is no data (the verdict's, or the line
+/// pinned above the page), whole and readable in the last frame: not a
+/// device row's or a tile's, and not cut by its clip or the bottom panel.
+fn no_data_in_view(h: &Harness) -> bool {
+    let panel = h
+        .app
+        .chrome
+        .hits
+        .iter()
+        .filter(|(k, _)| k.starts_with("trend ") || k.starts_with("bottom ") || k == "notice")
+        .map(|(_, r)| r.top())
+        .fold(h.size.y, f32::min);
+    let window = Rect::from_min_max(Pos2::ZERO, Pos2::new(h.size.x, panel));
+    let at: Vec<Rect> = ["monitor no data", "monitor health"]
+        .iter()
+        .filter_map(|k| h.app.chrome.rect(k))
+        .collect();
+    seen(h).iter().any(|s| {
+        let low = s.text.to_lowercase();
+        let whole = s.rect.shrink(1.0);
+        (low.contains("no data") || low.contains("no current data"))
+            && s.clip.intersect(window).contains_rect(whole)
+            && at.iter().any(|r| r.expand(1.0).contains_rect(whole))
+    })
+}
+
+/// Walks the page from its top to its bottom a wheel notch at a time and
+/// says where the page-level no-data word was not readable.
+fn no_data_at_every_scroll(h: &mut Harness) -> Result<(), String> {
+    let p = h
+        .page_clip()
+        .map_or(Pos2::new(h.size.x / 2.0, 300.0), |c| c.center());
+    h.scroll(p, 5000.0);
+    still(h);
+    let mut missing = Vec::new();
+    let mut positions = 0;
+    for _ in 0..200 {
+        positions += 1;
+        if !no_data_in_view(h) {
+            missing.push(format!(
+                "position {positions}:\n{}",
+                seen(h)
+                    .iter()
+                    .filter(|s| s.rect.intersect(s.clip).is_positive())
+                    .map(|s| format!("  {}", s.text))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            ));
+        }
+        let before = h.app.chrome.hits.clone();
+        let p = h.page_clip().map_or(p, |c| c.center());
+        h.scroll(p, -40.0);
+        still(h);
+        if h.app.chrome.hits == before {
+            break;
+        }
+    }
+    if positions < 3 {
+        return Err(format!("the page did not scroll ({positions} positions)"));
+    }
+    if missing.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "no data is not said in view at {} of {positions} scroll positions; first:\n{}",
+            missing.len(),
+            missing[0]
+        ))
+    }
+}
+
+#[test]
+fn no_data_stays_in_view_at_every_drill_level_and_scroll() {
+    let (b, mut h, _) = box_line();
+    settle(&mut h, &b);
+    lose_link(&mut h, 2);
+    h.press("popup hide");
+    for _ in 0..10 {
+        h.frame(vec![]);
+    }
+    assert!(
+        !h.drew("Its programs keep running on the"),
+        "the notice is still up"
+    );
+    // A short window, so the page has to scroll.
+    h.size = Vec2::new(1400.0, 600.0);
+    for _ in 0..3 {
+        h.frame(vec![]);
+    }
+    let mut bad = Vec::new();
+    let path = [
+        None,
+        Some(("tile line/S1.", "S1.")),
+        Some(("tile line/S1.INFEED.", "S1.INFEED.")),
+    ];
+    for (level, next) in path.into_iter().enumerate() {
+        if let Some((tile, at)) = next {
+            h.press(tile);
+            for _ in 0..3 {
+                h.frame(vec![]);
+            }
+            assert_eq!(
+                h.app.monitor.at,
+                Some(("line".into(), at.into())),
+                "tapping {tile} did not open it"
+            );
+        }
+        if let Err(e) = no_data_at_every_scroll(&mut h) {
+            bad.push(format!("level {level} ({:?}): {e}", h.app.monitor.at));
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+/// How many times the lost-link notice's second sentence is drawn.
+fn notices(h: &Harness) -> usize {
+    seen(h)
+        .iter()
+        .filter(|s| s.text.contains("Its programs keep running on the"))
+        .count()
+}
+
+/// Layers above the page: a floating popup is one.
+fn floating(h: &Harness) -> usize {
+    h.ctx.memory(|m| {
+        m.areas()
+            .visible_layer_ids()
+            .into_iter()
+            .filter(|l| matches!(l.order, egui::Order::Foreground | egui::Order::Middle))
+            .count()
+    })
+}
+
+#[test]
+fn the_lost_link_notice_is_inline_on_the_monitor_and_floating_on_the_editor_in_the_controllers_words() {
+    let (_b, mut h, _) = box_line();
+    lose_link(&mut h, 2);
+    assert_eq!(notices(&h), 1, "on the Monitor:\n{}", visible(&h));
+    assert_eq!(floating(&h), 0, "a floating popup over the Monitor");
+    let all = visible(&h);
+    assert_no_box_or_agent_words(&all);
+    assert!(
+        seen(&h)
+            .iter()
+            .any(|s| s.text.contains("controller") && s.text.contains("dropped")),
+        "the notice does not say the controller connection dropped:\n{all}"
+    );
+    h.press("editor");
+    h.frame(vec![]);
+    assert_eq!(notices(&h), 1, "on the Editor:\n{}", visible(&h));
+    assert!(floating(&h) >= 1, "the Editor draws no floating popup");
+    h.press("monitor");
+    h.frame(vec![]);
+    assert_eq!(notices(&h), 1);
+    assert_eq!(floating(&h), 0, "a floating popup came back over the Monitor");
+}
+
+fn assert_no_box_or_agent_words(text: &str) {
+    let leaks = box_or_agent_lines(text, "notice");
+    assert!(leaks.is_empty(), "{}", leaks.join("\n"));
+}
+
+#[test]
+fn hide_hides_the_notice_and_once_pressed_never_fires_again_by_itself() {
+    let (b, mut h, _) = box_line();
+    lose_link(&mut h, 2);
+    assert_eq!(notices(&h), 1);
+    h.press("popup hide");
+    for _ in 0..30 {
+        h.frame(vec![]);
+    }
+    assert_eq!(notices(&h), 0, "Hide did not hide:\n{}", visible(&h));
+    // Back, then gone again: nobody pressed Hide this time.
+    regain_link(&mut h, &b);
+    assert_eq!(notices(&h), 0);
+    lose_link(&mut h, 2);
+    for _ in 0..30 {
+        h.frame(vec![]);
+    }
+    assert_eq!(
+        notices(&h),
+        1,
+        "the second loss is hidden by the old press:\n{}",
+        visible(&h)
+    );
+}
+
+#[test]
+fn simulate_switches_only_when_pressed_and_never_again_by_itself() {
+    let (b, mut h, _) = box_line();
+    lose_link(&mut h, 4);
+    for _ in 0..60 {
+        h.frame(vec![]);
+    }
+    assert_eq!(h.app.source, Source::Box, "switched to the simulation unasked");
+    assert_eq!(notices(&h), 1);
+    assert!(
+        h.app.chrome.rect("popup simulate").is_some(),
+        "no Simulate offered"
+    );
+    h.press("popup simulate");
+    h.frame(vec![]);
+    assert_eq!(h.app.source, Source::Sim, "Simulate did not switch");
+    // The person goes back to the controller; it is lost again, unasked.
+    h.app.source = Source::Box;
+    h.app.screen = Screen::Monitor;
+    regain_link(&mut h, &b);
+    lose_link(&mut h, 4);
+    for _ in 0..60 {
+        h.frame(vec![]);
+    }
+    assert_eq!(
+        h.app.source,
+        Source::Box,
+        "the old Simulate press fired again by itself"
+    );
+    assert_eq!(notices(&h), 1, "no notice the second time:\n{}", visible(&h));
+}
+
+#[test]
+fn a_page_switch_draws_the_notice_exactly_once_in_every_frame() {
+    let (_b, mut h, _) = box_line();
+    lose_link(&mut h, 2);
+    for key in ["editor", "monitor", "editor", "monitor"] {
+        let at = h.rect(key).center();
+        let button = |pressed| Event::PointerButton {
+            pos: at,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        for (i, ev) in [Event::PointerMoved(at), button(true), button(false)]
+            .into_iter()
+            .enumerate()
+        {
+            h.frame(vec![ev]);
+            assert_eq!(
+                notices(&h),
+                1,
+                "switching to {key}, frame {i}: the notice is drawn {} times",
+                notices(&h)
+            );
+        }
+        for i in 0..3 {
+            h.frame(vec![]);
+            assert_eq!(notices(&h), 1, "after switching to {key}, frame {i}");
+        }
+    }
+}
+
+#[test]
+fn output_tiles_of_two_programs_with_the_same_instance_name_say_which_program_they_are_of() {
+    let (_b, mut h) = box_of(
+        &[("alpha", LINE), ("beta", LINE)],
+        &["alpha", "beta"],
+        Vec2::new(1920.0, 1080.0),
+    );
+    h.frame(vec![]);
+    let mut bad = Vec::new();
+    for (key, own, other) in [
+        ("tile alpha/S1.", "alpha", "beta"),
+        ("tile beta/S1.", "beta", "alpha"),
+    ] {
+        let said = lower(&said_in(&h, key));
+        if !said.contains(own) || said.contains(other) {
+            bad.push(format!("{key} says {said:?}: not clearly {own}'s"));
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+/// A line whose instances have long names, so the crumbs run deep and wide.
+fn long_line() -> String {
+    LINE.replace("s1", "station_number_one_with_a_long_name")
+        .replace("infeed", "infeed_motor_with_an_extremely_long_instance_name")
+}
+
+/// The controls of the toolbar and the crumbs never share a pixel.
+fn toolbar_clashes(h: &Harness, what: &str) -> Vec<String> {
+    let hits = &h.app.chrome.hits;
+    let crumbs: Vec<&(String, Rect)> = hits
+        .iter()
+        .filter(|(k, _)| k.starts_with("monitor crumb"))
+        .collect();
+    let controls: Vec<&(String, Rect)> = hits
+        .iter()
+        .filter(|(k, _)| ["run", "stop", "step", "restart", "monitor scan"].contains(&k.as_str()))
+        .collect();
+    let w = h.size.x;
+    let mut bad = Vec::new();
+    for (ck, cr) in &crumbs {
+        if cr.right() > w + 1.0 || cr.left() < -1.0 {
+            bad.push(format!("{what} at {w} pt: {ck} {cr:?} is off the screen"));
+        }
+        for (k, r) in &controls {
+            let o = cr.intersect(*r);
+            if o.width() > 1.0 && o.height() > 1.0 {
+                bad.push(format!("{what} at {w} pt: {ck} {cr:?} overlaps {k} {r:?}"));
+            }
+        }
+    }
+    bad
+}
+
+#[test]
+fn the_transport_and_scan_detail_never_overlap_the_crumbs_from_a_phone_to_a_tv() {
+    let long = long_line();
+    let mut bad = Vec::new();
+    for w in [390.0, 480.0, 600.0, 900.0, 1400.0, 1920.0] {
+        let size = Vec2::new(w, 900.0);
+        // A controller, an engineer: Stop, Run, Restart and Scan detail.
+        let (b, mut h) = box_of(&[("line", long.as_str())], &["line"], size);
+        h.sign_in(Some("engineer"));
+        settle(&mut h, &b);
+        for depth in 0..3 {
+            bad.extend(toolbar_clashes(&h, &format!("the controller, depth {depth}")));
+            let next = h
+                .app
+                .chrome
+                .hits
+                .iter()
+                .map(|(k, _)| k.clone())
+                .find(|k| k.starts_with("tile line/"));
+            let Some(next) = next else { break };
+            h.press(&next);
+            settle(&mut h, &b);
+        }
+        // The simulation: run or stop, step, restart.
+        let mut s = App::sim();
+        s.open_monitor();
+        let mut s = Harness::new(s, size);
+        s.app.sim.as_mut().unwrap().load(&long, "long");
+        s.app.sim.as_mut().unwrap().session.set_running(true);
+        for _ in 0..30 {
+            s.frame(vec![]);
+        }
+        for depth in 0..3 {
+            bad.extend(toolbar_clashes(&s, &format!("the simulation, depth {depth}")));
+            let next = s
+                .app
+                .chrome
+                .hits
+                .iter()
+                .map(|(k, _)| k.clone())
+                .find(|k| k.starts_with("tile line/") || k.starts_with("tile long/"));
+            let Some(next) = next else { break };
+            s.press(&next);
+            s.frame(vec![]);
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+/// The controller drops off in the next frame (no frames drawn after).
+fn drop_link(h: &mut Harness, n: u32) {
+    let now = h.time;
+    let state = &mut h.app.boxv.as_mut().unwrap().state;
+    for _ in 0..=n {
+        state.apply(Msg::Failed(Stream::Values), now);
+    }
+}
+
+#[test]
+fn the_notice_is_drawn_from_the_first_frame_of_a_loss_on_either_page() {
+    for page in ["monitor", "editor"] {
+        let (_b, mut h, _) = box_line();
+        if page == "editor" {
+            h.press("editor");
+            h.frame(vec![]);
+            assert_eq!(h.app.screen, Screen::Editor, "the Editor did not open");
+        }
+        drop_link(&mut h, 2);
+        for i in 0..5 {
+            h.frame(vec![]);
+            assert_eq!(
+                notices(&h),
+                1,
+                "on the {page}, frame {i} of the loss: the notice is drawn {} times",
+                notices(&h)
+            );
+            if page == "monitor" {
+                assert_eq!(
+                    floating(&h),
+                    0,
+                    "on the Monitor, frame {i} of the loss: a window over the page"
+                );
+            } else {
+                assert!(
+                    floating(&h) >= 1,
+                    "on the Editor, frame {i} of the loss: no window"
+                );
+            }
+        }
+    }
+}
+
+/// A click on hit `key` whose button comes up in the frame `between`
+/// has changed the world, as it does when the controller answers again
+/// while the finger is on the button.
+fn click_as(h: &mut Harness, key: &str, between: impl FnOnce(&mut Harness)) {
+    let at = h.rect(key).center();
+    let button = |pressed| Event::PointerButton {
+        pos: at,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    h.frame(vec![Event::PointerMoved(at)]);
+    h.frame(vec![button(true)]);
+    between(h);
+    h.frame(vec![button(false)]);
+}
+
+#[test]
+fn a_press_on_the_notice_as_the_controller_returns_never_acts_on_a_later_loss() {
+    for key in ["popup simulate", "popup hide"] {
+        let (b, mut h, _) = box_line();
+        lose_link(&mut h, 4);
+        for _ in 0..10 {
+            h.frame(vec![]);
+        }
+        assert_eq!(notices(&h), 1, "{key}: no notice to press");
+        click_as(&mut h, key, |h| {
+            let now = h.time;
+            h.app
+                .boxv
+                .as_mut()
+                .unwrap()
+                .state
+                .apply(Msg::Opened(Stream::Values), now);
+            arrive(h, &b);
+            assert_eq!(
+                h.app.boxv.as_ref().unwrap().state.link(),
+                crate::remote::Link::Connected,
+                "the controller is not back for the release frame"
+            );
+        });
+        // Whatever that press did then, the controller is back: the user
+        // is on the controller's Monitor with no notice.
+        h.app.source = Source::Box;
+        h.app.screen = Screen::Monitor;
+        settle(&mut h, &b);
+        for _ in 0..30 {
+            h.frame(vec![]);
+        }
+        assert_eq!(
+            notices(&h),
+            0,
+            "{key}: the notice stayed up with the controller back"
+        );
+        // Lost again, and nobody touches anything.
+        lose_link(&mut h, 4);
+        for _ in 0..60 {
+            h.frame(vec![]);
+        }
+        assert_eq!(
+            h.app.source,
+            Source::Box,
+            "{key}: the old press switched to the simulation by itself"
+        );
+        assert_eq!(
+            h.app.screen,
+            Screen::Monitor,
+            "{key}: the old press changed the page"
+        );
+        assert_eq!(
+            notices(&h),
+            1,
+            "{key}: the second loss shows no notice (the old press hid it):\n{}",
+            visible(&h)
+        );
+    }
+}
+
+#[test]
+fn the_status_window_runs_one_pass_a_frame_once_it_is_up() {
+    let (_b, mut h, _) = box_line();
+    let mut bad = Vec::new();
+    let mut steady = |h: &mut Harness, what: &str| {
+        for i in 0..10 {
+            h.frame(vec![]);
+            if h.passes != 1 || !h.discards.is_empty() {
+                bad.push(format!(
+                    "{what}, frame {i}: {} passes, discarded for {:?}",
+                    h.passes, h.discards
+                ));
+            }
+        }
+    };
+    steady(&mut h, "connected, on the Monitor");
+    lose_link(&mut h, 2);
+    for _ in 0..10 {
+        h.frame(vec![]);
+    }
+    steady(&mut h, "lost, on the Monitor");
+    h.press("editor");
+    for _ in 0..10 {
+        h.frame(vec![]);
+    }
+    assert_eq!(h.app.screen, Screen::Editor);
+    assert!(floating(&h) >= 1, "no window on the Editor");
+    steady(&mut h, "lost, on the Editor");
+    h.press("monitor");
+    for _ in 0..10 {
+        h.frame(vec![]);
+    }
+    steady(&mut h, "lost, back on the Monitor");
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+#[test]
+fn a_device_restarting_as_the_controller_lists_it_is_attention_with_no_wiring_advice() {
+    // Every field the controller's /api/devices writes for a device it
+    // restarts for its configuration.
+    let restarting = r#"{"name":"mdrive","state":"down","error":"restarting to apply its configuration","configurator":"mdrive-config","address":"192.168.33.1:502","transport":"modbus","health":"lost","poll_ms":20,"measured_ms":21.5,"restarting":true}"#;
+    let up = r#"{"name":"e1213","state":"up","configurator":null,"address":"192.168.33.60:44818","transport":"enip","health":"ok","poll_ms":20,"measured_ms":19.8}"#;
+    let (b, mut h) = box_all_well();
+    post_devices(&mut h, &b, &format!("[{up},{restarting}]"));
+    let vis = visible(&h);
+    assert!(
+        verdict_says(&h, "Needs attention"),
+        "a restart for the configuration is not Needs attention:\n{vis}"
+    );
+    for worse in ["Problem", "No data", "All good"] {
+        assert!(!verdict_says(&h, worse), "the verdict says {worse}:\n{vis}");
+    }
+    let issues: Vec<String> = (0..3)
+        .filter_map(|i| h.app.chrome.rect(&format!("monitor issue {i}")).map(|_| i))
+        .map(|i| lower(&said_in(&h, &format!("monitor issue {i}"))))
+        .collect();
+    let issue = issues
+        .iter()
+        .find(|t| t.contains("mdrive"))
+        .unwrap_or_else(|| panic!("no issue names mdrive: {issues:?}\n{vis}"));
+    assert!(
+        issue.contains("restarting"),
+        "the issue does not say mdrive is restarting: {issue:?}"
+    );
+    assert!(
+        issues.iter().all(|t| !t.contains("e1213")),
+        "the connected device is an issue: {issues:?}"
+    );
+    let row = lower(&said_in(&h, "monitor device mdrive"));
+    assert!(
+        row.contains("restarting"),
+        "the Devices row does not say Restarting: {row:?}"
+    );
+    for (what, text) in [("the issue", issue), ("the Devices row", &row)] {
+        for advice in [
+            "wiring",
+            "power",
+            "cable",
+            "address",
+            "network",
+            "make sure",
+            "not answering",
+        ] {
+            assert!(
+                !text.contains(advice),
+                "{what} gives wiring advice ({advice:?}): {text:?}"
+            );
+        }
+    }
+    // The same row once the restart is over and it still does not
+    // answer: then it is a Problem with what to check.
+    let down = restarting.replace(r#","restarting":true"#, "").replace(
+        "restarting to apply its configuration",
+        "io: Connection refused (os error 61)",
+    );
+    post_devices(&mut h, &b, &format!("[{up},{down}]"));
+    let vis = visible(&h);
+    assert!(
+        verdict_says(&h, "Problem"),
+        "a device that does not answer, not restarting, is no Problem:\n{vis}"
+    );
+    let row = lower(&said_in(&h, "monitor device mdrive"));
+    assert!(
+        !row.contains("restarting"),
+        "a device no longer restarting still says so: {row:?}"
+    );
+}
+
+/// The texts drawn inside `r` that show at all, each with where it is
+/// and its clip (the page scrolled under a pinned line is not its).
+fn seen_in(h: &Harness, r: Rect) -> Vec<Seen> {
+    seen(h)
+        .into_iter()
+        .filter(|s| r.expand(2.0).contains(s.rect.left_top()) && s.rect.intersect(s.clip).is_positive())
+        .collect()
+}
+
+/// `misfits` of the page under the app's header, less the breadcrumb's
+/// "›": in a wrapped row egui lays it out from the row's start, so its box
+/// spans the crumb before it while the glyph sits clear of it.
+fn misfits_but_crumbs(h: &Harness, what: &str) -> Vec<String> {
+    let header = h.app.chrome.rect("header").map_or(0.0, |r| r.bottom());
+    misfits_below(h, what, header)
+        .into_iter()
+        .filter(|b| !(b.contains("overlap") && b.contains("\"\u{203A}\"")))
+        .collect()
+}
+
+/// Every text in `key`'s hit box lies whole inside the box and inside
+/// what its clip shows.
+fn whole_in(h: &Harness, key: &str, what: &str) -> Vec<String> {
+    let Some(r) = h.app.chrome.rect(key) else {
+        return vec![format!("{what}: no {key} on screen")];
+    };
+    let mut bad = Vec::new();
+    if r.left() < -1.0 || r.right() > h.size.x + 1.0 {
+        bad.push(format!("{what}: {key} {r:?} runs off a {} pt window", h.size.x));
+    }
+    // Text of the page scrolled under a pinned line is cut to the page's
+    // window, which does not reach into the line's box.
+    for s in seen_in(h, r)
+        .into_iter()
+        .filter(|s| s.clip.intersect(r).is_positive())
+    {
+        let inner = s.rect.shrink(1.0);
+        if !r.expand(1.0).contains_rect(inner) || !s.clip.contains_rect(inner) {
+            bad.push(format!(
+                "{what}: {:?} at {:?} is cut (box {r:?}, clip {:?})",
+                s.text, s.rect, s.clip
+            ));
+        }
+        if s.text.contains('\u{2026}') {
+            bad.push(format!("{what}: {:?} is shortened", s.text));
+        }
+    }
+    bad
+}
+
+#[test]
+fn the_no_data_line_and_a_tiles_program_line_fit_from_a_phone_to_the_default_width() {
+    let long = "east_wing_packaging_line_two";
+    let mut bad = Vec::new();
+    for (w, hh) in [
+        (390.0, 844.0),
+        (599.0, 900.0),
+        (601.0, 900.0),
+        (1400.0, 860.0),
+        (1920.0, 1080.0),
+    ] {
+        let size = Vec2::new(w, hh);
+        let (_b, mut h) = box_of(&[("cell", DEMO), (long, LINE)], &["cell", long], size);
+        h.frame(vec![]);
+        let tile = format!("tile {long}/S1.");
+        // The tile's second line names its type and its program, whole.
+        h.reveal(&tile);
+        for _ in 0..3 {
+            h.frame(vec![]);
+        }
+        let r = h.rect(&tile);
+        let said = seen_in(&h, r);
+        if !said
+            .iter()
+            .any(|s| s.text.contains(&format!("station in {long}")))
+        {
+            bad.push(format!(
+                "at {w} pt the tile does not say \"station in {long}\": {:?}",
+                said.iter().map(|s| s.text.clone()).collect::<Vec<_>>()
+            ));
+        }
+        bad.extend(whole_in(&h, &tile, &format!("the tile at {w} pt")));
+        bad.extend(misfits_but_crumbs(&h, "two programs, a long name"));
+        let page = h.page_clip().map(|c| c.width());
+        let bottom = h.app.chrome.rect("bottom trend").map(|r| r.width());
+        // The controller drops off; one level down, the no-data line.
+        lose_link(&mut h, 2);
+        h.press("popup hide");
+        for _ in 0..5 {
+            h.frame(vec![]);
+        }
+        h.press(&tile);
+        for _ in 0..5 {
+            h.frame(vec![]);
+        }
+        if h.app.monitor.at != Some((long.to_string(), "S1.".into())) {
+            bad.push(format!(
+                "at {w} pt the tap did not open S1: {:?}",
+                h.app.monitor.at
+            ));
+            continue;
+        }
+        bad.extend(whole_in(
+            &h,
+            "monitor no data",
+            &format!("the no-data line at {w} pt"),
+        ));
+        let line = h
+            .app
+            .chrome
+            .rect("monitor no data")
+            .map(|r| {
+                seen_in(&h, r)
+                    .into_iter()
+                    .map(|s| s.text)
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
+            .unwrap_or_default();
+        if !(line.contains("No data") && line.contains("connection to the controller")) {
+            bad.push(format!(
+                "at {w} pt the no-data line does not say No data and why: {line:?}"
+            ));
+        }
+        bad.extend(misfits_but_crumbs(&h, "one level down, no data"));
+        let page_after = h.page_clip().map(|c| c.width());
+        let bottom_after = h.app.chrome.rect("bottom trend").map(|r| r.width());
+        for (what, a, b) in [
+            ("the page", page, page_after),
+            ("the bottom panel", bottom, bottom_after),
+        ] {
+            if let (Some(a), Some(b)) = (a, b)
+                && ((a - b).abs() > 1.0 || b > w + 1.0)
+            {
+                bad.push(format!("at {w} pt {what} changed width {a} -> {b}"));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
