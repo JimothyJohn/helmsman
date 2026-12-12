@@ -510,13 +510,26 @@ fn power_cuts_in_the_middle_of_deploys_leave_a_whole_program() {
             // A second cut while it is down may be taken or refused.
             let again = sim.ctl("POST", "/power-cycle", "");
             assert!(matches!(again.status, 200 | 409), "{}", again.text());
+            // The program the next boot loaded, read from that boot's own
+            // API once it serves it (a count past the cut alone may still
+            // come with the boot that was cut).
             let name = wait("a program after the cut", || {
-                let s = sim.state();
-                when(
-                    s["boots"].as_u64() > Some(n) && (s["run"] == "running" || s["run"] == "stopped"),
-                    &s,
-                )?;
-                Ok(s["module"].as_str().unwrap_or_default().to_string())
+                when(sim.boots() > n, ())?;
+                let r = sim
+                    .attempt("GET", "/api/modules", None, None, "")
+                    .ok_or("no reply from the API")?;
+                when(r.status == 200, r.status)?;
+                let names: Vec<String> = r
+                    .json()
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|m| m["name"].as_str().map(String::from))
+                    .collect();
+                match names.as_slice() {
+                    [one] => Ok(one.clone()),
+                    _ => Err(format!("modules {names:?}")),
+                }
             });
             assert!(name == "a" || name == "b", "{name:?}");
             for (name, source) in [("a", a), ("b", b)] {

@@ -205,16 +205,21 @@ fn a_stop_not_written_in_time_is_202_and_holds() {
 /// (router.rs `cancelled`), the Stop 200, and the program never ran.
 #[test]
 fn a_run_overtaken_by_a_stop_is_never_done() {
-    let sim = lit();
-    sim.control("press", "stop").expect(200);
+    // Stopped as every boot is, for the reason `recorded`.
+    let sim = Start::with(MAP, ("press", PRESS)).start();
+    sim.wait_stopped("recorded", true);
     sim.hold(Some("store"));
     let scans = sim.scans();
     let run = ask(sim.api, act("run"));
     sim.wait_waiting("write");
+    assert_eq!(sim.stopped(), json!({ "why": "recorded", "saved": true }));
     let stop = ask(sim.api, act("stop"));
-    // The Stop is taken in its lock hold: wait for its request to be in.
-    wait("the stop to be logged", || {
-        when(sim.logged("POST /api/modules/press/stop null") == 1, sim.log())
+    // The log has the Stop on arrival, before it is taken. Taking it makes
+    // the reason `asked` (sequence.rs `ask`: `stop_now(Why::Asked)`):
+    // wait for that.
+    wait("the stop to be taken", || {
+        let s = sim.stopped();
+        when(s["why"] == "asked", s)
     });
     sim.hold(None);
     let (r, took) = reply(run, "run");

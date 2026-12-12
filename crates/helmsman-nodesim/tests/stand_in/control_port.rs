@@ -2,6 +2,7 @@
 //! answers. Its shapes are this crate's own (card `node-sim`); what a
 //! refusal says is the node's.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -691,5 +692,143 @@ fn a_settings_write_that_failed_but_landed_is_in_force_from_the_next_boot() {
         sim.power_cycle();
         let want = if landed { json!("press-9") } else { name };
         assert_eq!(sim.get("/api/settings")["name"], want, "{mode}: the next boot");
+    }
+}
+
+/// The brief (S11): a fault is for requests the node would carry out. One
+/// the node refuses outright, here 503 busy because a list save is under
+/// way (held at its write), is answered at once as the firmware answers
+/// it (router.rs `refused`) and uses no fault up: the next request of that
+/// step the node takes is the one that meets it.
+#[test]
+fn a_request_refused_while_a_save_runs_meets_no_fault_and_leaves_it_armed() {
+    const BUSY: &str =
+        "the node is busy with another start, deploy or save; nothing was changed. Try again in a moment";
+    let deploy = || {
+        request(
+            "PUT",
+            "/api/modules/other",
+            Some(TOKEN),
+            Some("text/plain"),
+            OTHER.as_bytes(),
+        )
+    };
+    let run = || request("POST", "/api/modules/press/run", Some(TOKEN), None, b"");
+    for (step, mode) in [
+        ("deploy", "drop"),
+        ("deploy", "delay"),
+        ("control", "drop"),
+        ("control", "delay"),
+    ] {
+        let at = format!("{step} {mode}");
+        let raw = if step == "deploy" { deploy() } else { run() };
+        let sim = ready();
+        sim.hold(Some("store"));
+        let api = sim.api;
+        let save = std::thread::spawn(move || try_raw(api, &sent("save")));
+        sim.wait_waiting("write");
+        let mut fault = json!({ "step": step, "mode": mode });
+        if mode == "delay" {
+            fault["ms"] = json!(20_000);
+        }
+        sim.fault(&fault);
+        let asked = Instant::now();
+        let r = try_raw(sim.api, &raw);
+        let took = asked.elapsed();
+        let r = r.unwrap_or_else(|| panic!("{at}: no reply to a request the node refuses"));
+        assert_eq!(r.status, 503, "{at}: {}", r.text());
+        assert_eq!(r.json(), json!({ "error": BUSY }), "{at}");
+        assert!(took < Duration::from_secs(10), "{at}: refused after {took:?}");
+
+        sim.hold(None);
+        let _ = save.join();
+        sim.wait_boot(2);
+        if mode == "drop" {
+            let r = try_raw(sim.api, &raw);
+            assert!(r.is_none(), "{at}: the refusal used the fault up: {r:?}");
+            let s = sim.state();
+            assert_eq!(
+                (&s["module"], &s["run"]),
+                (&json!("press"), &json!("stopped")),
+                "{at}: the dropped request was carried out: {s}"
+            );
+        }
+    }
+}
+
+/// `GET /state` is one boot (brief S3: boots, module, run and scans as
+/// that boot shows them). Every boot comes back stopped (Round 3), so a
+/// reply whose count is past the cut and that says running, or carries as
+/// many scans as the boot that was cut had, pairs the new count with the
+/// boot before it.
+#[test]
+fn the_state_never_pairs_a_new_boot_count_with_the_boot_before() {
+    let sim = Start::with(MAP, ("press", PRESS)).reboot_ms(20).start_running();
+    for round in 0..20 {
+        sim.wait_scans(30);
+        let before = sim.state();
+        assert_eq!(before["run"], "running", "round {round}: {before}");
+        let n = before["boots"].as_u64().unwrap();
+        let scans = before["scans"].as_u64().unwrap();
+        let back = AtomicBool::new(false);
+        std::thread::scope(|s| {
+            // Readers on their own connections, so one is always asking
+            // as the next boot takes over.
+            let readers: Vec<_> = (0..3)
+                .map(|_| {
+                    s.spawn(|| {
+                        let mut bad = None;
+                        while !back.load(Ordering::Relaxed) && bad.is_none() {
+                            let s = sim.state();
+                            if s["boots"].as_u64() > Some(n)
+                                && (s["run"] == "running" || s["scans"].as_u64() >= Some(scans))
+                            {
+                                bad = Some(s);
+                            }
+                        }
+                        bad
+                    })
+                })
+                .collect();
+            sim.cut_power();
+            wait("the next boot to serve its API", || {
+                when(sim.boots() > n, ())?;
+                match sim.attempt("GET", "/api/node", None, None, "") {
+                    Some(r) => when(r.status == 200, r.status),
+                    None => Err("no reply from the API".into()),
+                }
+            });
+            back.store(true, Ordering::Relaxed);
+            for r in readers {
+                if let Some(s) = r.join().unwrap() {
+                    panic!("round {round}: {s} has the count of a new boot and the state of {before}");
+                }
+            }
+        });
+        sim.run("press");
+    }
+}
+
+/// A hold asked for while the node restarts is refused with a 409 that
+/// says so (decided 2026-12-12, after review), and a reset always
+/// completes: the next boot serves its API, holds nothing, and takes the
+/// next power cycle. The program was running, so the next boot has
+/// "stopped" to write down before its API is up.
+#[test]
+fn a_hold_asked_for_while_the_node_restarts_is_refused_and_the_reset_completes() {
+    for hold in ["step", "store"] {
+        let sim = Start::with(MAP, ("press", PRESS)).reboot_ms(1500).start_running();
+        sim.cut_power();
+        let r = sim.ctl("POST", "/scan", &json!({ "hold": hold }).to_string());
+        assert_eq!(r.status, 409, "{hold}: {}", r.text());
+        assert!(
+            r.json()["error"].as_str().is_some_and(|e| e.contains("restart")),
+            "{hold}: {}",
+            r.text()
+        );
+        sim.wait_boot(2);
+        assert_eq!(sim.scan(), json!({ "hold": null, "waiting": null }), "{hold}");
+        sim.power_cycle();
+        sim.wait_stopped("recorded", true);
     }
 }
