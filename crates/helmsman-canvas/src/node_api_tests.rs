@@ -988,3 +988,49 @@ fn a_skipper_keeps_a_stop_only_if_it_says_so() {
     let _ = clock.step(1.0, false);
     assert!(!clock.keeps_stop());
 }
+
+/// Only a valid node info is believed (v2 brief: true "only when the latest
+/// valid 200 had JSON true"). Every `GET /api/node` carries `uptime_ms`; a
+/// 200 without it, or with one that is not a count, is not a node info
+/// (something else at that address, a proxy's page) and must not tell the
+/// page a Stop is kept. Saying so when it is not is the unsafe way round.
+#[test]
+fn a_skipper_keeps_a_stop_only_if_a_whole_node_info_says_so() {
+    use crate::box_projects::Answer;
+    use crate::skipper_clock::SkipperClock;
+
+    let says = |clock: &mut SkipperClock, body: String| {
+        let a = Answer {
+            status: 200,
+            retry_after: None,
+            body,
+        };
+        clock.node_info(&a, 0.0, 1_795_701_807_000, false);
+        clock.keeps_stop()
+    };
+    let whole = || {
+        api::node(
+            &NodeView {
+                keeps_stop: true,
+                ..view()
+            },
+            &Settings::default(),
+        )
+    };
+    let mut clock = SkipperClock::default();
+    assert!(says(&mut clock, whole().to_string()));
+    let mut no_uptime = whole();
+    no_uptime.as_object_mut().unwrap().remove("uptime_ms");
+    let mut bodies = vec![no_uptime.to_string(), r#"{"keeps_stop": true}"#.to_string()];
+    for odd in ["null", "\"100000\"", "-1", "1.5", "[1]"] {
+        let mut j = whole();
+        j["uptime_ms"] = serde_json::from_str(odd).unwrap();
+        bodies.push(j.to_string());
+    }
+    for body in bodies {
+        let mut fresh = SkipperClock::default();
+        assert!(!says(&mut fresh, body.clone()), "a fresh page believed {body}");
+        assert!(says(&mut clock, whole().to_string()));
+        assert!(!says(&mut clock, body.clone()), "after a whole one: {body}");
+    }
+}

@@ -390,3 +390,82 @@ fn the_answer_says_it_restarts_into_a_stop_on_the_new_list() {
         assert_eq!(j["io_map_sha256"], sha(list));
     }
 }
+
+/// The refusals come in the coder list's order: the token (401, 403)
+/// before anything in the body is read; then 400 for the body's shape;
+/// then 412 for a list changed since it was seen, "checked before the list
+/// or program is looked at"; then what `PUT /api/io_map` would refuse;
+/// then 413. A body that is wrong in two ways gets the earlier answer, so
+/// a caller never learns of a later check from a request that fails an
+/// earlier one, and nothing is taken.
+#[test]
+fn the_refusals_come_in_their_order() {
+    let base = sha(ONE);
+    let wrong = sha(NEW);
+    let huge = format!("{SRC}{}", "x".repeat(SLOT_LEN));
+    let mut stored_bad = view(ONE, Some(State::Stopped));
+    stored_bad.map_error = Some("line 1: not for this board".into());
+    let views = [
+        view(ONE, Some(State::Running)),
+        view(ONE, Some(State::Stopped)),
+        view(ONE, None),
+        stored_bad,
+    ];
+    let bad_shape = [
+        json!({ "name": "a b", "source": SRC, "io_map": NEW, "base_io_map_sha256": wrong }).to_string(),
+        json!({ "name": "press", "source": SRC, "io_map": NEW, "base_io_map_sha256": wrong, "x": 1 }).to_string(),
+        json!({ "name": "press", "source": SRC, "io_map": "device\n", "base_io_map_sha256": wrong.to_uppercase() })
+            .to_string(),
+        json!({ "name": "press", "source": &huge, "io_map": NEW, "base_io_map_sha256": "" }).to_string(),
+        "not json".into(),
+    ];
+    for v in &views {
+        let what = format!(
+            "{:?}, error {:?}",
+            v.module.as_ref().map(|m| &m.state),
+            v.map_error
+        );
+        // 401 and 403 first, whatever the body.
+        let mut every = bad_shape.to_vec();
+        every.push(ask("press", SRC, NEW, &wrong).to_string());
+        every.push(ask("press", SRC, NEW, &base).to_string());
+        for b in &every {
+            for auth in ["", "Authorization: Bearer nope\r\n"] {
+                let got = handle(&request("POST", "/api/deploy", auth, b), v, &node());
+                assert_eq!(reply(&got).status, 401, "{what}: {b}");
+            }
+            let got = handle(&request("POST", "/api/deploy", TOKEN, b), v, &Settings::default());
+            assert_eq!(reply(&got).status, 403, "{what}: {b}");
+        }
+        // 400 before 412.
+        for b in &bad_shape {
+            let got = handle(&request("POST", "/api/deploy", TOKEN, b), v, &node());
+            assert_eq!(reply(&got).status, 400, "{what}: {b}");
+        }
+        // 412 before the list (unreadable, or the stored one unusable) and
+        // the program (too big) are looked at.
+        for (list, source) in [
+            (NEW, SRC),
+            ("device\n", SRC),
+            ("\0", SRC),
+            (NEW, huge.as_str()),
+            ("device\n", huge.as_str()),
+            (ONE, huge.as_str()),
+        ] {
+            let got = deploy(v, TOKEN, &ask("press", source, list, &wrong));
+            let r = reply(&got);
+            assert_eq!(r.status, 412, "{what}: {list:?}, {} bytes", source.len());
+            assert_eq!(body(r)["io_map_sha256"], base, "{what}");
+        }
+    }
+    // With the list last seen: a list PUT /api/io_map refuses is refused as
+    // it refuses it, before the program's size is looked at.
+    let v = view(ONE, Some(State::Running));
+    for list in ["device\n", "\0", "device rio nosuch 1.2.3.4\n"] {
+        let put = handle(&request("PUT", "/api/io_map", TOKEN, list), &v, &node());
+        let want = reply(&put).status;
+        assert!((400..500).contains(&want) && want != 413, "{list:?}: {want}");
+        let got = deploy(&v, TOKEN, &ask("press", &huge, list, &base));
+        assert_eq!(reply(&got).status, want, "{list:?} with a program too big");
+    }
+}

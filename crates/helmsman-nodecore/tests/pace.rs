@@ -109,6 +109,27 @@ fn a_period_of_nothing_still_gives_way() {
     }
 }
 
+/// A period of 0 after a long stall, or with its tick still ahead: still
+/// no spin, no panic, and the gap. A loop over the missed ticks would not
+/// come back from the last cases (2^60 ticks of 1 us); `next` is O(1).
+#[test]
+fn a_period_of_nothing_or_a_huge_gap_still_gives_way_at_once() {
+    for (due, now) in [(0, 1 << 40), (5_000, 1), (1 << 50, 0), (0, 0)] {
+        let n = next(0, due, now);
+        assert!(n.at_us >= now + MIN_GAP_US, "{due}, {now}: {n:?}");
+    }
+    let n = next(1, 0, 1 << 60);
+    assert_eq!(
+        n,
+        Next {
+            at_us: (1 << 60) + MIN_GAP_US,
+            missed: (1 << 60) + MIN_GAP_US - 1
+        }
+    );
+    let n = next(P, 0, 1 << 60);
+    assert!(n.at_us >= (1 << 60) + MIN_GAP_US && n.at_us % P == 0, "{n:?}");
+}
+
 proptest! {
     #[test]
     fn always_ahead_on_the_grid_and_no_later_than_needed(
@@ -125,6 +146,18 @@ proptest! {
         prop_assert_eq!(n.missed, ticks - 1);
         // The tick before it was too close, or is the one just scanned.
         prop_assert!(ticks == 1 || n.at_us - period < now + MIN_GAP_US, "{:?}", n);
+    }
+
+    /// Whatever the clock says, up to 2^60 us (36 000 years of uptime),
+    /// and any period from none to over an hour: no panic, and the gap.
+    #[test]
+    fn no_clock_and_no_period_makes_it_panic(
+        period in prop_oneof![Just(0u64), 0..4_000_000_000u64],
+        due in 0..(1u64 << 60),
+        now in 0..(1u64 << 60),
+    ) {
+        let n = next(period, due, now);
+        prop_assert!(n.at_us >= now + MIN_GAP_US, "{:?}", n);
     }
 
     /// The clock never goes back, but a scan's end before its own tick
