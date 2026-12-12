@@ -708,6 +708,49 @@ fn deploy_source(view: &NodeView, name: &str, source: String) -> Outcome {
     })
 }
 
+/// The JSON object `body` (one that parses) names a key of its own twice,
+/// escapes decoded. Keys of nested objects are not its own.
+fn names_a_key_twice(body: &[u8]) -> bool {
+    let mut keys: Vec<String> = Vec::new();
+    let mut depth = 0usize;
+    let mut key_next = false;
+    let mut i = 0;
+    while i < body.len() {
+        match body[i] {
+            b'"' => {
+                let start = i;
+                i += 1;
+                while i < body.len() && body[i] != b'"' {
+                    if body[i] == b'\\' {
+                        i += 1;
+                    }
+                    i += 1;
+                }
+                if depth == 1 && key_next {
+                    key_next = false;
+                    let key = body
+                        .get(start..=i)
+                        .and_then(|raw| serde_json::from_slice::<String>(raw).ok());
+                    let Some(key) = key else { return true };
+                    if keys.contains(&key) {
+                        return true;
+                    }
+                    keys.push(key);
+                }
+            }
+            b'{' | b'[' => {
+                depth += 1;
+                key_next = depth == 1;
+            }
+            b'}' | b']' => depth = depth.saturating_sub(1),
+            b',' if depth == 1 => key_next = true,
+            _ => {}
+        }
+        i += 1;
+    }
+    false
+}
+
 /// `POST /api/deploy`: `{"name", "source", "io_map", "base_io_map_sha256"}`.
 fn deploy_with_map(req: &Request, view: &NodeView, settings: &Settings) -> Outcome {
     const WANT: &str =
@@ -718,6 +761,10 @@ fn deploy_with_map(req: &Request, view: &NodeView, settings: &Settings) -> Outco
     let Ok(serde_json::Value::Object(obj)) = serde_json::from_slice::<serde_json::Value>(&req.body) else {
         return Outcome::Reply(Response::error(400, WANT));
     };
+    // A key named twice would let the last copy win unseen.
+    if names_a_key_twice(&req.body) {
+        return Outcome::Reply(Response::error(400, WANT));
+    }
     let keys = ["name", "source", "io_map", "base_io_map_sha256"];
     if obj.len() != keys.len() || !obj.keys().all(|k| keys.contains(&k.as_str())) {
         return Outcome::Reply(Response::error(400, WANT));
@@ -1932,20 +1979,36 @@ mod tests {
 
     #[test]
     fn a_firmware_fetch_with_the_token() {
-        let v = sample_view();
+        // A program that scans takes no update (S2): every view here has no
+        // program running, so each answer is for its own reason.
+        let with_program = |state: Option<crate::api::State>| {
+            let mut v = sample_view();
+            match state {
+                Some(st) => v.module.as_mut().expect("the sample has a program").state = st,
+                None => v.module = None,
+            }
+            v
+        };
+        let v = with_program(Some(crate::api::State::Stopped));
         let s = settings();
         let auth = "Authorization: Bearer tok\r\n";
         let body = format!(r#"{{"url":"http://10.0.0.9:8000/n.bin","sha256":"{SHA}"}}"#);
-        match handle(&fw_post(auth, "/api/firmware", &body), &v, &s) {
-            Outcome::Effect(Effect::FirmwareFetch { fetch }) => {
-                assert_eq!(fetch.host, [10, 0, 0, 9]);
-                assert_eq!(fetch.port, 8000);
-                assert_eq!(fetch.path, "/n.bin");
-                let r = firmware_accepted(&fetch);
-                assert_eq!(r.status, 202);
-                assert!(String::from_utf8_lossy(&r.body).contains(SHA));
+        for view in [
+            v.clone(),
+            with_program(Some(crate::api::State::Faulted("x".into()))),
+            with_program(None),
+        ] {
+            match handle(&fw_post(auth, "/api/firmware", &body), &view, &s) {
+                Outcome::Effect(Effect::FirmwareFetch { fetch }) => {
+                    assert_eq!(fetch.host, [10, 0, 0, 9]);
+                    assert_eq!(fetch.port, 8000);
+                    assert_eq!(fetch.path, "/n.bin");
+                    let r = firmware_accepted(&fetch);
+                    assert_eq!(r.status, 202);
+                    assert!(String::from_utf8_lossy(&r.body).contains(SHA));
+                }
+                other => panic!("{other:?}"),
             }
-            other => panic!("{other:?}"),
         }
         for bad in [
             "not json".to_string(),
@@ -1958,7 +2021,7 @@ mod tests {
             assert_eq!(r.status, 422, "{bad}");
         }
         // One at a time.
-        let mut busy = sample_view();
+        let mut busy = v.clone();
         busy.firmware.as_mut().unwrap().fetch = crate::ota::status::Fetch::Fetching {
             received: 10,
             size: 100,
@@ -1982,7 +2045,7 @@ mod tests {
             handle(&fw_post(auth, "/api/firmware/confirm", ""), &v, &s),
             Outcome::Effect(Effect::FirmwareConfirm)
         );
-        let mut one_slot = sample_view();
+        let mut one_slot = v.clone();
         one_slot.firmware = None;
         assert_eq!(
             reply(handle(&fw_post(auth, "/api/firmware", &body), &one_slot, &s)).status,

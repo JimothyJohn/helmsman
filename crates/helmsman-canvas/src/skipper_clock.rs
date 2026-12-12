@@ -76,13 +76,16 @@ impl SkipperClock {
         if a.status != 200 {
             return;
         }
+        // Only a whole node info (its uptime a count) says the Skipper
+        // keeps a Stop; any other 200 says it does not.
+        self.keeps_stop = false;
         let Ok(j) = serde_json::from_str::<Json>(&a.body) else {
             return;
         };
-        self.keeps_stop = j["keeps_stop"] == Json::Bool(true);
         let Some(uptime_ms) = j["uptime_ms"].as_u64() else {
             return;
         };
+        self.keeps_stop = j["keeps_stop"] == Json::Bool(true);
         let theirs = j["unix_ms"].as_u64();
         self.base = Some(Base {
             uptime_ms,
