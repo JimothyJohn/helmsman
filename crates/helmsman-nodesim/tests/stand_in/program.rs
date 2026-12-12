@@ -571,6 +571,8 @@ fn a_run_after_a_fault_goes_on_and_a_restart_starts_clean() {
 
     sim.set("trip", true);
     sim.wait_run("faulted");
+    // As above: a restart before the fault's stop has begun is cancelled.
+    sim.wait_stopped("fault", true);
     sim.set("trip", false);
     sim.control("press", "restart").expect(200);
     sim.wait_signal("latched", false);

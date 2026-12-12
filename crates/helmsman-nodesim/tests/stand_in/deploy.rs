@@ -237,6 +237,9 @@ fn a_deploy_after_a_fault_leaves_off_an_output_that_no_program_drives() {
     sim.set("trip", true);
     sim.wait_run("faulted");
     assert_eq!(sim.output("lamp"), false);
+    // A start taken before the fault's stop has begun to be written is
+    // cancelled by it (sequence.rs `cancel`: `fault_due`), so wait for it.
+    sim.wait_stopped("fault", true);
     sim.set("go", false);
     sim.deploy("other", OTHER).expect(201);
     sim.wait_signal("mark", true);
