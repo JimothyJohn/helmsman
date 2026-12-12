@@ -28,6 +28,9 @@ pub enum StoreError {
     Flash,
     /// The program does not fit a slot.
     TooBig,
+    /// Neither program slot reads, so there is no stored program or list
+    /// to write again beside a new flag or list.
+    Unreadable,
 }
 
 impl core::fmt::Display for StoreError {
@@ -37,6 +40,7 @@ impl core::fmt::Display for StoreError {
             Self::TooSmall => write!(f, "the nvs partition is smaller than 24 KiB"),
             Self::Flash => write!(f, "the flash driver failed"),
             Self::TooBig => write!(f, "the program does not fit its flash slot"),
+            Self::Unreadable => write!(f, "the stored program cannot be read"),
         }
     }
 }
@@ -49,6 +53,9 @@ pub struct Store {
     /// Both program slots as last read: every frame is composed from
     /// this, and it is read again after every write (U14).
     program: ProgramFound,
+    /// The last read of the slots failed: `program` says nothing about
+    /// them, and nothing is written until they read again.
+    read_failed: bool,
 }
 
 impl Store {
@@ -75,6 +82,7 @@ impl Store {
             table,
             settings,
             program,
+            read_failed: false,
         })
     }
 
@@ -98,11 +106,28 @@ impl Store {
     /// Reads both program slots again; a read that fails leaves them
     /// unknown ([`ProgramFound::Bad`]).
     pub fn reread(&mut self) -> &ProgramFound {
-        self.program = match region(&mut self.flash, &mut self.table) {
-            Ok(mut r) => read_program(&mut r).unwrap_or(ProgramFound::Bad),
-            Err(_) => ProgramFound::Bad,
+        let read = match region(&mut self.flash, &mut self.table) {
+            Ok(mut r) => read_program(&mut r).ok(),
+            Err(_) => None,
         };
+        self.read_failed = read.is_none();
+        self.program = read.unwrap_or(ProgramFound::Bad);
         &self.program
+    }
+
+    /// Reads the slots again if the last read failed.
+    ///
+    /// # Errors
+    /// [`StoreError::Flash`] while they still do not read: no frame is
+    /// composed from, or written over, slots that could not be read.
+    fn fresh(&mut self) -> Result<(), StoreError> {
+        if self.read_failed {
+            self.reread();
+        }
+        if self.read_failed {
+            return Err(StoreError::Flash);
+        }
+        Ok(())
     }
 
     /// Writes `settings` as the next record into the other slot, read back.
@@ -139,7 +164,8 @@ impl Store {
     /// # Errors
     /// As [`Store::write_record`].
     pub fn write_flag(&mut self, stopped: bool) -> Result<(), StoreError> {
-        let (name, source, map) = self.parts();
+        self.fresh()?;
+        let (name, source, map) = self.parts()?;
         self.write_record(&name, &source, &map, stopped)
     }
 
@@ -148,7 +174,10 @@ impl Store {
     /// # Errors
     /// As [`Store::write_record`].
     pub fn write_program(&mut self, name: &str, source: &str, stopped: bool) -> Result<(), StoreError> {
-        let (_, _, map) = self.parts();
+        self.fresh()?;
+        // A program brings what is written; over slots that do not read
+        // it goes beside an empty list.
+        let map = self.parts().map(|(_, _, m)| m).unwrap_or_default();
         self.write_record(name, source, &map, stopped)
     }
 
@@ -157,16 +186,25 @@ impl Store {
     /// # Errors
     /// As [`Store::write_record`].
     pub fn write_map(&mut self, map: &str, stopped: bool) -> Result<(), StoreError> {
-        let (name, source, _) = self.parts();
+        self.fresh()?;
+        let (name, source, _) = self.parts()?;
         self.write_record(&name, &source, map, stopped)
     }
 
-    /// The stored record's name, source and list, as last read.
-    fn parts(&self) -> (String, String, String) {
-        self.program
-            .stored()
-            .map(|p| (p.name.clone(), p.source.clone(), p.map.clone()))
-            .unwrap_or_default()
+    /// The stored record's name, source and list, as last read; empty on
+    /// blank slots.
+    ///
+    /// # Errors
+    /// [`StoreError::Unreadable`] when the slots are not blank and neither
+    /// reads: a frame composed from nothing would write over them.
+    fn parts(&self) -> Result<(String, String, String), StoreError> {
+        match &self.program {
+            ProgramFound::Blank => Ok(Default::default()),
+            found => found
+                .stored()
+                .map(|p| (p.name.clone(), p.source.clone(), p.map.clone()))
+                .ok_or(StoreError::Unreadable),
+        }
     }
 
     /// Writes one frame as the next record into the other slot, then reads
@@ -183,6 +221,7 @@ impl Store {
         map: &str,
         stopped: bool,
     ) -> Result<(), StoreError> {
+        self.fresh()?;
         let written = self.write_slot(name, source, map, stopped);
         self.reread();
         written

@@ -319,6 +319,8 @@ async fn main(spawner: Spawner) -> ! {
         store,
         program: None,
         waiting: None,
+        before: None,
+        boot_list: saved_map.clone(),
     };
     if let Some((_, _, p)) = program {
         runner.load(p);
@@ -572,6 +574,12 @@ struct Runner {
     store: &'static server::StoreCell,
     program: Option<Program>,
     waiting: Option<Wait>,
+    /// The name and source of the program loaded before the deploy under
+    /// way, which a Restore loads again.
+    before: Option<(String, String)>,
+    /// The list text stored when this boot loaded its list: the list every
+    /// program loaded until the next restart runs with.
+    boot_list: String,
 }
 
 impl Runner {
@@ -698,7 +706,18 @@ impl Runner {
                 };
             }
         };
-        let old_source = state::with(self.shared, |live| live.module.source.clone());
+        let (old_name, old_source) = state::with(self.shared, |live| {
+            let loaded = live.module.state.is_some();
+            (
+                live.module.name.clone(),
+                if loaded {
+                    live.module.source.clone()
+                } else {
+                    String::new()
+                },
+            )
+        });
+        self.before = (!old_source.trim().is_empty()).then(|| (old_name, old_source.clone()));
         // Free the loaded program first: one compiled program and one
         // compile peak at a time is all this heap holds (2026-11-08).
         self.program = None;
@@ -739,7 +758,14 @@ impl Runner {
                     .map(|d| alloc::format!("{}: {}", d.pos, d.msg))
                     .collect();
                 println!("deploy refused: {} error(s)", errors.len());
-                state::with(self.shared, |live| live.refused.push((t, errors)));
+                state::with(self.shared, |live| {
+                    // A reply that timed out never takes its errors back:
+                    // only the last few are kept.
+                    if live.refused.len() >= 4 {
+                        live.refused.remove(0);
+                    }
+                    live.refused.push((t, errors));
+                });
                 // Back to what was loaded, if it still compiles.
                 if !old_source.trim().is_empty()
                     && let Ok(p) = compile(&old_source, SIZES)
@@ -753,35 +779,50 @@ impl Runner {
         }
     }
 
-    /// The stored program, loaded again and stopped.
+    /// The program loaded before the deploy under way, loaded again and
+    /// stopped, on the list it ran with. Kept only when flash holds that
+    /// same program and list: after a frame that failed but landed, flash
+    /// holds the deploy's pair, and its program is never loaded on a list
+    /// it was not deployed with.
     fn restore(&mut self, cell: &RefCell<Option<flash::Store>>) -> Done {
         self.program = None;
-        let stored = cell.borrow().as_ref().and_then(|s| s.program().cloned());
-        let Some(stored) = stored.filter(|s| !s.source.trim().is_empty()) else {
+        let before = self.before.take();
+        let Some((name, source)) = before else {
             state::with(self.shared, |live| {
                 live.module.state = None;
                 live.module.name.clear();
                 live.module.source.clear();
             });
+            println!("program: nothing was loaded before the deploy; none is loaded");
             return Done::Restored {
                 loaded: false,
                 kept: false,
             };
         };
-        if let Ok(p) = compile(&stored.source, SIZES) {
+        let stored = cell.borrow().as_ref().and_then(|s| s.program().cloned());
+        let kept = stored
+            .as_ref()
+            .is_some_and(|s| s.name == name && s.source == source && s.map == self.boot_list);
+        if let Ok(p) = compile(&source, SIZES) {
             self.load(p);
             state::with(self.shared, |live| {
-                live.module.name.clone_from(&stored.name);
-                live.module.source.clone_from(&stored.source);
+                live.module.name.clone_from(&name);
+                live.module.source.clone_from(&source);
                 live.module.state = Some(State::Stopped);
             });
-            println!("program: {} loaded again, stopped", stored.name);
-            Done::Restored {
-                loaded: true,
-                kept: true,
+            if kept {
+                println!("program: {name} loaded again, stopped");
+            } else {
+                println!("program: {name} loaded again, stopped; flash no longer holds it");
             }
+            Done::Restored { loaded: true, kept }
         } else {
-            println!("program: the stored program no longer compiles");
+            state::with(self.shared, |live| {
+                live.module.state = None;
+                live.module.name.clear();
+                live.module.source.clear();
+            });
+            println!("program: {name} no longer compiles; none is loaded");
             Done::Restored {
                 loaded: false,
                 kept: false,
