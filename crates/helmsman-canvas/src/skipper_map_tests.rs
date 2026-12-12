@@ -534,6 +534,38 @@ fn a_new_point_on_a_channel_the_skippers_device_lacks_is_refused_by_name() {
     );
 }
 
+/// `lamp` on a channel of one of the Skipper's devices where the page has
+/// no table of the unit's channels: the E1213 written as the Skipper
+/// writes it (no `device:` profile) with `ch:DO-99`, and the drive's raw
+/// assembly at `out:30:u8`. FEATURES: a point on a channel "the unit does
+/// not have" is refused by name; one on a Skipper device's channel the
+/// Skipper lists no point for "is as that feature says" (W5: not used,
+/// left out with a note). With no table the page cannot say the unit
+/// lacks the channel, so W5 holds it: not refused, not sent, named in a
+/// note.
+#[test]
+fn a_point_on_a_channel_of_a_unit_with_no_known_table_is_held_as_w5_says() {
+    for (what, project) in [
+        (
+            "the E1213 as the Skipper writes it",
+            "device IO enip-io 192.168.33.60 profile=moxa-e1213 rpi_ms=100\nin  light_switch bool IO di:0\nout lamp bool IO ch:DO-99 safe=false\n",
+        ),
+        (
+            "the drive's raw assembly",
+            "device drive enip-io 192.168.33.1 config=1 o2t=112:36 t2o=100:16 rpi_ms=20\nout lamp int drive out:30:u8\n",
+        ),
+    ] {
+        let m = for_skipper(Some(project), &recorded(), &profiles, &nothing);
+        assert!(m.refused.is_empty(), "{what}: held, not refused: {:?}", m.refused);
+        names_nothing(&m.map, "lamp");
+        assert!(
+            m.notes.iter().any(|n| n.contains("lamp")),
+            "{what}: a note names lamp: {:?}",
+            m.notes
+        );
+    }
+}
+
 /// The Skipper has `light` on in:0.0 and `start` on in:0.1; the project
 /// says `start` is in:0.0. The map sent has `start` on in:0.0 as the
 /// project says, one `start` only, and the Skipper's in:0.1 point does not

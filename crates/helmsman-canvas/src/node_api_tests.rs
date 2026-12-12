@@ -406,9 +406,13 @@ fn an_edited_module_reaches_the_skippers_router_and_becomes_what_runs() {
 }
 
 /// A program that will not compile is refused with its lines, and the
-/// edits stay in the editor to fix. On a page that does not deploy to a
-/// Skipper (a box's), a reply that says nothing of the program: the old
-/// one keeps running. A Skipper's refusals are below.
+/// edits stay in the editor to fix. The module editor's deploy is a
+/// `PUT /api/modules/{name}`, a route only a Skipper has (a box's route
+/// list has no module PUT), so this page with no projects is a Skipper's
+/// own, and its refusal is the firmware's plain one: "for a node that was
+/// stopped already: its program stays stopped" (helmsman-nodecore,
+/// `deploy_refused`). The page says that, never that the old version
+/// keeps running. A box's answer to the same PUT is below.
 #[test]
 fn a_refused_module_keeps_the_edits_and_says_why() {
     use crate::box_projects::{Answer, BoxProjects, Deploy, PCall};
@@ -431,7 +435,9 @@ fn a_refused_module_keeps_the_edits_and_says_why() {
     let Deploy::Failed(why) = &p.deploy else {
         panic!("{:?}", p.deploy)
     };
-    assert!(why.contains("old version keeps running"), "{why}");
+    let low = why.to_lowercase();
+    assert!(low.contains("stays stopped"), "{why}");
+    assert!(!low.contains("keeps running"), "{why}");
     assert!(why.contains("2:9: expected an expression"), "{why}");
     let m = p.module.as_ref().unwrap();
     assert!(m.dirty(), "the edits stay");
@@ -1242,7 +1248,7 @@ fn a_skipper_refusing_a_module_is_reported_as_the_skipper_says() {
         (
             "nothing loaded again",
             deploy_refused_unloaded(&errs),
-            &["no program is loaded"][..],
+            &["not deployed (no program is loaded on the skipper now"][..],
         ),
     ] {
         let (why, dirty) = refused_module(true, &reply);
@@ -1253,6 +1259,35 @@ fn a_skipper_refusing_a_module_is_reported_as_the_skipper_says() {
         }
         assert!(why.contains("2:9: expected an expression"), "{what}: {why}");
         assert!(dirty, "{what}: the edits stay");
+        if what == "nothing loaded again" {
+            assert!(!low.contains("program is stopped"), "{what}: {why}");
+        }
+    }
+}
+
+/// A box has no module PUT: it answers the editor's deploy with its own
+/// error (`{"error": "method not allowed"}`, 405, as its router answers
+/// any method a path does not take). Nothing was changed on the box, so
+/// the page says the deploy did not happen with the box's words, and
+/// never speaks of a Skipper or of a program stopped.
+#[test]
+fn a_box_answering_the_module_deploy_is_never_taken_for_a_skipper() {
+    for (status, words) in [(405, "method not allowed"), (404, "no such resource")] {
+        let reply = helmsman_nodecore::http::Response::json(status, &serde_json::json!({ "error": words }));
+        for to_node in [false, true] {
+            let (why, dirty) = refused_module(to_node, &reply);
+            let low = why.to_lowercase();
+            if !to_node {
+                assert!(!low.contains("skipper"), "{status}: a box's page: {why}");
+            }
+            assert!(!low.contains("stopped"), "{status}, to_node {to_node}: {why}");
+            assert!(
+                why.contains(words),
+                "{status}, to_node {to_node}: the box's words: {why}"
+            );
+            assert!(low.contains("not deployed"), "{status}, to_node {to_node}: {why}");
+            assert!(dirty, "{status}: the edits stay");
+        }
     }
 }
 
