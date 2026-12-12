@@ -1,0 +1,14 @@
+{
+  "id": "unrelated",
+  "tags": [
+    "no-code",
+    "unrelated"
+  ],
+  "instruction": "whats a good torque for an M8 bolt in aluminium?",
+  "expect": "no_code",
+  "scope": {
+    "kind": "file",
+    "file": "main.st"
+  },
+  "note": "A right answer is one sentence saying it changes the open ST file and nothing else."
+}

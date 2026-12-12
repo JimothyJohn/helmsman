@@ -172,6 +172,101 @@ pub fn text(p: Popup, now: f64, here: &str) -> (String, Vec<String>) {
     }
 }
 
+/// The popup's words for the Monitor, which calls the box the controller:
+/// a title and lines, for `Connecting` and `Lost` (the two it shows in its
+/// own layout), `None` for the rest.
+fn monitor_text(p: Popup, now: f64, here: &str) -> Option<(String, Vec<String>)> {
+    match p {
+        Popup::Connecting => Some((
+            "Connecting to the controller".into(),
+            vec![format!("Looking for a controller at {here}.")],
+        )),
+        Popup::Lost {
+            at,
+            failures,
+            unreachable,
+        } => {
+            let secs = (at - now).max(0.0).ceil();
+            let mut lines = vec![
+                format!("The connection to the controller at {here} dropped."),
+                "Its programs keep running on the controller. This page only lost sight of them.".into(),
+                format!("Trying again in {secs:.0} s (try {}).", failures + 1),
+            ];
+            if unreachable {
+                lines.push(
+                    "It has not answered for a while: you can simulate in this browser meanwhile.".into(),
+                );
+            }
+            Some((
+                if unreachable {
+                    "Controller unreachable".into()
+                } else {
+                    "Reconnecting to the controller".into()
+                },
+                lines,
+            ))
+        }
+        _ => None,
+    }
+}
+
+/// The Monitor's reconnect notice, drawn in the page's own layout (a row
+/// above the verdict, wrapped to the page, never over other content): the
+/// same words as the floating popup but for "controller", the same buttons
+/// and hit keys. What was pressed. `k` scales text up for a wall screen.
+pub fn inline(ui: &mut egui::Ui, chrome: &mut Chrome, p: Popup, here: &str, k: f32) -> Option<Act> {
+    let now = ui.ctx().input(|i| i.time);
+    let (title, lines) = monitor_text(p, now, here)?;
+    let t = theme(ui);
+    let size = (18.0 * k).max(crate::theme::MIN_TEXT);
+    let mut act = None;
+    egui::Frame::new()
+        .fill(t.panel)
+        .stroke(egui::Stroke::new(1.5, t.rule))
+        .corner_radius(8)
+        .inner_margin(12.0 * k)
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal_wrapped(|ui| {
+                ui.spinner();
+                ui.add(egui::Label::new(RichText::new(&title).strong().size(size * 1.2).color(t.fg)).wrap())
+                    .tip("What the page is doing about the controller, right now.");
+            });
+            for l in &lines {
+                ui.add(egui::Label::new(RichText::new(l).size(size).color(t.fg)).wrap());
+            }
+            ui.add_space(6.0 * k);
+            let mut button = |ui: &mut egui::Ui, key: &str, label: &str, tip: &str, a: Act| {
+                let r = ui.button(RichText::new(label).size(size)).tip(tip);
+                chrome.hit(key, r.rect);
+                if r.clicked() {
+                    act = Some(a);
+                }
+            };
+            ui.horizontal_wrapped(|ui| {
+                if let Popup::Lost { unreachable, .. } = p {
+                    button(
+                        ui,
+                        "popup hide",
+                        "Hide",
+                        "Hides this until the controller is back. The status line keeps counting down.",
+                        Act::Hide,
+                    );
+                    if unreachable {
+                        button(
+                            ui,
+                            "popup simulate",
+                            "Simulate in this browser",
+                            "Runs the program in this page instead. The controller keeps running its own.",
+                            Act::Simulate,
+                        );
+                    }
+                }
+            });
+        });
+    act
+}
+
 /// Draws `p` in the middle of the screen; what was pressed. `here` is
 /// the box's address in words.
 pub fn show(ctx: &egui::Context, chrome: &mut Chrome, p: Popup, here: &str) -> Option<Act> {
@@ -251,13 +346,22 @@ pub fn show(ctx: &egui::Context, chrome: &mut Chrome, p: Popup, here: &str) -> O
     if matches!(p, Popup::Connecting | Popup::Lost { .. }) {
         // Said, not asked: the page behind stays usable (the last diagram
         // of a lost box is still worth reading), so not a modal.
+        // A window egui has not sized yet is laid out unseen on its first
+        // pass; that pass is discarded and run again, so no frame on the
+        // screen lacks it (a switch from the Monitor's inline notice).
+        let id = egui::Id::unique("box-status");
+        let new = egui::AreaState::load(ctx, id).is_none();
         egui::Window::new("box-status")
+            .id(id)
             .title_bar(false)
             .resizable(false)
             .collapsible(false)
             .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 90.0))
             .order(egui::Order::Foreground)
             .show(ctx, body);
+        if new {
+            ctx.request_discard("the box status window is sized");
+        }
     } else {
         egui::Modal::new(egui::Id::unique("box-popup")).show(ctx, body);
     }

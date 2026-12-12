@@ -111,13 +111,17 @@ pub enum PCall {
         project: String,
         replay: Option<u64>,
     },
-    Upload(String),
+    /// A zip upload of project `.0`; `.1`: it asked to replace.
+    Upload(String, bool),
     /// `PUT /api/modules/{name}`: the edited source of a module, on a box
     /// or Skipper without projects.
     DeployModule(String),
     /// A step of sending a project's I/O list to the watched Skipper
     /// before its program: check the devices, read the result, save.
     NodeMapSend(MapStep),
+    /// `GET /api/io_map` of the watched Skipper, read again before a
+    /// write of a deploy: it goes on only if the list is as it was.
+    NodeRecheck,
     Import {
         project: String,
         file: String,
@@ -133,8 +137,9 @@ pub enum PCall {
     /// `PUT /api/time` to the watched Skipper: the browser's time.
     SetTime,
     /// `POST /api/modules/{name}/stop|run|restart` (card
-    /// monitor-box-run-stop): the module and the control.
-    Control(String, &'static str),
+    /// monitor-box-run-stop): the module, the control and, for a Stop, the
+    /// number of the press it answers (0 for the others).
+    Control(String, &'static str, u64),
     /// `GET /api/modules/{name}` on the watched node: the source it runs
     /// now, read before a Run.
     NodeSource(String, u64),
@@ -240,6 +245,7 @@ impl PCall {
                 | Self::Control(..)
                 | Self::NodeSource(..)
                 | Self::NodeMapSend(_)
+                | Self::NodeRecheck
                 | Self::SetSim(_)
                 | Self::NodeInfo
                 | Self::SetTime
@@ -462,6 +468,10 @@ pub const FLASH_S: f64 = 2.5;
 // Each flag is its own fact (available, ended, deployed, to the node).
 #[allow(clippy::struct_excessive_bools)]
 pub struct BoxProjects {
+    /// What this page asked of each project name, which what is made for
+    /// a project is checked against. It lives as long as the page: nothing
+    /// that resets the projects (a new list, a sign-in) touches it.
+    pub gens: crate::instruct::Gens,
     /// `None` until the box answered; `Some(false)`: no `--projects`.
     pub available: Option<bool>,
     pub projects: Vec<ProjectRow>,
@@ -533,8 +543,22 @@ pub struct BoxProjects {
     /// view fills it in each frame).
     pub found_hosts: Vec<(String, String)>,
     map_send: Option<MapSend>,
+    /// The map the last [`Self::add_placeholders`] made for the Skipper:
+    /// what a deploy sends, which is not always the project's `io.map`
+    /// (a point the Skipper's list cannot take stays in the project only).
+    map_to_send: Option<String>,
+    /// The Skipper's list as that comparison read it.
+    compared: Option<String>,
+    /// The program as the deploy under way checked it: what it sends.
+    checked_program: Option<String>,
+    /// A write held until the Skipper's list is read again.
+    recheck: Option<Recheck>,
     /// Page time as of the last [`Self::tick`].
     now: f64,
+    /// The Stops sent and what the machines said to them.
+    pub stops: crate::stop_watch::StopWatch,
+    /// The list reads the page had sent when the frame began (for the Stops).
+    pub sent_reads: u64,
     /// Deploy sends the checked project to the watched node (a page a box
     /// served, watching a Skipper with `?box=`) instead of running it on
     /// the box.
@@ -612,6 +636,18 @@ pub(crate) fn diags_of(j: &Json) -> Vec<Diag> {
     all
 }
 
+/// The file to show when none is chosen: main.st, else the first program
+/// file, else the first file that is not a kept one (those stay shut).
+fn first_shown<'a>(names: impl Iterator<Item = &'a String> + Clone) -> Option<String> {
+    let main = names.clone().find(|f| *f == "main.st");
+    let program = || names.clone().find(|f| has_ext(f, "st"));
+    let found = main.or_else(program);
+    let mut rest = names;
+    found
+        .or_else(|| rest.find(|f| !helmsman_project::kept_name(f)))
+        .cloned()
+}
+
 /// Whether `file` ends in `.ext`, in any case.
 fn has_ext(file: &str, ext: &str) -> bool {
     std::path::Path::new(file)
@@ -684,6 +720,22 @@ struct MapSend {
     /// Reads of the check so far, and sends of the program after a save.
     polls: u32,
     program_tries: u32,
+}
+
+/// The write a deploy makes next.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Next {
+    Check,
+    Save,
+    Program,
+}
+
+/// A write held until the Skipper's list is read again, and the list it
+/// has to be.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Recheck {
+    next: Next,
+    expect: String,
 }
 
 /// Seconds a Skipper takes to restart on a saved map before its program
@@ -803,6 +855,12 @@ impl BoxProjects {
         };
         let Some(o) = &self.open else { return };
         let source = node_source(o);
+        if self.checked_program.as_deref() != Some(source.as_str()) {
+            self.deploy = Deploy::Failed(
+                "Not deployed: the program changed while this deploy was under way, so nothing more was sent. Deploy again.".into(),
+            );
+            return;
+        }
         self.module = Some(ModuleEdit {
             name: module,
             base: String::new(),
@@ -815,19 +873,18 @@ impl BoxProjects {
         // the Skipper): its devices are checked from the Skipper, it is
         // saved, the Skipper restarts on it, then the program goes.
         let map = self
-            .open
-            .as_ref()
-            .and_then(|o| o.bufs.get(helmsman_project::IO_MAP))
-            .map(|b| b.text.clone())
+            .map_to_send
+            .clone()
+            .or_else(|| {
+                self.open
+                    .as_ref()
+                    .and_then(|o| o.bufs.get(helmsman_project::IO_MAP))
+                    .map(|b| b.text.clone())
+            })
             .filter(|m| !m.trim().is_empty());
+        let expect = self.compared.clone().unwrap_or_default();
         if let Some(map) = map.filter(|m| self.node_map.as_deref().is_none_or(|n| n.trim() != m.trim())) {
             self.deploy = Deploy::Deploying;
-            self.queue.push(PReq::json(
-                PCall::NodeMapSend(MapStep::Check),
-                "POST",
-                "/api/io_map/check".into(),
-                &json!({ "text": map }),
-            ));
             self.map_send = Some(MapSend {
                 text: map,
                 poll_at: None,
@@ -835,11 +892,90 @@ impl BoxProjects {
                 polls: 0,
                 program_tries: 0,
             });
+            self.read_again(Next::Check, expect);
             return;
         }
         // The check (and replay) are over; the send is the deploy's last step.
-        self.deploy = Deploy::Idle;
-        self.deploy_module();
+        self.deploy = Deploy::Deploying;
+        self.read_again(Next::Program, expect);
+    }
+
+    /// Reads the Skipper's list again before a write: the write goes on
+    /// a 2xx answer whose list is `expect`, as the deploy compared it, and
+    /// on nothing else.
+    fn read_again(&mut self, next: Next, expect: String) {
+        // A write goes only on a comparison this deploy made.
+        if self.compared.is_none() {
+            self.map_failed(
+                "Not deployed: the Skipper's I/O list was not compared in this deploy, so nothing more was sent. Deploy again.".into(),
+            );
+            return;
+        }
+        self.recheck = Some(Recheck { next, expect });
+        self.queue
+            .push(PReq::get(PCall::NodeRecheck, "/api/io_map".into()));
+    }
+
+    /// The write a deploy makes next.
+    fn write(&mut self, next: Next) {
+        match next {
+            Next::Check => {
+                let text = self.map_send.as_ref().map(|m| m.text.clone()).unwrap_or_default();
+                self.queue.push(PReq::json(
+                    PCall::NodeMapSend(MapStep::Check),
+                    "POST",
+                    "/api/io_map/check".into(),
+                    &json!({ "text": text }),
+                ));
+            }
+            Next::Save => {
+                let text = self.map_send.as_ref().map(|m| m.text.clone()).unwrap_or_default();
+                self.queue.push(PReq::json(
+                    PCall::NodeMapSend(MapStep::Save),
+                    "PUT",
+                    "/api/io_map".into(),
+                    &json!({ "text": text }),
+                ));
+            }
+            Next::Program => {
+                self.deploy = Deploy::Idle;
+                self.deploy_module();
+            }
+        }
+    }
+
+    /// The Skipper's list read again.
+    fn rechecked(&mut self, a: &Answer, j: &Json) {
+        let Some(r) = self.recheck.take() else { return };
+        let ok = (200..300).contains(&a.status);
+        let text = j["text"].as_str().filter(|_| ok);
+        match text {
+            Some(t) if t.trim() == r.expect.trim() => self.write(r.next),
+            Some(_) => self.map_failed(
+                "Not deployed: the Skipper's I/O list changed while this deploy was under way, so nothing more was sent. Deploy again.".into(),
+            ),
+            // The Skipper is restarting on the list this deploy just saved:
+            // try again.
+            None if r.next == Next::Program
+                && a.status == 0
+                && self.map_saved
+                && self.map_send.as_ref().is_some_and(|m| m.program_tries < 5) =>
+            {
+                if let Some(m) = &mut self.map_send {
+                    m.program_at = Some(self.now + 2.0);
+                }
+                self.recheck = None;
+            }
+            None => self.map_failed(format!(
+                "{}: {}",
+                if self.map_saved {
+                    "Not completed: this deploy saved the Skipper's I/O list and the Skipper restarted with its stored program, which now runs on the new list; the new program was not sent, because the Skipper did not answer again"
+                } else {
+                    "Not deployed: the Skipper's I/O list could not be read again before the next step, so nothing more was sent"
+                },
+                error_of(a)
+            )),
+        }
     }
 
     /// Page time `now`: reads a check's result and sends the program
@@ -858,8 +994,8 @@ impl BoxProjects {
         if m.program_at.is_some_and(|t| now >= t) {
             m.program_at = None;
             m.program_tries += 1;
-            self.deploy = Deploy::Idle;
-            self.deploy_module();
+            let expect = m.text.clone();
+            self.read_again(Next::Program, expect);
         }
     }
 
@@ -897,13 +1033,8 @@ impl BoxProjects {
                         "Another I/O list was being checked on the Skipper: deploy again.".into(),
                     );
                 } else if j["may_save"].as_bool() == Some(true) {
-                    let text = m.text.clone();
-                    self.queue.push(PReq::json(
-                        PCall::NodeMapSend(MapStep::Save),
-                        "PUT",
-                        "/api/io_map".into(),
-                        &json!({ "text": text }),
-                    ));
+                    let expect = self.compared.clone().unwrap_or_default();
+                    self.read_again(Next::Save, expect);
                 } else {
                     let silent: Vec<String> = j["devices"]
                         .as_array()
@@ -1357,6 +1488,7 @@ impl BoxProjects {
     pub fn open_file(&mut self, file: &str) {
         if let Some(o) = &mut self.open
             && o.bufs.contains_key(file)
+            && !helmsman_project::kept_name(file)
         {
             o.current = Some(file.into());
         }
@@ -1426,6 +1558,28 @@ impl BoxProjects {
             );
             return;
         }
+        if to == from {
+            self.note(
+                format!("{from} already has that name. Type a different name to rename it."),
+                true,
+            );
+            return;
+        }
+        if !helmsman_project::project_name(to) {
+            self.note(
+                format!("{to:?} is not a project name: use 1 to 48 of a-z 0-9 _ -. Nothing was renamed."),
+                true,
+            );
+            return;
+        }
+        if self.projects.iter().any(|p| p.name == to) {
+            self.note(
+                format!("{to} is already a project here. Nothing was renamed: pick another name."),
+                true,
+            );
+            return;
+        }
+        self.gens.asked(&[from, to], &format!("rename {from} to {to}"));
         self.queue.push(PReq::json(
             PCall::Rename {
                 from: from.into(),
@@ -1438,6 +1592,7 @@ impl BoxProjects {
     }
 
     pub fn delete(&mut self, name: &str) {
+        self.gens.asked(&[name], &format!("delete {name}"));
         self.queue
             .push(PReq::delete(PCall::Delete(name.into()), project_url(name)));
     }
@@ -1730,6 +1885,34 @@ impl BoxProjects {
         }
         self.deploy_project = self.open.as_ref().map(|o| o.name.clone());
         self.map_saved = false;
+        self.map_to_send = None;
+        self.compared = None;
+        self.checked_program = None;
+        self.recheck = None;
+        // Nothing is compared with a list that has not been read, and
+        // nothing is sent on it: the deploy would put the project's list
+        // in place of the Skipper's.
+        if self.to_node {
+            if self.node_map.is_none() {
+                self.deploy = Deploy::Failed(
+                    "Not deployed: the Skipper's I/O list has not been read yet, so nothing was sent. Wait a moment, then press Deploy again."
+                        .into(),
+                );
+                return;
+            }
+            if self
+                .open
+                .as_ref()
+                .and_then(|o| o.bufs.get(helmsman_project::IO_MAP))
+                .is_some_and(|b| !b.loaded)
+            {
+                self.deploy = Deploy::Failed(
+                    "Not deployed: the project's io.map has not been read yet, so nothing was sent. Wait a moment, then press Deploy again."
+                        .into(),
+                );
+                return;
+            }
+        }
         self.format();
         self.diags.clear();
         // The map is made for the Skipper, and a port no point backs gets
@@ -1754,6 +1937,8 @@ impl BoxProjects {
         } else {
             None
         };
+        // The program this deploy checks is the one it sends.
+        self.checked_program = self.open.as_ref().map(node_source);
         if self.dirty() {
             self.deploy = Deploy::Saving;
             self.save();
@@ -1802,6 +1987,19 @@ impl BoxProjects {
                 Unsent::Refused(why)
             });
         }
+        // A point of the project that the Skipper's list cannot take is
+        // left out; a program that uses it has nothing to bind to.
+        let ports = crate::placeholders::port_names(&program, sizes);
+        let held: Vec<&str> = made
+            .held
+            .iter()
+            // A program that does not build may use any of them.
+            .filter(|(n, _)| ports.as_ref().is_none_or(|p| p.contains(n)))
+            .map(|(_, why)| why.as_str())
+            .collect();
+        if !held.is_empty() {
+            return Err(Unsent::Refused(format!("Not deployed: {}.", held.join("; "))));
+        }
         let added = crate::placeholders::add(&program, sizes, &made.map);
         // A port that would be a placeholder but is a Skipper point under
         // another name, or whose name is too long for a Skipper: the
@@ -1826,14 +2024,70 @@ impl BoxProjects {
                 )));
             }
         }
+        let map = added.as_ref().map_or(made.map.as_str(), |a| a.map.as_str());
+        // A program with direct addresses (`%IX0.0`) must find its points
+        // where the project's own list puts them.
+        if let Some(p) = project.as_deref()
+            && let Some(why) = crate::skipper_map::located_refusal(&program, p, map)
+        {
+            return Err(Unsent::Refused(why));
+        }
         let Some(o) = self.open.as_mut() else {
             return Ok(None);
         };
-        let map = added.as_ref().map_or(made.map.as_str(), |a| a.map.as_str());
+        // What the project keeps beside what is sent: its lines the
+        // Skipper's list could not take, as the user wrote them.
+        let mut kept = map.trim_end().to_string();
+        let mut points: Vec<&str> = Vec::new();
+        let mut devices: Vec<(String, String, String)> = Vec::new();
+        for l in project.as_deref().unwrap_or("").lines() {
+            let signal = helmsman_project::iomap::skim(l.split('#').next().unwrap_or("")).signals;
+            if let Some(s) = signal
+                .first()
+                .filter(|s| s.device != "sim" && made.kept.contains(&s.name.to_ascii_lowercase()))
+            {
+                points.push(l.trim_end());
+                let d = s.device.to_ascii_lowercase();
+                if let Some((_, n)) = made.kept_devices.iter().find(|(k, _)| *k == d)
+                    && !devices.iter().any(|(k, ..)| *k == d)
+                {
+                    devices.push((d, s.device.clone(), n.clone()));
+                }
+            }
+        }
+        // A kept point keeps its device's line, so the saved list loads
+        // and the point means the device it did.
+        for (d, written, theirs) in &devices {
+            let in_list = |text: &str| {
+                helmsman_project::iomap::skim(text)
+                    .devices
+                    .iter()
+                    .any(|x| x.name.eq_ignore_ascii_case(d))
+            };
+            if in_list(&kept) {
+                return Err(Unsent::Refused(format!(
+                    "Not deployed: {written} is the Skipper's {theirs} under another name, and the Skipper has a different device called {written}. Give the project's device another name, then deploy again."
+                )));
+            }
+            for l in project.as_deref().unwrap_or("").lines() {
+                if in_list(l.split('#').next().unwrap_or("")) {
+                    kept.push('\n');
+                    kept.push_str(l.trim_end());
+                    break;
+                }
+            }
+        }
+        for l in points {
+            kept.push('\n');
+            kept.push_str(l);
+        }
+        kept.push('\n');
+        self.map_to_send = Some(map.to_string());
+        self.compared = self.node_map.clone();
         let write = added
             .as_ref()
             .is_some_and(|a| !a.lines.is_empty() || !a.dropped.is_empty())
-            || project.as_deref().is_some_and(|p| p.trim() != map.trim());
+            || project.as_deref().is_some_and(|p| p.trim() != kept.trim());
         if write {
             let b = o
                 .bufs
@@ -1842,7 +2096,7 @@ impl BoxProjects {
                     loaded: true,
                     ..Buf::default()
                 });
-            b.text = map.to_string();
+            b.text = kept;
         }
         let words: Vec<String> = [made.words(), added.as_ref().and_then(crate::placeholders::said)]
             .into_iter()
@@ -1917,6 +2171,9 @@ impl BoxProjects {
         let r = if replace { "?replace=true" } else { "" };
         if has_ext(file, "zip") {
             let project = crate::projects::slug(file);
+            if replace {
+                self.gens.asked(&[&project], &format!("replace {project}"));
+            }
             self.pending = Some(Pending {
                 file: file.into(),
                 bytes: bytes.clone(),
@@ -1924,7 +2181,7 @@ impl BoxProjects {
                 offered: false,
             });
             self.queue.push(PReq {
-                call: PCall::Upload(project.clone()),
+                call: PCall::Upload(project.clone(), replace),
                 method: "POST",
                 url: format!("{}/zip{r}", project_url(&project)),
                 body: Some(bytes),
@@ -1987,12 +2244,23 @@ impl BoxProjects {
     /// Stops, runs or restarts `module` on the box (`op`: `stop`, `run` or
     /// `restart`); the box checks who may and audits it.
     pub fn control(&mut self, module: &str, op: &'static str) {
+        self.control_press(module, op, 0);
+    }
+
+    fn control_press(&mut self, module: &str, op: &'static str, press: u64) {
         self.queue.push(PReq::json(
-            PCall::Control(module.to_string(), op),
+            PCall::Control(module.to_string(), op, press),
             "POST",
             format!("/api/modules/{}/{op}", crate::remote::segment(module)),
             &json!({}),
         ));
+    }
+
+    /// Sends a Stop to `module` at page time `now`. Always sent: the page
+    /// never holds one back for another.
+    pub fn stop(&mut self, module: &str, now: f64) {
+        let press = self.stops.pressed(module, now);
+        self.control_press(module, "stop", press);
     }
 
     /// Reads the source the watched node runs as `module`, for the Run
@@ -2085,6 +2353,18 @@ impl BoxProjects {
     pub fn answer_for(&mut self, call: PCall, a: &Answer, signed_in: bool) {
         let ok = (200..300).contains(&a.status);
         let j: Json = serde_json::from_str(&a.body).unwrap_or(Json::Null);
+        // A reply to a rename, delete or replace, of any status (also a
+        // lost one, a refusal, a session ended): the page asked, and the
+        // box may have done it.
+        match &call {
+            PCall::Rename { from, to } => self.gens.answered(&[from, to]),
+            PCall::Delete(name) | PCall::Upload(name, true) => self.gens.answered(&[name]),
+            _ => {}
+        }
+        if let PCall::Control(module, op, press) = &call {
+            self.control_answer(module, op, *press, a);
+            return;
+        }
         if a.status == 401 && call.on_node() {
             // The watched node refused its token: the box's session is fine.
             if let Some(m) = &mut self.module {
@@ -2235,18 +2515,15 @@ impl BoxProjects {
                 // The file shown before a reload, once its project opens.
                 if let Some((_, f)) = self.restore.file.take_if(|(p, _)| *p == name)
                     && o.bufs.contains_key(&f)
+                    && !helmsman_project::kept_name(&f)
                 {
                     o.current = Some(f);
                 }
-                if o.current.as_ref().is_none_or(|c| !o.bufs.contains_key(c)) {
-                    // main.st, else the first program file, else the first file.
-                    o.current = o
-                        .bufs
-                        .keys()
-                        .find(|f| *f == "main.st")
-                        .or_else(|| o.bufs.keys().find(|f| has_ext(f, "st")))
-                        .or_else(|| o.bufs.keys().next())
-                        .cloned();
+                if o.current
+                    .as_ref()
+                    .is_none_or(|c| !o.bufs.contains_key(c) || helmsman_project::kept_name(c))
+                {
+                    o.current = first_shown(o.bufs.keys());
                 }
                 self.queue.extend(reads);
                 self.run_tests();
@@ -2274,11 +2551,14 @@ impl BoxProjects {
                     return;
                 }
                 let text = j["text"].as_str().unwrap_or_default().to_string();
+                // A kept file is never edited here, so an edit a desk holds
+                // for one is dropped, not brought back.
                 let draft = self
                     .restore
                     .drafts
                     .get_mut(&project)
-                    .and_then(|m| m.remove(&file));
+                    .and_then(|m| m.remove(&file))
+                    .filter(|_| !helmsman_project::kept_name(&file));
                 self.restore.drafts.retain(|_, m| !m.is_empty());
                 let b = o.bufs.entry(file.clone()).or_default();
                 b.text.clone_from(&text);
@@ -2525,7 +2805,7 @@ impl BoxProjects {
                     if let Some(o) = self.open.as_mut().filter(|o| o.name == project) {
                         o.bufs.remove(&file);
                         if o.current.as_deref() == Some(file.as_str()) {
-                            o.current = o.bufs.keys().next().cloned();
+                            o.current = first_shown(o.bufs.keys());
                         }
                     }
                 } else if let Some(to) = moved_to {
@@ -2736,7 +3016,14 @@ impl BoxProjects {
                 }
             }
             PCall::NodeMapSend(step) => self.map_answer(step, a, &j),
-            PCall::Upload(project) => {
+            PCall::NodeRecheck => self.rechecked(a, &j),
+            PCall::Upload(project, replace) => {
+                // A plain upload that took a name the page knew as a
+                // project: the page cannot tell what it knew from what is
+                // there, so nothing made for that name is current.
+                if ok && !replace && self.projects.iter().any(|p| p.name == project) {
+                    self.gens.raise(&[&project]);
+                }
                 if ok {
                     self.note(format!("Uploaded {project}."), false);
                     self.open_keeping_edits(&project);
@@ -2775,18 +3062,6 @@ impl BoxProjects {
                         .map(|a| a.iter().filter_map(ForceRow::parse).collect());
                 }
             }
-            PCall::Control(module, op) => {
-                if ok {
-                    let did = match op {
-                        "stop" => "stopped: its outputs are at their safe values",
-                        "restart" => "restarted from its initial values",
-                        _ => "running again",
-                    };
-                    self.note(format!("{module} {did}."), false);
-                } else {
-                    self.note(format!("{module} was not changed: {}", error_of(a)), true);
-                }
-            }
             PCall::SetSim(name) => {
                 if !ok {
                     self.note(format!("{name} was not set: {}", error_of(a)), true);
@@ -2821,6 +3096,7 @@ impl BoxProjects {
             | PCall::NodeMap(_)
             | PCall::NodeInfo
             | PCall::NodeSource(..)
+            | PCall::Control(..)
             | PCall::SetTime
             | PCall::Desk
             | PCall::SaveDesk => {}
@@ -2838,6 +3114,53 @@ impl BoxProjects {
                 }
             }
             PCall::SaveLayout(p) => self.layout_answer(&p, a, &j),
+        }
+    }
+
+    /// What a Stop, Run or Restart came to, said only as far as the
+    /// machine's own reply goes: its `status.state` is `stopped` after a
+    /// Stop, `running` after the others. Anything else is not confirmed,
+    /// and a Run or Restart that failed may still happen.
+    fn control_answer(&mut self, module: &str, op: &str, press: u64, a: &Answer) {
+        use crate::stop_watch::{says_running, state_said, why_of};
+        // A page's own session: a 401 ends it. A Skipper's token is not it.
+        if a.status == 401 && !self.stops.node {
+            self.ended = true;
+        }
+        if op == "stop" {
+            let replied = self.stops.replied(module, press, a, self.now, self.sent_reads);
+            if replied == Some(true) {
+                self.note(format!("{module} stopped."), false);
+            } else if replied.is_some() {
+                self.note(
+                    format!(
+                        "Stop on {module} is not confirmed: {}. Use the machine's own stop.",
+                        why_of(a, self.stops.node, "stopped")
+                    ),
+                    true,
+                );
+            }
+        } else if says_running(a) {
+            let did = if op == "restart" {
+                "restarted from its initial values"
+            } else {
+                "running again"
+            };
+            self.note(format!("{module} {did}."), false);
+        } else {
+            let what = if op == "restart" { "Restart" } else { "Run" };
+            let answered = (200..300).contains(&a.status);
+            let why = why_of(a, self.stops.node, "running");
+            let text = if answered && state_said(a).as_deref() == Some("held") {
+                format!("{what} on {module} is held: the machine did not start. Look at the machine.")
+            } else if answered {
+                format!("{what} on {module} is not confirmed: {why}. Look at the machine.")
+            } else {
+                format!(
+                    "{what} on {module} is not confirmed: {why}. It may still happen: look at the machine."
+                )
+            };
+            self.note(text, true);
         }
     }
 

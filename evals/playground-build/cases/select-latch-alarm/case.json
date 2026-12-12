@@ -1,0 +1,15 @@
+{
+  "id": "select-latch-alarm",
+  "tags": [
+    "selection",
+    "latch"
+  ],
+  "instruction": "latch this until ack",
+  "expect": "code",
+  "scope": {
+    "kind": "lines",
+    "file": "main.st",
+    "from": 13,
+    "to": 14
+  }
+}

@@ -14,7 +14,10 @@ pub(crate) use crate::verify_tests::{FOLLOWS, LAMP};
 use crate::verify_tests::{answer_with, commented, off};
 
 use crate::claude::Incoming;
-use crate::instruct::{self, HISTORY_TOKENS, Kind, fit, history, reason, record, status, tokens};
+use crate::instruct::{
+    self, HISTORY_TOKENS, INSPIRED, INSPIRED_SECS, Kind, fit, history, inspired, reason, record, status,
+    tokens,
+};
 use crate::playground_view::PlaygroundView;
 use crate::verify::{Check, Ran};
 
@@ -188,8 +191,11 @@ pub(crate) fn press_on_page(v: &mut PlaygroundView, key: &str) {
 }
 
 /// The change the Agent's answer made is held (docs/UI.md "Show Changes"):
-/// nothing of it written, no revision, nothing saved. Then Apply in the
-/// Describe tab, as a person presses it.
+/// nothing of it written, no revision, nothing saved. Then the green arrow
+/// by Send, as a person presses it: it applies the change as a version and
+/// runs it. While the arrow can apply, the change has no Apply tick of its
+/// own (docs/UI.md, Nick 2026-12-05: "even having 2 to me is tacky").
+#[track_caller]
 pub(crate) fn apply(v: &mut PlaygroundView) {
     assert!(
         v.instruct.pending.is_some(),
@@ -197,7 +203,18 @@ pub(crate) fn apply(v: &mut PlaygroundView) {
         v.instruct.outcome
     );
     let refusal = v.instruct.pending.as_ref().and_then(|p| p.summary.refusal());
-    press_on_page(v, "agent apply");
+    let draft = v.instruct.draft.clone();
+    let mut p = OnPage::new(v);
+    assert!(
+        p.app.chrome.rect("agent apply").is_none(),
+        "no Apply tick beside the arrow"
+    );
+    assert!(
+        p.app.chrome.rect("agent send").is_none(),
+        "the arrow, not Send; the box holds {draft:?}"
+    );
+    p.press("agent deploy");
+    p.done(v);
     assert!(
         v.instruct.pending.is_none(),
         "Apply took the held change: {:?} {refusal:?}",
@@ -803,6 +820,113 @@ fn stop_while_it_is_fixing_an_answer_writes_nothing() {
     assert_eq!(v.proj.files, before);
 }
 
+/// What the engineer reads on the Agent tab when the request itself
+/// fails (Nick, 2026-12-04, "Errors a user meets"): the file is
+/// unchanged, why in plain words, and what to check or do next; never
+/// the model vendor or an error type.
+#[test]
+fn a_request_that_fails_says_the_file_is_unchanged_and_what_to_do() {
+    let err = |kind: &str, msg: &str| json!({"type":"error","error":{"type":kind,"message":msg}}).to_string();
+    let cases: Vec<(Incoming, Vec<&str>)> = vec![
+        (
+            Incoming::Status {
+                seq: 0,
+                status: 401,
+                body: err("authentication_error", "invalid x-api-key"),
+            },
+            vec!["did not accept", "access (401)", "key of its own, check it"],
+        ),
+        (
+            Incoming::Status {
+                seq: 0,
+                status: 400,
+                body: err("invalid_request_error", "messages: too long"),
+            },
+            vec![
+                "(400)",
+                "will not help",
+                "another way",
+                "(details: messages: too long)",
+            ],
+        ),
+        (
+            Incoming::Status {
+                seq: 0,
+                status: 500,
+                body: err("api_error", "Anthropic internal error"),
+            },
+            vec!["failed while answering (500)", "Try again in a moment"],
+        ),
+        (
+            Incoming::Status {
+                seq: 0,
+                status: 429,
+                body: err("rate_limit_error", "slow down"),
+            },
+            vec!["too many requests", "Wait a minute"],
+        ),
+        (
+            Incoming::Status {
+                seq: 0,
+                status: 529,
+                body: err("overloaded_error", "Overloaded"),
+            },
+            vec!["busy", "Try again"],
+        ),
+        (
+            Incoming::Status {
+                seq: 0,
+                status: 404,
+                body: String::new(),
+            },
+            vec!["not found", "proxy"],
+        ),
+        (
+            Incoming::Unreachable {
+                seq: 0,
+                why: "TypeError: Failed to fetch".into(),
+            },
+            vec!["got no answer", "network connection"],
+        ),
+        (
+            Incoming::Chunk {
+                seq: 0,
+                text: "data: not json\n\n".into(),
+            },
+            vec!["garbled", "Try again"],
+        ),
+    ];
+    for (incoming, wants) in cases {
+        let mut v = mine();
+        let before = v.proj.files.clone();
+        v.instruct.draft = "say why the lamp is on".into();
+        v.send_instruction(&egui::Context::default());
+        let (seq, _) = v.link.sent.last().cloned().expect("a request");
+        let incoming = match incoming {
+            Incoming::Status { status, body, .. } => Incoming::Status { seq, status, body },
+            Incoming::Unreachable { why, .. } => Incoming::Unreachable { seq, why },
+            Incoming::Chunk { text, .. } => {
+                v.link.inbox.push(Incoming::Chunk { seq, text });
+                Incoming::End { seq }
+            }
+            other => other,
+        };
+        v.link.inbox.push(incoming);
+        v.tick(&egui::Context::default());
+        let o = v.instruct.outcome.clone().expect("an outcome");
+        assert_eq!(o.kind, Kind::Failed, "{o:?}");
+        assert!(o.status.starts_with("main.st is unchanged: "), "{}", o.status);
+        assert!(o.status.ends_with('.'), "{}", o.status);
+        for want in wants {
+            assert!(o.status.contains(want), "wants {want:?}: {}", o.status);
+        }
+        for banned in ["Claude", "Anthropic", "claude.com", "API", "_error", "HTTP"] {
+            assert!(!o.status.contains(banned), "{banned:?}: {}", o.status);
+        }
+        assert_eq!(v.proj.files, before, "nothing written");
+    }
+}
+
 /// Nick, 2026-11-24: "Losing it when I hit enter makes it hard to
 /// troubleshoot or tweak". An instruction that ended with nothing
 /// written is back in the box, whichever way it ended.
@@ -1249,10 +1373,556 @@ fn the_estimate_is_a_range_that_grows_with_the_file_and_the_clock_says_when_it_i
             "{took} s outside {least} to {most} s"
         );
     }
-    assert_eq!(clock(4, Some((5, 30))), "4 s · takes 5 to 30 s");
-    assert_eq!(clock(30, Some((5, 30))), "30 s · takes 5 to 30 s");
-    assert_eq!(clock(41, Some((5, 30))), "41 s · longer than the usual 30 s");
+    // Nick, 2026-12-04: only the high end is shown ("a high end
+    // pessimistic view"), no longer "takes 5 to 30 s".
+    assert_eq!(clock(4, Some((5, 30))), "4 s · up to 30 s");
+    assert_eq!(clock(30, Some((5, 30))), "30 s · up to 30 s");
+    assert_eq!(clock(41, Some((5, 30))), "41 s · longer than the 30 s expected");
     assert_eq!(clock(3, None), "3 s");
+}
+
+// ---- the wait: one line and the most it should take (Nick, 2026-12-04:
+// "The user purely is curious as to how long its currently expected to
+// take ... a high end pessimistic view") ----
+
+/// The clock at its edges: the bound itself is still "up to", a second
+/// past it is "longer than the ... expected"; seconds below two minutes,
+/// minutes from two; a bound of two minutes or more is rounded up to a
+/// whole minute before it is shown and before the time is held against
+/// it. The least of the estimate is never shown.
+#[test]
+fn the_clock_shows_the_high_end_and_says_when_the_wait_is_past_it() {
+    use crate::instruct::clock;
+    // At the bound and one past it.
+    assert_eq!(clock(30, Some((5, 30))), "30 s · up to 30 s");
+    assert_eq!(clock(31, Some((5, 30))), "31 s · longer than the 30 s expected");
+    assert_eq!(clock(0, Some((5, 30))), "0 s · up to 30 s");
+    // No estimate: the time alone.
+    assert_eq!(clock(0, None), "0 s");
+    assert_eq!(clock(119, None), "119 s");
+    assert_eq!(clock(120, None), "2 min");
+    assert_eq!(clock(121, None), "2 min 1 s");
+    assert_eq!(clock(125, None), "2 min 5 s");
+    assert_eq!(clock(180, None), "3 min");
+    // A bound under two minutes reads in seconds, as it is.
+    assert_eq!(clock(10, Some((5, 119))), "10 s · up to 119 s");
+    assert_eq!(clock(119, Some((5, 119))), "119 s · up to 119 s");
+    assert_eq!(
+        clock(120, Some((5, 119))),
+        "2 min · longer than the 119 s expected"
+    );
+    // From two minutes, in whole minutes, rounded up.
+    assert_eq!(clock(10, Some((5, 120))), "10 s · up to 2 min");
+    assert_eq!(clock(120, Some((5, 120))), "2 min · up to 2 min");
+    assert_eq!(
+        clock(121, Some((5, 120))),
+        "2 min 1 s · longer than the 2 min expected"
+    );
+    assert_eq!(clock(10, Some((5, 121))), "10 s · up to 3 min");
+    assert_eq!(clock(10, Some((5, 130))), "10 s · up to 3 min");
+    // 150 s is past 130 s but not past the 3 min shown: still "up to".
+    assert_eq!(clock(150, Some((5, 130))), "2 min 30 s · up to 3 min");
+    assert_eq!(clock(180, Some((5, 130))), "3 min · up to 3 min");
+    assert_eq!(
+        clock(181, Some((5, 130))),
+        "3 min 1 s · longer than the 3 min expected"
+    );
+    // The least of the estimate plays no part.
+    for least in [0, 5, 29, 30, 31, 500] {
+        assert_eq!(clock(4, Some((least, 30))), "4 s · up to 30 s", "least {least}");
+    }
+    for secs in [0, 1, 59, 60, 119, 120, 3599] {
+        for most in [0, 25, 119, 120, 300, 1800] {
+            let c = clock(secs, Some((5, most)));
+            assert!(
+                !c.contains("takes")
+                    && !c.contains("usual")
+                    && c.matches(" to ").count() == c.matches("up to").count(),
+                "{c}"
+            );
+        }
+    }
+}
+
+/// The clock takes any bound `wait_most` can give, up to u64's end (it
+/// stops there rather than wrap): never a panic, and a time short of the
+/// bound is still "up to".
+#[test]
+fn the_clock_never_panics_on_a_bound_beyond_reason() {
+    use crate::instruct::clock;
+    for (secs, most) in [
+        (u64::MAX, u64::MAX),
+        (u64::MAX, 0),
+        (0, u64::MAX),
+        (0, u64::MAX - 1),
+        (u64::MAX - 1, u64::MAX - 1),
+    ] {
+        let c = clock(secs, Some((0, most)));
+        assert!(c.contains(" · "), "{c}");
+        if secs < most {
+            assert!(c.contains(" · up to "), "{c}");
+        }
+    }
+}
+
+/// How the clock writes `secs`, done by hand.
+fn span_naive(secs: u64) -> String {
+    if secs < 120 {
+        format!("{secs} s")
+    } else if secs.is_multiple_of(60) {
+        format!("{} min", secs / 60)
+    } else {
+        format!("{} min {} s", secs / 60, secs % 60)
+    }
+}
+
+/// The bound as the clock shows and compares it, done by hand.
+fn bound_naive(most: u64) -> u64 {
+    if most < 120 { most } else { most.div_ceil(60) * 60 }
+}
+
+/// The most a wait of `left` requests should take, done by hand in wide
+/// numbers: `one` for the request in flight, half of `one` rounded up to
+/// 5 s for each after it; no requests counts as one.
+fn wait_naive(one: u64, left: usize) -> u128 {
+    let half = u128::from(one).div_ceil(10) * 5;
+    let after = (left.max(1) - 1) as u128;
+    u128::from(one) + after * half
+}
+
+proptest::proptest! {
+    /// The clock against the same rules done by hand, over the first hour
+    /// and bounds up to two hours.
+    #[test]
+    fn the_clock_agrees_with_the_rules_done_by_hand(
+        secs in 0u64..3600,
+        least in 0u64..400,
+        most in 0u64..7200,
+    ) {
+        use crate::instruct::clock;
+        proptest::prop_assert_eq!(clock(secs, None), span_naive(secs));
+        let shown = bound_naive(most);
+        let want = if secs <= shown {
+            format!("{} · up to {}", span_naive(secs), span_naive(shown))
+        } else {
+            format!("{} · longer than the {} expected", span_naive(secs), span_naive(shown))
+        };
+        proptest::prop_assert_eq!(clock(secs, Some((least, most))), want);
+    }
+
+    /// The bound of a wait against the rule done by hand, for figures a
+    /// page meets.
+    #[test]
+    fn the_bound_of_a_wait_agrees_with_the_rule_done_by_hand(
+        one in 0u64..=600,
+        left in 0usize..40,
+    ) {
+        use crate::instruct::wait_most;
+        let want = u64::try_from(wait_naive(one, left)).unwrap();
+        proptest::prop_assert_eq!(wait_most(one, left), want);
+    }
+
+    /// Any figures at all: never a panic, never a bound that wrapped round
+    /// to less than the true one (it is the most at u64's end), and one
+    /// more request never lowers it.
+    #[test]
+    fn the_bound_of_a_wait_never_wraps_and_never_falls_with_more_requests(
+        one in proptest::num::u64::ANY,
+        left in proptest::num::usize::ANY,
+    ) {
+        use crate::instruct::wait_most;
+        let got = wait_most(one, left);
+        let want = u64::try_from(wait_naive(one, left)).unwrap_or(u64::MAX);
+        proptest::prop_assert_eq!(got, want);
+        proptest::prop_assert!(wait_most(one, left.saturating_add(1)) >= got);
+    }
+}
+
+/// `wait_most` at its edges (Nick, 2026-12-04: "a high end pessimistic
+/// view ... somewhat accurately"): the request in flight may take `one`,
+/// each after it half of `one` rounded up to 5 s.
+#[test]
+fn the_bound_of_a_wait_is_one_request_in_full_and_half_for_each_after_it() {
+    use crate::instruct::wait_most;
+    assert_eq!(wait_most(30, 1), 30);
+    assert_eq!(wait_most(30, 0), 30, "never less than one request");
+    assert_eq!(wait_most(30, 2), 45);
+    assert_eq!(wait_most(30, 3), 60);
+    assert_eq!(wait_most(55, 2), 85, "a new project's two steps");
+    assert_eq!(wait_most(55, 7), 235);
+    assert_eq!(wait_most(155, 6), 555);
+    // Half rounded up to 5: 31 gives 20, 25 gives 15, 5 gives 5, 1 gives 5.
+    assert_eq!(wait_most(31, 2), 51);
+    assert_eq!(wait_most(25, 2), 40);
+    assert_eq!(wait_most(5, 3), 15);
+    assert_eq!(wait_most(1, 3), 11);
+    assert_eq!(wait_most(0, 1), 0);
+    assert_eq!(wait_most(0, 5), 0);
+    assert_eq!(wait_most(300, 1000), 300 + 999 * 150);
+}
+
+/// Figures beyond any real wait never panic and never wrap round to a
+/// small bound.
+#[test]
+fn a_bound_beyond_reason_never_panics_and_never_wraps() {
+    use crate::instruct::wait_most;
+    assert_eq!(wait_most(u64::MAX, 1), u64::MAX);
+    assert_eq!(wait_most(u64::MAX, 2), u64::MAX);
+    assert_eq!(wait_most(u64::MAX, usize::MAX), u64::MAX);
+    assert_eq!(wait_most(30, usize::MAX), u64::MAX);
+    assert_eq!(wait_most(u64::MAX - 1, 0), u64::MAX - 1);
+}
+
+/// A run with `mode`, on `main.st`, after `retries` retries.
+fn run_in(mode: instruct::Mode, retries: u8) -> instruct::Run {
+    instruct::Run {
+        instruction: "latch the lamp".into(),
+        project: "mine".into(),
+        scope: crate::scope::Scope::File("main.st".into()),
+        earlier: Vec::new(),
+        asked: String::new(),
+        retries,
+        asked_scenarios: false,
+        mode,
+        attempts: Vec::new(),
+    }
+}
+
+/// A plan of `n` steps with `done` checked, in `state`.
+fn plan_of(n: usize, done: usize, state: instruct::PlanState) -> instruct::Plan {
+    instruct::Plan {
+        steps: (1..=n).map(|k| format!("Do part {k} of the change.")).collect(),
+        done,
+        state,
+        files: crate::scope::Files::default(),
+        scope: crate::scope::Scope::File("main.st".into()),
+        written: None,
+        tests: Vec::new(),
+        whys: Vec::new(),
+        scenarios: 0,
+        warnings: Vec::new(),
+        diagnostics: Vec::new(),
+        splits: 0,
+        untested: Vec::new(),
+        briefs: Vec::new(),
+        of: None,
+        spare: None,
+        split_failed: None,
+    }
+}
+
+/// A design's batch of `n` steps, steps 7 to 6 + `n` of 19.
+fn batch_of(n: usize, done: usize, state: instruct::PlanState) -> instruct::Plan {
+    let mut p = plan_of(n, done, state);
+    p.of = Some((6, 19));
+    p.briefs = p.steps.clone();
+    p
+}
+
+/// `run` on a new project (nothing of the engineer's open).
+fn on_new_project(mut run: instruct::Run) -> instruct::Run {
+    run.scope = crate::scope::Scope::NewProject;
+    if let instruct::Mode::Steps(p) = &mut run.mode {
+        p.scope = crate::scope::Scope::NewProject;
+    }
+    run
+}
+
+/// What the one waiting line says, run by run (Nick, 2026-12-04: no list
+/// of steps during the wait, one line that says which step it is). The
+/// clock follows after " · ", or "…" when the page keeps none. A retry
+/// says so first, and inside a plan names its step.
+#[test]
+fn the_waiting_line_names_the_step_and_carries_the_clock() {
+    use crate::instruct::{Mode, PlanState, waiting};
+    let steps = |p: instruct::Plan| Mode::Steps(Box::new(p));
+    let c = Some("4 s · up to 30 s");
+    let cases = [
+        (
+            run_in(Mode::Planning { cut_off: false }, 0),
+            "Working out the steps",
+        ),
+        (
+            run_in(Mode::Planning { cut_off: true }, 0),
+            "Working out the steps",
+        ),
+        (
+            run_in(steps(plan_of(4, 1, PlanState::Splitting)), 0),
+            "Splitting step 2 of 4 into smaller steps",
+        ),
+        (
+            run_in(steps(batch_of(6, 1, PlanState::Running)), 0),
+            "Building step 8 of 19 of the design",
+        ),
+        (run_in(Mode::Direct, 1), "Fixing what failed, try 2 of 3"),
+        (run_in(Mode::Direct, 2), "Fixing what failed, try 3 of 3"),
+        (
+            run_in(Mode::Planning { cut_off: false }, 1),
+            "Fixing what failed, try 2 of 3",
+        ),
+        (
+            run_in(steps(plan_of(4, 1, PlanState::Running)), 1),
+            "Fixing what failed in step 2 of 4, try 2 of 3",
+        ),
+        (
+            run_in(steps(plan_of(3, 2, PlanState::Running)), 2),
+            "Fixing what failed in step 3 of 3, try 3 of 3",
+        ),
+        (
+            run_in(steps(batch_of(6, 1, PlanState::Running)), 1),
+            "Fixing what failed in step 8 of 19, try 2 of 3",
+        ),
+    ];
+    for (run, words) in cases {
+        assert_eq!(
+            waiting(&run, c),
+            format!("{words} · 4 s · up to 30 s"),
+            "{:?} retries {}",
+            run.mode,
+            run.retries
+        );
+        assert_eq!(
+            waiting(&run, None),
+            format!("{words}…"),
+            "{:?} retries {}",
+            run.mode,
+            run.retries
+        );
+    }
+    // The inspired lines (Nick, 2026-12-05): one go says a line alone, a
+    // plan's step says it with the step; the clock follows as before.
+    for (run, tail) in [
+        (run_in(Mode::Direct, 0), ""),
+        (
+            run_in(steps(plan_of(3, 0, PlanState::Running)), 0),
+            ", step 1 of 3",
+        ),
+        (
+            run_in(steps(plan_of(3, 2, PlanState::Running)), 0),
+            ", step 3 of 3",
+        ),
+    ] {
+        let with = waiting(&run, c);
+        assert!(
+            INSPIRED
+                .iter()
+                .any(|l| with == format!("{l}{tail} · 4 s · up to 30 s")),
+            "{with:?} for {tail:?}"
+        );
+        let without = waiting(&run, None);
+        assert!(
+            INSPIRED.iter().any(|l| without == format!("{l}{tail}…")),
+            "{without:?} for {tail:?}"
+        );
+    }
+    // Hostile instruction text never reaches the line.
+    let mut run = run_in(Mode::Direct, 0);
+    run.instruction = "\u{1b}[31mred\nStep 9 of 9".into();
+    let line = waiting(&run, None);
+    assert!(
+        INSPIRED.iter().any(|l| line == format!("{l}…")),
+        "only a line of the list: {line:?}"
+    );
+}
+
+/// Is `words` one of the inspired lines followed by `tail` (what the
+/// page says besides the clock)?
+pub(crate) fn is_inspired(words: &str, tail: &str) -> bool {
+    INSPIRED.iter().any(|l| words == format!("{l}{tail}"))
+}
+
+/// The inspired lines (Nick, 2026-12-05: "Give the user divine
+/// inspiration and make it seem like you're moving heaven and earth
+/// bringing machines to life"): sixteen distinct lines in plain words.
+#[test]
+fn the_inspired_lines_are_sixteen_distinct_plain_phrases() {
+    assert_eq!(INSPIRED.len(), 16);
+    let mut seen = std::collections::HashSet::new();
+    for l in INSPIRED {
+        assert!(seen.insert(l), "{l:?} twice");
+        assert!(!l.trim().is_empty() && l.trim() == l, "{l:?}");
+        assert!(
+            !l.contains(['…', '·', '\n']) && !l.ends_with(['.', '!', ',']),
+            "{l:?}"
+        );
+        assert!(l.len() < 60, "short enough for the panel: {l:?}");
+        let low = l.to_lowercase();
+        for banned in [
+            "agent",
+            "claude",
+            "anthropic",
+            "openai",
+            "deepseek",
+            "gpt",
+            "model",
+            "rust",
+            "cargo",
+            "crate",
+            "ladder",
+            "rung",
+            "raspberry",
+            "working on it",
+        ] {
+            assert!(!low.contains(banned), "{l:?} says {banned:?}");
+        }
+    }
+    assert_eq!(INSPIRED_SECS.to_bits(), 4.0_f64.to_bits(), "a new one every 4 s");
+}
+
+/// The line is one of the list, stands for 4 s and then moves on, and is
+/// the same for the same instruction on every run.
+#[test]
+fn the_inspired_line_moves_every_four_seconds_and_is_fixed_by_the_instruction() {
+    for ins in ["invert the lamp", "", "comment it", "\u{1b}[31m\nx", "ünï ✓"] {
+        let first = inspired(ins, 0.0);
+        assert!(INSPIRED.contains(&first), "{ins:?}: {first:?}");
+        assert_eq!(first, inspired(ins, 0.0), "deterministic: {ins:?}");
+        assert_eq!(first, inspired(ins, 3.9), "stands for 4 s: {ins:?}");
+        assert_eq!(first, inspired(ins, 0.01));
+        let second = inspired(ins, 4.0);
+        assert_ne!(first, second, "moves on at 4 s: {ins:?}");
+        assert_eq!(second, inspired(ins, 7.9), "{ins:?}");
+        // After a full lap it has used every line, each in turn.
+        let lap: std::collections::HashSet<_> =
+            (0..16).map(|k| inspired(ins, f64::from(k) * 4.0 + 1.0)).collect();
+        assert_eq!(lap.len(), 16, "every line comes round: {ins:?}");
+        // Hostile times never panic and never leave the list.
+        for secs in [-5.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 1e300, f64::MAX] {
+            assert!(INSPIRED.contains(&inspired(ins, secs)), "{ins:?} at {secs}");
+        }
+    }
+    // Two different instructions do not all start on the same line.
+    let starts: std::collections::HashSet<_> = [
+        "invert the lamp",
+        "comment it",
+        "start the pump",
+        "stop the belt",
+        "add a timer",
+        "sound the horn",
+        "count the boxes",
+        "open the gate",
+    ]
+    .iter()
+    .map(|i| inspired(i, 0.0))
+    .collect();
+    assert!(starts.len() > 1, "all eight started on {starts:?}");
+}
+
+/// The panel's words: the line alone for one go, the line and the step
+/// for a plan's step, moving as the wait goes on; the clock follows.
+#[test]
+fn the_waiting_line_moves_with_the_time_and_keeps_the_step() {
+    use crate::instruct::{Mode, PlanState, waiting_at};
+    let one = run_in(Mode::Direct, 0);
+    let a = waiting_at(&one, None, 0.0);
+    let b = waiting_at(&one, None, 4.0);
+    assert!(is_inspired(a.trim_end_matches('…'), ""), "{a:?}");
+    assert_ne!(a, b, "a new line after 4 s");
+    assert_eq!(a, waiting_at(&one, None, 3.0), "the same inside 4 s");
+    assert!(!a.contains("Working on"), "{a:?}");
+    let plan = run_in(Mode::Steps(Box::new(plan_of(3, 1, PlanState::Running))), 0);
+    for secs in [0.0, 4.0, 8.0, 100.0] {
+        let line = waiting_at(&plan, Some("9 s"), secs);
+        let words = line.strip_suffix(" · 9 s").unwrap_or_else(|| panic!("{line:?}"));
+        assert!(is_inspired(words, ", step 2 of 3"), "{line:?}");
+    }
+    assert_ne!(waiting_at(&plan, None, 0.0), waiting_at(&plan, None, 4.0));
+    // The factual lines do not move.
+    let fix = run_in(Mode::Direct, 1);
+    assert_eq!(waiting_at(&fix, None, 0.0), waiting_at(&fix, None, 40.0));
+    let planning = run_in(Mode::Planning { cut_off: false }, 0);
+    assert_eq!(
+        waiting_at(&planning, None, 0.0),
+        waiting_at(&planning, None, 40.0)
+    );
+    assert_eq!(waiting_at(&planning, None, 9.0), "Working out the steps…");
+}
+
+/// How many requests a wait has still to come, counted on the high side
+/// so the bound does not jump up when a plan arrives (Nick, 2026-12-04;
+/// review round 1): one go, one; a plan asked for on a file, the plan and
+/// step 1 after it; on a new project, the plan and as many steps as a
+/// plan may have; a plan applied a step at a time, its step (two while
+/// the step is split: the split and the part after it); a plan written
+/// once (a new project, a design's batch), every step left (two more
+/// while one is split); paused, one.
+#[test]
+fn the_requests_still_to_come_are_counted_on_the_high_side() {
+    use crate::instruct::{Mode, PlanState, requests_left};
+    use crate::steps::MAX_STEPS;
+    let steps = |p: instruct::Plan| Mode::Steps(Box::new(p));
+    assert_eq!(requests_left(&run_in(Mode::Direct, 0)), 1);
+    assert_eq!(requests_left(&run_in(Mode::Direct, 2)), 1, "a retry");
+    assert_eq!(
+        requests_left(&on_new_project(run_in(Mode::Direct, 0))),
+        1,
+        "a new project in one go"
+    );
+    // Planning.
+    for cut_off in [false, true] {
+        assert_eq!(
+            requests_left(&run_in(Mode::Planning { cut_off }, 0)),
+            2,
+            "planning on a file: the plan, then step 1"
+        );
+        assert_eq!(
+            requests_left(&on_new_project(run_in(Mode::Planning { cut_off }, 0))),
+            1 + MAX_STEPS,
+            "planning a new project: the plan and as many steps as a plan may have"
+        );
+    }
+    assert_eq!(MAX_STEPS + 1, 7, "the brief's figure");
+    // Applied a step at a time, on the open file.
+    for done in [0, 1, 2, 4, 5, 9] {
+        assert_eq!(
+            requests_left(&run_in(steps(plan_of(5, done, PlanState::Running)), 0)),
+            1,
+            "applied by step, {done} done"
+        );
+        assert_eq!(
+            requests_left(&run_in(steps(plan_of(5, done, PlanState::Splitting)), 0)),
+            2,
+            "applied by step, splitting, {done} done"
+        );
+    }
+    // A new project: written once.
+    let new =
+        |n: usize, done: usize, state: PlanState| on_new_project(run_in(steps(plan_of(n, done, state)), 0));
+    for (done, left) in [(0, 4), (1, 3), (3, 1), (4, 1), (9, 1)] {
+        assert_eq!(
+            requests_left(&new(4, done, PlanState::Running)),
+            left,
+            "new project, {done} of 4 done"
+        );
+    }
+    for (done, left) in [(0, 6), (1, 5), (3, 3)] {
+        assert_eq!(
+            requests_left(&new(4, done, PlanState::Splitting)),
+            left,
+            "new project splitting, {done} of 4 done"
+        );
+    }
+    assert_eq!(
+        requests_left(&new(4, 1, PlanState::Paused(vec!["no".into()]))),
+        1,
+        "paused"
+    );
+    // A design's batch: written once.
+    for (done, left) in [(0, 6), (1, 5), (5, 1), (6, 1)] {
+        assert_eq!(
+            requests_left(&run_in(steps(batch_of(6, done, PlanState::Running)), 0)),
+            left,
+            "design batch, {done} of 6 done"
+        );
+    }
+    assert_eq!(
+        requests_left(&run_in(steps(batch_of(6, 2, PlanState::Paused(Vec::new()))), 0)),
+        1
+    );
+    assert_eq!(
+        requests_left(&run_in(steps(plan_of(5, 2, PlanState::Paused(Vec::new()))), 0)),
+        1
+    );
 }
 
 /// The free chat is sent only what its status said it takes: an older

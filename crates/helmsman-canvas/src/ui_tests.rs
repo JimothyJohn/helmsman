@@ -27,6 +27,8 @@ struct Harness {
     cursor: egui::CursorIcon,
     /// Text the app put on the clipboard, newest last.
     copied: Vec<String>,
+    /// Addresses the app asked the browser to open, newest last.
+    opened: Vec<String>,
 }
 
 impl Harness {
@@ -40,6 +42,7 @@ impl Harness {
             repaint_in: std::time::Duration::MAX,
             cursor: egui::CursorIcon::Default,
             copied: Vec::new(),
+            opened: Vec::new(),
         };
         // The bottom panel opens on the Trend (Nick, 2026-11-26); the tests
         // of the Messages bring them up (`h.messages()`).
@@ -97,8 +100,10 @@ impl Harness {
             .map_or(std::time::Duration::MAX, |v| v.repaint_delay);
         self.cursor = out.platform_output.cursor_icon;
         for c in out.platform_output.commands {
-            if let egui::OutputCommand::CopyText(t) = c {
-                self.copied.push(t);
+            match c {
+                egui::OutputCommand::CopyText(t) => self.copied.push(t),
+                egui::OutputCommand::OpenUrl(u) => self.opened.push(u.url),
+                _ => {}
             }
         }
     }
@@ -192,6 +197,7 @@ impl Harness {
     }
 
     /// Where the app drew control `key` last frame.
+    #[track_caller]
     fn rect(&self, key: &str) -> Rect {
         self.app.chrome.rect(key).unwrap_or_else(|| {
             let keys: Vec<&String> = self.app.chrome.hits.iter().map(|(k, _)| k).collect();
@@ -246,6 +252,14 @@ impl Harness {
         out
     }
 
+    /// Whether the last frame drew one of the inspired waiting lines
+    /// followed by `tail` and `after` (Nick, 2026-12-05).
+    fn drew_inspired(&self, tail: &str, after: &str) -> bool {
+        crate::instruct::INSPIRED
+            .iter()
+            .any(|l| self.drew(&format!("{l}{tail}{after}")))
+    }
+
     /// Whether the last frame drew a piece of text containing `needle`.
     fn drew(&self, needle: &str) -> bool {
         fn walk(shape: &egui::Shape, needle: &str) -> bool {
@@ -281,6 +295,27 @@ impl Harness {
         self.app.chrome.rect(key).is_some()
     }
 
+    /// Applies the held change the one way the Describe row offers while
+    /// a deploy can follow: the green arrow at the row's right end. It
+    /// applies the change as a version in History and goes on to deploy
+    /// it (runs it in the page; on a box, opens "What changes on the
+    /// machine" once the save lands). The held change has no Apply tick
+    /// beside it then, and Send is not drawn with the arrow (docs/UI.md,
+    /// Nick 2026-12-05: "even having 2 to me is tacky").
+    #[track_caller]
+    fn apply_by_arrow(&mut self) {
+        assert!(
+            self.app.chrome.rect("agent apply").is_none(),
+            "no Apply tick while the arrow can apply"
+        );
+        assert!(
+            self.app.chrome.rect("agent send").is_none(),
+            "one button at the row's end: the arrow, not Send"
+        );
+        self.press("agent deploy");
+    }
+
+    #[track_caller]
     fn press(&mut self, key: &str) {
         // File, Edit, View and Help are the submenus of the one menu: with
         // it shut, the way to one is the menu button first.
@@ -1709,10 +1744,11 @@ END_PROGRAM",
                 .push(Incoming::Chunk { seq, text });
             h.wait(0.3);
         };
-        assert!(h.drew("Working on it · "), "the clock from the start");
+        assert!(h.drew_inspired("", " · "), "the clock from the start");
+        // Nick, 2026-12-04: only the most it should take is shown.
         assert!(
-            h.drew("takes 5 to 30 s"),
-            "and how long it takes, least to most (9 lines)"
+            h.drew("up to 30 s") && !h.drew("takes 5 to 30 s"),
+            "and the most it should take (9 lines)"
         );
         // Thinking: its last line, faint.
         chunk(
@@ -1724,7 +1760,7 @@ END_PROGRAM",
             ]
             .concat(),
         );
-        assert!(h.drew("Working on it · "), "thinking: the same line");
+        assert!(h.drew_inspired("", " · "), "thinking: an inspired line");
         assert!(
             !h.drew("A comment after the assignment says why"),
             "the thinking itself is never shown"
@@ -1744,7 +1780,7 @@ END_PROGRAM",
         );
         let lines = head.lines().count();
         assert!(lines > 0);
-        assert!(h.drew("Working on it · "), "writing: the same line");
+        assert!(h.drew_inspired("", " · "), "writing: an inspired line");
         assert!(
             !h.has("agent draft") && !h.has("agent plan"),
             "no code or reason in the tab"
@@ -1789,7 +1825,7 @@ END_PROGRAM",
             LAMP,
             "held until Apply"
         );
-        h.press("agent apply");
+        h.apply_by_arrow();
         h.wait(0.3);
         assert_eq!(
             h.app.sim.as_ref().unwrap().proj.files["main.st"],
@@ -1835,9 +1871,16 @@ END_PROGRAM",
             sent + 1,
             "step 1 goes by itself"
         );
-        assert!(h.drew("Doing this in 2 steps. Step 1 of 2:"));
+        // Nick, 2026-12-04: "You don't need to show the continued steps
+        // during the question as its currently posed": while it runs, one
+        // line names the step; no head, no list.
+        assert!(!h.drew("Doing this in 2 steps"), "no head while it runs");
+        assert!(h.drew_inspired(", step 1 of 2", " · "), "the line names the step");
         assert!(!h.drew("planned"), "what it will do, not how it got there");
-        for key in ["agent plan steps", "agent step 1", "agent step 2", "agent stop"] {
+        for key in ["agent plan steps", "agent step 1", "agent step 2"] {
+            assert!(!h.has(key), "{key} is not shown while the plan runs");
+        }
+        for key in ["agent working", "agent stop"] {
             let r = h.rect(key);
             assert!(
                 r.bottom() <= h.size.y && r.right() <= left.right() + 8.0,
@@ -1877,7 +1920,8 @@ END_PROGRAM",
         h.frame(vec![Event::Text("comment it".into())]);
         h.press("agent send");
         h.wait(4.0);
-        assert!(h.drew("Working on it · 4 s · takes 5 to 30 s"));
+        // Nick, 2026-12-04: the most it should take, not a range.
+        assert!(h.drew_inspired("", " · 4 s · up to 30 s"));
         // Code that does not compile: the Agent is asked again.
         let v = h.app.sim.as_mut().unwrap();
         let (seq, _) = v.link.sent.last().cloned().unwrap();
@@ -1893,12 +1937,37 @@ END_PROGRAM",
         h.wait(2.0);
         assert_eq!(h.app.sim.as_ref().unwrap().link.sent.len(), 2, "a retry");
         assert!(h.drew("Fixing what failed, try 2 of 3"));
+        // The line the page drew that holds `needle`.
+        let line = |h: &Harness, needle: &str| -> String {
+            fn walk(s: &egui::Shape, needle: &str, out: &mut Option<String>) {
+                match s {
+                    egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, needle, out)),
+                    egui::Shape::Text(t) if t.galley.text().contains(needle) => {
+                        *out = Some(t.galley.text().to_string());
+                    }
+                    _ => {}
+                }
+            }
+            let mut out = None;
+            for c in &h.shapes {
+                walk(&c.shape, needle, &mut out);
+            }
+            out.unwrap_or_else(|| panic!("no {needle:?} drawn"))
+        };
+        // The clock runs on from Send (4 s, then 2 s more). A retry does
+        // not move the bound: it is still the 30 s of one request on a
+        // 9-line file (Nick, 2026-12-04, review round 1).
+        let retry = line(&h, "Fixing what failed");
         assert!(
-            h.drew("6 s · takes 5 to 30 s"),
-            "the clock started again at the retry"
+            retry.ends_with(" · 6 s · up to 30 s"),
+            "the clock runs on through the retry against the same bound: {retry:?}"
         );
         h.wait(30.0);
-        assert!(h.drew("36 s · longer than the usual 30 s"));
+        let past = line(&h, "Fixing what failed");
+        assert!(
+            past.ends_with(" · 36 s · longer than the 30 s expected"),
+            "past the bound it says so: {past:?}"
+        );
     }
 
     /// Stopped while it writes: the draft goes and the file is as it was.
@@ -2049,7 +2118,7 @@ END_PROGRAM",
             assert_eq!(v.proj.files["main.st"], LAMP, "held until Apply");
             assert!(v.session.running, "the current program runs on");
         }
-        h.press("agent apply");
+        h.apply_by_arrow();
         h.wait(0.2);
         {
             let v = h.app.sim.as_ref().unwrap();
@@ -2067,9 +2136,14 @@ END_PROGRAM",
         assert!(h.drew("Done: it says why the lamp is on."));
         assert!(!h.has("agent details"), "nothing to look up");
         assert!(h.has("agent back") && h.has("agent forward"));
-        // Nick, 2026-11-23: the clock on the left, the arrows between,
-        // Send at the right end, all inside the box's width.
+        // Nick, 2026-11-23: the clock on the left, the arrows between, all
+        // inside the box's width. Nick, 2026-12-03 (docs/UI.md "Enter for
+        // the instruction, Enter for the answer, Enter for the deployment"):
+        // Deploy went right of Send. Nick, 2026-12-05 ("even having
+        // 2 to me is tacky"): one button at the row's right end; with the
+        // change applied and running, nothing waits, so it is Send.
         {
+            assert!(!h.has("agent deploy"), "the change runs: no arrow beside Send");
             let [clock, back, forward, send, field] = [
                 "agent versions",
                 "agent back",
@@ -2092,6 +2166,26 @@ END_PROGRAM",
                 (send.right() - field.right()).abs() <= 4.0,
                 "Send at the right end: {send:?} under {field:?}"
             );
+            // Every control drawn in the row, none on another.
+            let row: Vec<(String, egui::Rect)> = h
+                .app
+                .chrome
+                .hits
+                .iter()
+                .filter(|(k, r)| {
+                    k.starts_with("agent ")
+                        && *k != "agent instruction"
+                        && r.center().y > send.top()
+                        && r.center().y < send.bottom()
+                })
+                .cloned()
+                .collect();
+            assert!(row.len() >= 5, "five buttons share the row: {row:?}");
+            for (i, (a, ra)) in row.iter().enumerate() {
+                for (b, rb) in &row[i + 1..] {
+                    assert!(ra.intersect(*rb).width() <= 1.0, "{a} {ra:?} overlaps {b} {rb:?}");
+                }
+            }
         }
         assert!(
             !h.drew("Before") && !h.drew("After"),
@@ -2113,7 +2207,7 @@ END_PROGRAM",
         h.wait(0.2);
         let main = |h: &Harness| h.app.sim.as_ref().unwrap().proj.files["main.st"].clone();
         assert_eq!(main(&h), new, "held until Apply");
-        h.press("agent apply");
+        h.apply_by_arrow();
         h.wait(0.2);
         assert_eq!(main(&h), newer);
         assert!(
@@ -3383,7 +3477,8 @@ mod chrome {
         h.wait(0.3);
         assert!(h.app.chrome.devices_open());
         assert!(h.has("devices blank"), "the blank space is there to right-click");
-        // The blink example has no map: nothing listed, and read-only.
+        // The blink example has no map: no device, its ports under
+        // Simulated alone, and read-only.
         assert!(!h.has("device box"));
         h.app.chrome.advanced = true;
         h.right_click(h.rect("devices blank").center());
@@ -3411,8 +3506,16 @@ mod chrome {
         h.wait(0.3);
         assert!(h.has("device e1213"), "the declared device");
         assert!(h.has("point di0") && h.has("point do0"), "its points under it");
-        assert!(h.has("device box"), "the box's own channels, implied by a signal");
+        // The box's own channels are simulated: under Simulated, last
+        // (Nick, 2026-12-05), not an entry of their own.
+        assert!(!h.has("device box"), "no box entry");
+        assert!(h.has("device sim"), "the Simulated entry");
         assert!(h.has("point lamp"));
+        assert!(
+            h.rect("point lamp").top() > h.rect("device sim").top()
+                && h.rect("device sim").top() > h.rect("point do0").top(),
+            "lamp is under Simulated, after the device's points"
+        );
         // Folding a device hides its points.
         h.press("device e1213");
         h.wait(0.2);
@@ -5904,8 +6007,9 @@ mod boxed {
 
     /// The Editor's Run and Stop act on what the Monitor's do (the program
     /// shown), not on every module: a module left stopped on purpose is not
-    /// started by a click meant for another, and a second click before the
-    /// box's list shows the first one's effect does not send again.
+    /// started by a click meant for another, and a second Run before the
+    /// box's list shows the first one's effect is not sent. A Stop always
+    /// is: nothing holds it back (card stop-press-page, 2026-11-30).
     #[test]
     fn the_editors_run_glyph_acts_on_the_program_shown_and_only_once() {
         use crate::remote::ModuleRow;
@@ -5959,8 +6063,14 @@ mod boxed {
         // Once the list shows it, the next click decides afresh.
         h.app.boxv.as_mut().unwrap().state.modules = vec![row("a", "running"), row("b", "running")];
         h.wait(0.2);
-        h.press("run");
-        assert_eq!(urls(&mut h), ["/api/modules/b/stop"]);
+        for press in 1..=3 {
+            h.press("run");
+            assert_eq!(
+                urls(&mut h),
+                ["/api/modules/b/stop"],
+                "Stop press {press}, the list unchanged: b alone, and sent"
+            );
+        }
     }
 
     /// Card build-match: a box that answers as another build gets the
@@ -6313,8 +6423,9 @@ mod boxed {
 
     /// Nick, 2026-11-26: on a box the Agent (Describe) tab has no heading
     /// at all: no mode toggle, no title, and no status dot row (whether
-    /// the answer service can be reached shows on Send). The instruction,
-    /// Send and Deploy come first, on the page.
+    /// the answer service can be reached shows on Send). The instruction
+    /// and the row's one button (Send, with nothing described) come
+    /// first, on the page.
     #[test]
     fn on_a_box_the_agent_tab_has_no_heading_and_the_field_comes_first() {
         for docked_right in [false, true] {
@@ -6330,7 +6441,13 @@ mod boxed {
             }
             assert!(!h.drew("Change the program") && !h.drew("Get help"), "no title");
             let tab = h.rect("agent tab");
-            for k in ["agent instruction", "agent send", "agent deploy"] {
+            // Nothing described: the row's one button is Send (Nick
+            // 2026-12-05: "even having 2 to me is tacky").
+            assert!(
+                !h.has("agent deploy"),
+                "docked right={docked_right}: no arrow beside Send"
+            );
+            for k in ["agent instruction", "agent send"] {
                 let r = h.rect(k);
                 assert!(
                     r.bottom() <= h.size.y && tab.contains_rect(r),
@@ -6569,8 +6686,24 @@ mod boxed {
         h.press("pane devices");
         h.wait(0.3);
         assert!(h.app.chrome.devices_open());
-        assert!(h.has("device rio") && h.has("device box"), "both devices");
+        // The box's own channel is simulated: under Simulated, after rio
+        // (Nick, 2026-12-05), not an entry of its own.
+        assert!(
+            h.has("device rio") && h.has("device sim") && !h.has("device box"),
+            "rio, and Simulated in place of box"
+        );
         assert!(h.has("point part") && h.has("point ready"), "their points");
+        let top = |k: &str| h.rect(k).top();
+        assert!(
+            top("device rio") < top("point part")
+                && top("point part") < top("device sim")
+                && top("device sim") < top("point ready"),
+            "part under rio, ready under Simulated, last"
+        );
+        assert!(
+            !h.has("edit device sim") && !h.has("delete device sim") && !h.has("add io sim"),
+            "Simulated has no Edit, Delete or + Add I/O"
+        );
         h.app.chrome.advanced = true;
         h.right_click(h.rect("devices blank").center());
         assert!(h.has("menu new device"));
@@ -8172,6 +8305,9 @@ mod devconf {
     }
 }
 
+mod accounts;
+mod accounts_offline;
+mod ask_enter;
 mod assign;
 mod box_trend;
 mod chat_about;
@@ -8181,19 +8317,23 @@ mod design;
 mod device_io;
 mod device_rename;
 mod diagram_menu;
+mod enter_deploy;
 mod files_tab;
 mod find_replace;
 mod first_visit;
+mod held_change;
 mod help_tab;
 mod hotkeys;
 mod io_card_hover;
 mod io_cards;
+mod io_glyph_state;
 mod io_names;
 mod io_one_line;
 mod label_overlap;
 mod lamp_colours;
 mod layouts;
 mod make_it_stick;
+mod menu_glyph_centre;
 mod multi_select;
 mod outputs;
 mod proposal;
@@ -8204,9 +8344,13 @@ mod shell;
 mod show_changes;
 mod sim_points;
 mod sim_popup;
+mod simulated_device;
 mod skipper_clock;
+mod space_snap;
 mod start_state;
 mod tank_example;
+mod too_big_steps;
+mod trend_bool_lane;
 mod vendor;
 mod versions;
 mod wire_it;

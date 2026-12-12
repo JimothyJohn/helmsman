@@ -75,22 +75,34 @@ conversation to read through.</p>
 <img src="img/agent-tab.png" alt="The Describe tab: the instruction box and Send." width="300">
 
 <p>The lower half of the tab is the answer. While it works it shows one
-line, how long the instruction has been running and the range it takes
-for a file of that size, from the least to the usual most (5 to 30
-seconds for a short file, a few minutes for a long one). The time
-includes any second try, so it is the whole wait. The Code tab shows the
+line, how long the instruction has been running and the most it should
+take (up to 30 seconds for a short file, a few minutes for a long one or
+for a change in steps). The time includes any second try and every step
+that runs without you, so it is the whole wait. The Code tab shows the
 draft in place of the file as it is written. The file itself changes
 only once the draft compiles and its checks pass; Stop, or a draft that
 fails, leaves it as it was.</p>
 <p>A change too big for one answer goes in steps. A long instruction,
 one in several parts or one on a long file is planned first, and so is
-any change whose answer ran out of room. The tab lists the steps in
-plain words and starts on the first at once; Stop drops them and leaves
-the file as it was. Each step is checked like any answer, on a copy, and
-builds on the steps before it. The file changes once, when every step
-has passed, as one version in History. A step that fails its checks
-pauses the plan with what went wrong: Try this step again, or Stop to
-leave the file as it was.</p>
+any change whose answer ran out of room. The first step starts at once,
+and the line says which step is under way. Each step is checked like any
+answer and then written by itself, as a version in History, and the next
+step starts: there is nothing to press between steps. The editor and the
+diagram mark what the plan has changed so far, and when the last step is
+in, the marks show everything the plan changed. On a box nothing runs
+until you deploy, once, at the end. An answer that changes more than one
+step may (8 blocks or 30 lines) is planned the same way, with nothing to
+type again. A step that fails its checks is tried again by itself. If it
+fails a second time the plan stops there and keeps what is applied so
+far, and the answer says which step was not done, why, and which steps
+came after it. On a box, a step whose answer reaches the box's time
+limit or its limit of turns is not tried again: the plan stops there in
+the same way, and says which limit it reached. The arrows and History
+take you back to the version before any step. A new project is built in
+steps on a copy and written once, at the end: when every step has
+passed, or, if a step fails twice, with the steps that passed. Before
+you name the program, the page says where the plan stopped and which
+steps were not done.</p>
 <p>An instruction can be a new behaviour ("the lamp latches until stop
 is pressed"), a change ("add a two-second delay before the belt starts")
 or a fix for the errors under the editor. When it is done, the answer is
@@ -111,6 +123,24 @@ button that puts the declared name in. None of this is sent
 anywhere.</p>
 <p>On a box nothing runs until you deploy it, as with any edit of your
 own. In the simulation the changed program runs at once.</p>
+<p>One button sits at the right end of the box. While Helmsman works it
+is <strong>Stop</strong>. When a change is ready and nothing is typed in
+the box (or only the instruction that was put back), it is the green
+arrow; otherwise it is <strong>Send</strong>. The arrow applies a held
+change as a version in History and then deploys it ("runs" it in the
+simulation), so there is no separate Apply under the change.
+<kbd>Enter</kbd> with nothing typed does what the arrow does, so a
+change takes three presses of one key: <kbd>Enter</kbd> sends the
+instruction, <kbd>Enter</kbd> takes the first answer when Helmsman asks
+a question, and <kbd>Enter</kbd> applies and deploys. In the simulation
+the program runs at once. On a box the press opens <strong>What changes
+on the machine</strong>, and one more <kbd>Enter</kbd> there, or its
+Deploy button, sends it; <kbd>Esc</kbd> cancels and sends nothing. A key
+that is held down never deploys, and neither does the press that sent
+the instruction or answered the question.</p>
+<p>A change whose checks did not all pass is shown as a warning, in
+amber, with the checks listed. It can still be applied and deployed; the
+warning says so.</p>
 <p>The instruction box is at the top of the tab, one row tall. It grows
 as you type, to ten rows, and scrolls inside after that. Under it are
 the buttons, and under those the answer, down to the bottom of the tab.
@@ -118,7 +148,14 @@ A click anywhere on the answer puts the cursor back in the box. The
 answer's text can be selected and copied.</p>
 <p>When Helmsman has a question about what you asked, it appears as a
 card in the accent colour between the buttons and the answer, with a
-button for each reply.</p>
+button for each reply. The first reply is the one Helmsman suggests: it
+wears the Enter symbol, and pressing <kbd>Enter</kbd> picks it while the
+box is empty or holds only the instruction that was put back (a moment
+after the question appears, so the Enter that sent your instruction does
+not answer it). The question stays until you answer it, send a new
+instruction, apply or discard the held change, or open another project,
+even if the change fails, is stopped, or is held. Answering after that
+sends your instruction again with the answer.</p>
 <p>What the change did is marked until your next edit. In the code,
 lines it added are on a green ground and a red rule stands where it
 removed lines (point at the rule to read them). On the diagram, blocks
@@ -295,10 +332,13 @@ that did not pass is not kept, but its requirement is, in the same way.
 Anything collected with <strong>Chat about this</strong> goes with every
 step of the batch, as it does with an instruction. The steps run on a
 copy, each checked like any answer, and the file changes once, when the
-batch has passed. A step that runs out of room pauses the run and is not
-split, because a smaller step would lose the parts and requirements it
-names. The next press builds the next batch, until every step is built.
-A design of 19 steps is built in four batches.</p>
+batch ends. A step that runs out of room is not split, because a smaller
+step would lose the parts and requirements it names: it is tried again
+by itself, and if it fails again the steps already built are written and
+the answer lists what was not done. Only the steps written count as
+built. The next press builds the next batch, from the first step not
+built, until every step is built. A design of 19 steps is built in four
+batches.</p>
 <h2 id="in-the-simulation">In the simulation</h2>
 <p>In the playground describing a change is free to try, with no key and
 no account. What you type is sent to a hosted model through our relay,

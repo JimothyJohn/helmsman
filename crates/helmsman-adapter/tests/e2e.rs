@@ -11,7 +11,7 @@ use helmsman_adapter::device::lock_ref;
 use helmsman_adapter::{Adapter, Device, DeviceConfig, ServerConfig};
 use helmsman_proto::cip::class;
 use helmsman_proto::discover::sweep;
-use helmsman_proto::scanner::{IoConfig, IoConnection};
+use helmsman_proto::scanner::{Input, IoConfig, IoConnection};
 use helmsman_proto::session::Session;
 use proptest::prelude::*;
 
@@ -42,6 +42,23 @@ fn wait_until(timeout: Duration, mut f: impl FnMut() -> bool) -> bool {
     false
 }
 
+/// Waits for `expected` to arrive as input. A wait that runs out fails the
+/// test saying it timed out, what each side did and the last input seen,
+/// so the failure shows which side went quiet.
+fn wait_for_echo(conn: &IoConnection, expected: &[u8], timeout: Duration) -> Input {
+    match conn.wait_for_input_eq(expected, timeout) {
+        Some(i) if i.data == expected => i,
+        _ => panic!(
+            "timed out after {timeout:?}: the input {expected:?} never arrived. \
+             Packets sent {}, received {}, ignored {}; last input seen {:?}",
+            conn.packets_sent(),
+            conn.packets_received(),
+            conn.packets_ignored(),
+            conn.latest_input().map(|i| i.data),
+        ),
+    }
+}
+
 #[test]
 fn discovery_and_identity_over_real_sockets() {
     let a = start(1);
@@ -61,8 +78,49 @@ fn discovery_and_identity_over_real_sockets() {
     assert!(wait_until(Duration::from_secs(2), || a.sessions() == 0));
 }
 
+/// Scanner output reaches assembly 150 and assembly 100 reaches the
+/// scanner, then a `Forward_Close` ends the connection. The inactivity
+/// timeout is RPI x 2^(7+2), about 5 s: the data half is not about the
+/// timeout, and an 80 ms one let a runner that starved the sender thread for
+/// that long between open and the first packet lose the connection, so
+/// assembly 150 never got the output (macOS CI, 2026-12-02, PR 707).
 #[test]
-fn class1_both_directions_then_timeout() {
+fn class1_carries_data_both_directions() {
+    let scanner_sock = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let a = start(scanner_sock.local_addr().unwrap().port());
+    let dev = a.device();
+    let mut s = Session::connect(a.encap_addr(), Duration::from_secs(2)).unwrap();
+    let mut cfg = IoConfig::exclusive_owner(151, 150, 100, 32, 32, Duration::from_millis(10));
+    cfg.timeout_multiplier = 7;
+    let conn = IoConnection::open(&mut s, &scanner_sock, a.io_addr(), cfg).unwrap();
+
+    // O->T: scanner output lands in assembly 150.
+    conn.set_output(&[0x5A; 32]).unwrap();
+    assert!(
+        wait_until(Duration::from_secs(10), || lock_ref(&dev).assembly(150)
+            == Some(&[0x5A; 32][..])),
+        "assembly 150 never got the scanner's output"
+    );
+    assert!(wait_until(Duration::from_secs(10), || lock_ref(&dev).scanner_running()));
+
+    // T->O: the application writes assembly 100, the scanner sees it.
+    lock_ref(&dev).write_assembly(100, &[0xA5; 32]).unwrap();
+    let got = wait_for_echo(&conn, &[0xA5; 32], Duration::from_secs(10));
+    assert_eq!(got.data, vec![0xA5; 32]);
+    assert_eq!(conn.packets_ignored(), 0);
+
+    conn.close(&mut s).unwrap();
+    assert_eq!(lock_ref(&dev).connections().len(), 0);
+    assert_eq!(lock_ref(&dev).stats.timeouts, 0);
+    s.close();
+}
+
+/// A connection that stops producing without a `Forward_Close` is timed out
+/// at RPI x multiplier (10 ms x 2^3 = 80 ms here) and ownership is dropped.
+/// The short watchdog is the point, and a stalled runner cannot fail this
+/// test: a connection that is dropped early is timed out all the same.
+#[test]
+fn class1_without_a_close_times_out_and_can_be_opened_again() {
     let scanner_sock = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let a = start(scanner_sock.local_addr().unwrap().port());
     let dev = a.device();
@@ -70,39 +128,22 @@ fn class1_both_directions_then_timeout() {
     let cfg = IoConfig::exclusive_owner(151, 150, 100, 32, 32, Duration::from_millis(10));
     let conn = IoConnection::open(&mut s, &scanner_sock, a.io_addr(), cfg).unwrap();
 
-    // O->T: scanner output lands in assembly 150.
-    conn.set_output(&[0x5A; 32]).unwrap();
-    assert!(
-        wait_until(Duration::from_secs(2), || lock_ref(&dev).assembly(150)
-            == Some(&[0x5A; 32][..])),
-        "assembly 150 never got the scanner's output"
-    );
-    assert!(wait_until(Duration::from_secs(2), || lock_ref(&dev).scanner_running()));
-
-    // T->O: the application writes assembly 100, the scanner sees it.
-    lock_ref(&dev).write_assembly(100, &[0xA5; 32]).unwrap();
-    let got = conn
-        .wait_for_input_eq(&[0xA5; 32], Duration::from_secs(2))
-        .expect("no T->O");
-    assert_eq!(got.data, vec![0xA5; 32]);
-    assert_eq!(conn.packets_ignored(), 0);
-
-    // Stop producing without a Forward_Close: the adapter must time it out
-    // (10 ms x 2^3 = 80 ms) and drop ownership.
     drop(conn);
     assert!(
-        wait_until(Duration::from_secs(2), || lock_ref(&dev).connections().is_empty()),
+        wait_until(Duration::from_secs(10), || lock_ref(&dev)
+            .connections()
+            .is_empty()),
         "connection never timed out"
     );
     assert!(!lock_ref(&dev).scanner_running());
     assert_eq!(lock_ref(&dev).stats.timeouts, 1);
 
-    // And it can be opened again. A slower connection than the one above:
-    // close stops the sender before the Forward_Close goes out, and with
-    // the 80 ms watchdog a slow machine let the adapter time this one out
-    // first, so the close was answered "connection not found" (macOS CI,
-    // 2026-11-23). 100 ms x 2^3 = 800 ms leaves the close its room.
-    let cfg = IoConfig::exclusive_owner(151, 150, 100, 32, 32, Duration::from_millis(100));
+    // And it can be opened again. This one is not about the timeout:
+    // close stops the sender before the Forward_Close goes out, and a
+    // watchdog of 80 ms let a slow machine time it out first, answering
+    // "connection not found" (macOS CI, 2026-11-23). Multiplier 7 is about 5 s.
+    let mut cfg = IoConfig::exclusive_owner(151, 150, 100, 32, 32, Duration::from_millis(10));
+    cfg.timeout_multiplier = 7;
     let conn = IoConnection::open(&mut s, &scanner_sock, a.io_addr(), cfg).unwrap();
     conn.close(&mut s).unwrap();
     assert_eq!(lock_ref(&dev).connections().len(), 0);

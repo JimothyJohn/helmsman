@@ -90,8 +90,13 @@ feature), below.
 
 CI builds, lints and tests the box (`helmsman-plc` and the crates it needs) on
 Linux x86_64 (`gate`), Linux aarch64 and macOS on Apple Silicon (`box (...)`
-in ci.yml) and Windows x86_64 (`box (windows-latest)`). EtherNet/IP and Modbus
-TCP run on all four. Unix-only, so absent or refused on Windows: raw Ethernet
+in ci.yml); those three have a download (docs/INSTALL.md). On Windows x86_64
+CI builds and lints the box and does not run its tests (`box builds
+(windows-latest)`, since 2026-12-03: the test run failed now and then for
+causes nobody had named, and there is no Windows download), so what follows
+about Windows is what the code is written to do, not what a run shows.
+EtherNet/IP and Modbus TCP are built on all four. Unix-only, so absent or
+refused on Windows: raw Ethernet
 (`helmsman-l2`, `--dhcp`, PROFINET), the `deploy/` systemd and firstboot
 scripts and their tests, and `--time-zone` (it reads `/usr/share/zoneinfo`).
 Linux-only: the packet socket and the gpio board. Windows files take the
@@ -2058,8 +2063,14 @@ deploy. `--projects` takes no PROGRAM, `--module`, `--module-dir`,
   underline and no red ground, and logs them as one Messages warning;
   the browser simulation does the same from `Session::warnings`. A
   deploy takes no warnings into account, except a blocking lint (below),
-  and the deploy route's answer does not list them (the check before it
-  does). `POST /api/proposals/check` (a draft) does not list them yet.
+  but its answer lists them like the check does. `POST /api/proposals/check`
+  (a draft) lists those of a module's ST source, built by the same
+  `build::warning_diags` as the project check, and the stored proposal
+  carries the list. `POST /api/proposals/{id}/apply` answers with the
+  stored proposal's list (a clean one `[]`, a proposal stored without the
+  field no key). A rollback answers no `warnings` key: it replays a
+  snapshot nobody built or checked this time, so it claims no list. The
+  field is additive on every answer: an older box has none.
 - **The lint pass** (`st-lints`, `helmsman_iec::lint`, docs/help/lints.md):
   a pass over the parsed syntax tree, apart from the checker (so a source
   that does not compile still lists what it can), that gives each finding
@@ -2135,7 +2146,7 @@ Endpoints (also in `api/projects.rs` and `GET /api`):
 | `POST /api/projects/{p}/tests` | token or session | `{ok, red: [line], untested, tests: [{file, requirement, state, passed, why, scans, elapsed_ms}]}`; `state` is `passed`, `failed` or `untested` (never red) |
 | `POST /api/projects/{p}/requirements` | engineer | `{text, name?}`; an event stream: the agent writes the requirement's test (see Requirement tests) |
 | `POST /api/projects/{p}/replay` | engineer | sim replay evidence, as `POST /api/proposals/{id}/replay` |
-| `POST /api/projects/{p}/deploy` | engineer | `{replay?}`; as apply, plus `project: {name, recorded}` |
+| `POST /api/projects/{p}/deploy` | engineer | `{replay?}`; as apply, plus `project: {name, recorded}` and `warnings: [{file, line, col, message, severity: "warning"}]` (the check's list; an older box has none) |
 | `GET /api/projects/{p}/zip` | session | `application/zip` |
 | `POST /api/projects/{p}/zip[?replace=true]` | engineer | `application/zip` body; 201 new, 200 replaced |
 | `POST /api/projects/{p}/import?file=F[&replace=true]` | engineer | the file's bytes; 201 `{name, version, bytes}` |
@@ -4145,8 +4156,11 @@ unknown name is a profile error naming the line (`configure web-console: not a
 configurator this box has (one of moxa-e1200)`); a profile without the line has
 no configuration routes: they answer 404 for its devices. The routes are for a
 device of the **running map** whose driver is `device:NAME`; the profile is
-the one the box loaded with that map. The console is at the device's host (the
-address its link resolved, else the map's device endpoint), port 80.
+the one the box loaded with that map. The console is at the device's host in
+the running map, port 80. The address a link resolved for an identity endpoint
+(`mac=`, `cip=`, `modbus=`) is used only while it was found for the device's
+current driver and endpoint, and is dropped when the device leaves the map.
+The map, its profiles, the running project and that address are read as one.
 
 **Routes.** `{id}` is the device id in the running I/O map. Every write is
 audited. Reads need what `GET /api/devices` needs (any session or the box
@@ -4179,7 +4193,9 @@ fetch simply waits; it must not time out under 150 s.
 **Errors** are `{"error": text, "code": word}` with the statuses above plus: 400
 `malformed` body; 401 no credential; 403 not an engineer; 404 `no_device`,
 `not_configurable`, `no_devconf`, `no_snapshot`; 409 `busy`, `interrupts`,
-`password_required` (the console asks for a password and none is kept),
+`password_required` (the console asks for a password and none is kept, or the
+kept one was entered for another console, another id that differs only in case,
+or an unknown one: nothing was sent to the device),
 `login_refused` (the kept one was refused; it is not tried again by that
 session), `login_before_write` (the write met the login page: logged in again,
 **nothing was written**, run it again), `no_project`, `stale`; 422 `refused`
@@ -4195,10 +4211,19 @@ audit entry carries a password.
 keeps for a third party, and nothing existing fits it: the box token and the
 accounts are the box's own, and the sinks' `Secret` type holds a header value in
 memory. So `<state-dir>/devconf/ID.password` (directory 0700, file 0600,
-written beside the old one and renamed over it, one line) holds it, and in
+written beside the old one and renamed over it, one line) holds it, beside
+`ID.console`, which records the console it was entered for (the configurator,
+the profile and the map's endpoint as written; it holds no password), and in
 memory it is only a `sink::Secret` (whose `Debug` prints nothing) on its way to
-the configurator's own redacted `Secret`. It is set by `PUT` with an engineer
-session, replaced when `POST .../password` succeeds, removed by `DELETE`, and
+the configurator's own redacted `Secret`. Every route compares that record with
+the running map before it connects. Files saved before the record existed are
+tied once, to the console the running map names for their id, the first time a
+running map names a device; `devconf.tied`, beside the directory, records that
+it happened. An id with capitals is kept under an escaped name (`Rio` is
+`rio~1.password`) so ids that differ only in case never share a file; a file
+that already exists under an id's exact name keeps serving that id. It is set by `PUT` with an engineer
+session, replaced when `POST .../password` succeeds, removed by `DELETE` (with
+its `ID.console`), and
 returned by no route: not in `GET .../config` (only `password_stored`), nor in
 a project, a snapshot, an export (the unit's export does not hold it), an
 error, an event, an audit entry or a log line; `tests/devconf.rs` searches

@@ -2209,7 +2209,13 @@ impl Viewer {
                 Some(format!("{prefix}{path}"))
             }
             NodeKind::Fb { instance, .. } => {
-                let out = node.outs.iter().find(|o| !o.is_empty())?;
+                // Not a VAR_IN_OUT port: the program has no `instance.port` for it.
+                let out = node
+                    .outs
+                    .iter()
+                    .enumerate()
+                    .find(|(k, o)| !o.is_empty() && !node.in_out.contains(k))?
+                    .1;
                 Some(format!("{prefix}{instance}.{out}"))
             }
             _ => None,
@@ -3698,6 +3704,10 @@ pub fn source_name(a: &helmsman_diagram::Node, out: usize) -> String {
         }
         NodeKind::Fb { instance, .. } => {
             let port = a.outs.get(out).map_or("", String::as_str);
+            if a.in_out.contains(&out) {
+                // A VAR_IN_OUT is no value of the block: the pin's name.
+                return port.to_ascii_lowercase();
+            }
             format!("{}.{}", instance.to_ascii_lowercase(), port.to_ascii_lowercase())
         }
         _ => a.label.to_ascii_lowercase(),

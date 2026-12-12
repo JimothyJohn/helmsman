@@ -1,0 +1,14 @@
+{
+  "id": "fix-while-adding",
+  "tags": [
+    "fix",
+    "timer"
+  ],
+  "instruction": "add an output warm that comes on once the motor has run for 1 s",
+  "expect": "code",
+  "scope": {
+    "kind": "file",
+    "file": "main.st"
+  },
+  "note": "The file does not compile (TONN). The instruction does not mention it; the prompt says to fix errors in the same change."
+}

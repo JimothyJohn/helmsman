@@ -1,0 +1,13 @@
+{
+  "id": "edit-start-delay",
+  "tags": [
+    "edit",
+    "timer"
+  ],
+  "instruction": "Motor should come on 3 s after start is pressed, not right away. A tap on start is enough. Stop still kills it right away, also during the wait.",
+  "expect": "code",
+  "scope": {
+    "kind": "file",
+    "file": "main.st"
+  }
+}

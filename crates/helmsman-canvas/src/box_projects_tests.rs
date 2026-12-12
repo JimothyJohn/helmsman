@@ -596,6 +596,10 @@ struct Harness {
     app: App,
     time: f64,
     shapes: Vec<egui::epaint::ClippedShape>,
+    /// How soon the last frame asked to be drawn again, unasked
+    /// (`Duration::MAX`): a real page draws nothing more until then, or
+    /// until an event comes.
+    repaint: Duration,
 }
 
 impl Harness {
@@ -613,6 +617,7 @@ impl Harness {
             app,
             time: 0.0,
             shapes: Vec::new(),
+            repaint: Duration::MAX,
         };
         h.frame(vec![]);
         h.frame(vec![]);
@@ -630,6 +635,10 @@ impl Harness {
         let Self { ctx, app, .. } = self;
         let mut out = ctx.run_ui(input, |ui| app.show(ui));
         out.textures_delta.clear();
+        self.repaint = out
+            .viewport_output
+            .get(&egui::ViewportId::ROOT)
+            .map_or(Duration::MAX, |v| v.repaint_delay);
         self.shapes = out.shapes;
     }
 
@@ -687,6 +696,7 @@ impl Harness {
         }
     }
 
+    #[track_caller]
     fn rect(&self, key: &str) -> Rect {
         self.app.chrome.rect(key).unwrap_or_else(|| {
             let keys: Vec<&String> = self.app.chrome.hits.iter().map(|(k, _)| k).collect();
@@ -694,6 +704,7 @@ impl Harness {
         })
     }
 
+    #[track_caller]
     fn press(&mut self, key: &str) {
         // File, Edit, View and Help are the submenus of the one menu.
         if key.starts_with("bar ") && key != "bar menu" {
@@ -710,6 +721,30 @@ impl Harness {
 
     fn bv(&mut self) -> &mut BoxView {
         self.app.boxv.as_mut().unwrap()
+    }
+
+    fn has(&self, key: &str) -> bool {
+        self.app.chrome.rect(key).is_some()
+    }
+
+    /// Applies the held change the one way the Describe row offers while
+    /// a deploy can follow: the green arrow at the row's right end. It
+    /// applies the change as a version in History and goes on to deploy
+    /// it (runs it in the page; on a box, opens "What changes on the
+    /// machine" once the save lands). The held change has no Apply tick
+    /// beside it then, and Send is not drawn with the arrow (docs/UI.md,
+    /// Nick 2026-12-05: "even having 2 to me is tacky").
+    #[track_caller]
+    fn apply_by_arrow(&mut self) {
+        assert!(
+            self.app.chrome.rect("agent apply").is_none(),
+            "no Apply tick while the arrow can apply"
+        );
+        assert!(
+            self.app.chrome.rect("agent send").is_none(),
+            "one button at the row's end: the arrow, not Send"
+        );
+        self.press("agent deploy");
     }
 
     /// What the page sent: a click queues, the next frame sends.
@@ -732,6 +767,15 @@ impl Harness {
 /// page is drawn by itself, so what the test set on it (a watched node)
 /// stays as it was.
 pub(crate) fn press_on_box(v: &mut BoxView, key: &str) {
+    on_box_page(v, key, true);
+}
+
+/// Whether `key` is drawn on the page `v` is, the Describe tab up.
+pub(crate) fn drawn_on_box(v: &mut BoxView, key: &str) -> bool {
+    on_box_page(v, key, false)
+}
+
+fn on_box_page(v: &mut BoxView, key: &str, press: bool) -> bool {
     let ctx = egui::Context::default();
     let mut chrome = crate::editor::Chrome::default();
     chrome.msgs = false;
@@ -775,6 +819,9 @@ pub(crate) fn press_on_box(v: &mut BoxView, key: &str) {
         }
     }
 
+    if !press {
+        return chrome.rect(key).is_some();
+    }
     let at = chrome
         .rect(key)
         .unwrap_or_else(|| {
@@ -800,11 +847,16 @@ pub(crate) fn press_on_box(v: &mut BoxView, key: &str) {
     ] {
         frame(v, &mut chrome, e);
     }
+    true
 }
 
 /// The answer is held on the box's page too (docs/UI.md "Show Changes"):
-/// nothing was sent to be written. Apply, as a person presses it; the
-/// PUT it queues goes with the next [`pump`].
+/// nothing was sent to be written. The green arrow by Send, as a person
+/// presses it: it applies the change, and the PUT it queues goes with the
+/// next [`pump`]; the deploy sheet waits for that save and a second press.
+/// While the arrow can apply there is no Apply tick (docs/UI.md, Nick
+/// 2026-12-05: "even having 2 to me is tacky").
+#[track_caller]
 pub(crate) fn apply_on_box(v: &mut BoxView) {
     assert!(
         v.instruct.pending.is_some(),
@@ -817,12 +869,26 @@ pub(crate) fn apply_on_box(v: &mut BoxView) {
         v.psent
     );
     let refusal = v.instruct.pending.as_ref().and_then(|p| p.summary.refusal());
-    press_on_box(v, "agent apply");
+    assert!(!drawn_on_box(v, "agent apply"), "no Apply tick beside the arrow");
+    assert!(!drawn_on_box(v, "agent send"), "the arrow, not Send");
+    press_on_box(v, "agent deploy");
     assert!(
         v.instruct.pending.is_none(),
         "Apply took the held change: {:?} {refusal:?}",
         v.instruct.outcome
     );
+}
+
+/// Apply by its tick, where the green arrow cannot apply and deploy the
+/// held change (a deploy under way): the tick shows with its why.
+#[track_caller]
+pub(crate) fn apply_by_tick_on_box(v: &mut BoxView) {
+    assert!(
+        v.instruct.pending.is_some(),
+        "a change is held: {:?}",
+        v.instruct.outcome
+    );
+    press_on_box(v, "agent apply");
 }
 
 // ---- the tests ----
@@ -2357,6 +2423,14 @@ fn the_agent_on_a_box_saves_a_checked_answer_with_its_history_and_undo_restores_
     );
     apply_on_box(&mut v);
     run(&b, &jar, &mut v, &ctx);
+    // The arrow saved the change and opened "What changes on the
+    // machine"; the engineer cancels it: saved, nothing deployed.
+    assert!(
+        drawn_on_box(&mut v, "deploy sheet"),
+        "the sheet is up after the save"
+    );
+    press_on_box(&mut v, "deploy sheet cancel");
+    assert!(!drawn_on_box(&mut v, "deploy sheet"), "Cancel shut the sheet");
     let o = v.instruct.outcome.clone().unwrap();
     assert_eq!(o.kind, Kind::Applied, "{o:?}");
     assert_eq!(o.status, "Updated main.st: 1 scenario passed, kept as a test.");
@@ -2764,10 +2838,17 @@ fn an_engineer_stops_runs_and_restarts_the_box_program_from_the_monitor() {
         monitor_pump(&b, &jar, &mut h);
         run_of(&h) == Run::Stopped(Some("alice (engineer)".into()))
     });
+    // It says stopped, and nothing of the outputs, which the reply does
+    // not tell (card stop-press-page, 2026-11-30).
     let (msg, err) = h.bv().projects.notice.clone().unwrap();
-    assert!(!err && msg.contains("safe values"), "{msg}");
+    assert!(!err && msg.contains("stopped") && !msg.contains("safe"), "{msg}");
 
-    // The same button runs it again.
+    // The same button runs it again, once the Stop press is two seconds
+    // old (card stop-press-page).
+    let end = h.time + 2.2;
+    while h.time < end {
+        monitor_pump(&b, &jar, &mut h);
+    }
     h.press("run");
     let reqs = h.sent();
     assert_eq!(reqs.len(), 1, "{reqs:?}");
@@ -2859,7 +2940,9 @@ fn the_editor_has_the_box_run_stop_and_restart_for_an_engineer() {
         values(&b, h.app.boxv.as_mut().unwrap(), t);
         h.app.boxv.as_ref().unwrap().state.modules[0].state == "stopped"
     });
-    h.frame(vec![]);
+    // Run is back two seconds after the Stop press (card stop-press-page).
+    h.wait(2.2);
+    let _ = h.sent();
     h.press("run");
     let reqs = h.sent();
     assert_eq!(reqs[0].url, "/api/modules/conveyor/run", "{reqs:?}");
@@ -5332,6 +5415,809 @@ fn the_files_tab_names_the_box_and_has_only_my_files() {
     assert!(h.app.chrome.rect("project line").is_some(), "unfolded");
 }
 
+/// A zip of one project holding `files`, uploaded to the box as `name`.zip
+/// (the box refuses a lone unknown file name by design; a zip keeps it).
+fn upload_zip(b: &Bench, jar: &Jar, p: &mut BoxProjects, name: &str, files: &[(&str, &str)]) {
+    let zip = helmsman_project::Files(
+        files
+            .iter()
+            .map(|(f, t)| ((*f).to_string(), (*t).to_string()))
+            .collect(),
+    )
+    .to_zip()
+    .unwrap();
+    p.upload(&format!("{name}.zip"), zip, false);
+    settle(b, jar, p);
+    p.open_project(name);
+    settle(b, jar, p);
+    assert_eq!(
+        p.open.as_ref().map(|o| o.name.as_str()),
+        Some(name),
+        "{:?}",
+        p.notice
+    );
+}
+
+impl Harness {
+    /// The colour a text of exactly `text` was last drawn in.
+    fn colour_of(&self, text: &str) -> Option<egui::Color32> {
+        fn walk(shape: &egui::Shape, text: &str) -> Option<egui::Color32> {
+            match shape {
+                egui::Shape::Vec(v) => v.iter().find_map(|s| walk(s, text)),
+                egui::Shape::Text(t) if t.galley.job.text == text => {
+                    t.galley.job.sections.first().map(|s| s.format.color)
+                }
+                _ => None,
+            }
+        }
+        self.shapes.iter().find_map(|c| walk(&c.shape, text))
+    }
+
+    /// Rest the pointer on `key` long enough for its tooltip.
+    fn hover(&mut self, key: &str) {
+        let at = self.rect(key).center();
+        self.frame(vec![Event::PointerMoved(at)]);
+        self.wait(1.5);
+    }
+}
+
+/// A file Helmsman does not use is listed greyed with its tooltip,
+/// and can be neither opened nor edited; ordinary files beside it still
+/// open; the panels keep their width, even with a 64-char name.
+#[test]
+fn a_kept_file_is_listed_greyed_and_shut_in_the_files_tab() {
+    let long = format!("{}.json", "k".repeat(59));
+    assert_eq!(long.len(), 64);
+    assert!(helmsman_project::kept_name("pump-curves.json"));
+    assert!(helmsman_project::kept_name(&long));
+    let b = Bench::new();
+    let jar = Jar::default();
+    let mut v = page(&b, &jar, Some(("alice", ALICE)));
+    upload_zip(
+        &b,
+        &jar,
+        &mut v.projects,
+        "line",
+        &[("main.st", MAIN), ("pump-curves.json", "{}"), (&long, "{}")],
+    );
+    let listed = b.json("/api/projects/line");
+    assert!(
+        listed["files"].to_string().contains("pump-curves.json"),
+        "{listed}"
+    );
+    let session = v.session.clone();
+    let mut h = Harness::new(v, session);
+    h.app.chrome.show_files();
+    h.wait(0.3);
+    let left = h.rect("left");
+    let current = |h: &mut Harness| h.bv().projects.open.as_ref().unwrap().current.clone();
+    assert_eq!(current(&mut h).as_deref(), Some("main.st"));
+
+    // Listed, greyed, with the tooltip.
+    assert!(h.app.chrome.rect("file pump-curves.json").is_some());
+    assert!(h.app.chrome.rect(&format!("file {long}")).is_some());
+    let grey = h.colour_of("pump-curves.json").expect("drawn");
+    assert!(
+        [
+            crate::theme::Theme::dark().muted,
+            crate::theme::Theme::light().muted
+        ]
+        .contains(&grey),
+        "{grey:?}"
+    );
+    let ordinary = h.colour_of("main.st").expect("main.st drawn");
+    assert_ne!(ordinary, grey, "an ordinary file is not drawn muted");
+    h.hover("file pump-curves.json");
+    let shown = texts(&h);
+    assert!(
+        shown.iter().any(|t| {
+            let t = t.to_lowercase();
+            t.contains("does not use") || t.contains("not used")
+        }),
+        "the tooltip is shown: {shown:?}"
+    );
+
+    // Neither a click nor a double click opens it.
+    h.press("file pump-curves.json");
+    h.wait(0.3);
+    assert_eq!(current(&mut h).as_deref(), Some("main.st"), "click");
+    h.press("file pump-curves.json");
+    h.press("file pump-curves.json");
+    h.wait(0.3);
+    assert_eq!(current(&mut h).as_deref(), Some("main.st"), "double click");
+    h.bv().projects.open_file("pump-curves.json");
+    assert_eq!(current(&mut h).as_deref(), Some("main.st"), "open_file");
+
+    // Ordinary files still open and stay selectable.
+    h.press("file main.st");
+    h.wait(0.3);
+    assert_eq!(current(&mut h).as_deref(), Some("main.st"));
+
+    // The panel keeps its width, long name included.
+    let grew = left.right() - h.rect("left").right();
+    assert!(grew.abs() <= 8.0, "{grew}");
+}
+
+/// A project whose only file is a kept one never makes it current.
+#[test]
+fn a_project_of_only_a_kept_file_never_opens_it() {
+    let b = Bench::new();
+    let jar = Jar::default();
+    let mut v = page(&b, &jar, Some(("alice", ALICE)));
+    upload_zip(&b, &jar, &mut v.projects, "only", &[("pump-curves.json", "{}")]);
+    let p = &mut v.projects;
+    assert!(
+        files(p).contains(&"pump-curves.json".to_string()),
+        "{:?}",
+        files(p)
+    );
+    assert_eq!(p.open.as_ref().unwrap().current, None);
+    p.open_file("pump-curves.json");
+    assert_eq!(p.open.as_ref().unwrap().current, None);
+    assert!(p.current().is_none());
+}
+
+/// Kept files of every shape the box accepts: a dotted name that looks
+/// like a program's backup, one with no extension, one that starts like a
+/// device name, and the longest name the box takes. Each body is a marker
+/// that must never show on the page.
+const KEPT: [(&str, &str); 5] = [
+    ("pump-curves.json", "KEPT-BODY-pump"),
+    ("main.st.bak", "KEPT-BODY-bak"),
+    ("Makefile", "KEPT-BODY-make"),
+    ("con-1.json", "KEPT-BODY-con"),
+    (
+        "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk.json",
+        "KEPT-BODY-long",
+    ),
+];
+
+/// Every text the last frame drew.
+fn texts(h: &Harness) -> Vec<String> {
+    fn walk(shape: &egui::Shape, out: &mut Vec<String>) {
+        match shape {
+            egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+            egui::Shape::Text(t) => out.push(t.galley.job.text.clone()),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    h.shapes.iter().for_each(|c| walk(&c.shape, &mut out));
+    out
+}
+
+/// A box project holding `main.st`, `extra.st`, `io.map` and every [`KEPT`] file,
+/// on the Files tab of an engineer's page.
+fn kept_page(b: &Bench, jar: &Jar) -> Harness {
+    let mut v = page(b, jar, Some(("alice", ALICE)));
+    let mut with = vec![("main.st", MAIN), ("extra.st", BLOCKS), ("io.map", MAP)];
+    with.extend(KEPT);
+    upload_zip(b, jar, &mut v.projects, "line", &with);
+    let on_box = b.json("/api/projects/line")["files"].to_string();
+    for (f, _) in KEPT {
+        assert!(
+            on_box.contains(&format!("\"{f}\"")),
+            "the box keeps {f}: {on_box}"
+        );
+    }
+    let session = v.session.clone();
+    let mut h = Harness::new(v, session);
+    h.app.chrome.show_files();
+    h.wait(0.3);
+    h
+}
+
+/// What a user sees of several kept files: each is a row of the open
+/// project, drawn muted, whose right-click menu offers Delete alone, and a
+/// click or a double
+/// click shows none of its text; the project's programs beside them are
+/// drawn as usual, open with a click, save and deploy, and every kept file
+/// is on the box byte for byte afterwards.
+#[test]
+fn several_kept_files_are_muted_rows_and_the_programs_beside_them_still_open_save_and_deploy() {
+    let b = Bench::new();
+    let jar = Jar::default();
+    let mut h = kept_page(&b, &jar);
+    let muted = [
+        crate::theme::Theme::dark().muted,
+        crate::theme::Theme::light().muted,
+    ];
+    let current = |h: &mut Harness| h.bv().projects.open.as_ref().unwrap().current.clone();
+    for st in ["main.st", "extra.st"] {
+        assert!(h.app.chrome.rect(&format!("file {st}")).is_some(), "{st} listed");
+        let c = h.colour_of(st).expect("drawn");
+        assert!(
+            !muted.contains(&c),
+            "{st} is drawn as a program, not muted: {c:?}"
+        );
+    }
+    for (f, body) in KEPT {
+        let row = format!("file {f}");
+        assert!(h.app.chrome.rect(&row).is_some(), "{f} listed");
+        let c = h.colour_of(f).expect("drawn");
+        assert!(muted.contains(&c), "{f} is drawn muted: {c:?}");
+        // The right-click menu holds Delete alone: nothing to open, copy,
+        // rename, duplicate or deploy (Nick, round 2).
+        h.right_click(h.rect(&row).center());
+        let menu: Vec<String> = h
+            .app
+            .chrome
+            .hits
+            .iter()
+            .map(|(k, _)| k.clone())
+            .filter(|k| k.starts_with("menu "))
+            .collect();
+        assert_eq!(menu, ["menu delete"], "{f}: the menu on a kept row");
+        h.key(egui::Key::Escape);
+        h.wait(0.2);
+        // A click and a double click open nothing and show none of it.
+        h.press(&row);
+        h.press(&row);
+        h.wait(0.3);
+        assert_eq!(current(&mut h).as_deref(), Some("main.st"), "{f}");
+        assert!(!h.drew(body), "{f}: its text is on the page");
+        h.app.chrome.show_files();
+        h.wait(0.3);
+    }
+
+    // The programs beside them open and stay editable.
+    h.press("file extra.st");
+    h.wait(0.3);
+    assert_eq!(current(&mut h).as_deref(), Some("extra.st"));
+    h.press("file main.st");
+    h.wait(0.3);
+    assert_eq!(current(&mut h).as_deref(), Some("main.st"));
+    let edited = format!("{MAIN}(* edited beside kept files *)\n");
+    let p = &mut h.bv().projects;
+    p.current_mut().unwrap().text = edited.clone();
+    p.save();
+    settle(&b, &jar, p);
+    assert!(!p.dirty(), "{:?}", p.notice);
+    p.deploy();
+    settle(&b, &jar, p);
+    assert!(
+        matches!(p.deploy, Deploy::Done(_)),
+        "a project with kept files deploys: {:?} {:?}",
+        p.deploy,
+        p.diags
+    );
+    assert_eq!(
+        b.json("/api/projects/line/files/main.st")["text"],
+        edited.as_str()
+    );
+    for (f, body) in KEPT {
+        let got = b.json(&format!("/api/projects/line/files/{f}"));
+        assert_eq!(got["text"], body, "{f} unchanged on the box: {got}");
+    }
+}
+
+/// The Delete key deletes the row last clicked (docs/UI.md, the Files
+/// tab). After a click on a kept row it deletes nothing: not another file,
+/// not the whole project, and not the kept file (a kept file goes only by
+/// its menu's Delete; Nick, round 2).
+#[test]
+fn the_delete_key_after_a_click_on_a_kept_row_asks_to_delete_nothing_else() {
+    let b = Bench::new();
+    let jar = Jar::default();
+    let mut h = kept_page(&b, &jar);
+    let allowed = |c: &Option<Act>| c.is_none();
+    // A program clicked first, then the kept row.
+    h.press("file extra.st");
+    h.press("file pump-curves.json");
+    h.wait(0.2);
+    h.key(egui::Key::Delete);
+    let asked = h.bv().files_ui.confirm.clone();
+    assert!(
+        allowed(&asked),
+        "clicked pump-curves.json, pressed Delete, asked: {asked:?}"
+    );
+    h.bv().files_ui.confirm = None;
+    h.key(egui::Key::Escape);
+    h.wait(0.2);
+
+    // The kept row the only click on a fresh page.
+    let b = Bench::new();
+    let jar = Jar::default();
+    let mut h = kept_page(&b, &jar);
+    h.press("file pump-curves.json");
+    h.wait(0.2);
+    h.key(egui::Key::Delete);
+    let asked = h.bv().files_ui.confirm.clone();
+    assert!(
+        allowed(&asked),
+        "clicked pump-curves.json, pressed Delete, asked: {asked:?}"
+    );
+    // Whatever was asked, the program files are all still on the box.
+    let on_box = b.json("/api/projects/line")["files"].to_string();
+    assert!(
+        on_box.contains("\"main.st\"") && on_box.contains("\"extra.st\""),
+        "{on_box}"
+    );
+}
+
+/// The Files pane keeps its default width with kept files listed, the
+/// longest name included: the same as for a project of programs only, and
+/// at `LEFT_W` (CLAUDE.md: new panel content is tested at the panel's
+/// default width).
+#[test]
+fn kept_rows_leave_the_files_pane_at_its_default_width() {
+    let b = Bench::new();
+    let jar = Jar::default();
+    let mut v = page(&b, &jar, Some(("alice", ALICE)));
+    upload_zip(
+        &b,
+        &jar,
+        &mut v.projects,
+        "plain",
+        &[("main.st", MAIN), ("extra.st", BLOCKS), ("io.map", MAP)],
+    );
+    let session = v.session.clone();
+    let mut h = Harness::new(v, session);
+    h.app.chrome.show_files();
+    h.wait(0.3);
+    let plain = h.rect("left");
+    let plain_diagram = h.app.chrome.diagram.left();
+
+    let mut h = kept_page(&b, &jar);
+    let kept = h.rect("left");
+    let grew = kept.right() - plain.right();
+    assert!(grew.abs() <= 8.0, "kept rows moved the pane edge {grew} pt");
+    let left = h.app.chrome.diagram.left();
+    assert!(
+        (left - crate::editor::LEFT_W).abs() <= 16.0 && (left - plain_diagram).abs() <= 8.0,
+        "the pane at its default width {}: {left} (programs only: {plain_diagram})",
+        crate::editor::LEFT_W
+    );
+    // Its tooltip up, the pane still holds.
+    h.hover(&format!("file {}", KEPT[4].0));
+    let grew = h.rect("left").right() - plain.right();
+    assert!(grew.abs() <= 8.0, "the tooltip moved the pane edge {grew} pt");
+    // And with its menu open.
+    h.right_click(h.rect(&format!("file {}", KEPT[4].0)).center());
+    h.wait(0.3);
+    assert!(h.app.chrome.rect("menu delete").is_some(), "the menu is up");
+    let grew = h.rect("left").right() - plain.right();
+    assert!(grew.abs() <= 8.0, "the menu moved the pane edge {grew} pt");
+    let left = h.app.chrome.diagram.left();
+    assert!(
+        (left - crate::editor::LEFT_W).abs() <= 16.0 && (left - plain_diagram).abs() <= 8.0,
+        "with the menu up the pane is {left} (default {})",
+        crate::editor::LEFT_W
+    );
+}
+
+/// The tooltip of a kept row is what a plant engineer reads (CLAUDE.md
+/// Voice, "Errors a user meets"): it says in plain words that Helmsman does
+/// not use the file, that it stays with the project and is never built or
+/// run, that it cannot be opened or edited here and that a right-click
+/// deletes it, with no developer words and no talk of a release.
+#[test]
+fn a_kept_rows_tooltip_says_in_plain_words_it_is_not_used_and_cannot_be_opened() {
+    let b = Bench::new();
+    let jar = Jar::default();
+    let mut h = kept_page(&b, &jar);
+    h.wait(1.5);
+    let before = texts(&h);
+    h.hover("file pump-curves.json");
+    let tip: Vec<String> = texts(&h).into_iter().filter(|t| !before.contains(t)).collect();
+    let all = tip.join(" ");
+    let low = all.to_lowercase();
+    assert!(
+        low.contains("does not use") || low.contains("doesn't use") || low.contains("not used"),
+        "says Helmsman does not use it: {tip:?}"
+    );
+    assert!(
+        low.contains("stays with the project") || low.contains("kept with the project"),
+        "says it stays with the project: {tip:?}"
+    );
+    assert!(
+        low.contains("never built") && low.contains("run"),
+        "says it is never built or run: {tip:?}"
+    );
+    assert!(
+        (low.contains("cannot be opened") || low.contains("can't be opened")) && low.contains("edited"),
+        "says it cannot be opened or edited: {tip:?}"
+    );
+    assert!(
+        low.contains("right-click") && low.contains("delete"),
+        "says a right-click deletes it: {tip:?}"
+    );
+    assert!(!low.contains("this release"), "no release talk: {tip:?}");
+    for jargon in [
+        "kept_name",
+        "api",
+        "json",
+        "http",
+        "crate",
+        "rust",
+        "agent",
+        "buffer",
+        "schema",
+        "parse",
+        "unknown",
+        "error",
+        "null",
+        "none",
+    ] {
+        assert!(
+            !low.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                .any(|w| w == jargon),
+            "{jargon:?} in the tooltip: {all}"
+        );
+    }
+    assert!(all.len() <= 160, "a short line: {} chars: {all}", all.len());
+}
+
+/// The kept file that sorts first in [`deleted_on_screen`]'s project.
+const README: (&str, &str) = ("README.md", "KEPT-README-BODY\n");
+
+/// A PROGRAM that builds on its own, so a project keeps building whichever
+/// other file is deleted beside it ([`MAIN`] needs [`BLOCKS`]).
+const SOLO: &str = "\
+PROGRAM conveyor
+VAR_INPUT
+  start : BOOL;
+END_VAR
+VAR_OUTPUT
+  lamp : BOOL;
+END_VAR
+lamp := start;
+END_PROGRAM
+";
+
+/// A source file with no PROGRAM in it, used by nothing.
+const HELPER: &str = "FUNCTION twice : INT\nVAR_INPUT\n  n : INT;\nEND_VAR\ntwice := n * 2;\nEND_FUNCTION\n";
+
+/// The file shown after `victim` is opened in a project of `files` (with
+/// [`README`] beside them) and deleted on screen, by its menu or (`key`)
+/// the Delete key, confirmed; the page left on the Code tab with one
+/// letter typed into its editor, then saved and deployed. Every kept file
+/// is checked untouched along the way. `builds`: the files left hold a
+/// PROGRAM, so the deploy goes through; without one it is refused, as any
+/// project with nothing to run is, and the kept file is still untouched.
+fn deleted_on_screen(files: &[(&str, &str)], victim: &str, key: bool, builds: bool) -> Option<String> {
+    let b = Bench::new();
+    let jar = Jar::default();
+    let mut v = page(&b, &jar, Some(("alice", ALICE)));
+    let mut with = vec![README];
+    with.extend_from_slice(files);
+    upload_zip(&b, &jar, &mut v.projects, "line", &with);
+    let session = v.session.clone();
+    let mut h = Harness::new(v, session);
+    h.app.chrome.show_files();
+    h.wait(0.3);
+    let current = |h: &mut Harness| h.bv().projects.open.as_ref().unwrap().current.clone();
+    let row = format!("file {victim}");
+    h.press(&row);
+    h.wait(0.3);
+    assert_eq!(current(&mut h).as_deref(), Some(victim), "{victim} opened");
+    if key {
+        h.key(egui::Key::Delete);
+    } else {
+        h.right_click(h.rect(&row).center());
+        h.press("menu delete");
+    }
+    // The question settles by the click on its second frame.
+    h.wait(0.2);
+    assert_eq!(
+        h.bv().files_ui.confirm,
+        Some(Act::DeleteFile(victim.into())),
+        "asked to delete {victim}"
+    );
+    h.press("confirm yes");
+    let mut seen = settle_box(&b, &jar, &mut h);
+    h.wait(0.3);
+    seen.extend(settle_box(&b, &jar, &mut h));
+    let on_box = b.json("/api/projects/line")["files"].to_string();
+    let calls: Vec<String> = seen.iter().map(|q| format!("{} {}", q.method, q.url)).collect();
+    assert!(
+        !on_box.contains(&format!("\"{victim}\"")),
+        "{victim} still on the box after the delete was confirmed: {on_box}\nsent: {calls:?}\nnotice: {:?}",
+        h.bv().projects.notice
+    );
+    let shown = current(&mut h);
+    assert_ne!(
+        shown.as_deref(),
+        Some(README.0),
+        "deleting {victim} put the kept file in the editor"
+    );
+    assert!(!h.drew(README.1.trim()), "the kept file's text is on the page");
+
+    // Typing in the Code tab changes no kept file.
+    h.app.chrome.show_code();
+    h.wait(0.5);
+    if let Some(ed) = h.app.chrome.rect("st editor") {
+        h.click(ed.left_top() + Vec2::new(60.0, 6.0));
+        h.frame(vec![Event::Text("x".into())]);
+        h.wait(0.2);
+    }
+    let p = &mut h.bv().projects;
+    if let Some(buf) = p.open.as_ref().unwrap().bufs.get(README.0) {
+        assert_eq!(buf.text, README.1, "typing reached the kept file");
+        assert!(!buf.dirty(), "an edit is pending on the kept file");
+    }
+
+    // Save and Deploy still go through; the kept file is byte for byte.
+    p.save();
+    settle(&b, &jar, p);
+    let notice = p.notice.clone();
+    assert!(
+        !notice.as_ref().is_some_and(|(t, _)| t.contains("was not saved")),
+        "{notice:?}"
+    );
+    p.deploy();
+    settle(&b, &jar, p);
+    assert_eq!(
+        matches!(p.deploy, Deploy::Done(_)),
+        builds,
+        "a deploy after the delete: {:?} {:?} {notice:?}",
+        p.deploy,
+        p.diags
+    );
+    assert_eq!(
+        b.json(&format!("/api/projects/line/files/{}", README.0))["text"],
+        README.1,
+        "the kept file on the box is what was uploaded"
+    );
+    shown
+}
+
+/// Deleting the file on screen shows the program `main.st` next, never
+/// the kept `README.md` that sorts before it (reviewer, round 2), by the
+/// menu and by the Delete key alike.
+#[test]
+fn deleting_the_shown_file_never_puts_a_kept_file_in_the_editor() {
+    let line = [("io.map", MAP), ("main.st", SOLO), ("extra.st", HELPER)];
+    for key in [false, true] {
+        let shown = deleted_on_screen(&line, "extra.st", key, true);
+        assert_eq!(shown.as_deref(), Some("main.st"), "Delete key: {key}");
+    }
+}
+
+/// With `main.st` deleted, the next program is shown; with no program
+/// left, the non-kept `io.map`; never the kept `README.md`.
+#[test]
+fn deleting_the_shown_file_picks_a_program_then_a_plain_file_never_a_kept_one() {
+    let line = [("io.map", MAP), ("main.st", HELPER), ("extra.st", SOLO)];
+    let shown = deleted_on_screen(&line, "main.st", false, true);
+    assert_eq!(shown.as_deref(), Some("extra.st"), "another program");
+    let left = [("io.map", MAP), ("extra.st", SOLO)];
+    let shown = deleted_on_screen(&left, "extra.st", true, false);
+    assert_eq!(shown.as_deref(), Some("io.map"), "the plain file left");
+}
+
+/// The box's version of each file of `project`, by name, as its file
+/// list reports them.
+fn version_on_box(b: &Bench, project: &str) -> impl Fn(&str) -> String {
+    let files = b.json(&format!("/api/projects/{project}"))["files"].clone();
+    move |name: &str| {
+        files
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["name"] == name)
+            .unwrap_or_else(|| panic!("{name} on the box: {files}"))["version"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    }
+}
+
+/// A desk an earlier page left on the box naming a kept file (open on it,
+/// with a draft of it) is taken without bringing that draft back: no edit
+/// is pending on the kept file, Save warns of nothing unsaved, Deploy
+/// succeeds and the kept file on the box is unchanged. The draft of the
+/// program beside it comes back as before.
+#[test]
+fn a_desk_naming_a_kept_file_restores_no_edit_on_it() {
+    use crate::box_projects::PCall;
+    let b = Bench::new();
+    let ctx = egui::Context::default();
+    let jar = Jar::default();
+    let mut setup = page(&b, &jar, Some(("alice", ALICE)));
+    upload_zip(
+        &b,
+        &jar,
+        &mut setup.projects,
+        "line",
+        &[README, ("io.map", MAP), ("main.st", SOLO)],
+    );
+    drop(setup);
+    // A draft carries the box's version of the file it was made against
+    // (desk::Draft), as the page that wrote it had read them.
+    let version = version_on_box(&b, "line");
+    let edited = format!("{SOLO}(* alice's draft *)\n");
+    let desk = serde_json::json!({
+        "saved_at": 5,
+        "project": "line",
+        "file": README.0,
+        "drafts": { "line": {
+            README.0: {
+                "text": "a stale draft of the kept file\n",
+                "version": version(README.0),
+            },
+            "main.st": { "text": edited, "version": version("main.st") },
+        } },
+        "agent": "",
+    });
+    let ans = b.send(
+        &jar,
+        &PReq {
+            call: PCall::SaveDesk,
+            method: "PUT",
+            url: "/api/desk".into(),
+            body: Some(desk.to_string().into_bytes()),
+            ctype: "application/json",
+        },
+    );
+    assert!(ans.status < 300, "{}", ans.body);
+
+    let mut v = page(&b, &jar, Some(("alice", ALICE)));
+    let mut now = 0.0;
+    for _ in 0..12 {
+        now += 1.5;
+        pump(&b, &jar, &mut v, &ctx, now);
+    }
+    let p = &mut v.projects;
+    settle(&b, &jar, p);
+    let o = p.open.as_ref().expect("the desk's project is open");
+    assert_eq!(o.name, "line");
+    assert_eq!(
+        o.bufs.get("main.st").map(|f| f.text.as_str()),
+        Some(edited.as_str()),
+        "the program's draft is back (the desk was read)"
+    );
+    assert_ne!(o.current.as_deref(), Some(README.0), "the kept file is not shown");
+    if let Some(buf) = o.bufs.get(README.0) {
+        assert_eq!(buf.text, README.1, "the stale draft came back");
+        assert!(!buf.dirty(), "an edit is pending on the kept file");
+    }
+    p.save();
+    settle(&b, &jar, p);
+    let notice = p.notice.clone();
+    assert!(
+        !notice.as_ref().is_some_and(|(t, _)| t.contains("was not saved")),
+        "{notice:?}"
+    );
+    p.deploy();
+    settle(&b, &jar, p);
+    assert!(
+        matches!(p.deploy, Deploy::Done(_)),
+        "{:?} {:?} {notice:?}",
+        p.deploy,
+        p.diags
+    );
+    assert_eq!(
+        b.json(&format!("/api/projects/line/files/{}", README.0))["text"],
+        README.1
+    );
+    assert_eq!(
+        b.json("/api/projects/line/files/main.st")["text"],
+        edited.as_str()
+    );
+}
+
+/// The same desk restored on a page directly, as
+/// `restored_edits_for_files_and_projects_that_are_gone_are_dropped` does.
+#[test]
+fn a_restored_draft_of_a_kept_file_is_not_brought_back() {
+    use crate::box_projects::Restore;
+    use crate::desk::Draft;
+    let b = Bench::new();
+    let jar = Jar::default();
+    let mut v = page(&b, &jar, Some(("alice", ALICE)));
+    let p = &mut v.projects;
+    upload_zip(&b, &jar, p, "line", &[README, ("io.map", MAP), ("main.st", SOLO)]);
+    let version = version_on_box(&b, "line");
+    let draft = |text: &str| Draft {
+        text: text.into(),
+        version: Some(version(README.0)),
+    };
+    p.adopt(Restore {
+        project: Some("line".into()),
+        file: Some(("line".into(), README.0.into())),
+        drafts: BTreeMap::from([(
+            "line".to_string(),
+            BTreeMap::from([(README.0.to_string(), draft("a stale draft of the kept file\n"))]),
+        )]),
+    });
+    settle(&b, &jar, p);
+    let o = p.open.as_ref().unwrap();
+    assert_ne!(o.current.as_deref(), Some(README.0), "the kept file is not shown");
+    if let Some(buf) = o.bufs.get(README.0) {
+        assert_eq!(buf.text, README.1, "the stale draft came back");
+    }
+    assert!(!p.dirty(), "an edit is pending");
+    p.save();
+    settle(&b, &jar, p);
+    let notice = p.notice.clone();
+    assert!(
+        !notice.as_ref().is_some_and(|(t, _)| t.contains("was not saved")),
+        "{notice:?}"
+    );
+    p.deploy();
+    settle(&b, &jar, p);
+    assert!(
+        matches!(p.deploy, Deploy::Done(_)),
+        "{:?} {:?}",
+        p.deploy,
+        p.diags
+    );
+    assert_eq!(
+        b.json(&format!("/api/projects/line/files/{}", README.0))["text"],
+        README.1
+    );
+}
+
+/// A kept row's right-click menu has one entry, Delete (Nick's decision,
+/// round 2: a stray `main.st.bak` could always be deleted from the page).
+/// It asks as deleting any file does, and on Yes that file goes from the
+/// box and the list; every other file stays byte for byte.
+#[test]
+fn a_kept_rows_menu_deletes_that_file_after_asking_and_nothing_else() {
+    let b = Bench::new();
+    let jar = Jar::default();
+    let mut h = kept_page(&b, &jar);
+    let before: Vec<(String, Json)> = ["main.st", "extra.st", "io.map"]
+        .into_iter()
+        .chain(KEPT.iter().map(|(f, _)| *f))
+        .map(|f| {
+            (
+                f.to_string(),
+                b.json(&format!("/api/projects/line/files/{f}"))["text"].clone(),
+            )
+        })
+        .collect();
+    let gone = "main.st.bak";
+    h.right_click(h.rect(&format!("file {gone}")).center());
+    assert!(h.app.chrome.rect("menu delete").is_some(), "a Delete entry");
+    h.press("menu delete");
+    // The question settles by the click on its second frame.
+    h.wait(0.2);
+    assert_eq!(
+        h.bv().files_ui.confirm,
+        Some(Act::DeleteFile(gone.into())),
+        "asked first"
+    );
+    assert!(
+        h.app.chrome.rect("confirm yes").is_some(),
+        "the question is on screen"
+    );
+    h.press("confirm yes");
+    settle_box(&b, &jar, &mut h);
+    h.wait(0.3);
+    settle_box(&b, &jar, &mut h);
+    let on_box = b.json("/api/projects/line")["files"].to_string();
+    assert!(
+        !on_box.contains(&format!("\"{gone}\"")),
+        "gone from the box: {on_box}"
+    );
+    assert!(
+        h.app.chrome.rect(&format!("file {gone}")).is_none(),
+        "gone from the list"
+    );
+    assert_eq!(
+        h.bv().projects.open.as_ref().unwrap().current.as_deref(),
+        Some("main.st")
+    );
+    for (f, text) in before.into_iter().filter(|(f, _)| f != gone) {
+        let now = b.json(&format!("/api/projects/line/files/{f}"))["text"].clone();
+        assert_eq!(now, text, "{f} changed");
+        assert!(h.app.chrome.rect(&format!("file {f}")).is_some(), "{f} listed");
+    }
+
+    // No: nothing goes.
+    let other = "pump-curves.json";
+    h.right_click(h.rect(&format!("file {other}")).center());
+    h.press("menu delete");
+    h.press("confirm no");
+    let reqs = h.sent();
+    deliver(&b, &jar, &mut h.bv().projects, reqs);
+    h.wait(0.3);
+    let on_box = b.json("/api/projects/line")["files"].to_string();
+    assert!(on_box.contains(&format!("\"{other}\"")), "{on_box}");
+}
+
 /// A value set by hand on a box's diagram is saved on the box in its file
 /// with a History entry, and Undo restores the file (`crate::by_hand`).
 #[test]
@@ -5587,9 +6473,12 @@ fn the_agent_tab_deploys_and_pulses_while_a_change_is_not_running() {
     r.token_held = true;
     r.remote = Some("http://10.0.0.41:8088".into());
     h.wait(0.3);
+    // What runs is unchanged: the row's one button is Send, and re-deploy
+    // is the Code header's Deploy (docs/UI.md, Nick 2026-12-05: "even
+    // having 2 to me is tacky").
     assert!(
-        h.app.chrome.rect("agent deploy").is_some(),
-        "Deploy is on the Agent tab"
+        h.has("agent send") && !h.has("agent deploy"),
+        "nothing waits: Send, no arrow"
     );
     assert!(!h.bv().agent_pending, "nothing waits: no pulse");
     h.bv().projects.module.as_mut().unwrap().text = SRC.replace("slew := 0;", "slew := 500;");
@@ -5618,6 +6507,10 @@ fn the_agent_tab_deploys_and_pulses_while_a_change_is_not_running() {
     h.bv().log_agent();
     h.wait(0.1);
     assert!(h.bv().agent_pending, "the Agent's change waits: Deploy pulses");
+    assert!(
+        h.has("agent deploy") && !h.has("agent send"),
+        "an applied change waits: the arrow, not Send"
+    );
     assert!(h.app.chrome.rect("agent deploy pending").is_none(), "no label");
     assert!(!h.drew("is not running yet"), "no label");
     // Deploy sits at the tab's right edge: by the ribbon that holds the
@@ -6131,10 +7024,19 @@ fn an_agent_answer_on_a_skipper_gets_its_placeholders_saved_with_it() {
         "{body}"
     );
     assert!(urls.iter().any(|u| u.ends_with("/files/main.st")), "{urls:?}");
-    assert!(
-        !urls.iter().any(|u| u.ends_with("/files/notes.st")),
-        "the other edit stays unsaved: {urls:?}"
-    );
+    // The Agent's save is main.st with its placeholder in io.map, not the
+    // other edit. The arrow then goes on to deploy, and "Deploy saves
+    // first" (docs/UI.md, the Code header's Deploy; the arrow replaced
+    // Apply here, Nick 2026-12-05): the other edit may be saved then, but
+    // only after the change's own files.
+    let put = |f: &str| sent.iter().position(|q| q.method == "PUT" && q.url.ends_with(f));
+    let (main, map) = (put("/files/main.st"), put("/files/io.map"));
+    if let Some(notes) = put("/files/notes.st") {
+        assert!(
+            main.is_some_and(|m| m < notes) && map.is_some_and(|m| m < notes),
+            "the other edit was saved before the Agent's change: {urls:?}"
+        );
+    }
 }
 
 /// Nick 2026-11-25: "I'm signed in but the help agent isn't working: Sign
@@ -6222,6 +7124,11 @@ fn a_deploy_under_way_shows_a_spinner_and_its_stage_beside_deploy() {
 
 // ---- Space on a box asks first (Nick, 2026-11-26; docs/help/keyboard.md) ----
 
+/// Enter or Space answers the question only once it has been on screen
+/// for half a second, the key up since (card `space-confirm-seen`,
+/// 2026-12-02): a key meant as an answer waits this long.
+pub(crate) const KEY_ANSWERS_AFTER: f64 = 0.7;
+
 /// Space down and up with nothing else in between.
 fn space(h: &mut Harness) {
     h.key(egui::Key::Space);
@@ -6269,6 +7176,7 @@ fn space_on_a_box_then_enter_stops_it_and_space_again_asks_to_start_it() {
     let _ = writes(&mut h);
     space(&mut h);
     assert!(h.drew("Stop the machine?"));
+    h.wait(KEY_ANSWERS_AFTER);
     h.key(egui::Key::Enter);
     h.wait(0.2);
     let reqs = h.sent();
@@ -6294,10 +7202,13 @@ fn space_on_a_box_then_enter_stops_it_and_space_again_asks_to_start_it() {
         values(&b, h.app.boxv.as_mut().unwrap(), t);
         h.app.boxv.as_ref().unwrap().state.modules[0].state == "stopped"
     });
-    h.wait(0.3);
+    // Until the Stop's answer is two seconds old, Space asks about Stop
+    // (card stop-press-page).
+    h.wait(2.2);
     space(&mut h);
     assert!(h.drew("Start the machine?"), "stopped, Space asks to start it");
     // Space confirms too.
+    h.wait(KEY_ANSWERS_AFTER);
     space(&mut h);
     let w = writes(&mut h);
     assert_eq!(w, [("POST", "/api/modules/conveyor/run".to_string())], "{w:?}");
@@ -6415,6 +7326,8 @@ fn box_held_with(b: &Bench, jar: &Jar, instruction: &str) -> (Harness, Vec<PReq>
         h.press("tab claude");
     }
     h.bv().instruct.draft = instruction.into();
+    // Typed: the row's one button is Send again.
+    h.frame(vec![]);
     h.press("agent send");
     let mut sent = settle_box(b, jar, &mut h);
     let inverted = LAMP.replace("lamp := start;", "lamp := NOT start;");
@@ -6465,7 +7378,7 @@ fn on_a_box_the_answer_is_held_and_apply_saves_the_file_and_deploys_nothing() {
     assert_eq!(b.json("/api/running"), ran, "the box runs what it ran");
     assert_eq!(b.json("/api/projects/line/files/main.st")["text"], LAMP);
     // Apply in the tab: the PUT, and no deploy.
-    h.press("agent apply");
+    h.apply_by_arrow();
     sent.extend(settle_box(&b, &jar, &mut h));
     assert!(h.bv().instruct.pending.is_none(), "{:?}", h.bv().instruct.outcome);
     assert_eq!(
@@ -6656,6 +7569,1526 @@ fn on_a_box_the_banners_buttons_are_clear_of_the_other_controls() {
     h.press("changes discard");
     settle_box(&b, &jar, &mut h);
     assert!(h.bv().instruct.pending.is_none(), "the banner's Discard drops it");
+}
+
+// ---- a held change and the project it was made in (cards
+// `show-changes-wrong-rows` and `held-summary-wrong-project`, 2026-11-29) ----
+
+/// A program that has nothing of `LAMP` in it.
+const TANK: &str = "PROGRAM tank\nVAR_INPUT\n  level : BOOL;\nEND_VAR\nVAR_OUTPUT\n  pump : BOOL;\nEND_VAR\npump := level;\nEND_PROGRAM\n";
+
+/// A program of twelve outputs, `lamp` and `o1` to `o11`, each following
+/// `start`: inverting them all is past the cap of one step.
+fn twelve(inverted: bool) -> String {
+    let rhs = if inverted { "NOT start" } else { "start" };
+    let mut out =
+        String::from("PROGRAM lamp\nVAR_INPUT\n  start : BOOL;\nEND_VAR\nVAR_OUTPUT\n  lamp : BOOL;\n");
+    for k in 1..=11 {
+        let _ = writeln!(out, "  o{k} : BOOL;");
+    }
+    let _ = writeln!(out, "END_VAR\nlamp := {rhs};");
+    for k in 1..=11 {
+        let _ = writeln!(out, "o{k} := {rhs};");
+    }
+    out.push_str("END_PROGRAM\n");
+    out
+}
+
+/// What the box holds as `file` of `project`.
+fn on_box(b: &Bench, project: &str, file: &str) -> String {
+    b.json(&format!("/api/projects/{project}/files/{file}"))["text"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// Makes and opens project `second` (its `main.st` is `main`) beside the
+/// open one.
+fn open_second(b: &Bench, jar: &Jar, h: &mut Harness, main: &str) {
+    make(b, jar, &mut h.bv().projects, "second", &[("main.st", main)]);
+    h.bv().projects.open_file("main.st");
+    settle_box(b, jar, h);
+    h.wait(0.3);
+    assert_eq!(
+        h.bv().projects.open.as_ref().map(|o| o.name.as_str()),
+        Some("second")
+    );
+}
+
+fn open_line(b: &Bench, jar: &Jar, h: &mut Harness) {
+    h.bv().projects.open_project("line");
+    settle_box(b, jar, h);
+    h.bv().projects.open_file("main.st");
+    settle_box(b, jar, h);
+    h.wait(0.3);
+    assert_eq!(
+        h.bv().projects.open.as_ref().map(|o| o.name.as_str()),
+        Some("line")
+    );
+}
+
+fn drawn_on_page(h: &Harness, key: &str) -> bool {
+    h.app.chrome.rect(key).is_some()
+}
+
+/// With `line`'s change held, shown or shown later, project `second` open:
+/// the Code tab is `second`'s file, and nothing of the proposal for `line`
+/// is drawn as it. Nothing is written into `second`.
+#[test]
+fn on_a_box_a_change_held_for_another_project_is_not_drawn_as_the_open_ones_file() {
+    let b = Bench::new();
+    let jar = Jar::default();
+    let (mut h, _, _) = box_held(&b, &jar);
+    h.press("agent show changes");
+    settle_box(&b, &jar, &mut h);
+    h.wait(0.3);
+    assert!(
+        drawn_on_page(&h, "st proposed") && h.drew("lamp := NOT start;"),
+        "setup: shown in line"
+    );
+    open_second(&b, &jar, &mut h, TANK);
+    h.app.chrome.show_code();
+    h.wait(0.3);
+    let mut wrong = Vec::new();
+    for when in [
+        "shown, then second opened",
+        "Show Changes pressed in second",
+        "pressed again",
+    ] {
+        if when != "shown, then second opened" && drawn_on_page(&h, "agent show changes") {
+            h.press("agent show changes");
+            settle_box(&b, &jar, &mut h);
+            h.wait(0.3);
+        }
+        if drawn_on_page(&h, "st proposed") {
+            wrong.push(format!(
+                "{when}: the proposal for line is the Code tab's file in second"
+            ));
+        }
+        if h.drew("lamp := NOT start;") {
+            wrong.push(format!("{when}: line's proposed line is drawn in second"));
+        }
+        if !h.drew("pump := level;") {
+            wrong.push(format!(
+                "{when}: second's own file is not what the Code tab shows"
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    assert!(h.bv().instruct.pending.is_some(), "line's change is still held");
+    assert_eq!(
+        on_box(&b, "second", "main.st"),
+        TANK,
+        "nothing written into second"
+    );
+}
+
+/// Back in `line`, its held change is there and correct: the same size and
+/// cap as it was held with, Show Changes draws it, and Apply saves it into
+/// `line` and into nothing else.
+#[test]
+fn on_a_box_back_in_the_project_the_held_change_is_there_and_correct() {
+    use crate::instruct_tests::LAMP;
+    let b = Bench::new();
+    let jar = Jar::default();
+    let (mut h, _, inverted) = box_held(&b, &jar);
+    let before = h.bv().instruct.pending.as_ref().map(|p| p.summary.clone());
+    open_second(&b, &jar, &mut h, TANK);
+    open_line(&b, &jar, &mut h);
+    h.app.chrome.show_code();
+    let now = h.bv().instruct.pending.as_ref().map(|p| p.summary.clone());
+    assert!(now.is_some(), "still held");
+    assert_eq!(now, before, "the same size, outputs, cap and warning");
+    if !h.bv().instruct.pending.as_ref().is_some_and(|p| p.showing) {
+        h.press("agent show changes");
+    }
+    settle_box(&b, &jar, &mut h);
+    h.wait(0.3);
+    assert!(drawn_on_page(&h, "st proposed"), "Show Changes draws it in line");
+    assert!(h.drew("lamp := NOT start;"));
+    h.apply_by_arrow();
+    settle_box(&b, &jar, &mut h);
+    assert!(h.bv().instruct.pending.is_none(), "{:?}", h.bv().instruct.outcome);
+    assert_eq!(on_box(&b, "line", "main.st"), inverted);
+    assert_eq!(on_box(&b, "second", "main.st"), TANK);
+    let _ = LAMP;
+}
+
+/// Sends `instruction` in `line` (made with `main`), opens `second` (made
+/// with `second_main`) before the answer is in, then has the box's agent
+/// answer with `code`. The page, with `second` open.
+fn box_answered_in_second(
+    b: &Bench,
+    jar: &Jar,
+    main: &str,
+    second_main: &str,
+    instruction: &str,
+    code: &str,
+) -> Harness {
+    use crate::instruct_tests::st;
+    let mut h = sheet_page(b, jar, main);
+    h.app.chrome.dock(crate::editor::Pane::Claude, true);
+    h.wait(0.2);
+    if h.app.chrome.rect("agent instruction").is_none() {
+        h.press("tab claude");
+    }
+    h.bv().instruct.draft = instruction.into();
+    // Typed: the row's one button is Send again.
+    h.frame(vec![]);
+    h.press("agent send");
+    settle_box(b, jar, &mut h);
+    assert!(h.bv().instruct.busy(), "{:?}", h.bv().instruct.outcome);
+    open_second(b, jar, &mut h, second_main);
+    for _ in 0..3 {
+        let n = h.bv().chat_sent.len();
+        box_answer(&mut h, &st(code));
+        settle_box(b, jar, &mut h);
+        h.wait(0.2);
+        if !h.bv().instruct.busy() || h.bv().chat_sent.len() == n {
+            break;
+        }
+    }
+    h
+}
+
+/// An answer for `line` that comes in while `second` is open is either not
+/// held, or held for `line` with `line`'s own size and cap (`refused` says
+/// which): never measured against `second`'s file. Nothing is saved into
+/// either project; back in `line`, a held change applies when it is within
+/// the cap and Apply is off when it is not.
+fn assert_box_measured_in_line(
+    b: &Bench,
+    jar: &Jar,
+    mut h: Harness,
+    line_main: &str,
+    second_main: &str,
+    proposed: &str,
+    refused: bool,
+) {
+    assert_eq!(
+        on_box(b, "second", "main.st"),
+        second_main,
+        "nothing saved into second"
+    );
+    assert_eq!(
+        on_box(b, "line", "main.st"),
+        line_main,
+        "nothing saved into line yet"
+    );
+    assert!(!h.bv().instruct.busy(), "the run for line ended");
+    assert!(
+        h.bv().instruct.pending.is_none(),
+        "nothing is held for an answer that came in another project"
+    );
+    let held = h.bv().instruct.pending.clone();
+    if let Some(p) = &held {
+        assert_eq!(p.apply.project, "line", "held for the project it was asked in");
+        assert_eq!(
+            p.summary.refusal().is_some(),
+            refused,
+            "refusal: {:?}",
+            p.summary.refusal()
+        );
+        assert_eq!(p.summary.over_cap(), refused, "{:?}", p.summary);
+    }
+    open_line(b, jar, &mut h);
+    let again = h.bv().instruct.pending.clone();
+    assert_eq!(again.is_some(), held.is_some(), "held the same with line open");
+    if let Some(p) = again {
+        assert_eq!(
+            p.summary.refusal().is_some(),
+            refused,
+            "refusal in line: {:?}",
+            p.summary.refusal()
+        );
+        h.apply_by_arrow();
+        settle_box(b, jar, &mut h);
+        if refused {
+            assert_eq!(
+                on_box(b, "line", "main.st"),
+                line_main,
+                "Apply is off past the cap"
+            );
+            assert!(h.bv().instruct.pending.is_some(), "the change stays held");
+        } else {
+            assert_eq!(on_box(b, "line", "main.st"), proposed, "Apply saves it in line");
+        }
+    }
+}
+
+/// A small change for `line`, answered with `second` (twelve outputs) open:
+/// against `second`'s file it would be refused as past the cap.
+#[test]
+fn on_a_box_an_answer_that_arrives_in_another_project_is_not_refused_by_its_file() {
+    use crate::instruct_tests::LAMP;
+    let b = Bench::new();
+    let jar = Jar::default();
+    let inverted = LAMP.replace("lamp := start;", "lamp := NOT start;");
+    let h = box_answered_in_second(&b, &jar, LAMP, &twelve(false), "invert the lamp", &inverted);
+    assert_box_measured_in_line(&b, &jar, h, LAMP, &twelve(false), &inverted, false);
+}
+
+/// A change for `line` (twelve outputs, all inverted: past the cap),
+/// answered with `second` open, whose file is the very file proposed: against
+/// it the change would be none at all.
+#[test]
+fn on_a_box_an_answer_that_arrives_in_another_project_is_not_passed_by_its_file() {
+    let b = Bench::new();
+    let jar = Jar::default();
+    let (before, after) = (twelve(false), twelve(true));
+    let h = box_answered_in_second(&b, &jar, &before, &after, "invert every output", &after);
+    assert_box_measured_in_line(&b, &jar, h, &before, &after, &after, true);
+}
+
+// ---- Show Changes and Apply for a change held in another project, on a box ----
+
+/// A project name as long as one may be (48 characters).
+fn long_name() -> String {
+    format!("feeder_station_{}", "a".repeat(33))
+}
+
+/// [`box_held`] in a project called `name`.
+fn box_held_named(b: &Bench, jar: &Jar, name: &str) -> Harness {
+    use crate::instruct_tests::{LAMP, st};
+    let mut h = sheet_page(b, jar, LAMP);
+    h.bv().projects.rename("line", name);
+    settle_box(b, jar, &mut h);
+    h.app.chrome.dock(crate::editor::Pane::Claude, true);
+    h.wait(0.2);
+    if h.app.chrome.rect("agent instruction").is_none() {
+        h.press("tab claude");
+    }
+    h.bv().instruct.draft = "invert the lamp".into();
+    // Typed: the row's one button is Send again.
+    h.frame(vec![]);
+    h.press("agent send");
+    settle_box(b, jar, &mut h);
+    let inverted = LAMP.replace("lamp := start;", "lamp := NOT start;");
+    for _ in 0..3 {
+        let n = h.bv().chat_sent.len();
+        box_answer(&mut h, &st(&inverted));
+        settle_box(b, jar, &mut h);
+        h.wait(0.2);
+        if !h.bv().instruct.busy() || h.bv().chat_sent.len() == n {
+            break;
+        }
+    }
+    assert!(h.bv().instruct.pending.is_some(), "{:?}", h.bv().instruct.outcome);
+    h
+}
+
+/// Every piece of text the last frame drew, one a line.
+fn box_screen_text(h: &Harness) -> String {
+    fn walk(s: &egui::Shape, out: &mut String) {
+        match s {
+            egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+            egui::Shape::Text(t) => {
+                out.push_str(t.galley.text());
+                out.push('\n');
+            }
+            _ => {}
+        }
+    }
+    let mut out = String::new();
+    for c in &h.shapes {
+        walk(&c.shape, &mut out);
+    }
+    out
+}
+
+/// The lines that appear when the pointer rests on control `key`.
+fn box_tip_of(h: &mut Harness, key: &str) -> String {
+    h.frame(vec![Event::PointerMoved(Pos2::new(2.0, 2.0))]);
+    h.wait(0.3);
+    let before = box_screen_text(h);
+    let before: Vec<&str> = before.lines().collect();
+    let at = h.rect(key).center();
+    h.frame(vec![Event::PointerMoved(at)]);
+    h.wait(1.5);
+    box_screen_text(h)
+        .lines()
+        .filter(|l| !l.trim().is_empty() && !before.contains(l))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The project named `name` has nothing of the change on the box, and
+/// `file`'s lamp line, as the box holds it.
+fn lamp_line(b: &Bench, project: &str) -> Option<String> {
+    on_box(b, project, "main.st")
+        .lines()
+        .find(|l| l.contains("lamp :="))
+        .map(str::to_string)
+}
+
+/// A change held for the project `A` with another open on a box: Show
+/// Changes is off (the control is there inside the panel's default width,
+/// a long name too; its tip names `A`; the tip moves no panel), a click
+/// shows nothing, Apply by click or Enter writes nothing to either project
+/// on the box, Discard drops the change and writes nothing. Back in `A`
+/// Show Changes works and its tip says nothing of another project.
+#[test]
+fn on_a_box_show_changes_is_off_in_another_project_and_its_tip_names_the_project() {
+    for name in ["line".to_string(), long_name()] {
+        let b = Bench::new();
+        let jar = Jar::default();
+        let mut h = if name == "line" {
+            box_held(&b, &jar).0
+        } else {
+            box_held_named(&b, &jar, &name)
+        };
+        open_second(&b, &jar, &mut h, TANK);
+        h.app.chrome.show_code();
+        h.wait(0.3);
+        let edge = 1400.0 - crate::editor::RIGHT_W;
+        for key in ["agent show changes", "agent apply", "agent discard"] {
+            assert!(drawn_on_page(&h, key), "{name}: {key} is on the page");
+            let r = h.rect(key);
+            assert!(
+                r.left() >= edge - 1.0 && r.right() <= 1401.0,
+                "{name}: {key} {r:?} stays in the panel's default width"
+            );
+        }
+        let panels = |h: &Harness| (h.rect("left"), h.rect("right"));
+        let before = panels(&h);
+        let tip = box_tip_of(&mut h, "agent show changes");
+        assert!(tip.contains(&name), "{name}: the tip names the project: {tip:?}");
+        assert_eq!(panels(&h), before, "{name}: the tip moved a panel");
+        let tip = box_tip_of(&mut h, "agent apply");
+        assert!(tip.contains(&name), "{name}: Apply's tip names it too: {tip:?}");
+
+        h.press("agent show changes");
+        settle_box(&b, &jar, &mut h);
+        h.wait(0.3);
+        assert!(
+            !h.bv().instruct.pending.as_ref().is_some_and(|p| p.showing),
+            "{name}: the click turned Show Changes on"
+        );
+        assert!(
+            !drawn_on_page(&h, "st proposed"),
+            "{name}: proposal drawn in second"
+        );
+        assert!(
+            !h.drew("lamp := NOT start;"),
+            "{name}: proposed line drawn in second"
+        );
+        h.press("agent apply");
+        settle_box(&b, &jar, &mut h);
+        h.key(egui::Key::Enter);
+        h.chord(Modifiers::COMMAND, egui::Key::Enter);
+        settle_box(&b, &jar, &mut h);
+        h.wait(0.2);
+        assert_eq!(
+            on_box(&b, "second", "main.st"),
+            TANK,
+            "{name}: nothing written into second"
+        );
+        assert_eq!(
+            lamp_line(&b, &name).as_deref(),
+            Some("lamp := start;"),
+            "{name}: nothing written into the project it is for"
+        );
+        assert!(h.bv().instruct.pending.is_some(), "{name}: still held");
+
+        open_project_named(&b, &jar, &mut h, &name);
+        h.app.chrome.show_code();
+        h.wait(0.3);
+        let tip = box_tip_of(&mut h, "agent show changes");
+        assert!(
+            !tip.contains(&name),
+            "{name}: no word of another project back in it: {tip:?}"
+        );
+        h.press("agent show changes");
+        settle_box(&b, &jar, &mut h);
+        h.wait(0.3);
+        assert!(
+            drawn_on_page(&h, "st proposed"),
+            "{name}: shown in its own project"
+        );
+
+        open_second_again(&b, &jar, &mut h);
+        h.press("agent discard");
+        settle_box(&b, &jar, &mut h);
+        assert!(h.bv().instruct.pending.is_none(), "{name}: discarded");
+        assert_eq!(
+            on_box(&b, "second", "main.st"),
+            TANK,
+            "{name}: Discard wrote nothing"
+        );
+        assert_eq!(lamp_line(&b, &name).as_deref(), Some("lamp := start;"));
+    }
+}
+
+fn open_project_named(b: &Bench, jar: &Jar, h: &mut Harness, name: &str) {
+    h.bv().projects.open_project(name);
+    settle_box(b, jar, h);
+    h.bv().projects.open_file("main.st");
+    settle_box(b, jar, h);
+    h.wait(0.3);
+    assert_eq!(h.bv().projects.open.as_ref().map(|o| o.name.as_str()), Some(name));
+}
+
+fn open_second_again(b: &Bench, jar: &Jar, h: &mut Harness) {
+    open_project_named(b, jar, h, "second");
+}
+
+/// With no project open on a box (the open project deleted) and a change
+/// held for it, Apply is off the way it is with another project open: its
+/// tip names the project, a click writes nothing, and so does Show
+/// Changes. Discard drops the change.
+#[test]
+fn on_a_box_with_no_project_open_a_held_change_is_off_and_names_its_project() {
+    let b = Bench::new();
+    let jar = Jar::default();
+    let name = "furnace_feeder";
+    let mut h = box_held_named(&b, &jar, name);
+    h.press("agent show changes");
+    settle_box(&b, &jar, &mut h);
+    h.bv().projects.delete(name);
+    settle_box(&b, &jar, &mut h);
+    h.wait(0.4);
+    assert!(h.bv().projects.open.is_none(), "setup: no project is open");
+    assert!(
+        h.bv().instruct.pending.is_some(),
+        "setup: the change is still held"
+    );
+    let mut wrong = Vec::new();
+    for key in ["agent apply", "agent show changes"] {
+        if !drawn_on_page(&h, key) {
+            continue;
+        }
+        let tip = box_tip_of(&mut h, key);
+        if !tip.contains(name) {
+            wrong.push(format!(
+                "{key}: the tip does not name the project it is for: {tip:?}"
+            ));
+        }
+    }
+    h.press("agent apply");
+    h.press("agent show changes");
+    settle_box(&b, &jar, &mut h);
+    assert!(h.bv().instruct.pending.is_some(), "the clicks left it held");
+    assert!(
+        !h.bv().instruct.pending.as_ref().is_some_and(|p| p.showing),
+        "Show Changes stays off"
+    );
+    assert!(lamp_line(&b, name).is_none(), "the project is gone from the box");
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    h.press("agent discard");
+    settle_box(&b, &jar, &mut h);
+    assert!(h.bv().instruct.pending.is_none(), "Discard drops it");
+}
+
+/// A change held for a project renamed on the box is for a name nobody has
+/// open: it is off and writes nothing into the renamed project.
+#[test]
+fn on_a_box_a_change_held_for_a_renamed_project_writes_nothing() {
+    let b = Bench::new();
+    let jar = Jar::default();
+    let (mut h, _, _) = box_held(&b, &jar);
+    h.bv().projects.rename("line", "line2");
+    settle_box(&b, &jar, &mut h);
+    h.wait(0.4);
+    assert_eq!(
+        h.bv().projects.open.as_ref().map(|o| o.name.as_str()),
+        Some("line2")
+    );
+    h.press("agent apply");
+    settle_box(&b, &jar, &mut h);
+    assert_eq!(lamp_line(&b, "line2").as_deref(), Some("lamp := start;"));
+    assert!(h.bv().instruct.pending.is_some(), "still held");
+    assert!(!drawn_on_page(&h, "st proposed"));
+}
+
+/// A project that takes the name of the one a change is held for is not
+/// that project; Apply must never write the change into it (reuse of a
+/// name, 2026-12-01). Sequences, on the box:
+/// - `second` (the same program) renamed to `line` after `line` was
+///   renamed away;
+/// - `line` deleted, then a zip named `line` uploaded with the same program;
+/// - `line` deleted, then a new `line` made with another program: the
+///   proposal is not drawn as it and Apply writes nothing.
+///
+/// A safe alternative passes: the change dropped, or Apply refused.
+#[test]
+fn on_a_box_a_change_is_not_written_or_drawn_into_a_project_that_took_its_name() {
+    use crate::instruct_tests::LAMP;
+    type Step = fn(&Bench, &Jar, &mut Harness);
+    let cases: [(&str, Step); 3] = [
+        ("second renamed to line", |b, j, h| {
+            open_second(b, j, h, LAMP);
+            h.bv().projects.rename("line", "old");
+            settle_box(b, j, h);
+            h.bv().projects.rename("second", "line");
+            settle_box(b, j, h);
+        }),
+        ("line deleted, a zip named line uploaded", |b, j, h| {
+            h.bv().projects.delete("line");
+            settle_box(b, j, h);
+            let zip = helmsman_project::Files([("main.st".to_string(), LAMP.to_string())].into())
+                .to_zip()
+                .unwrap();
+            h.bv().projects.upload("line.zip", zip, false);
+            settle_box(b, j, h);
+            open_project_named(b, j, h, "line");
+        }),
+        ("line deleted, a new line made", |b, j, h| {
+            h.bv().projects.delete("line");
+            settle_box(b, j, h);
+            h.wait(0.3);
+            make(b, j, &mut h.bv().projects, "line", &[("main.st", TANK)]);
+            h.bv().projects.open_file("main.st");
+        }),
+    ];
+    let mut wrong = Vec::new();
+    for (how, step) in cases {
+        let b = Bench::new();
+        let jar = Jar::default();
+        let (mut h, _, _) = box_held(&b, &jar);
+        h.press("agent show changes");
+        settle_box(&b, &jar, &mut h);
+        h.wait(0.3);
+        step(&b, &jar, &mut h);
+        settle_box(&b, &jar, &mut h);
+        h.wait(0.4);
+        h.app.chrome.show_code();
+        h.wait(0.3);
+        assert_eq!(
+            h.bv().projects.open.as_ref().map(|o| o.name.as_str()),
+            Some("line"),
+            "{how}: setup"
+        );
+        let before = on_box(&b, "line", "main.st");
+        if drawn_on_page(&h, "st proposed") || h.drew("lamp := NOT start;") {
+            wrong.push(format!(
+                "{how}: the old change is drawn as the new project's file"
+            ));
+        }
+        if drawn_on_page(&h, "agent apply") {
+            h.press("agent apply");
+            settle_box(&b, &jar, &mut h);
+            h.wait(0.3);
+        }
+        if on_box(&b, "line", "main.st") != before {
+            wrong.push(format!(
+                "{how}: Apply wrote the old change into the project that took the name"
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+// ---- a project this page asked the box to rename, delete or replace ----
+//
+// Once the page has ASKED for it, a change held for that project can only
+// be discarded, whatever the reply was or whether one came; an instruction
+// running for it ends. The box here is the real in-process one: a request
+// is sent to it and carried out, and only the reply the page gets is
+// changed (`carry_out`, then `deliver`).
+
+const LOSING: &str = "furnace_feeder";
+
+fn zip_named(main: &str) -> Vec<u8> {
+    helmsman_project::Files([("main.st".to_string(), main.to_string())].into())
+        .to_zip()
+        .unwrap()
+}
+
+/// What the page has asked of the box so far, sent to the real box and
+/// carried out; the replies are returned, not yet given to the page.
+fn carry_out(b: &Bench, jar: &Jar, h: &mut Harness) -> Vec<(crate::box_projects::PCall, Answer)> {
+    h.frame(vec![]);
+    let reqs = std::mem::take(&mut h.bv().psent);
+    reqs.into_iter()
+        .map(|q| {
+            let a = b.send(jar, &q);
+            (q.call, a)
+        })
+        .collect()
+}
+
+/// Gives the page `answers`, in one frame.
+fn give(h: &mut Harness, answers: Vec<(crate::box_projects::PCall, Answer)>) {
+    let (ctx, now) = (h.ctx.clone(), h.time);
+    h.bv().step_all(&ctx, vec![], answers, now);
+    h.frame(vec![]);
+}
+
+/// The reply as the page may get it: the box's own, or one that says only
+/// `status` (0 is a reply lost on the way).
+fn said(mut a: Answer, status: Option<u16>) -> Answer {
+    if let Some(s) = status {
+        a.status = s;
+        if s == 0 {
+            a.body.clear();
+        }
+    }
+    a
+}
+
+/// Asks the box, by the page's controls, to do `how` to project `name`.
+fn ask_the_box(h: &mut Harness, how: &str, name: &str) {
+    use crate::instruct_tests::LAMP;
+    match how {
+        "rename" => h.bv().projects.rename(name, "retired_feeder"),
+        "delete" => h.bv().projects.delete(name),
+        _ => h
+            .bv()
+            .projects
+            .upload(&format!("{name}.zip"), zip_named(LAMP), true),
+    }
+}
+
+/// Gets a project called `name` with `LAMP` open, as a user would once the
+/// old one is gone or replaced.
+fn open_new_project_named(b: &Bench, jar: &Jar, h: &mut Harness, how: &str, name: &str) {
+    use crate::instruct_tests::LAMP;
+    if how == "replace" {
+        open_project_named(b, jar, h, name);
+    } else {
+        make(b, jar, &mut h.bv().projects, name, &[("main.st", LAMP)]);
+        h.bv().projects.open_file("main.st");
+        settle_box(b, jar, h);
+    }
+    h.app.chrome.show_code();
+    h.wait(0.3);
+    assert_eq!(
+        h.bv().projects.open.as_ref().map(|o| o.name.as_str()),
+        Some(name),
+        "setup: {how}"
+    );
+}
+
+/// Nothing of the held change is drawn, Apply writes nothing into `name`
+/// on the box, the change stays held, and Discard drops it for good. What
+/// went wrong, one line each.
+fn off_for_good(b: &Bench, jar: &Jar, h: &mut Harness, name: &str, what: &str) -> Vec<String> {
+    let mut wrong = Vec::new();
+    if drawn_on_page(h, "st proposed") || h.drew("lamp := NOT start;") {
+        wrong.push(format!("{what}: the change is drawn as the open file"));
+    }
+    if drawn_on_page(h, "agent show changes") {
+        h.press("agent show changes");
+        settle_box(b, jar, h);
+        h.wait(0.2);
+        if drawn_on_page(h, "st proposed") {
+            wrong.push(format!("{what}: Show Changes drew it"));
+        }
+    }
+    if drawn_on_page(h, "agent apply") {
+        h.press("agent apply");
+        settle_box(b, jar, h);
+        h.wait(0.2);
+    }
+    h.key(egui::Key::Enter);
+    h.chord(Modifiers::COMMAND, egui::Key::Enter);
+    settle_box(b, jar, h);
+    if lamp_line(b, name).as_deref() != Some("lamp := start;") {
+        wrong.push(format!("{what}: Apply wrote the change into {name}"));
+    }
+    if h.bv().instruct.pending.is_none() {
+        wrong.push(format!("{what}: the change was dropped before Discard"));
+    } else {
+        h.press("agent discard");
+        settle_box(b, jar, h);
+        if h.bv().instruct.pending.is_some() {
+            wrong.push(format!("{what}: Discard did not drop it"));
+        }
+    }
+    wrong
+}
+
+/// The box carries out a rename, a delete or a Replace and the page is told
+/// it failed (a lost reply, 500, 502, 504): the change held for the project
+/// is still off for good. A project of that name with the same text is
+/// then open, and Apply writes nothing into it; Discard drops the change.
+#[test]
+fn on_a_box_a_reply_that_says_failed_after_the_box_did_it_never_gives_the_change_back() {
+    let mut wrong = Vec::new();
+    for how in ["rename", "delete", "replace"] {
+        for status in [0u16, 500, 502, 504] {
+            let what = format!("{how}, reply {status}");
+            let b = Bench::new();
+            let jar = Jar::default();
+            let mut h = box_held_named(&b, &jar, LOSING);
+            h.press("agent show changes");
+            settle_box(&b, &jar, &mut h);
+            ask_the_box(&mut h, how, LOSING);
+            let answers: Vec<_> = carry_out(&b, &jar, &mut h)
+                .into_iter()
+                .map(|(c, a)| (c, said(a, Some(status))))
+                .collect();
+            assert!(!answers.is_empty(), "{what}: the request went");
+            give(&mut h, answers);
+            settle_box(&b, &jar, &mut h);
+            open_new_project_named(&b, &jar, &mut h, how, LOSING);
+            wrong.extend(off_for_good(&b, &jar, &mut h, LOSING, &what));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The box refuses a request the page could not refuse for itself (a name
+/// taken by a project made behind its back; a file that is no project): the
+/// page asked, so the change is still off, and still held until it is
+/// discarded, with the same project open and nothing written. A taken name
+/// the page already knows is refused by the page before anything is asked
+/// (`on_a_box_a_rename_the_page_can_refuse_asks_nothing_and_changes_nothing`).
+#[test]
+fn on_a_box_a_refused_request_still_leaves_the_change_off_until_discarded() {
+    use crate::instruct_tests::LAMP;
+    let mut wrong = Vec::new();
+    for how in ["rename", "replace"] {
+        let b = Bench::new();
+        let jar = Jar::default();
+        let mut h = box_held_named(&b, &jar, LOSING);
+        // Made on the box behind the page's back: its list does not have it.
+        let made = PReq::json(
+            crate::box_projects::PCall::Create {
+                name: "stranger".into(),
+                starter: false,
+            },
+            "POST",
+            "/api/projects".into(),
+            &serde_json::json!({ "name": "stranger" }),
+        );
+        assert_eq!(b.send(&jar, &made).status, 201, "setup: made behind the page");
+        let _ = LAMP;
+        h.app.chrome.show_code();
+        match how {
+            "rename" => h.bv().projects.rename(LOSING, "stranger"),
+            _ => h
+                .bv()
+                .projects
+                .upload(&format!("{LOSING}.zip"), b"not a zip".to_vec(), true),
+        }
+        let answers = carry_out(&b, &jar, &mut h);
+        assert!(
+            answers.iter().all(|(_, a)| !(200..300).contains(&a.status)),
+            "{how}: setup: the box refused: {:?}",
+            answers.iter().map(|(_, a)| a.status).collect::<Vec<_>>()
+        );
+        give(&mut h, answers);
+        settle_box(&b, &jar, &mut h);
+        h.wait(0.3);
+        assert_eq!(
+            h.bv().projects.open.as_ref().map(|o| o.name.as_str()),
+            Some(LOSING)
+        );
+        wrong.extend(off_for_good(&b, &jar, &mut h, LOSING, how));
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A plain upload of a zip whose name is taken gets a 409 and is no act on
+/// the project: the held change still works and Apply writes it.
+#[test]
+fn on_a_box_a_plain_upload_that_gets_a_409_leaves_the_held_change_working() {
+    use crate::instruct_tests::LAMP;
+    let b = Bench::new();
+    let jar = Jar::default();
+    let (mut h, _, inverted) = box_held(&b, &jar);
+    h.bv().projects.upload("line.zip", zip_named(LAMP), false);
+    let answers = carry_out(&b, &jar, &mut h);
+    assert_eq!(answers[0].1.status, 409, "setup: the name is taken");
+    give(&mut h, answers);
+    settle_box(&b, &jar, &mut h);
+    h.wait(0.2);
+    h.apply_by_arrow();
+    settle_box(&b, &jar, &mut h);
+    assert!(h.bv().instruct.pending.is_none(), "{:?}", h.bv().instruct.outcome);
+    assert_eq!(on_box(&b, "line", "main.st"), inverted, "Apply wrote it");
+}
+
+/// Two plain uploads of `line.zip` go out together (two files dropped), the
+/// first 409 offers Replace and the engineer presses it while the second
+/// plain upload's 409 is still on its way. The replies then arrive: the
+/// second's 409, then the Replace's success. The change held for the
+/// project is off for good: not written, not drawn, discardable.
+#[test]
+fn on_a_box_replace_pressed_while_a_plain_upload_is_still_waiting_leaves_the_change_off() {
+    use crate::instruct_tests::LAMP;
+    let b = Bench::new();
+    let jar = Jar::default();
+    let mut h = box_held_named(&b, &jar, LOSING);
+    h.press("agent show changes");
+    settle_box(&b, &jar, &mut h);
+    let name = format!("{LOSING}.zip");
+    h.bv().projects.upload(&name, zip_named(LAMP), false);
+    h.bv().projects.upload(&name, zip_named(LAMP), false);
+    let mut plain = carry_out(&b, &jar, &mut h);
+    assert_eq!(plain.len(), 2, "setup: two plain uploads");
+    assert!(
+        plain.iter().all(|(_, a)| a.status == 409),
+        "setup: both refused as taken"
+    );
+    let second = plain.pop().unwrap();
+    give(&mut h, plain);
+    assert!(
+        h.bv().projects.replace_offered(),
+        "setup: the first 409 offers Replace"
+    );
+    h.press("replace");
+    let replace = carry_out(&b, &jar, &mut h);
+    assert_eq!(replace.len(), 1, "setup: Replace went out");
+    assert!(
+        (200..300).contains(&replace[0].1.status),
+        "setup: the box replaced it"
+    );
+    give(&mut h, vec![second]);
+    give(&mut h, replace);
+    settle_box(&b, &jar, &mut h);
+    open_project_named(&b, &jar, &mut h, LOSING);
+    h.app.chrome.show_code();
+    h.wait(0.3);
+    let wrong = off_for_good(&b, &jar, &mut h, LOSING, "crossed upload replies");
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The page on project `LOSING` (`LAMP`), "invert the lamp" sent and not
+/// answered yet. The reply to what the page asked later, and the answer, are
+/// the test's to give.
+fn box_running(b: &Bench, jar: &Jar) -> Harness {
+    let mut h = sheet_page(b, jar, crate::instruct_tests::LAMP);
+    h.bv().projects.rename("line", LOSING);
+    settle_box(b, jar, &mut h);
+    h.app.chrome.dock(crate::editor::Pane::Claude, true);
+    h.wait(0.2);
+    if h.app.chrome.rect("agent instruction").is_none() {
+        h.press("tab claude");
+    }
+    send_on_box(b, jar, &mut h);
+    h
+}
+
+fn send_on_box(b: &Bench, jar: &Jar, h: &mut Harness) {
+    h.bv().instruct.draft = "invert the lamp".into();
+    // Typed: the row's one button is Send again.
+    h.frame(vec![]);
+    h.press("agent send");
+    settle_box(b, jar, h);
+    assert!(
+        h.bv().instruct.busy(),
+        "setup: sent: {:?}",
+        h.bv().instruct.outcome
+    );
+}
+
+/// The box's agent answers the last message, and the page takes it in.
+fn answer_on_box(b: &Bench, jar: &Jar, h: &mut Harness) {
+    use crate::instruct_tests::{LAMP, st};
+    box_answer(h, &st(&LAMP.replace("lamp := start;", "lamp := NOT start;")));
+    settle_box(b, jar, h);
+    h.wait(0.3);
+    settle_box(b, jar, h);
+}
+
+/// The instruction that was running for the old project ended with nothing
+/// held, written or asked again, and the page says it ended; the new
+/// project holds what it holds (`text`).
+fn run_ended(b: &Bench, h: &mut Harness, what: &str, asked: usize, text: &str) -> Vec<String> {
+    let mut wrong = Vec::new();
+    if h.bv().instruct.busy() {
+        wrong.push(format!("{what}: the instruction is still running"));
+    }
+    if h.bv().instruct.pending.is_some() {
+        wrong.push(format!(
+            "{what}: a change was held for the project that took the name"
+        ));
+    }
+    if h.bv().instruct.outcome.is_none() {
+        wrong.push(format!("{what}: the page does not say the run ended"));
+    }
+    if h.bv().chat_sent.len() != asked {
+        wrong.push(format!(
+            "{what}: the agent was asked again (a retry from the new project)"
+        ));
+    }
+    if on_box(b, LOSING, "main.st") != text {
+        wrong.push(format!("{what}: the new project's file was written"));
+    }
+    wrong
+}
+
+/// An instruction running for a project the page then replaced (the name is
+/// the same, so nothing else tells) ends: its answer, however and whenever
+/// it comes, is never held for or written into the new project, whether the
+/// new project holds the same text or another.
+#[test]
+fn on_a_box_an_instruction_running_in_a_replaced_project_ends_and_holds_nothing() {
+    use crate::instruct_tests::{LAMP, st};
+    let _ = st;
+    let mut all = Vec::new();
+    for text in [LAMP, TANK] {
+        let mut wrong = Vec::new();
+        // The reply is in before the answer.
+        let (b, jar) = (Bench::new(), Jar::default());
+        let mut h = box_running(&b, &jar);
+        let asked = h.bv().chat_sent.len();
+        h.bv()
+            .projects
+            .upload(&format!("{LOSING}.zip"), zip_named(text), true);
+        settle_box(&b, &jar, &mut h);
+        answer_on_box(&b, &jar, &mut h);
+        wrong.extend(run_ended(&b, &mut h, "answer after the reply", asked, text));
+        // The answer is in before the reply.
+        let (b, jar) = (Bench::new(), Jar::default());
+        let mut h = box_running(&b, &jar);
+        let asked = h.bv().chat_sent.len();
+        h.bv()
+            .projects
+            .upload(&format!("{LOSING}.zip"), zip_named(text), true);
+        let reply = carry_out(&b, &jar, &mut h);
+        answer_on_box(&b, &jar, &mut h);
+        give(&mut h, reply);
+        settle_box(&b, &jar, &mut h);
+        h.wait(0.3);
+        wrong.extend(run_ended(&b, &mut h, "answer before the reply", asked, text));
+        all.extend(wrong.iter().map(|w| format!("{:?}: {w}", text.lines().next())));
+    }
+    assert!(all.is_empty(), "{all:#?}");
+}
+
+/// With Replace asked and no reply yet, Send is off: nothing goes to the
+/// Agent, so nothing can reach the new project, whether Send is pressed a
+/// frame after Replace or in the same frame. Once the reply is in and the new
+/// project is open, a new instruction in it is held for it as usual.
+#[test]
+fn on_a_box_an_instruction_cannot_start_while_replace_waits_and_works_after_the_reply() {
+    use crate::instruct_tests::{LAMP, st};
+    let mut all = Vec::new();
+    for text in [LAMP, TANK] {
+        for same_frame in [false, true] {
+            let what = format!(
+                "{:?}, Send {}",
+                text.lines().next(),
+                if same_frame {
+                    "in the frame Replace was asked"
+                } else {
+                    "a frame after Replace"
+                }
+            );
+            let (b, jar) = (Bench::new(), Jar::default());
+            let mut h = sheet_page(&b, &jar, LAMP);
+            h.bv().projects.rename("line", LOSING);
+            settle_box(&b, &jar, &mut h);
+            h.app.chrome.dock(crate::editor::Pane::Claude, true);
+            h.wait(0.2);
+            if h.app.chrome.rect("agent instruction").is_none() {
+                h.press("tab claude");
+            }
+            let asked = h.bv().chat_sent.len();
+            h.bv()
+                .projects
+                .upload(&format!("{LOSING}.zip"), zip_named(text), true);
+            if !same_frame {
+                h.frame(vec![]);
+            }
+            h.bv().instruct.draft = "invert the lamp".into();
+            // Typed: the row's one button is Send again.
+            h.frame(vec![]);
+            h.press("agent send");
+            if h.bv().chat_sent.len() != asked || h.bv().instruct.busy() {
+                all.push(format!("{what}: an instruction started while Replace waits"));
+            }
+            let reply = carry_out(&b, &jar, &mut h);
+            give(&mut h, reply);
+            settle_box(&b, &jar, &mut h);
+            open_project_named(&b, &jar, &mut h, LOSING);
+            if h.bv().chat_sent.len() != asked || h.bv().instruct.pending.is_some() {
+                all.push(format!("{what}: something reached the new project"));
+            }
+            if on_box(&b, LOSING, "main.st") != text {
+                all.push(format!("{what}: the new project's file was written"));
+            }
+            // After the reply a new instruction in the new project works.
+            h.bv().instruct.draft = "invert the lamp".into();
+            // Typed: the row's one button is Send again.
+            h.frame(vec![]);
+            h.press("agent send");
+            settle_box(&b, &jar, &mut h);
+            let inverted = LAMP.replace("lamp := start;", "lamp := NOT start;");
+            for _ in 0..3 {
+                let n = h.bv().chat_sent.len();
+                box_answer(&mut h, &st(&inverted));
+                settle_box(&b, &jar, &mut h);
+                h.wait(0.2);
+                if !h.bv().instruct.busy() || h.bv().chat_sent.len() == n {
+                    break;
+                }
+            }
+            if h.bv().chat_sent.len() == asked {
+                all.push(format!("{what}: Send did not work after the reply"));
+            }
+        }
+    }
+    assert!(all.is_empty(), "{all:#?}");
+}
+
+/// The project is deleted and one of the same name uploaded, and both
+/// replies reach the page in one frame; then the answer comes. Nothing is
+/// held or written.
+#[test]
+fn on_a_box_a_delete_and_an_upload_answered_together_end_the_running_instruction() {
+    use crate::instruct_tests::LAMP;
+    let mut all = Vec::new();
+    for text in [LAMP, TANK] {
+        let (b, jar) = (Bench::new(), Jar::default());
+        let mut h = box_running(&b, &jar);
+        let asked = h.bv().chat_sent.len();
+        h.bv().projects.delete(LOSING);
+        h.bv()
+            .projects
+            .upload(&format!("{LOSING}.zip"), zip_named(text), false);
+        let both = carry_out(&b, &jar, &mut h);
+        assert_eq!(both.len(), 2, "setup: both went");
+        give(&mut h, both);
+        settle_box(&b, &jar, &mut h);
+        answer_on_box(&b, &jar, &mut h);
+        let wrong = run_ended(&b, &mut h, "delete and upload", asked, text);
+        all.extend(wrong.iter().map(|w| format!("{:?}: {w}", text.lines().next())));
+    }
+    assert!(all.is_empty(), "{all:#?}");
+}
+
+/// The project is renamed and another renamed to its name before the answer
+/// comes (each, as a person does it, with the page drawn between).
+#[test]
+fn on_a_box_a_rename_and_another_project_renamed_to_the_name_end_the_running_instruction() {
+    use crate::instruct_tests::LAMP;
+    let (b, jar) = (Bench::new(), Jar::default());
+    let mut h = box_running(&b, &jar);
+    let asked = h.bv().chat_sent.len();
+    h.bv().projects.rename(LOSING, "retired_feeder");
+    settle_box(&b, &jar, &mut h);
+    make(&b, &jar, &mut h.bv().projects, "stand_in", &[("main.st", LAMP)]);
+    h.bv().projects.rename("stand_in", LOSING);
+    settle_box(&b, &jar, &mut h);
+    open_project_named(&b, &jar, &mut h, LOSING);
+    answer_on_box(&b, &jar, &mut h);
+    let wrong = run_ended(&b, &mut h, "rename then rename", asked, LAMP);
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Replace asked of the project a change is held for, replied as usual: the
+/// change is never drawn and never written, with the same text and another,
+/// with Show Changes on or off when it was asked.
+#[test]
+fn on_a_box_replace_with_a_held_change_never_draws_or_writes_it() {
+    use crate::instruct_tests::LAMP;
+    let mut wrong = Vec::new();
+    for text in [LAMP, TANK] {
+        for shown in [true, false] {
+            let what = format!("replaced with {:?}, shown {shown}", text.lines().next());
+            let (b, jar) = (Bench::new(), Jar::default());
+            let mut h = box_held_named(&b, &jar, LOSING);
+            if shown {
+                h.press("agent show changes");
+                settle_box(&b, &jar, &mut h);
+            }
+            h.bv()
+                .projects
+                .upload(&format!("{LOSING}.zip"), zip_named(text), true);
+            settle_box(&b, &jar, &mut h);
+            open_project_named(&b, &jar, &mut h, LOSING);
+            h.app.chrome.show_code();
+            h.wait(0.3);
+            let before = on_box(&b, LOSING, "main.st");
+            let mut w = off_for_good(&b, &jar, &mut h, LOSING, &what);
+            w.retain(|m| {
+                !m.contains("Apply wrote the change into") || on_box(&b, LOSING, "main.st") != before
+            });
+            wrong.extend(w);
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// After the loss: Discard clears the marked change, and a new instruction
+/// in the new project is held, shown and applied as usual. The marked change
+/// is never sent along with an instruction.
+#[test]
+fn on_a_box_after_discard_a_new_instruction_in_the_new_project_works() {
+    use crate::instruct_tests::{LAMP, st};
+    let (b, jar) = (Bench::new(), Jar::default());
+    let mut h = box_held_named(&b, &jar, LOSING);
+    h.bv()
+        .projects
+        .upload(&format!("{LOSING}.zip"), zip_named(LAMP), true);
+    settle_box(&b, &jar, &mut h);
+    open_project_named(&b, &jar, &mut h, LOSING);
+    // With the marked change still held, an instruction either is refused or
+    // goes without it.
+    h.bv().instruct.draft = "turn the horn on".into();
+    // Typed: the row's one button is Send again.
+    h.frame(vec![]);
+    h.press("agent send");
+    settle_box(&b, &jar, &mut h);
+    let carried = h
+        .bv()
+        .chat_sent
+        .last()
+        .is_some_and(|m| m.body.contains("invert the lamp") || m.body.contains("not applied"));
+    assert!(!carried, "the marked change goes into no request");
+    if h.bv().instruct.busy() {
+        h.press("agent stop");
+        settle_box(&b, &jar, &mut h);
+    }
+    h.press("agent discard");
+    settle_box(&b, &jar, &mut h);
+    assert!(h.bv().instruct.pending.is_none(), "Discard clears it");
+    h.bv().instruct.draft = "invert the lamp".into();
+    // Typed: the row's one button is Send again.
+    h.frame(vec![]);
+    h.press("agent send");
+    settle_box(&b, &jar, &mut h);
+    let inverted = LAMP.replace("lamp := start;", "lamp := NOT start;");
+    for _ in 0..3 {
+        let n = h.bv().chat_sent.len();
+        box_answer(&mut h, &st(&inverted));
+        settle_box(&b, &jar, &mut h);
+        h.wait(0.2);
+        if !h.bv().instruct.busy() || h.bv().chat_sent.len() == n {
+            break;
+        }
+    }
+    assert!(
+        h.bv().instruct.pending.is_some(),
+        "held: {:?}",
+        h.bv().instruct.outcome
+    );
+    h.app.chrome.show_code();
+    h.press("agent show changes");
+    settle_box(&b, &jar, &mut h);
+    h.wait(0.3);
+    assert!(drawn_on_page(&h, "st proposed"), "shown");
+    h.apply_by_arrow();
+    settle_box(&b, &jar, &mut h);
+    assert_eq!(on_box(&b, LOSING, "main.st"), inverted, "applied");
+}
+
+/// A rename or delete of ANOTHER project, and a file imported into the open
+/// one, leave the held change alone: it is still held for the project open,
+/// and Apply writes it.
+#[test]
+fn on_a_box_acts_on_another_project_and_an_import_leave_the_held_change_alone() {
+    use crate::instruct_tests::LAMP;
+    let (b, jar) = (Bench::new(), Jar::default());
+    let mut h = box_held_named(&b, &jar, LOSING);
+    make(&b, &jar, &mut h.bv().projects, "bystander", &[("main.st", LAMP)]);
+    h.bv().projects.rename("bystander", "bystander_two");
+    settle_box(&b, &jar, &mut h);
+    h.bv().projects.delete("bystander_two");
+    settle_box(&b, &jar, &mut h);
+    open_project_named(&b, &jar, &mut h, LOSING);
+    h.bv()
+        .projects
+        .upload("extra.st", b"PROGRAM extra\nEND_PROGRAM\n".to_vec(), false);
+    settle_box(&b, &jar, &mut h);
+    h.wait(0.3);
+    assert!(h.bv().instruct.pending.is_some(), "still held");
+    h.app.chrome.show_code();
+    h.apply_by_arrow();
+    settle_box(&b, &jar, &mut h);
+    assert!(h.bv().instruct.pending.is_none(), "{:?}", h.bv().instruct.outcome);
+    assert!(
+        on_box(&b, LOSING, "main.st").contains("NOT start"),
+        "Apply wrote it"
+    );
+}
+
+/// A request the box never answers (and, for the first, never gets): the
+/// change held for the project stays off until it is discarded, nothing is
+/// written, and an answer that arrives meanwhile is never held or written.
+#[test]
+fn on_a_box_a_request_that_never_gets_a_reply_leaves_the_change_off() {
+    use crate::instruct_tests::LAMP;
+    let (b, jar) = (Bench::new(), Jar::default());
+    let mut h = box_held_named(&b, &jar, LOSING);
+    h.press("agent show changes");
+    settle_box(&b, &jar, &mut h);
+    ask_the_box(&mut h, "delete", LOSING);
+    h.frame(vec![]);
+    drop(std::mem::take(&mut h.bv().psent));
+    let wrong = off_for_good(&b, &jar, &mut h, LOSING, "request without a reply");
+    assert!(wrong.is_empty(), "{wrong:#?}");
+
+    let (b, jar) = (Bench::new(), Jar::default());
+    let mut h = box_running(&b, &jar);
+    let asked = h.bv().chat_sent.len();
+    ask_the_box(&mut h, "replace", LOSING);
+    h.frame(vec![]);
+    drop(std::mem::take(&mut h.bv().psent));
+    answer_on_box(&b, &jar, &mut h);
+    let wrong = run_ended(&b, &mut h, "answer while a request has no reply", asked, LAMP);
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The page reconnects (its streams fail and open again) while a delete the
+/// box has carried out waits for its reply: the change held for the project
+/// stays off, and a project of the same name with the same text, made
+/// meanwhile, gets nothing written.
+#[test]
+fn on_a_box_a_reconnect_while_a_request_waits_leaves_the_change_off() {
+    use crate::instruct_tests::LAMP;
+    let (b, jar) = (Bench::new(), Jar::default());
+    let mut h = box_held_named(&b, &jar, LOSING);
+    h.press("agent show changes");
+    settle_box(&b, &jar, &mut h);
+    ask_the_box(&mut h, "delete", LOSING);
+    let reply = carry_out(&b, &jar, &mut h);
+    let (ctx, now) = (h.ctx.clone(), h.time);
+    h.bv()
+        .step_all(&ctx, vec![Msg::Failed(Stream::Values)], vec![], now);
+    h.frame(vec![]);
+    h.bv()
+        .step_all(&ctx, vec![Msg::Opened(Stream::Values)], vec![], now + 1.0);
+    h.frame(vec![]);
+    make(&b, &jar, &mut h.bv().projects, LOSING, &[("main.st", LAMP)]);
+    h.bv().projects.open_file("main.st");
+    settle_box(&b, &jar, &mut h);
+    h.app.chrome.show_code();
+    h.wait(0.3);
+    let wrong = off_for_good(&b, &jar, &mut h, LOSING, "reconnect, reply still out");
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    give(&mut h, reply);
+}
+
+/// A rename the page can refuse for itself (to the name the project has, as
+/// the dialog's Enter sends it, or to a name the page already knows is
+/// taken) is refused before anything is asked: no request goes to the box,
+/// the change held for the project keeps working (Apply writes it), and an
+/// instruction running for it keeps running and is held when it is answered.
+#[test]
+fn on_a_box_a_rename_the_page_can_refuse_asks_nothing_and_changes_nothing() {
+    use crate::instruct_tests::{LAMP, st};
+    let inverted = LAMP.replace("lamp := start;", "lamp := NOT start;");
+    let mut wrong = Vec::new();
+    for to in ["same", "taken"] {
+        let (b, jar) = (Bench::new(), Jar::default());
+        // A change held, and the rename refused: Apply still writes it.
+        let mut h = box_held_named(&b, &jar, LOSING);
+        make(&b, &jar, &mut h.bv().projects, "taken_name", &[("main.st", LAMP)]);
+        open_project_named(&b, &jar, &mut h, LOSING);
+        h.app.chrome.show_code();
+        h.wait(0.3);
+        let target = if to == "same" { LOSING } else { "taken_name" };
+        h.bv().projects.rename(LOSING, target);
+        let asked = carry_out(&b, &jar, &mut h);
+        if asked.iter().any(|(c, _)| format!("{c:?}").starts_with("Rename")) {
+            wrong.push(format!(
+                "{to}: the page asked the box to rename ({} request(s) went)",
+                asked.len()
+            ));
+        }
+        give(&mut h, asked);
+        settle_box(&b, &jar, &mut h);
+        h.apply_by_arrow();
+        settle_box(&b, &jar, &mut h);
+        if on_box(&b, LOSING, "main.st") != inverted {
+            wrong.push(format!(
+                "{to}: the held change does not apply after the refused rename"
+            ));
+        }
+        // An instruction running, the rename refused: it keeps running.
+        let (b, jar) = (Bench::new(), Jar::default());
+        let mut h = box_running(&b, &jar);
+        make(&b, &jar, &mut h.bv().projects, "taken_name", &[("main.st", LAMP)]);
+        open_project_named(&b, &jar, &mut h, LOSING);
+        if !h.bv().instruct.busy() {
+            // The project switch of the setup ended it: start it again.
+            send_on_box(&b, &jar, &mut h);
+        }
+        h.bv().projects.rename(LOSING, target);
+        let asked = carry_out(&b, &jar, &mut h);
+        if asked.iter().any(|(c, _)| format!("{c:?}").starts_with("Rename")) {
+            wrong.push(format!(
+                "{to}, running: the page asked the box to rename ({} request(s) went)",
+                asked.len()
+            ));
+        }
+        give(&mut h, asked);
+        settle_box(&b, &jar, &mut h);
+        if !h.bv().instruct.busy() {
+            wrong.push(format!("{to}: the running instruction ended"));
+        }
+        for _ in 0..3 {
+            let n = h.bv().chat_sent.len();
+            box_answer(&mut h, &st(&inverted));
+            settle_box(&b, &jar, &mut h);
+            h.wait(0.2);
+            if !h.bv().instruct.busy() || h.bv().chat_sent.len() == n {
+                break;
+            }
+        }
+        if h.bv().instruct.pending.is_none() {
+            wrong.push(format!(
+                "{to}: the answer was not held: {:?}",
+                h.bv().instruct.outcome
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A rename to a name the box cannot accept (not a project name: spaces,
+/// a leading dash, too long, empty) is refused by the page before anything
+/// is asked, with a note saying why: no rename goes out, the held change
+/// still applies, and an instruction running keeps running and its answer is
+/// held. Today the box answers 400 and the change becomes discard-only.
+#[test]
+fn on_a_box_a_rename_to_a_name_the_box_cannot_accept_asks_nothing_and_changes_nothing() {
+    use crate::instruct_tests::{LAMP, st};
+    let inverted = LAMP.replace("lamp := start;", "lamp := NOT start;");
+    let long = "a".repeat(60);
+    let mut wrong = Vec::new();
+    for to in ["bad name!", "-dash", long.as_str(), "", "UPPER", "dot.name"] {
+        assert!(
+            !helmsman_project::project_name(to),
+            "setup: {to:?} is not a project name"
+        );
+        let (b, jar) = (Bench::new(), Jar::default());
+        let mut h = box_held_named(&b, &jar, LOSING);
+        h.app.chrome.show_code();
+        h.wait(0.3);
+        h.bv().projects.rename(LOSING, to);
+        let asked = carry_out(&b, &jar, &mut h);
+        if asked.iter().any(|(c, _)| format!("{c:?}").starts_with("Rename")) {
+            wrong.push(format!("{to:?}: a rename went to the box"));
+        }
+        give(&mut h, asked);
+        settle_box(&b, &jar, &mut h);
+        if h.bv().projects.notice.as_ref().is_none_or(|n| n.0.is_empty()) {
+            wrong.push(format!("{to:?}: the page says nothing about why"));
+        }
+        h.apply_by_arrow();
+        settle_box(&b, &jar, &mut h);
+        if on_box(&b, LOSING, "main.st") != inverted {
+            wrong.push(format!("{to:?}: the held change does not apply afterwards"));
+        }
+        let (b, jar) = (Bench::new(), Jar::default());
+        let mut h = box_running(&b, &jar);
+        h.bv().projects.rename(LOSING, to);
+        let asked = carry_out(&b, &jar, &mut h);
+        if asked.iter().any(|(c, _)| format!("{c:?}").starts_with("Rename")) {
+            wrong.push(format!("{to:?}, running: a rename went to the box"));
+        }
+        give(&mut h, asked);
+        settle_box(&b, &jar, &mut h);
+        if !h.bv().instruct.busy() {
+            wrong.push(format!("{to:?}: the running instruction ended"));
+        }
+        for _ in 0..3 {
+            let n = h.bv().chat_sent.len();
+            box_answer(&mut h, &st(&inverted));
+            settle_box(&b, &jar, &mut h);
+            h.wait(0.2);
+            if !h.bv().instruct.busy() || h.bv().chat_sent.len() == n {
+                break;
+            }
+        }
+        if h.bv().instruct.pending.is_none() {
+            wrong.push(format!("{to:?}: the answer was not held"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// While a rename, a delete or a Replace of a project's name has no reply,
+/// Send is off for that project with a reason the engineer can read, and no
+/// request goes to the Agent. Once the reply is in, Send works again.
+#[test]
+fn on_a_box_send_is_off_while_an_act_on_its_project_waits_for_a_reply() {
+    let mut wrong = Vec::new();
+    for how in ["rename", "delete", "replace"] {
+        let (b, jar) = (Bench::new(), Jar::default());
+        let mut h = sheet_page(&b, &jar, crate::instruct_tests::LAMP);
+        h.bv().projects.rename("line", LOSING);
+        settle_box(&b, &jar, &mut h);
+        h.app.chrome.dock(crate::editor::Pane::Claude, true);
+        h.wait(0.2);
+        if h.app.chrome.rect("agent instruction").is_none() {
+            h.press("tab claude");
+        }
+        ask_the_box(&mut h, how, LOSING);
+        h.frame(vec![]);
+        let asked = h.bv().chat_sent.len();
+        h.bv().instruct.draft = "invert the lamp".into();
+        h.frame(vec![]);
+        let why = h.bv().instruct.refusal();
+        match &why {
+            None => wrong.push(format!("{how}: Send is on while the request has no reply")),
+            Some(w) => {
+                let low = w.to_lowercase();
+                if low.contains("agent") || low.contains("generation") {
+                    wrong.push(format!("{how}: the reason is not for the engineer: {w:?}"));
+                }
+            }
+        }
+        h.press("agent send");
+        settle_box(&b, &jar, &mut h);
+        if h.bv().chat_sent.len() != asked {
+            wrong.push(format!("{how}: a request went to the Agent while the act waits"));
+        }
+        // The reply arrives (the box did it): Send is back, when a project is open.
+        if how != "delete" {
+            if how == "replace" {
+                open_project_named(&b, &jar, &mut h, LOSING);
+            }
+            h.bv().instruct.draft = "invert the lamp".into();
+            // Typed: the row's one button is Send again.
+            h.frame(vec![]);
+            h.press("agent send");
+            settle_box(&b, &jar, &mut h);
+            if h.bv().chat_sent.len() == asked {
+                wrong.push(format!("{how}: Send did not come back after the reply"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// After a plain upload raised the name with no request asked (the box had
+/// lost the project behind the page's back and took the upload as new), the
+/// change held for it is discard-only, and its tip does not name a request
+/// the page asked long before (here the rename that gave the project its
+/// name), nor claim a request at all.
+#[test]
+fn on_a_box_a_raised_name_does_not_blame_an_earlier_request() {
+    use crate::instruct_tests::LAMP;
+    let (b, jar) = (Bench::new(), Jar::default());
+    let mut h = box_held_named(&b, &jar, LOSING);
+    // The box loses the project behind the page's back.
+    let gone = PReq::delete(
+        crate::box_projects::PCall::Delete(LOSING.into()),
+        format!("/api/projects/{LOSING}"),
+    );
+    assert!(
+        (200..300).contains(&b.send(&jar, &gone).status),
+        "setup: deleted on the box"
+    );
+    h.bv()
+        .projects
+        .upload(&format!("{LOSING}.zip"), zip_named(LAMP), false);
+    settle_box(&b, &jar, &mut h);
+    open_project_named(&b, &jar, &mut h, LOSING);
+    h.app.chrome.show_code();
+    h.wait(0.3);
+    assert!(drawn_on_page(&h, "agent apply"), "setup: Apply is on the page");
+    let tip = box_tip_of(&mut h, "agent apply").to_lowercase();
+    assert!(!tip.is_empty(), "Apply has a tip");
+    assert!(
+        !tip.contains("rename") && !tip.contains("asked to") && !tip.contains("line to"),
+        "the tip names a request the page did not ask: {tip:?}"
+    );
+    assert!(
+        tip.contains("discard"),
+        "it says the change can only be discarded: {tip:?}"
+    );
+    let before = on_box(&b, LOSING, "main.st");
+    h.press("agent apply");
+    settle_box(&b, &jar, &mut h);
+    assert_eq!(on_box(&b, LOSING, "main.st"), before, "nothing written");
 }
 
 /// One way to ask for a deploy on the page.
@@ -6919,3 +9352,25 @@ fn the_sheet_names_the_outputs_whose_logic_changes() {
 // ---- What the Skipper runs, beside the open project (2026-11-29) ----
 
 mod skipper_running_tests;
+
+// ---- Space over a side pane on a box (Nick, 2026-12-01) ----
+
+mod space_snap_tests;
+
+// ---- A change over the cap goes on in steps, on a box (Nick, 2026-12-02) ----
+
+mod too_big_steps_tests;
+
+// ---- Enter for the deployment, on a box (Nick, 2026-12-03) ----
+
+mod enter_deploy_tests;
+
+// ---- The wait is one line and the most it should take, on a box (Nick,
+// 2026-12-04) ----
+
+mod wait_line_tests;
+
+// ---- Simulated is one entry in the Devices tab, on a box (Nick,
+// 2026-12-05) ----
+
+mod simulated_device_tests;

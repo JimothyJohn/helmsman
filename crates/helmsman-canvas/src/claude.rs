@@ -167,6 +167,22 @@ pub struct Request {
 }
 
 impl Request {
+    /// Sets header `name` to `value` (replacing one already there).
+    pub fn set_header(&mut self, name: &'static str, value: String) {
+        self.headers.retain(|(n, _)| *n != name);
+        self.headers.push((name, value));
+    }
+
+    /// The value of header `name`, when the request has it.
+    #[must_use]
+    #[allow(dead_code)] // what a test reads of a turn
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map(|(_, v)| v.as_str())
+    }
+
     /// Every header, the key's included: for the transport only.
     #[must_use]
     #[cfg_attr(not(any(test, target_arch = "wasm32")), allow(dead_code))]
@@ -183,7 +199,7 @@ impl fmt::Debug for Request {
             .map(|(n, v)| {
                 (
                     *n,
-                    if *n == "x-api-key" {
+                    if *n == "x-api-key" || *n == "x-account-ticket" {
                         "<redacted>"
                     } else {
                         v.as_str()
@@ -585,7 +601,8 @@ impl Answer {
             return;
         }
         let Ok(data) = serde_json::from_str::<Json>(&e.data) else {
-            self.phase = Phase::Failed("the answer stream sent something that is not JSON".into());
+            self.phase =
+                Phase::Failed("the answer came back garbled and could not be read. Try again".into());
             return;
         };
         let kind = data["type"].as_str().unwrap_or(e.name.as_str());
@@ -620,7 +637,7 @@ impl Answer {
             "message_stop" => {
                 self.phase = match self.stop_reason.as_deref() {
                     Some("refusal") => Phase::Failed(
-                        "Claude declined to answer this one. Try rephrasing the question.".into(),
+                        "Helmsman would not answer this one. Say it another way and try again".into(),
                     ),
                     Some("max_tokens" | "model_context_window_exceeded") => Phase::Failed(
                         "the answer ran out of room before the code was finished. A smaller step fits: split the change in two, or ask for one part first".into(),
@@ -630,8 +647,8 @@ impl Answer {
             }
             "error" => {
                 let err = &data["error"];
-                self.phase = Phase::Failed(describe(
-                    err["type"].as_str().unwrap_or("error"),
+                self.phase = Phase::Failed(broke_off(
+                    err["type"].as_str().unwrap_or(""),
                     err["message"].as_str().unwrap_or(""),
                 ));
             }
@@ -656,7 +673,7 @@ impl Answer {
     /// The body ended: an answer without `message_stop` was cut off.
     pub fn end(&mut self) {
         if self.running() {
-            self.phase = Phase::Failed("the answer stopped before it was finished".into());
+            self.phase = Phase::Failed("the answer stopped before it was finished. Try again".into());
         }
     }
 
@@ -673,24 +690,48 @@ impl Answer {
             .unwrap_or("");
         let why = match status {
             _ if kind == FREE_CLOSED => FREE_CLOSED_TEXT.into(),
-            401 => {
-                "The API refused the key (401). Check it, or make a new one at platform.claude.com.".into()
-            }
-            403 => "This key may not use that model (403).".into(),
-            429 => "Rate limited (429): wait a little and ask again.".into(),
-            529 => "The API is overloaded (529): ask again in a moment.".into(),
-            404 if kind.is_empty() => "No such endpoint (404): is the playground proxy still running?".into(),
-            _ => format!(
-                "{} (HTTP {status})",
-                describe(if kind.is_empty() { "error" } else { kind }, msg)
+            _ if kind == "allowance_spent" => crate::accounts::allowance_spent_text(
+                err.as_ref().and_then(|e| e["error"]["resets_at_ms"].as_u64()),
+                crate::sim_projects::wall_ms(),
             ),
+            _ if kind == "sign_in_required" => {
+                "Describe needs you signed in. Sign in at the top right, then try again. Nothing was changed"
+                    .into()
+            }
+            _ if kind == TICKET_TIMEOUT => {
+                "the wait for the account service timed out, so the instruction was not sent again. \
+                 Nothing was changed; try again in a moment"
+                    .into()
+            }
+            _ if kind == "ticket_expired" => {
+                "the sign-in for Describe ran out before the answer came. Try again. Nothing was changed"
+                    .into()
+            }
+            // The free chat has no key on the engineer's computer; a page run
+            // with one of its own does.
+            401 => "the service did not accept this page's access (401). \
+                    If this computer is set up with a key of its own, check it"
+                .into(),
+            403 => "the service would not let this page's access use what it asked for (403). \
+                    If this computer is set up with a key of its own, check it"
+                .into(),
+            429 => "too many requests were sent in a short time (429). Wait a minute and try again".into(),
+            529 => "the service that answers is busy right now. Try again in a moment".into(),
+            404 if kind.is_empty() => "the address requests go to was not found (404). \
+                                       If this page sends through a local proxy, check that it is running"
+                .into(),
+            _ => turned_down(status, msg),
         };
         self.phase = Phase::Failed(why);
     }
 
     /// The request never got an answer (offline, blocked).
     pub fn unreachable(&mut self, why: &str) {
-        self.phase = Phase::Failed(format!("Could not reach the API: {}", clip(why, 200)));
+        self.phase = Phase::Failed(format!(
+            "the request got no answer. Check this computer's network connection; \
+             the service may also be down, so try again in a moment{}",
+            details(why)
+        ));
     }
 
     /// The whole PROGRAM in the answer: see [`extract_program`].
@@ -714,13 +755,47 @@ pub fn truncate_at_boundary(s: &mut String, max: usize) {
     }
 }
 
-fn describe(kind: &str, msg: &str) -> String {
-    let kind = clip(kind, 80);
-    let msg = clip(msg, 300);
-    if msg.is_empty() {
-        kind
+/// The service's own words, kept short, after a plain sentence; nothing
+/// when it said nothing, or when its words name the model's vendor (the
+/// page never does: CLAUDE.md, Voice). A control character becomes a
+/// space, so words either side stay apart.
+fn details(msg: &str) -> String {
+    let spaced: String = msg
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let said = clip(&spaced.split_whitespace().collect::<Vec<_>>().join(" "), 300);
+    let said = said.trim_end_matches('.');
+    let lower = said.to_lowercase();
+    if said.is_empty() || ["anthropic", "claude"].iter().any(|v| lower.contains(v)) {
+        String::new()
     } else {
-        format!("{kind}: {msg}")
+        format!(" (details: {said})")
+    }
+}
+
+/// A refusal with a status the page has no words of its own for: a 4xx
+/// fails again as it was sent, a 5xx is the service's own fault.
+fn turned_down(status: u16, msg: &str) -> String {
+    let what = if (500..600).contains(&status) {
+        format!("the service failed while answering ({status}). Try again in a moment")
+    } else {
+        format!(
+            "the service did not accept the request ({status}), so sending it again as it is will not help. \
+             Say it another way, or report this if it keeps happening"
+        )
+    };
+    format!("{what}{}", details(msg))
+}
+
+/// An error event in the middle of an answer: the answer ends there.
+fn broke_off(kind: &str, msg: &str) -> String {
+    match kind {
+        "overloaded_error" => "the service that answers is busy right now. Try again in a moment".into(),
+        "rate_limit_error" => {
+            "too many requests were sent in a short time. Wait a minute and try again".into()
+        }
+        _ => format!("the answer broke off with an error. Try again{}", details(msg)),
     }
 }
 
@@ -994,6 +1069,89 @@ pub const FREE_CLOSED: &str = "free_chat_closed";
 /// What the Agent tab says then.
 pub const FREE_CLOSED_TEXT: &str = "The free chat is closed for now.";
 
+/// The error type a turn held for a new chat ticket is let go with when
+/// none came in time (made here, never by the service).
+pub const TICKET_TIMEOUT: &str = "ticket_timeout";
+
+/// The longest anything waits for a chat ticket, first or renewed, s.
+pub const TICKET_WAIT_S: u64 = 20;
+
+/// Said when the free chat needs someone signed in and nobody is
+/// (`crate::accounts`).
+pub const SIGN_IN_TEXT: &str = "Sign in to use Describe.";
+
+/// Whether the free chat may be used, as far as accounts go. A build with
+/// no accounts is [`Gate::Off`]: the free chat is as it always was.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Gate {
+    #[default]
+    Off,
+    /// Asking who is signed in, or fetching the chat ticket.
+    Checking,
+    SignedOut,
+    /// The account service did not answer.
+    Unreachable,
+    /// It answered: too many requests (429).
+    Busy,
+    /// It answered: a fault on its side (5xx).
+    Fault,
+    /// It answered with a refusal, someone signed in.
+    Refused,
+    /// It refused this page's question who is signed in: nobody is known
+    /// to be, and the reader cannot put it right.
+    PageRefused,
+    /// Signed in, waiting for the chat ticket.
+    Waiting,
+    /// Signed in, and the chat ticket did not come in [`TICKET_WAIT_S`].
+    TimedOut,
+    /// Signed in with a ticket in hand.
+    Ready,
+}
+
+impl Gate {
+    /// What a failed request to the account service with `status` (0:
+    /// no answer) closes Describe as.
+    #[must_use]
+    pub const fn trouble(status: u16) -> Self {
+        match status {
+            0 => Self::Unreachable,
+            429 => Self::Busy,
+            // An answer that could not be read is the service's fault too.
+            200..=299 | 500.. => Self::Fault,
+            _ => Self::Refused,
+        }
+    }
+
+    /// Why a free-chat turn cannot go now, as far as accounts go.
+    #[must_use]
+    pub const fn blocks(self) -> Option<&'static str> {
+        match self {
+            Self::Off | Self::Ready => None,
+            Self::Checking => Some("Checking who is signed in…"),
+            Self::SignedOut => Some(SIGN_IN_TEXT),
+            Self::Unreachable => Some(
+                "The account service did not answer, so Describe cannot be used now. Check this computer's network connection, then try again in a moment.",
+            ),
+            Self::Busy => Some(
+                "Too many requests went to the account service just now, so Describe cannot be used yet. Nothing was changed; wait a minute, then try again.",
+            ),
+            Self::Fault => Some(
+                "The account service has a problem on its side, so Describe cannot be used now. Nothing was changed; try again in a moment.",
+            ),
+            Self::Refused => Some(
+                "The account service refused Describe for this sign-in. Nothing was changed; sign out, then sign in again.",
+            ),
+            Self::PageRefused => Some(
+                "The account service refused this page, so Describe cannot be used here now. Nothing was changed, and it is not something you can fix from here.",
+            ),
+            Self::Waiting => Some("Waiting for the account service to let Describe run for this sign-in…"),
+            Self::TimedOut => Some(
+                "The wait for the account service timed out, so the instruction was not sent. Nothing was changed; try again in a moment.",
+            ),
+        }
+    }
+}
+
 /// The free chat, as the page knows it. Only the browser's transport and
 /// the tests ever hear from it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1179,6 +1337,8 @@ pub struct Chat {
     pub takes: Takes,
     /// The survey answer went out (it is asked once).
     pub surveyed: bool,
+    /// Whether the free chat may be used as far as accounts go.
+    pub account: Gate,
     seq: u64,
     sse: Sse,
 }
@@ -1215,6 +1375,7 @@ impl Chat {
             free: Free::Checking,
             takes: Takes::default(),
             surveyed: false,
+            account: Gate::Off,
             seq: 0,
             sse: Sse::default(),
         };
@@ -1258,8 +1419,16 @@ impl Chat {
         match (self.proxy, &self.free_base) {
             (Proxy::Yes, _) => Ok(Route::Proxy),
             (Proxy::Checking, _) => Err("Checking for a local proxy…"),
+            // With accounts, the visitor's own key needs no account and
+            // wins over the free chat (docs/decisions/accounts-and-orgs.md).
+            (Proxy::No, Some(_)) if self.account != Gate::Off && self.has_key() => {
+                ApiKey::new(&self.key).map(Route::Direct).ok_or(UNAVAILABLE_TEXT)
+            }
             (Proxy::No, Some(base)) => match self.free {
-                Free::Open => Ok(Route::Free(base.clone())),
+                Free::Open => match self.account.blocks() {
+                    None => Ok(Route::Free(base.clone())),
+                    Some(why) => Err(why),
+                },
                 Free::Checking => Err("Checking the free chat…"),
                 Free::Closed { .. } => Err(FREE_CLOSED_TEXT),
                 Free::Unreachable => Err("The free chat cannot be reached from here."),

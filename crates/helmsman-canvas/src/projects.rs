@@ -118,7 +118,7 @@ impl ProjectRow {
     /// A built-in project: read-only, copied to edit.
     #[must_use]
     pub fn example(&self) -> bool {
-        self.group != Group::Mine
+        self.group == Group::FirstSteps
     }
 }
 
@@ -127,6 +127,10 @@ impl ProjectRow {
 pub enum Group {
     /// The person's own.
     Mine,
+    /// Programs an organization shared with the person as its guest
+    /// (`crate::account_sync`): theirs to open and change, not to rename
+    /// or delete.
+    Shared,
     /// The built-in examples, always in view: a click asks for a name and
     /// makes the person's own copy.
     FirstSteps,
@@ -235,6 +239,9 @@ pub struct Listing<'a> {
     pub deploy: Result<(), String>,
 }
 
+/// Why a kept file is greyed.
+pub const KEPT_TIP: &str = "Helmsman does not use this file. It stays with the project and is never built or run. It cannot be opened or edited here; right-click to delete it.";
+
 /// Which name the sidebar's text field is for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Naming {
@@ -279,6 +286,13 @@ pub struct FilesUi {
     pub clipboard: Option<(String, String)>,
     /// The name popup just opened: its field takes the keyboard.
     pub focus_name: bool,
+    /// A line under a project's row, by project (the simulation signed in
+    /// to an account: whose it is, whether it is saved there).
+    pub notes: std::collections::BTreeMap<String, String>,
+    /// The name a project's row shows, by project, where it is not the
+    /// project's own (a program in the account keeps its own name; this
+    /// browser stores it under one a file name can hold).
+    pub titles: std::collections::BTreeMap<String, String>,
 }
 
 /// The name the popup uses for what was typed (Nick, 2026-11-24: "let
@@ -384,7 +398,12 @@ impl FilesUi {
                 continue;
             }
             let open = l.open == Some(p.name.as_str());
-            let mut text = format!("{} {}", if open { "▾" } else { "▸" }, p.name);
+            let title = self.titles.get(&p.name);
+            let mut text = format!(
+                "{} {}",
+                if open { "▾" } else { "▸" },
+                title.map_or(p.name.as_str(), String::as_str)
+            );
             if p.running {
                 text.push_str("  ● running");
             }
@@ -397,10 +416,18 @@ impl FilesUi {
             let tip = if p.example() {
                 let title = example_title(&p.name).unwrap_or(&p.name);
                 format!("{title}: click to make your own copy of this example, under a name you choose.")
+            } else if p.group == Group::Shared {
+                "Shared with you: open it to change it. Right-click to copy it.".into()
             } else if open {
                 "Your program, open. Right-click to copy, rename or delete it.".into()
             } else {
                 "Your program: click to open it. Right-click to copy, rename or delete it.".into()
+            };
+            // A cut row's whole name is always in its tip.
+            let tip = match title {
+                Some(title) => format!("{title}, kept in this browser as {}. {tip}", p.name),
+                None if p.example() => tip,
+                None => format!("{}. {tip}", p.name),
             };
             let r = if p.running && open {
                 // The running program, open: an arrow beside it deploys
@@ -409,6 +436,13 @@ impl FilesUi {
                 // long one cannot widen the pane.
                 ui.horizontal(|ui| {
                     let room = ui.available_width() - glyphs::ROW - ui.spacing().item_spacing.x;
+                    // A snap leaves the name whole beside the arrow. The label
+                    // pads its text by the button padding on both sides.
+                    crate::editor::snap_wants(
+                        ui,
+                        text.clone(),
+                        room.max(40.0) - 2.0 * ui.spacing().button_padding.x,
+                    );
                     let r = ui
                         .scope(|ui| {
                             ui.set_max_width(room.max(40.0));
@@ -423,9 +457,23 @@ impl FilesUi {
                 })
                 .inner
             } else {
-                ui.selectable_label(open, text).tip(tip.as_str())
+                // A long name is cut, never wrapped: a wrap leaves the
+                // arrow alone on the line above it.
+                ui.scope(|ui| {
+                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+                    ui.selectable_label(open, text).tip(tip.as_str())
+                })
+                .inner
             };
             chrome.hit(format!("project {}", p.name), r.rect);
+            if let Some(note) = self.notes.get(&p.name) {
+                ui.indent(("note-of", &p.name), |ui| {
+                    let n = ui
+                        .add(egui::Label::new(RichText::new(note).color(t.muted)).truncate())
+                        .tip(note.as_str());
+                    chrome.hit(format!("project note {}", p.name), n.rect);
+                });
+            }
             if p.example() {
                 if r.clicked() {
                     let name = free_name(l, &p.name);
@@ -456,10 +504,16 @@ impl FilesUi {
             // (Nick, 2026-11-02).
             let can_write = l.write.is_ok();
             let mine = !p.example();
-            let or_why = |tip: &str| match (&l.write, mine) {
-                (Err(why), _) => why.clone(),
-                (Ok(()), false) => "A built-in example stays as it is: copy it first.".to_string(),
-                (Ok(()), true) => tip.to_string(),
+            // A program shared with the person is theirs to change, not to
+            // rename or delete.
+            let own = p.group == Group::Mine;
+            let or_why = |tip: &str| match (&l.write, mine, own) {
+                (Err(why), _, _) => why.clone(),
+                (Ok(()), false, _) => "A built-in example stays as it is: copy it first.".to_string(),
+                (Ok(()), true, false) => {
+                    "Shared with you: only its organization renames or deletes it.".to_string()
+                }
+                (Ok(()), true, true) => tip.to_string(),
             };
             r.context_menu(|ui| {
                 if menu_item(
@@ -480,7 +534,7 @@ impl FilesUi {
                     chrome,
                     "menu rename project",
                     "Rename project…",
-                    can_write && mine,
+                    can_write && own,
                     &or_why("Gives the project a new name."),
                 ) {
                     self.ask(Naming::RenameProject(p.name.clone()), &p.name);
@@ -490,7 +544,7 @@ impl FilesUi {
                     chrome,
                     "menu delete project",
                     "Delete project…",
-                    can_write && mine,
+                    can_write && own,
                     &or_why("Deletes the project and all its files, asked first."),
                 ) {
                     self.naming = None;
@@ -591,6 +645,42 @@ impl FilesUi {
             }
         }
         for (f, dirty) in rows {
+            // A file this release has no use for (a newer release's) is
+            // listed, greyed and shut: it is kept with the project, not
+            // opened or edited.
+            if helmsman_project::kept_name(f) {
+                let r = ui
+                    .add(
+                        egui::Label::new(RichText::new(f).color(t.muted))
+                            .truncate()
+                            .sense(egui::Sense::click()),
+                    )
+                    .tip(KEPT_TIP);
+                chrome.hit(format!("file {f}"), r.rect);
+                // The row last clicked is this one, which nothing
+                // deletes: the Delete key must not fall back on the row
+                // clicked before it.
+                if r.clicked() {
+                    self.picked = Some(Picked::Gone);
+                }
+                // Its menu removes it and does nothing else: there is
+                // nothing here to open, copy or rename.
+                let tip = if is_example {
+                    "A built-in example stays as it is: copy the project first."
+                } else {
+                    l.write
+                        .as_ref()
+                        .err()
+                        .map_or("Deletes the file, asked first.", String::as_str)
+                };
+                r.context_menu(|ui| {
+                    if menu_item(ui, chrome, "menu delete", "Delete…", can_write, tip) {
+                        self.naming = None;
+                        self.confirm = Some(Act::DeleteFile(f.clone()));
+                    }
+                });
+                continue;
+            }
             let here = l.current == Some(f.as_str());
             let runs = l.running && f == helmsman_project::MAIN && !l.files.is_empty();
             let text = format!(
@@ -722,13 +812,19 @@ impl FilesUi {
         }
         let mine = |name: &str| l.projects.iter().any(|p| p.name == name && !p.example());
         let open_mine = l.open.filter(|o| mine(o));
+        // A shared program is not the person's to delete.
+        let own = |name: &str| {
+            l.projects
+                .iter()
+                .any(|p| p.name == name && p.group == Group::Mine)
+        };
         match &self.picked {
             Some(Picked::File { project, file }) => (open_mine == Some(project.as_str())
                 && l.files.iter().any(|(n, _)| n == file))
             .then(|| Act::DeleteFile(file.clone())),
-            Some(Picked::Project(p)) => mine(p).then(|| Act::DeleteProject(p.clone())),
+            Some(Picked::Project(p)) => own(p).then(|| Act::DeleteProject(p.clone())),
             Some(Picked::Gone) => None,
-            None => open_mine.map(|o| Act::DeleteProject(o.into())),
+            None => l.open.filter(|o| own(o)).map(|o| Act::DeleteProject(o.into())),
         }
     }
 
@@ -1184,6 +1280,11 @@ fn group_header(ui: &mut egui::Ui, chrome: &mut Chrome, g: Group, count: usize) 
             "files head mine",
             "The programs you made or copied. Right-click one to copy, rename or delete it.",
         ),
+        Group::Shared => (
+            "Shared with you",
+            "files head shared",
+            "Programs an organization shared with you. Changes you save go to that organization's copy.",
+        ),
         Group::FirstSteps => (
             "Examples",
             "files head examples",
@@ -1191,7 +1292,7 @@ fn group_header(ui: &mut egui::Ui, chrome: &mut Chrome, g: Group, count: usize) 
         ),
     };
     let folded = chrome.files_folded(g);
-    if g == Group::FirstSteps {
+    if g != Group::Mine {
         ui.add_space(4.0);
     }
     let arrow = if folded { "▸" } else { "▾" };

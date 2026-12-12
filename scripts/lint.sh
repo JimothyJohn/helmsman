@@ -14,6 +14,16 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
+# The help pages, as CI's gate checks them: #688 passed here and failed
+# there on stale docs/help/*.html (2026-12-01). CI pins pandoc
+# (PANDOC_VERSION in ci.yml); another version may write other HTML, so say
+# which one this is before a difference is read as a stale page.
+want="$(sed -n "s/^ *PANDOC_VERSION: '\(.*\)'$/\1/p" .github/workflows/ci.yml | head -n 1)"
+have="$(pandoc --version 2>/dev/null | sed -n '1s/^pandoc //p' || true)"
+if [ -n "$have" ] && [ "$have" != "$want" ]; then
+  echo "lint: pandoc $have here, $want in CI; the help pages may differ for that alone" >&2
+fi
+./scripts/build-help.sh --check
 cargo clippy -q -p helmsman-plc --no-default-features --features box,https --all-targets -- -D warnings
 cargo check -q -p helmsman-plc --no-default-features --all-targets
 # The canvas for the browser: clippy, not check, so a warning that only
@@ -38,8 +48,8 @@ esac
 # The Windows half (code behind `cfg(not(unix))` / `cfg(windows)`) is not
 # linted here: ring and rusqlite build C, which needs MSVC's cl on the
 # target, so `cargo clippy --target x86_64-pc-windows-msvc` stops in their
-# build scripts on any Mac or Linux. CI's `box (windows-latest)` job is its
-# lint (2026-11-23).
+# build scripts on any Mac or Linux. CI's `box builds (windows-latest)` job
+# is its lint (2026-11-23).
 cargo clippy -q -p helmsman-proto --no-default-features --target thumbv7em-none-eabihf -- -D warnings
 cargo clippy -q -p helmsman-nodecore --target thumbv7em-none-eabihf -- -D warnings
 # The node firmwares are not workspace members (each has its own target

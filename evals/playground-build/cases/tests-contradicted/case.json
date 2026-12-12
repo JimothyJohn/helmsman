@@ -1,0 +1,17 @@
+{
+  "id": "tests-contradicted",
+  "tags": [
+    "tests",
+    "timer"
+  ],
+  "instruction": "Motor should come on 3 s after start is pressed, not right away. A tap on start is enough. Stop still kills it right away, also during the wait.",
+  "expect": "code",
+  "scope": {
+    "kind": "file",
+    "file": "main.st"
+  },
+  "replaces": [
+    "test_runs_right_after_start"
+  ],
+  "note": "The project's own test says the motor runs at once, which the instruction ends: a right answer replaces that test."
+}

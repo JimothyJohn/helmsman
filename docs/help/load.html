@@ -139,8 +139,8 @@ Nothing runs that was not approved under the policy. See <a
 href="box.html">On a box</a>.</li>
 <li><strong>Watch it run.</strong> The diagram is live: inputs and
 outputs show their real state, and the trend along the bottom streams.
-The Monitor (the Editor | Monitor toggle) shows one tile per program
-with its state.</li>
+The Monitor (the Editor | Monitor toggle) says whether everything is OK
+and shows one tile per program with its outputs.</li>
 </ol>
 <p>A deploy keeps every variable whose name and type did not change, so
 a counter or a recipe step carries over; the rest start from their
@@ -158,9 +158,9 @@ type) and deploy again. The Describe tab can fix them for you from a
 description.</li>
 <li><strong>A file someone else saved since you opened it</strong> is
 refused alone and offers Reload; the other files land.</li>
-<li><strong>"stopped: its outputs are at their safe values"</strong> in
-the Log, right after a deploy. The program loaded, but a signal it reads
-has no value, usually because the device that supplies it is down. The
+<li><strong>A program that shows held</strong> in the Log, right after a
+deploy. The program loaded, but a signal it reads has no value, usually
+because the device that supplies it is down. The
 <strong>Devices</strong> tab shows each link, up or down, and why; once
 the device answers, the program runs on its own.</li>
 <li><strong>The box does not answer.</strong> The header says so, the

@@ -1,0 +1,12 @@
+{
+  "id": "new-one-shot",
+  "tags": [
+    "new",
+    "timer"
+  ],
+  "instruction": "horn output sounds for 2 s each time input door goes from closed to open (door TRUE = open). holding the door open must not re-sound it",
+  "expect": "code",
+  "scope": {
+    "kind": "new"
+  }
+}
