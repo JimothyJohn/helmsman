@@ -2466,3 +2466,333 @@ fn deploy_stays_on_for_a_skipper_when_the_box_already_runs_the_program() {
     r.only_what_was_replayed("the box runs it already");
     assert_eq!(r.sk.view.module.as_ref().unwrap().source, WITH_PARAM);
 }
+
+// ---- Round 5: the read after a save-out ending, read again while the
+// Skipper restarts; N2's safety; N5's refused Deploy ----
+
+/// The read of the Skipper's list an ended deploy makes after its end.
+fn is_read_after(q: &PReq) -> bool {
+    matches!(q.call, crate::box_projects::PCall::NodeListAfter(_))
+}
+
+/// A deploy's read of the Skipper's list before one of its writes.
+fn is_recheck(q: &PReq) -> bool {
+    matches!(q.call, crate::box_projects::PCall::NodeRecheck)
+}
+
+/// How many reads after the end went to the Skipper.
+fn reads_after(r: &Rig) -> usize {
+    r.sk.calls.iter().filter(|q| is_read_after(q)).count()
+}
+
+/// The page's message, whatever state it is in.
+fn message(r: &Rig) -> String {
+    match r.deploy() {
+        Deploy::Failed(w) | Deploy::Done(w) => w.clone(),
+        other => format!("{other:?}"),
+    }
+}
+
+/// After a save-out ending the Skipper restarts on the list and does not
+/// answer for a while: the page says the list could not be read yet and
+/// reads it again; once the Skipper answers, the text names the list it
+/// has and no longer says it could not be read. Page time only.
+#[test]
+fn the_read_after_a_save_out_ending_is_made_again_until_the_skipper_answers() {
+    let mut r = ended_with_the_save_out(false);
+    // Down for 9 s more: several reads go unanswered.
+    r.sk.back_at = Some(r.h.time + 9.0);
+    let mut said_yet = false;
+    for _ in 0..12 {
+        r.steps(1);
+        let low = message(&r).to_lowercase();
+        if low.contains("could not be read yet") && low.contains("reads it again") {
+            said_yet = true;
+        }
+        assert!(
+            !low.contains("ran out"),
+            "a few reads unanswered is no wait run out: {low}"
+        );
+    }
+    assert!(
+        said_yet,
+        "while it restarts: could not be read yet, read again: {}",
+        message(&r)
+    );
+    r.steps(30);
+    let n = reads_after(&r);
+    assert!(n >= 3, "read again while it restarted: {n} reads");
+    let case = "the Skipper back after a few reads";
+    let why = r.reason(case);
+    let low = why.to_lowercase();
+    assert!(!low.contains("could not be read"), "{case}: {why}");
+    assert!(
+        low.contains("the skipper has the new i/o list"),
+        "{case}: names the list: {why}"
+    );
+    // Nothing more is read once it answered.
+    r.steps(30);
+    assert_eq!(reads_after(&r), n, "{case}: no read after the answer");
+    // The save's own answer, late, does not undo it.
+    r.late(is_list_save);
+    let why = r.reason(case);
+    assert!(
+        why.to_lowercase().contains("the skipper has the new i/o list")
+            && !why.to_lowercase().contains("could not be read"),
+        "{case}, the save's answer after: {why}"
+    );
+    r.only_what_was_replayed(case);
+    assert!(
+        !r.sk
+            .writes
+            .iter()
+            .any(|(w, _)| matches!(w, Write::Program { .. })),
+        "{case}: an ended deploy sends no program"
+    );
+}
+
+/// A Skipper that never answers again: at most 15 reads, then the text
+/// says the wait ran out after that many reads and to look at the
+/// Skipper; after that nothing more is read and nothing is written.
+#[test]
+fn the_reads_after_a_save_out_ending_stop_after_fifteen() {
+    let mut r = ended_with_the_save_out(false);
+    r.sk.back_at = Some(r.h.time + 100_000.0);
+    let writes = r.sk.writes.len();
+    r.steps(120);
+    let n = reads_after(&r);
+    assert!((2..=15).contains(&n), "read again, at most 15 times: {n} reads");
+    let case = "a Skipper that never answers";
+    let why = r.reason(case);
+    let low = why.to_lowercase();
+    assert!(
+        low.contains("ran out") && low.contains(&format!("after {n} reads")),
+        "{case}: the wait ran out after the reads made ({n}): {why}"
+    );
+    assert!(low.contains("look at the skipper"), "{case}: {why}");
+    assert!(
+        !low.contains("reads it again"),
+        "{case}: no more reads promised: {why}"
+    );
+    r.steps(120);
+    assert_eq!(reads_after(&r), n, "{case}: nothing read after the wait ran out");
+    assert_eq!(r.sk.writes.len(), writes, "{case}: nothing written");
+    assert_eq!(message(&r), why, "{case}: the text stays");
+}
+
+/// What the page does next, by name.
+type MoveOn = (&'static str, fn(&mut Rig));
+
+/// While the page reads an ended deploy's list again, another project, a
+/// start over or a new deploy ends those reads: none goes out after it.
+#[test]
+fn the_reads_after_a_save_out_ending_stop_when_the_page_moves_on() {
+    let acts: [MoveOn; 2] = [
+        ("another project", |r| r.p().open_project("other")),
+        ("start over", |r| r.p().start_over()),
+    ];
+    let mut went = Vec::new();
+    for (what, act) in acts {
+        let mut r = ended_with_the_save_out(false);
+        r.sk.back_at = Some(r.h.time + 100_000.0);
+        r.steps(9);
+        let before = reads_after(&r);
+        assert!(before >= 2, "setup: {what}: read again ({before})");
+        act(&mut r);
+        r.steps(80);
+        let after = reads_after(&r);
+        if after != before {
+            went.push(format!("{what}: {} more reads after it", after - before));
+        }
+    }
+    assert!(
+        went.is_empty(),
+        "an ended deploy's reads went out after the page moved on: {went:?}"
+    );
+}
+
+/// A new deploy while an ended deploy's read is still out (held): no
+/// read of the ended deploy goes out after the new deploy starts, and
+/// that read's late answer, another list, is not taken for the new
+/// deploy's: it goes to its end and its message stays.
+#[test]
+fn a_new_deploy_ends_the_reads_of_an_ended_one_and_takes_none_of_their_answers() {
+    let mut r = Rig::recording();
+    r.deploy_until(is_list_save);
+    r.sk.hold = Some(is_read_after);
+    r.p().open_file("main.st");
+    r.p().current_mut().unwrap().text = second();
+    r.steps(4);
+    assert!(!r.deploy().busy(), "setup: it ended: {:?}", r.deploy());
+    r.late(is_list_save);
+    // Unanswered reads while it restarts, until one is carried while it is
+    // back: that one stays held.
+    let mut held_ok = false;
+    for _ in 0..30 {
+        if let Some(at) = r.sk.late.iter().position(|(q, _)| is_read_after(q)) {
+            if r.sk.late[at].1.status == 200 {
+                held_ok = true;
+                break;
+            }
+            answer_late(&mut r.sk, &mut r.h, is_read_after);
+        }
+        r.steps(1);
+    }
+    assert!(
+        held_ok,
+        "setup: a read after the end is held, carried: {:?}",
+        r.deploy()
+    );
+    r.sk.hold = None;
+    r.sk.writes.clear();
+    // The sheet forgets the calls made before it: what follows is counted.
+    r.press_deploy();
+    let before = 0;
+    r.steps(80);
+    let case = "a new deploy";
+    let Deploy::Done(done) = r.deploy().clone() else {
+        panic!("setup: {case}: it is done: {:?}", r.deploy())
+    };
+    assert_eq!(
+        reads_after(&r),
+        before,
+        "{case}: an ended deploy's read went out after it"
+    );
+    // The ended deploy's held read answers: another list.
+    let at = r.sk.late.iter().position(|(q, _)| is_read_after(q)).unwrap();
+    r.sk.late[at].1.body = r.sk.late[at].1.body.replace("light_switch", "other_switch");
+    answer_late(&mut r.sk, &mut r.h, is_read_after);
+    r.steps(40);
+    assert_eq!(r.deploy(), &Deploy::Done(done), "{case}: its message stays");
+    assert_eq!(reads_after(&r), before, "{case}: nothing read after");
+}
+
+/// N5, the second case: after a save-out ending, Deploy is pressed while
+/// the page has no Skipper list (it lost it in the restart) and is
+/// refused as not read. The ended deploy's late answers (the save's, the
+/// read's) never replace that refusal.
+#[test]
+fn a_late_answer_of_an_ended_deploy_never_replaces_a_refused_deploys_message() {
+    let mut r = ended_with_the_save_out(true);
+    r.steps(20);
+    r.h.bv().state.io_map = None;
+    r.h.bv().projects.node_map = None;
+    r.h.press("code deploy");
+    r.steps(1);
+    let refused = message(&r);
+    assert!(
+        refused.to_lowercase().contains("not been read"),
+        "setup: Deploy is refused as not read: {refused}"
+    );
+    answer_late(&mut r.sk, &mut r.h, is_list_save);
+    assert_eq!(message(&r), refused, "the save's late answer");
+    answer_late(&mut r.sk, &mut r.h, is_list_read);
+    assert_eq!(message(&r), refused, "the read's late answer");
+}
+
+/// N2's safety. When the list read back is the list sent, the deploy goes
+/// on, and the Skipper's list is still read again before the program goes;
+/// when that read shows another list, nothing more is sent and the page
+/// says the list changed, never that nothing was sent.
+#[test]
+fn after_the_read_back_the_list_is_still_read_again_before_the_program() {
+    for changed in [false, true] {
+        let case = format!("the read before the program shows another list: {changed}");
+        let mut r = Rig::recording();
+        r.deploy_until(is_list_save);
+        let saved = r.sk.view.io_map.clone();
+        let rechecks = r.sk.calls.iter().filter(|q| is_recheck(q)).count();
+        r.sk.cut_stream = true;
+        if changed {
+            r.sk.hold = Some(is_recheck);
+        }
+        for _ in 0..60 {
+            r.steps(1);
+            if r.h.bv().state.io_map.as_deref() == Some(saved.as_str()) {
+                break;
+            }
+        }
+        assert_eq!(
+            r.h.bv().state.io_map.as_deref(),
+            Some(saved.as_str()),
+            "setup: {case}: the page read the list it sent"
+        );
+        if changed {
+            for _ in 0..40 {
+                if r.sk.late.iter().any(|(q, _)| is_recheck(q)) {
+                    break;
+                }
+                r.steps(1);
+            }
+            r.sk.hold = None;
+            let at =
+                r.sk.late
+                    .iter()
+                    .position(|(q, _)| is_recheck(q))
+                    .unwrap_or_else(|| {
+                        panic!("{case}: no read of the list before the program: {:?}", r.deploy())
+                    });
+            r.sk.late[at].1.body = r.sk.late[at].1.body.replace("light_switch", "other_switch");
+            answer_late(&mut r.sk, &mut r.h, is_recheck);
+            r.steps(40);
+            assert!(
+                !r.sk
+                    .writes
+                    .iter()
+                    .any(|(w, _)| matches!(w, Write::Program { .. })),
+                "{case}: the program went on another list: {:?}",
+                r.deploy()
+            );
+            says_the_save_went(&mut r, &case, None);
+            let why = r.reason(&case);
+            assert!(
+                why.to_lowercase().contains("chang"),
+                "{case}: says it changed: {why}"
+            );
+        } else {
+            r.late(is_list_save);
+            r.steps(40);
+            assert!(
+                r.sk.calls.iter().filter(|q| is_recheck(q)).count() > rechecks,
+                "{case}: the list was read again before the program"
+            );
+            assert!(matches!(r.deploy(), Deploy::Done(_)), "{case}: {:?}", r.deploy());
+        }
+    }
+}
+
+/// N2's other side: the list read back is the list sent with one line
+/// otherwise (another screen changed it): that is no save landed; the
+/// deploy ends with the save out and sends no program.
+#[test]
+fn a_read_back_one_line_off_the_list_sent_ends_the_deploy() {
+    let mut r = Rig::recording();
+    r.deploy_until(is_list_save);
+    r.sk.view.io_map = r.sk.view.io_map.replace("light_switch", "light_swatch");
+    let seen = r.sk.view.io_map.clone();
+    r.sk.cut_stream = true;
+    for _ in 0..60 {
+        r.steps(1);
+        if r.h.bv().state.io_map.as_deref() == Some(seen.as_str()) {
+            break;
+        }
+    }
+    let case = "a read back one line off";
+    assert_eq!(
+        r.h.bv().state.io_map.as_deref(),
+        Some(seen.as_str()),
+        "setup: {case}: the page read it"
+    );
+    r.late(is_list_save);
+    r.steps(40);
+    assert!(
+        !r.sk
+            .writes
+            .iter()
+            .any(|(w, _)| matches!(w, Write::Program { .. })),
+        "{case}: the program went: {:?}",
+        r.deploy()
+    );
+    assert!(!matches!(r.deploy(), Deploy::Done(_)), "{case}: {:?}", r.deploy());
+    says_the_save_went(&mut r, case, None);
+}
