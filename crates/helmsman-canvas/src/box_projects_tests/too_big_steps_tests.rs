@@ -2084,29 +2084,28 @@ fn on_a_box_a_budget_stop_whose_why_cannot_be_read_still_splits_the_step() {
         let mut h = box_page(&b, &jar);
         let mut sent = Vec::new();
         box_step_two_asked(&b, &jar, &mut h, &mut sent);
-        let more = match why {
-            Some(why) => box_stopped(&b, &jar, &mut h, &mut sent, "budget", why),
-            None => {
-                use crate::box_agent::Incoming;
-                let n = asked(&mut h);
-                let seq = h.bv().chat_sent.last().expect("a message").seq;
-                let ev = |name: &str, d: Json| format!("event: {name}\ndata: {d}\n\n");
-                let body = [
-                    ev("session", serde_json::json!({"id": "s1"})),
-                    ev(
-                        "text",
-                        serde_json::json!({ "delta": "Why: x.\n\n```st\nPROGRAM lamp\n" }),
-                    ),
-                    ev("done", serde_json::json!({"stop": "budget"})),
-                ]
-                .concat();
-                h.bv().agent.apply(Incoming::Chunk { seq, text: body });
-                h.bv().agent.apply(Incoming::End { seq });
-                sent.extend(settle_box(&b, &jar, &mut h));
-                h.wait(0.2);
-                sent.extend(settle_box(&b, &jar, &mut h));
-                asked(&mut h) - n
-            }
+        let more = if let Some(why) = why {
+            box_stopped(&b, &jar, &mut h, &mut sent, "budget", why)
+        } else {
+            use crate::box_agent::Incoming;
+            let n = asked(&mut h);
+            let seq = h.bv().chat_sent.last().expect("a message").seq;
+            let ev = |name: &str, d: Json| format!("event: {name}\ndata: {d}\n\n");
+            let body = [
+                ev("session", serde_json::json!({"id": "s1"})),
+                ev(
+                    "text",
+                    serde_json::json!({ "delta": "Why: x.\n\n```st\nPROGRAM lamp\n" }),
+                ),
+                ev("done", serde_json::json!({"stop": "budget"})),
+            ]
+            .concat();
+            h.bv().agent.apply(Incoming::Chunk { seq, text: body });
+            h.bv().agent.apply(Incoming::End { seq });
+            sent.extend(settle_box(&b, &jar, &mut h));
+            h.wait(0.2);
+            sent.extend(settle_box(&b, &jar, &mut h));
+            asked(&mut h) - n
         };
         assert_eq!(
             more,
