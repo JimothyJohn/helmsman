@@ -857,3 +857,149 @@ fn on_a_box_a_held_design_batch_ended_early_keeps_its_count_after_an_instruction
         );
     }
 }
+
+/// The box's page drawn at the default window (1400 x 1180) and panel
+/// widths, the Describe tab up: every piece of text drawn inside the
+/// control `key`, with the colours it was drawn in and whether it was cut
+/// short.
+fn drawn_in_on_box(v: &mut BoxView, key: &str) -> Vec<(String, Vec<egui::Color32>, bool)> {
+    use egui::{Color32, Event, Modifiers, PointerButton, Pos2, RawInput, Rect, Shape, Vec2};
+    type Drawn = Vec<(String, Vec<Color32>, bool)>;
+    fn walk(s: &Shape, r: Rect, out: &mut Drawn) {
+        match s {
+            Shape::Vec(v) => v.iter().for_each(|s| walk(s, r, out)),
+            Shape::Text(t) if r.expand(2.0).contains(t.visual_bounding_rect().center()) => {
+                let colors = t
+                    .galley
+                    .job
+                    .sections
+                    .iter()
+                    .map(|s| {
+                        if s.format.color == Color32::PLACEHOLDER {
+                            t.fallback_color
+                        } else {
+                            s.format.color
+                        }
+                    })
+                    .collect();
+                out.push((t.galley.text().to_string(), colors, t.galley.elided));
+            }
+            _ => {}
+        }
+    }
+    let ctx = egui::Context::default();
+    let mut chrome = crate::editor::Chrome::default();
+    chrome.msgs = false;
+    chrome.dock(crate::editor::Pane::Claude, true);
+    let mut time = 0.0;
+    let mut frame = |v: &mut BoxView, chrome: &mut crate::editor::Chrome, events: Vec<Event>| {
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1400.0, 1180.0))),
+            time: Some(time),
+            events,
+            ..Default::default()
+        };
+        time += 1.0 / 60.0;
+        chrome.hits.clear();
+        let mut out = ctx.run_ui(input, |ui| v.show(ui, chrome));
+        out.textures_delta.clear();
+        out.shapes
+    };
+    frame(v, &mut chrome, vec![]);
+    let mut shapes = frame(v, &mut chrome, vec![]);
+    if chrome.rect("agent result").is_none()
+        && let Some(r) = chrome.rect("tab claude")
+    {
+        let at = r.center();
+        let press = |pressed| Event::PointerButton {
+            pos: at,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        for e in [
+            vec![Event::PointerMoved(at)],
+            vec![press(true)],
+            vec![press(false)],
+            vec![],
+        ] {
+            shapes = frame(v, &mut chrome, e);
+        }
+    }
+    let r = chrome.rect(key).unwrap_or_else(|| {
+        let keys: Vec<&String> = chrome.hits.iter().map(|(k, _)| k).collect();
+        panic!("no {key} on the box's page: {keys:?}")
+    });
+    let mut out = Vec::new();
+    for c in &shapes {
+        walk(&c.shape, r, &mut out);
+    }
+    out
+}
+
+/// The reviewer, 2026-12-12 (Important), on a box: a three-step design's
+/// batch whose step 2 runs out of room on its ask and on its retry ends
+/// held; once applied, the head line the box's page draws says step 2
+/// was not done and to build again, whole and in the warning ink; it
+/// says no check did not pass (none failed), so no count of checks takes
+/// in the "Not done" lines.
+#[test]
+fn on_a_box_a_design_batch_ended_early_and_applied_heads_with_the_step_not_done_not_a_failed_check() {
+    let b = Bench::new();
+    let jar = Jar::default();
+    let (mut v, ctx) = with_project(&b, &jar);
+    let text = crate::design_page_tests::three_step_design();
+    v.design.read = Some(crate::design_step::Read::new(text, 1, "A lamp.".into()));
+    v.keep_design();
+    run(&b, &jar, &mut v, &ctx);
+    v.build_design(&ctx);
+    agent_reply(&mut v, &answer(&horn(), &horn_follows()));
+    run(&b, &jar, &mut v, &ctx);
+    agent_cut_off(&mut v);
+    run(&b, &jar, &mut v, &ctx);
+    agent_cut_off(&mut v);
+    run(&b, &jar, &mut v, &ctx);
+    assert!(!v.instruct.busy(), "the batch ended: {:?}", v.instruct.outcome);
+    crate::box_projects_tests::apply_on_box(&mut v);
+    run(&b, &jar, &mut v, &ctx);
+    assert_eq!(file(&b, "lamp", "main.st"), horn(), "step 1 is in the program");
+    let head = drawn_in_on_box(&mut v, "agent result");
+    let text = head
+        .iter()
+        .map(|(t, ..)| t.as_str())
+        .collect::<Vec<_>>()
+        .join(" ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let low = text.to_lowercase();
+    assert!(!text.is_empty(), "a head line is drawn");
+    assert!(
+        !low.contains("did not pass") && !low.contains("check failed") && !low.contains("checks failed"),
+        "no check failed, so the head does not say one did not pass: {text:?}"
+    );
+    assert!(
+        low.contains("step 2 was not done"),
+        "the head says step 2 was not done: {text:?}"
+    );
+    assert!(
+        text.contains("Build again for the rest."),
+        "the head says what to do next: {text:?}"
+    );
+    assert!(
+        head.iter().all(|(.., elided)| !elided),
+        "the head is whole, not cut short: {text:?}"
+    );
+    let warn = crate::st_view::brand::WARN;
+    let is_warn = |c: egui::Color32| {
+        [true, false]
+            .into_iter()
+            .any(|dark| crate::theme::Theme::for_mode(dark).ink(warn) == c)
+    };
+    assert!(
+        head.iter()
+            .all(|(_, colors, _)| colors.iter().all(|c| is_warn(*c))),
+        "the head is in the warning ink, not as plain success: {:?}",
+        head.iter().map(|(t, c, _)| (t, c)).collect::<Vec<_>>()
+    );
+}

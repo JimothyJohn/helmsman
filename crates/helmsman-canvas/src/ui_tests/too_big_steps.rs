@@ -3262,3 +3262,333 @@ fn a_new_projects_name_prompt_after_a_plan_ended_early_fits_the_right_panel_at_i
         crate::editor::RIGHT_W
     );
 }
+
+// ---- The head line of a plan that ended early (the reviewer, 2026-12-12,
+// Important). Once the steps written are in the program (a new project
+// named after an early end, a design batch ended early and applied), the
+// head line the page DRAWS says which step was not done and what to do
+// next, in the warning tone; it never says a check did not pass for a
+// step that was not done, and no count of checks includes the "Not done"
+// lines; real check warnings still show as check warnings. ----
+
+/// Every piece of text drawn inside the control `key` in the last frame:
+/// its words, the colours it was drawn in, whether it was cut short.
+pub(super) fn drawn_in(h: &Harness, key: &str) -> Vec<(String, Vec<eframe::egui::Color32>, bool)> {
+    use eframe::egui::{Color32, Rect, Shape};
+    type Drawn = Vec<(String, Vec<Color32>, bool)>;
+    fn walk(s: &Shape, r: Rect, out: &mut Drawn) {
+        match s {
+            Shape::Vec(v) => v.iter().for_each(|s| walk(s, r, out)),
+            Shape::Text(t) if r.expand(2.0).contains(t.visual_bounding_rect().center()) => {
+                let colors = t
+                    .galley
+                    .job
+                    .sections
+                    .iter()
+                    .map(|s| {
+                        if s.format.color == Color32::PLACEHOLDER {
+                            t.fallback_color
+                        } else {
+                            s.format.color
+                        }
+                    })
+                    .collect();
+                out.push((t.galley.text().to_string(), colors, t.galley.elided));
+            }
+            _ => {}
+        }
+    }
+    let r = h.rect(key);
+    let mut out = Vec::new();
+    for c in &h.shapes {
+        walk(&c.shape, r, &mut out);
+    }
+    out
+}
+
+/// Whether `c` is the warning ink, on the dark page or the light one.
+pub(super) fn is_warn(c: eframe::egui::Color32) -> bool {
+    let warn = crate::st_view::brand::WARN;
+    [true, false]
+        .into_iter()
+        .any(|dark| crate::theme::Theme::for_mode(dark).ink(warn) == c)
+}
+
+/// The drawn head line ("agent result") of an outcome whose plan ended
+/// early with its written steps in the program: it says step `step` was
+/// not done and `next`, in the warning ink, whole; it says a check did
+/// not pass only for the `checks` real check warnings, counted without
+/// the "Not done" lines.
+pub(super) fn assert_head_ended_early(
+    head: &[(String, Vec<eframe::egui::Color32>, bool)],
+    step: usize,
+    next: &str,
+    checks: usize,
+    when: &str,
+) {
+    let text = squash(
+        &head
+            .iter()
+            .map(|(t, ..)| t.as_str())
+            .collect::<Vec<_>>()
+            .join(" "),
+    );
+    let low = text.to_lowercase();
+    assert!(!text.is_empty(), "{when}: a head line is drawn");
+    if checks == 0 {
+        assert!(
+            !low.contains("did not pass") && !low.contains("check failed") && !low.contains("checks failed"),
+            "{when}: no check failed, so the head does not say one did not pass: {text:?}"
+        );
+    } else {
+        let want = if checks == 1 {
+            "1 check did not pass".to_string()
+        } else {
+            format!("{checks} checks did not pass")
+        };
+        assert!(
+            low.contains(&want),
+            "{when}: the real check warnings show as such, counted without the \"Not done\" lines ({want:?}): {text:?}"
+        );
+        for more in checks + 1..checks + 5 {
+            assert!(
+                !low.contains(&format!("{more} checks did not pass")),
+                "{when}: the count of checks takes in the \"Not done\" lines ({more}): {text:?}"
+            );
+        }
+    }
+    assert!(
+        low.contains(&format!("step {step} was not done")),
+        "{when}: the head says step {step} was not done: {text:?}"
+    );
+    assert!(
+        text.contains(next),
+        "{when}: the head says what to do next ({next:?}): {text:?}"
+    );
+    assert!(
+        head.iter().all(|(.., elided)| !elided),
+        "{when}: the head is whole, not cut short: {text:?}"
+    );
+    assert!(
+        head.iter()
+            .all(|(_, colors, _)| colors.iter().all(|c| is_warn(*c))),
+        "{when}: the head is in the warning ink, not as plain success: {:?}",
+        head.iter().map(|(t, c, _)| (t, c)).collect::<Vec<_>>()
+    );
+}
+
+/// What the engineer typed for the new project in these tests.
+const NEW_PROJECT_INSTRUCTION: &str = "add a horn and latch the lamp";
+
+/// A new project (the example `blink`) whose plan `plan_text` has its
+/// steps before `stop_at` answered with `step_answers` (one answer each,
+/// repeated while that step is still asked for), and step `stop_at` run
+/// out of room on every try (its split being the one step), so the plan
+/// ends early; the program is then named "horned" and the name taken.
+fn new_project_ended_early_and_named(
+    h: &mut Harness,
+    plan_text: &str,
+    step_answers: &[String],
+    total: usize,
+) {
+    use crate::steps_tests::cut_off;
+    sim(h).open_project("blink");
+    h.wait(0.2);
+    assert_eq!(sim(h).scope(), crate::scope::Scope::NewProject);
+    type_and_send(h, NEW_PROJECT_INSTRUCTION);
+    cut_off(sim(h));
+    h.wait(0.3);
+    reply(sim(h), plan_text);
+    h.wait(0.3);
+    for (k, a) in step_answers.iter().enumerate() {
+        let now = format!("Step {} of {total}", k + 1);
+        let next = format!("Step {} of {total}", k + 2);
+        assert!(asked_last(h).contains(&now), "{now} asked: {}", asked_last(h));
+        let mut tries = 0;
+        while !asked_last(h).starts_with(&next) && tries < 12 {
+            reply(sim(h), a);
+            h.wait(0.3);
+            tries += 1;
+        }
+        assert!(
+            asked_last(h).starts_with(&next),
+            "{next} asked after step {}: {}",
+            k + 1,
+            asked_last(h)
+        );
+    }
+    let mut tries = 0;
+    while sim(h).instruct.busy() && tries < 8 {
+        tries += 1;
+        if asked_last(h).contains("Do not write any code") {
+            let _ = answered(h, &plan(&["Latch the lamp until power off."]));
+        } else {
+            cut_off(sim(h));
+            h.wait(0.3);
+        }
+    }
+    h.wait(0.3);
+    assert!(
+        sim(h).program_name.is_some(),
+        "the name of the new program is asked: {}",
+        screen_text(h)
+    );
+    sim(h).program_name.as_mut().unwrap().input = "horned".into();
+    h.frame(vec![]);
+    h.press("program ok");
+    h.wait(0.5);
+    assert!(sim(h).program_name.is_none(), "the name was taken");
+    assert!(!sim(h).instruct.busy(), "the plan ended");
+}
+
+/// Step 1 of a new project's plan, the horn, answered whole with a
+/// scenario that holds.
+fn horn_step() -> String {
+    let horn = LAMP
+        .replace("  lamp : BOOL;\n", "  lamp : BOOL;\n  horn : BOOL;\n")
+        .replace("lamp := start;\n", "lamp := start;\nhorn := start;\n");
+    format!(
+        "Why: as asked.\n\n```st\n{horn}```\n\n{}",
+        crate::instruct_tests::horn_follows()
+    )
+}
+
+/// Page, a new project: step 1 of 2 passes, step 2 runs out of room twice
+/// and could not be split; once named, the drawn head says step 2 was not
+/// done and to send the instruction again, in the warning ink, and no
+/// check did not pass (none failed).
+#[test]
+fn a_new_project_named_after_its_plan_ended_early_heads_with_the_step_not_done_not_a_failed_check() {
+    let mut h = tall_page();
+    new_project_ended_early_and_named(&mut h, crate::steps_tests::PLAN, &[horn_step()], 2);
+    let o = sim(&mut h).instruct.outcome.clone().expect("an outcome");
+    assert!(
+        o.problems.iter().any(|p| p.starts_with("Not done: step 2: ")),
+        "the plan ended early at step 2: {o:?}"
+    );
+    let head = drawn_in(&h, "agent result");
+    assert_head_ended_early(&head, 2, "Send the instruction again", 0, "new project");
+}
+
+/// Page, a new project with a real check warning beside two steps not
+/// done: step 1 of 3 fails its check on every fix and is written flagged
+/// (as a new project's failed step is), step 2 runs out of room twice and
+/// could not be split, so steps 2 and 3 are not done. Once named, the
+/// drawn head says 1 check did not pass (not 3), that step 2 was not
+/// done and to send the instruction again, in the warning ink.
+#[test]
+fn a_new_project_ended_early_with_a_real_failed_check_counts_only_that_check_in_its_head() {
+    let mut h = tall_page();
+    let horn = LAMP
+        .replace("  lamp : BOOL;\n", "  lamp : BOOL;\n  horn : BOOL;\n")
+        .replace("lamp := start;\n", "lamp := start;\nhorn := start;\n");
+    // The horn, checked against a scenario that wants the lamp latched:
+    // red on every fix.
+    let red = format!(
+        "Why: as asked.\n\n```st\n{horn}```\n\n{}",
+        crate::instruct_tests::latches()
+    );
+    let three = plan(&[
+        "Add a horn that sounds with start.",
+        "Latch the lamp until power off.",
+        "Sound the horn for two seconds at power on.",
+    ]);
+    new_project_ended_early_and_named(&mut h, &three, &[red], 3);
+    let o = sim(&mut h).instruct.outcome.clone().expect("an outcome");
+    let not_done = o.problems.iter().filter(|p| p.starts_with("Not done: ")).count();
+    assert_eq!(not_done, 2, "steps 2 and 3 were not done: {o:?}");
+    let head = drawn_in(&h, "agent result");
+    assert_head_ended_early(
+        &head,
+        2,
+        "Send the instruction again",
+        1,
+        "a real check and two not done",
+    );
+}
+
+/// The reviewer's nit: after a new project whose plan ended early is
+/// named, the instruction box holds the instruction again, as on the
+/// per-step end path, so "Send the instruction again" can be done.
+#[test]
+fn after_a_new_project_ended_early_is_named_the_instruction_box_holds_the_instruction_again() {
+    let mut h = tall_page();
+    new_project_ended_early_and_named(&mut h, crate::steps_tests::PLAN, &[horn_step()], 2);
+    let o = sim(&mut h).instruct.outcome.clone().expect("an outcome");
+    assert!(
+        o.status.contains("Send the instruction again"),
+        "the status asks for the instruction again: {o:?}"
+    );
+    let drawn = text_of(&h, "agent instruction");
+    assert!(
+        drawn.contains(NEW_PROJECT_INSTRUCTION),
+        "the box shows the instruction again: {drawn:?} (draft {:?})",
+        sim(&mut h).instruct.draft
+    );
+    assert!(
+        h.has("agent send"),
+        "Send is offered with it: {}",
+        screen_text(&h)
+    );
+}
+
+/// Page, a design batch ended early and applied: steps 4 to 6 of a
+/// six-step design, step 6 runs out of room twice and could not be split;
+/// after Apply the drawn head says step 6 was not done and to build again,
+/// in the warning ink, and no check did not pass.
+#[test]
+fn a_design_batch_ended_early_and_applied_heads_with_the_step_not_done_not_a_failed_check() {
+    let mut h = tall_page();
+    sim(&mut h).proj.files.insert(
+        crate::design_step::DESIGN_FILE.into(),
+        crate::design_page_tests::six_step_design(),
+    );
+    sim(&mut h).proj.save();
+    sim(&mut h).design_built_for_test(3);
+    sim(&mut h).design.set_base("https://design.example");
+    sim(&mut h)
+        .design_link
+        .inbox
+        .push(crate::claude::Incoming::DesignStatus(
+            r#"{"open": true, "agents": ["design"], "design": {"open": true}}"#.into(),
+        ));
+    h.wait(0.3);
+    assert!(h.drew("Build steps 4 to 6 of 6"), "{}", screen_text(&h));
+    let horn = LAMP
+        .replace("  lamp : BOOL;\n", "  lamp : BOOL;\n  horn : BOOL;\n")
+        .replace("lamp := start;\n", "lamp := start;\nhorn := start;\n");
+    let latched = horn.replace("lamp := start;\n", "lamp := start OR lamp;\n");
+    h.press("design build");
+    h.wait(0.3);
+    assert_eq!(answered(&mut h, &horn_step()), 1, "design step 5 asked");
+    assert_eq!(
+        answered(
+            &mut h,
+            &format!(
+                "Why: as asked.\n\n```st\n{latched}```\n\n{}",
+                crate::instruct_tests::latches()
+            )
+        ),
+        1,
+        "design step 6 asked"
+    );
+    let mut tries = 0;
+    while sim(&mut h).instruct.busy() && tries < 8 {
+        tries += 1;
+        if asked_last(&mut h).contains("Do not write any code") {
+            let _ = answered(
+                &mut h,
+                "1. lamp_control: give every lighting a full 10 minutes. Requirements 9.\n",
+            );
+        } else {
+            crate::steps_tests::cut_off(sim(&mut h));
+            h.wait(0.3);
+        }
+    }
+    assert!(sim(&mut h).instruct.pending.is_some(), "held for Apply");
+    h.press("agent deploy");
+    h.wait(0.5);
+    assert!(sim(&mut h).instruct.pending.is_none(), "applied");
+    let head = drawn_in(&h, "agent result");
+    assert_head_ended_early(&head, 6, "Build again for the rest.", 0, "design batch applied");
+}
