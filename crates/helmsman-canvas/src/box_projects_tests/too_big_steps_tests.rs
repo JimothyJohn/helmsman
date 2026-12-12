@@ -12,17 +12,17 @@
 use super::*;
 use crate::instruct_tests::{LAMP, follows};
 
-const INSTRUCTION: &str = "add thirty-one notes before the end";
+pub(super) const INSTRUCTION: &str = "add thirty-one notes before the end";
 
-const STEPS: [&str; 3] = [
+pub(super) const STEPS: [&str; 3] = [
     "Add the first ten notes, note 0 to note 9, as comment lines just before the end of the program.",
     "Add the next ten notes, note 10 to note 19, as comment lines just before the end of the program.",
     "Add the last eleven notes, note 20 to note 30, as comment lines just before the end of the program.",
 ];
 
-const NAMES: [&str; 3] = ["note 0 to note 9", "note 10 to note 19", "note 20 to note 30"];
+pub(super) const NAMES: [&str; 3] = ["note 0 to note 9", "note 10 to note 19", "note 20 to note 30"];
 
-fn plan(steps: &[&str]) -> String {
+pub(super) fn plan(steps: &[&str]) -> String {
     steps.iter().enumerate().fold(String::new(), |mut out, (k, s)| {
         let _ = writeln!(out, "{}. {s}", k + 1);
         out
@@ -30,7 +30,7 @@ fn plan(steps: &[&str]) -> String {
 }
 
 /// [`LAMP`] with `n` comment lines before `END_PROGRAM`.
-fn noted(n: usize) -> String {
+pub(super) fn noted(n: usize) -> String {
     let notes = (0..n).fold(String::new(), |mut out, k| {
         let _ = writeln!(out, "(* note {k} *)");
         out
@@ -38,11 +38,11 @@ fn noted(n: usize) -> String {
     LAMP.replace("END_PROGRAM\n", &format!("{notes}END_PROGRAM\n"))
 }
 
-fn answer(code: &str) -> String {
+pub(super) fn answer(code: &str) -> String {
     format!("Why: as asked.\n\n```st\n{code}```\n\n{}", follows())
 }
 
-fn has(h: &Harness, key: &str) -> bool {
+pub(super) fn has(h: &Harness, key: &str) -> bool {
     h.app.chrome.rect(key).is_some()
 }
 
@@ -51,19 +51,19 @@ fn squash(text: &str) -> String {
 }
 
 /// How many messages the page has sent the box's Agent.
-fn asked(h: &mut Harness) -> usize {
+pub(super) fn asked(h: &mut Harness) -> usize {
     h.bv().chat_sent.len()
 }
 
 /// The words of the last message the page sent the box's Agent.
-fn asked_last(h: &mut Harness) -> String {
+pub(super) fn asked_last(h: &mut Harness) -> String {
     let req = h.bv().chat_sent.last().expect("a message");
     let body: Json = serde_json::from_str(&req.body).expect("a JSON body");
     body["message"].as_str().unwrap_or_default().to_string()
 }
 
 /// Every piece of text the last frame drew, squashed.
-fn screen_text(h: &Harness) -> String {
+pub(super) fn screen_text(h: &Harness) -> String {
     fn walk(s: &egui::Shape, out: &mut String) {
         match s {
             egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
@@ -82,7 +82,7 @@ fn screen_text(h: &Harness) -> String {
 }
 
 /// Alice's page with `line` on [`LAMP`], the Describe tab up.
-fn box_page(b: &Bench, jar: &Jar) -> Harness {
+pub(super) fn box_page(b: &Bench, jar: &Jar) -> Harness {
     let mut h = sheet_page(b, jar, LAMP);
     h.app.chrome.dock(crate::editor::Pane::Claude, true);
     h.wait(0.2);
@@ -95,7 +95,7 @@ fn box_page(b: &Bench, jar: &Jar) -> Harness {
 /// The box's Agent answers the last message with `text`, the page's
 /// calls to the box carried out until it is quiet; how many messages the
 /// page sent after it.
-fn answered(b: &Bench, jar: &Jar, h: &mut Harness, sent: &mut Vec<PReq>, text: &str) -> usize {
+pub(super) fn answered(b: &Bench, jar: &Jar, h: &mut Harness, sent: &mut Vec<PReq>, text: &str) -> usize {
     let n = asked(h);
     box_answer(h, text);
     sent.extend(settle_box(b, jar, h));
@@ -136,7 +136,7 @@ fn assert_no_arrow(h: &Harness, when: &str) {
 
 /// The page with [`INSTRUCTION`] sent, answered over the cap and the plan
 /// answered with [`STEPS`]: step 1 asked, nothing typed.
-fn box_step_one_asked(b: &Bench, jar: &Jar, h: &mut Harness, sent: &mut Vec<PReq>) {
+pub(super) fn box_step_one_asked(b: &Bench, jar: &Jar, h: &mut Harness, sent: &mut Vec<PReq>) {
     h.bv().instruct.draft = INSTRUCTION.into();
     // Typed: the row's one button is Send again.
     h.frame(vec![]);
@@ -170,7 +170,7 @@ fn box_step_one_asked(b: &Bench, jar: &Jar, h: &mut Harness, sent: &mut Vec<PReq
 
 /// [`box_step_one_asked`], then step 1 answered within the cap: saved to
 /// the box with nothing pressed, and step 2 asked.
-fn box_step_two_asked(b: &Bench, jar: &Jar, h: &mut Harness, sent: &mut Vec<PReq>) {
+pub(super) fn box_step_two_asked(b: &Bench, jar: &Jar, h: &mut Harness, sent: &mut Vec<PReq>) {
     box_step_one_asked(b, jar, h, sent);
     let more = answered(b, jar, h, sent, &answer(&noted(10)));
     assert_eq!(
@@ -185,14 +185,14 @@ fn box_step_two_asked(b: &Bench, jar: &Jar, h: &mut Harness, sent: &mut Vec<PReq
     assert_nothing_held(h, "step 1 saved");
 }
 
-fn saves(sent: &[PReq]) -> usize {
+pub(super) fn saves(sent: &[PReq]) -> usize {
     sent.iter()
         .filter(|q| q.method == "PUT" && q.url.ends_with("/files/main.st"))
         .count()
 }
 
 /// The outcome's status line, if any.
-fn status(h: &mut Harness) -> String {
+pub(super) fn status(h: &mut Harness) -> String {
     h.bv()
         .instruct
         .outcome
@@ -231,7 +231,7 @@ fn on_a_box_an_answer_over_the_cap_goes_on_in_steps_and_step_one_is_saved_with_n
 /// The page's save of the step answered with `text`, taken off the wire
 /// as soon as it goes out, so the box has not had it yet; the page's other
 /// calls go on to the box.
-fn answer_and_hold_the_save(b: &Bench, jar: &Jar, h: &mut Harness, text: &str) -> Vec<PReq> {
+pub(super) fn answer_and_hold_the_save(b: &Bench, jar: &Jar, h: &mut Harness, text: &str) -> Vec<PReq> {
     box_answer(h, text);
     let mut held = Vec::new();
     for _ in 0..20 {
@@ -478,7 +478,7 @@ fn told(h: &mut Harness) -> String {
 
 /// The saves taken off the wire reach the box and its answers reach the
 /// page.
-fn deliver(b: &Bench, jar: &Jar, h: &mut Harness, held: Vec<PReq>) {
+pub(super) fn deliver(b: &Bench, jar: &Jar, h: &mut Harness, held: Vec<PReq>) {
     let answers = held
         .into_iter()
         .map(|q| {
@@ -1403,12 +1403,12 @@ fn gap_key(key: egui::Key, pressed: bool) -> Event {
     }
 }
 
-fn gap_tap(h: &mut Harness, key: egui::Key) {
+pub(super) fn gap_tap(h: &mut Harness, key: egui::Key) {
     h.frame(vec![gap_key(key, true)]);
     h.frame(vec![gap_key(key, false)]);
 }
 
-fn gap_focused_on(h: &Harness, key: &str) -> bool {
+pub(super) fn gap_focused_on(h: &Harness, key: &str) -> bool {
     let Some(id) = h.ctx.memory(egui::Memory::focused) else {
         return false;
     };
@@ -1421,7 +1421,7 @@ fn gap_focused_on(h: &Harness, key: &str) -> bool {
         .is_some_and(|k| k.contains(r.center()) && r.contains(k.center()))
 }
 
-fn gap_tab_onto(h: &mut Harness, key: &str) {
+pub(super) fn gap_tab_onto(h: &mut Harness, key: &str) {
     // Shift+Tab from nothing focused, the path the box's keyboard tests
     // pin: forward Tab is kept by the page's code editor.
     h.ctx
@@ -1449,7 +1449,7 @@ fn gap_tab_onto(h: &mut Harness, key: &str) {
 }
 
 /// The row's one button is Stop, never the arrow or Send.
-fn assert_stop_only(h: &Harness, when: &str) {
+pub(super) fn assert_stop_only(h: &Harness, when: &str) {
     assert!(
         has(h, "agent stop") && !has(h, "agent deploy") && !has(h, "agent send"),
         "{when}: the row's one button is Stop (stop {}, arrow {}, send {}): {}",
@@ -1472,7 +1472,7 @@ fn in_the_save_gap(b: &Bench, jar: &Jar, h: &mut Harness) -> (Vec<PReq>, Vec<PRe
 }
 
 /// The held save reaches the box, and the page goes on until quiet.
-fn gap_ends(b: &Bench, jar: &Jar, h: &mut Harness, sent: &mut Vec<PReq>, held: Vec<PReq>) {
+pub(super) fn gap_ends(b: &Bench, jar: &Jar, h: &mut Harness, sent: &mut Vec<PReq>, held: Vec<PReq>) {
     sent.extend(held.iter().cloned());
     deliver(b, jar, h, held);
     sent.extend(settle_box(b, jar, h));
