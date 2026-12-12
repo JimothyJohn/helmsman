@@ -2290,7 +2290,7 @@ fn a_stop_on_two_unreadable_slots_writes_nothing_over_them() {
     assert!(!n.seq.scans());
 }
 
-/// The same for a settings save (Save::Other): no flag is written over
+/// The same for a settings save (`Save::Other`): no flag is written over
 /// two unreadable slots, and, the record being unknown, no restart is
 /// planned either (v2 decision 3: "None blocks a planned restart and any
 /// start until a write succeeds"; U1: `may_restart` only when flash says
@@ -2386,7 +2386,7 @@ fn answers_are_kept_for_the_last_few_requests_and_not_for_ever() {
 /// all of it landed, or landed and could not be read back (U14): the
 /// program a node scans is always the one compiled for the list its
 /// devices were made from (J0: one frame, program and list; "a failed
-/// frame write: NotSaved, no reset"; v2's accepted choice "write failed,
+/// frame write: `NotSaved`, no reset"; v2's accepted choice "write failed,
 /// the old one is restored"). The harness holds every scan to that pair;
 /// Run and Restart are pressed after it, and again after a power cut.
 #[test]
