@@ -514,6 +514,13 @@ fn the_bench_e1213_under_the_projects_name_keeps_that_name_in_io_map() {
         !device_lines_named(&sent, "iologik_e1213"),
         "the Skipper's name for the project's IO is sent too:\n{sent}"
     );
+    // The point itself lands on IO's first input, as the Skipper reads it.
+    assert!(
+        lines_of(&sent).iter().any(|l| {
+            l == "in iologik_e1213_di_00 bool IO di:0" || l == "in iologik_e1213_di_00 bool IO ch:DI-00"
+        }),
+        "iologik_e1213_di_00 on IO's di:0 in the list sent:\n{sent}"
+    );
 }
 
 /// Every line of `map` is in `sent`, by its words.

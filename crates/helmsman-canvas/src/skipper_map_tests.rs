@@ -566,6 +566,79 @@ fn a_point_on_a_channel_of_a_unit_with_no_known_table_is_held_as_w5_says() {
     }
 }
 
+// ---- R-3 (review of the salvage, round 3): the line sent for a
+// Skipper channel is the project's ----
+
+/// A project point on one of the Skipper's own channels carries its own
+/// options (the Skipper's firmware takes each: unit, min, max, warn,
+/// alarm, decimals, wired; helmsman-nodecore iomap.rs): they go to the
+/// Skipper with the project's name, never dropped while io.map shows
+/// them kept. The list sent parses on the Skipper.
+#[test]
+fn a_project_point_on_a_skipper_channel_goes_with_its_own_options() {
+    let opts = [
+        "unit=mm",
+        "min=0",
+        "max=500",
+        "warn=10..450",
+        "alarm=..490",
+        "decimals=1",
+        "wired=ifm/if6123",
+    ];
+    let project = format!("{DRIVE_LINE}in  pos int drive in:4:i32 {}\n", opts.join(" "));
+    let m = for_skipper(Some(&project), &recorded(), &profiles, &nothing);
+    assert!(m.refused.is_empty(), "{:?}", m.refused);
+    let line = lines_of(&m.map)
+        .into_iter()
+        .find(|l| l.starts_with("in pos int drive "))
+        .unwrap_or_else(|| panic!("no line for pos:\n{}", m.map));
+    for o in opts {
+        assert!(
+            line.split(' ').any(|w| w == o),
+            "`{o}` is dropped from `{line}` (notes {:?})",
+            m.notes
+        );
+    }
+    helmsman_nodecore::iomap::parse(&m.map)
+        .unwrap_or_else(|e| panic!("the Skipper refuses it: {e:?}\n{}", m.map));
+}
+
+/// A `bool` point takes `unit=` and `wired=` on the Skipper: the E1213's
+/// input under the project's name keeps them.
+#[test]
+fn a_project_bool_point_on_a_skipper_channel_keeps_its_unit_and_wired() {
+    let project = "device IO device:moxa-iologik-e1213 192.168.33.60\nin  light_switch bool IO ch:DI-00 unit=V wired=ifm/if6123\n";
+    let m = for_skipper(Some(project), &recorded(), &profiles, &nothing);
+    assert!(m.refused.is_empty(), "{:?}", m.refused);
+    let line = lines_of(&m.map)
+        .into_iter()
+        .find(|l| l.starts_with("in light_switch bool IO "))
+        .unwrap_or_else(|| panic!("no line for light_switch:\n{}", m.map));
+    for o in ["unit=V", "wired=ifm/if6123"] {
+        assert!(line.split(' ').any(|w| w == o), "`{o}` is dropped from `{line}`");
+    }
+    helmsman_nodecore::iomap::parse(&m.map)
+        .unwrap_or_else(|e| panic!("the Skipper refuses it: {e:?}\n{}", m.map));
+}
+
+/// The project types the Skipper's `position` (int, in:4:i32) as `real`:
+/// refused, naming the point and both types, never sent as the
+/// Skipper's `int` under the project's name.
+#[test]
+fn a_project_point_typed_otherwise_than_the_skippers_channel_is_refused_naming_both_types() {
+    let project = format!("{DRIVE_LINE}in  pos real drive in:4:i32\n");
+    let m = for_skipper(Some(&project), &recorded(), &profiles, &nothing);
+    assert!(
+        m.refused
+            .iter()
+            .any(|r| r.contains("pos") && r.contains("int") && r.contains("real")),
+        "refused naming pos, int and real: {:?} (notes {:?}; sent:\n{})",
+        m.refused,
+        m.notes,
+        m.map
+    );
+}
+
 /// The Skipper has `light` on in:0.0 and `start` on in:0.1; the project
 /// says `start` is in:0.0. The map sent has `start` on in:0.0 as the
 /// project says, one `start` only, and the Skipper's in:0.1 point does not

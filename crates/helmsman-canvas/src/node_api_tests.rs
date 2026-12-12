@@ -1265,6 +1265,75 @@ fn a_skipper_refusing_a_module_is_reported_as_the_skipper_says() {
     }
 }
 
+/// R-4 (review of the salvage, round 3). The module editor's deploy only
+/// ever reaches a Skipper (a box has no module PUT), so every failure of
+/// it is a Skipper's, and none says the old version keeps running: each
+/// says what the Skipper's router means by it (helmsman-nodecore
+/// router.rs, `refusal`, `deploy_source`, `not_finished`, `cancelled`).
+/// A 503: nothing was changed, try again when it is back or done. The
+/// 409 for an unusable list: nothing was changed and the stored list
+/// cannot run, so nothing starts. A 400: nothing was changed. A 504: it
+/// may still happen. A Stop that came first: the program is stopped.
+#[test]
+fn every_module_refusal_a_skipper_gives_says_what_the_skipper_means() {
+    use helmsman_nodecore::http::Response;
+    use helmsman_nodecore::router::{cancelled, not_finished, refused};
+    use helmsman_nodecore::sequence::Refused;
+    let cases: Vec<(&str, Response, &[&str])> = vec![
+        (
+            "busy",
+            refused(Refused::Busy),
+            &["nothing was changed", "try again"],
+        ),
+        (
+            "restarting",
+            refused(Refused::Restarting),
+            &["nothing was changed", "try again"],
+        ),
+        (
+            "updating",
+            refused(Refused::Updating),
+            &["nothing was changed", "try again"],
+        ),
+        (
+            "list unusable",
+            refused(Refused::MapUnusable),
+            &["nothing was changed", "nothing starts"],
+        ),
+        (
+            "not JSON",
+            Response::error(400, "body is not JSON"),
+            &["nothing was changed"],
+        ),
+        (
+            "bad name",
+            Response::error(400, "module name: letters, digits, '_' and '-', up to 32"),
+            &["nothing was changed"],
+        ),
+        ("not in time", not_finished("deploy"), &["may still happen"]),
+        ("a Stop first", cancelled("deploy"), &["stopped"]),
+    ];
+    for (what, reply, words) in &cases {
+        for to_node in [false, true] {
+            let (why, dirty) = refused_module(to_node, reply);
+            let low = why.to_lowercase();
+            assert!(
+                !low.contains("keeps running"),
+                "{what} ({}), to_node {to_node}: {why}",
+                reply.status
+            );
+            for w in *words {
+                assert!(
+                    low.contains(w),
+                    "{what} ({}), to_node {to_node}: says {w:?}: {why}",
+                    reply.status
+                );
+            }
+            assert!(dirty, "{what}: the edits stay");
+        }
+    }
+}
+
 /// A box has no module PUT: it answers the editor's deploy with its own
 /// error (`{"error": "method not allowed"}`, 405, as its router answers
 /// any method a path does not take). Nothing was changed on the box, so

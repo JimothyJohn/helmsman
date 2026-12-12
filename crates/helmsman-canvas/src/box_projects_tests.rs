@@ -10844,6 +10844,106 @@ mod skipper_names {
         );
         assert_eq!(b.json("/api/projects/first_time/files/io.map")["text"], users);
     }
+
+    // ---- R-1 (review of the salvage, round 3): a port bound to a real
+    // Skipper point is never quietly switched to a simulated one ----
+
+    /// The project names one of the Skipper's channels `new` while the
+    /// program, left alone, still reads or writes the Skipper's point by
+    /// its own name `old`. The merge would rename `old` to `new`, leave
+    /// port `old` with no point and fill it with a `sim` line: the
+    /// program would read FALSE, or write nothing, where the real wire is.
+    /// Refused before anything reaches the Skipper, naming `old`, the
+    /// channel and `new`, and saying to use `new` in the program or name
+    /// the point `old`; io.map on the page and the box stays the user's,
+    /// with no `sim` line for `old`.
+    #[track_caller]
+    fn a_renamed_skipper_point_the_program_reads_is_refused(
+        users: &str,
+        main: &str,
+        old: &str,
+        new: &str,
+        channel: &[&str],
+    ) {
+        let b = Bench::new();
+        let jar = Jar::default();
+        let mut h = skippers_page(
+            &b,
+            &jar,
+            &[
+                ("main.st", main),
+                (helmsman_project::IO_MAP, users),
+                ("moxa-iologik-e1213.device", E1213_PROFILE),
+            ],
+        );
+        let p = &mut h.bv().projects;
+        p.node_map = Some(recorded());
+        p.to_node = true;
+        let (sent, log) = to_the_skipper_logged(&b, &jar, p);
+        let deploy = p.deploy.clone();
+        assert!(
+            sent.is_none(),
+            "{old}: the Skipper was sent {sent:?} ({deploy:?}) after {log:?}"
+        );
+        let Deploy::Failed(why) = &deploy else {
+            panic!("{old}: refused: {deploy:?}")
+        };
+        assert!(
+            why.contains(old) && why.contains(new) && channel.iter().any(|c| why.contains(c)),
+            "names {old}, {new} and the channel {channel:?}: {why}"
+        );
+        assert!(
+            why.to_lowercase().contains("in the program"),
+            "says to use {new} in the program (or name the point {old}): {why}"
+        );
+        assert_eq!(
+            io_map(&mut h).as_deref(),
+            Some(users),
+            "{old}: io.map is the user's, no sim line ({deploy:?})"
+        );
+        assert_eq!(b.json("/api/projects/first_time/files/io.map")["text"], users);
+    }
+
+    /// An input: the Skipper's `iologik_e1213_di_00` on di:0, named
+    /// `start` by the project, read by the program as
+    /// `iologik_e1213_di_00`.
+    #[test]
+    fn a_program_input_on_a_skipper_point_the_project_renamed_is_refused_never_simulated() {
+        a_renamed_skipper_point_the_program_reads_is_refused(
+            "device IO device:moxa-iologik-e1213 192.168.33.60\nin  start bool IO ch:DI-00\n",
+            "PROGRAM first_time\nVAR_INPUT\n  iologik_e1213_di_00 : BOOL;\nEND_VAR\nVAR_OUTPUT\n  seen : BOOL;\nEND_VAR\nseen := iologik_e1213_di_00;\nEND_PROGRAM\n",
+            "iologik_e1213_di_00",
+            "start",
+            &["DI-00", "di:0"],
+        );
+    }
+
+    /// An output, which is worse: the real wire keeps its last value while
+    /// the program writes a `sim`. The Skipper's drive `vmax` on
+    /// out:8:u32, named `speed` by the project, written as `vmax`.
+    #[test]
+    fn a_program_output_on_a_skipper_point_the_project_renamed_is_refused_never_simulated() {
+        a_renamed_skipper_point_the_program_reads_is_refused(
+            "device drive enip-io 192.168.33.1 config=1 o2t=112:36 t2o=100:16 rpi_ms=20\nout speed int drive out:8:u32\n",
+            "PROGRAM first_time\nVAR_OUTPUT\n  vmax : INT;\nEND_VAR\nvmax := 5;\nEND_PROGRAM\n",
+            "vmax",
+            "speed",
+            &["out:8"],
+        );
+    }
+
+    /// The program uses both names: `start` is the real point, so
+    /// `iologik_e1213_di_00` would be the `sim`. Refused the same way.
+    #[test]
+    fn a_program_using_both_names_of_a_renamed_skipper_point_is_refused() {
+        a_renamed_skipper_point_the_program_reads_is_refused(
+            "device IO device:moxa-iologik-e1213 192.168.33.60\nin  start bool IO ch:DI-00\n",
+            "PROGRAM first_time\nVAR_INPUT\n  iologik_e1213_di_00 : BOOL;\n  start : BOOL;\nEND_VAR\nVAR_OUTPUT\n  seen : BOOL;\nEND_VAR\nseen := iologik_e1213_di_00 AND start;\nEND_PROGRAM\n",
+            "iologik_e1213_di_00",
+            "start",
+            &["DI-00", "di:0"],
+        );
+    }
 }
 
 // ---- What the Skipper runs, beside the open project (2026-11-29) ----

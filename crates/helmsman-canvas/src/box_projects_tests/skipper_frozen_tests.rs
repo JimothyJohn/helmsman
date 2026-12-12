@@ -452,6 +452,17 @@ const BEFORE_THE_SAVE: [Hold; 4] = [
     ("as the Skipper's check ends", is_map_result),
 ];
 
+/// The Skipper's save of the new I/O list (`PUT /api/io_map`): carried
+/// out at once, the Skipper restarting on the list, its answer held.
+fn is_list_save(q: &PReq) -> bool {
+    q.call.on_node() && q.method == "PUT" && q.url == "/api/io_map"
+}
+
+/// R-2's hold point: the list save is out, its answer not yet handled.
+/// Not one of [`BEFORE_THE_SAVE`], whose cases all hold that nothing was
+/// sent: here the save has reached the Skipper.
+const AT_THE_SAVE: Hold = ("with the list save out", is_list_save);
+
 /// `first_time`'s second text.
 fn second() -> String {
     MAIN_ST.replace(":= light_switch", ":= NOT light_switch")
@@ -733,6 +744,137 @@ fn going_to_another_project_and_back_does_not_bring_the_deploy_back() {
         nothing_changed_on_it(&r, before, &case);
         r.not_busy(&case);
     }
+}
+
+// ---- R-2 (review of the salvage, round 3): the list save is out ----
+
+/// How a deploy whose list save is out ends.
+#[derive(Clone, Copy, Debug)]
+enum Ending {
+    Typing,
+    AnotherProject,
+    StartOver,
+    /// The page's own read of the Skipper's list sees the new list.
+    ListRead,
+}
+
+/// What becomes of the held save's answer.
+#[derive(Clone, Copy, Debug)]
+enum Fate {
+    Ok,
+    Error,
+    Never,
+}
+
+/// Whatever the page says of this deploy once its list save was sent:
+/// never that nothing was sent or changed; it speaks of the list, and
+/// (unless the Skipper said the save failed) that the Skipper may have
+/// restarted on it, its program stopped. A deploy still under way, or
+/// done, says nothing yet.
+#[track_caller]
+fn says_the_save_went(r: &mut Rig, case: &str, fate: Option<Fate>) {
+    if r.deploy().busy() || matches!(r.deploy(), Deploy::Done(_)) {
+        return;
+    }
+    let why = r.reason(case);
+    let low = why.to_lowercase();
+    for never in [
+        "nothing was sent",
+        "nothing was changed",
+        "sent nothing",
+        "nothing is sent",
+    ] {
+        assert!(!low.contains(never), "{case}: the list save was sent: {why}");
+    }
+    assert!(low.contains("list"), "{case}: speaks of the I/O list: {why}");
+    if !matches!(fate, Some(Fate::Error)) {
+        assert!(
+            low.contains("restart") && low.contains("stopped"),
+            "{case}: the Skipper may have restarted on it, stopped: {why}"
+        );
+    }
+}
+
+/// A deploy whose list save is out, ended `ending`, its save answered
+/// `fate`. What goes on the Skipper is only what was replayed, and no
+/// word the page says claims nothing was sent.
+fn a_save_out_is_never_called_nothing_sent(ending: Ending) {
+    let (when, hold) = AT_THE_SAVE;
+    for fate in [Fate::Ok, Fate::Error, Fate::Never] {
+        let case = format!("{ending:?} {when}, the save's answer {fate:?}");
+        let mut r = Rig::recording();
+        r.deploy_until(hold);
+        assert!(
+            r.sk.writes.iter().any(|(w, _)| matches!(w, Write::Save(_))),
+            "setup: {case}: the save reached the Skipper"
+        );
+        match ending {
+            Ending::Typing => {
+                r.p().open_file("main.st");
+                r.p().current_mut().unwrap().text = second();
+                r.steps(4);
+            }
+            Ending::AnotherProject => {
+                r.p().open_project("other");
+                r.steps(4);
+            }
+            Ending::StartOver => {
+                r.p().start_over();
+                r.steps(4);
+            }
+            Ending::ListRead => {
+                let saved = r.sk.view.io_map.clone();
+                r.sk.cut_stream = true;
+                for _ in 0..60 {
+                    r.steps(1);
+                    if r.h.bv().state.io_map.as_deref() == Some(saved.as_str()) {
+                        break;
+                    }
+                }
+                assert_eq!(
+                    r.h.bv().state.io_map.as_deref(),
+                    Some(saved.as_str()),
+                    "setup: {case}: the page read the new list"
+                );
+            }
+        }
+        says_the_save_went(&mut r, &format!("{case}, as it ends"), None);
+        match fate {
+            Fate::Ok => r.late(hold),
+            Fate::Error => {
+                let at = r.sk.late.iter().position(|(q, _)| hold(q)).expect("setup: held");
+                r.sk.late[at].1.status = 500;
+                r.sk.late[at].1.body = r#"{"error":"the map could not be written"}"#.into();
+                r.late(hold);
+            }
+            Fate::Never => {
+                r.sk.late.retain(|(q, _)| !hold(q));
+                r.steps(60);
+            }
+        }
+        r.only_what_was_replayed(&case);
+        says_the_save_went(&mut r, &case, Some(fate));
+    }
+}
+
+#[test]
+fn typing_with_the_list_save_out_never_says_nothing_was_sent() {
+    a_save_out_is_never_called_nothing_sent(Ending::Typing);
+}
+
+#[test]
+fn another_project_with_the_list_save_out_never_says_nothing_was_sent() {
+    a_save_out_is_never_called_nothing_sent(Ending::AnotherProject);
+}
+
+#[test]
+fn starting_over_with_the_list_save_out_never_says_nothing_was_sent() {
+    a_save_out_is_never_called_nothing_sent(Ending::StartOver);
+}
+
+#[test]
+fn the_pages_read_of_the_new_list_with_the_save_out_never_says_nothing_was_sent() {
+    a_save_out_is_never_called_nothing_sent(Ending::ListRead);
 }
 
 /// On until the new list is saved on the Skipper, which is restarting.
