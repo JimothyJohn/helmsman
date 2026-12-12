@@ -415,6 +415,21 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   by: session 18df2551
   decided: 2026-12-01 Nick: land the branch first, then project ids, designed first
 
+- [ ] **Playground eval: are these 49 cases and this grading right?** — evals/playground-build holds an eval (a fixed set of instructions with a pass/fail score) for the playground's instruction-to-program prompt, built to judge prompt edits such as the two the prompt audit proposed. You said "do your own, skip mine and we'll do it later", so all 49 instructions are written by the session, none from real use: expect them tidier than what people type. Read evals/playground-build/CASES.md (one section per case) and the "Proposed grading" table in its README.md: an answer counts as correct when the page accepts it and hidden requirement tests the model never saw pass on it. Nothing has been sent to a model and no runner exists; both wait for this answer.
+  options: yes to both — a tester writes the runner, then a 5-case paid pilot is put to you with its measured cost | yes, with my own instructions — the same, with your instructions added as cases first | change the cases — say which; the runner waits | change the grading — say how; the runner waits
+  recommend: yes to both — the cases can be extended later without redoing the runner, and real instructions are asked for in the next card
+  stakes: high
+  result: a runnable eval and a baseline score for the current prompt, after one more yes on the cost of the paid run
+  id: playground-eval-signoff
+  asked: 2026-12-12
+  by: session 88fb31a1
+- [ ] **Playground eval: five to ten instructions you have really typed, and what made the hard ones hard?** — The weakest part of the eval above is that no case comes from real use. Paste instructions as you typed them (typos and vagueness included), and mark any the page got wrong: those are worth more than the rest together.
+  result: they replace or join the synthesized cases, each with a hidden test
+  stakes: low
+  id: playground-eval-real-instructions
+  asked: 2026-12-12
+  by: session 88fb31a1
+
 ## Needs your hands
 
 - [ ] **Film the Skipper and the motor it controls for the benefits reel** — Why: reel v5 (~/Movies/helmsman-benefits-reel-v5.mp4, 34.5 s, PR #646, you said "Way better") shows one device at a time, so a viewer can't tell what controls what. Shots, landscape 1080p or higher, into ~/Movies/helmsman-benefits/footage/: (1) Skipper and motor in one frame, the cable going in, the LED turning green (replaces the H3 plug-in shot); (2) the motor playing the song with the Skipper in view, with sound (step 3, Control devices); (3) optional: an idle shot of both for step 2, Scan (otherwise the current scan take stays, per your answer). Files only, never committed.
