@@ -29,6 +29,8 @@ use helmsman_nodecore::router::{self, Effect, Outcome};
 
 use crate::remote::Fetch;
 
+mod wrong_device_tests;
+
 /// What the Skipper has run for days: the motor follows the input.
 const OLD: &str = "PROGRAM main\nVAR_INPUT\n  di_00 : BOOL;\nEND_VAR\nVAR_OUTPUT\n  motor_run : BOOL;\nEND_VAR\nmotor_run := di_00;\nEND_PROGRAM\n";
 
@@ -89,6 +91,34 @@ struct Skipper {
     lines_seen: Vec<String>,
     /// The forced inputs its values events carry.
     forces: Json,
+    /// It runs the comms check (`POST`/`GET /api/io_map/check`) and saves
+    /// a checked list on `PUT /api/io_map`, as a board with the check does;
+    /// off, it has no check, as `node_api_tests::view()`'s board.
+    checks: bool,
+    /// The list its last check was asked about.
+    checked: Option<String>,
+    /// Its I/O list's reads (the live view's and `GET /api/io_map`) are
+    /// left unanswered while this is set, kept in `held_maps`.
+    hold_io_map: bool,
+    held_maps: Vec<HeldRead>,
+    /// Another screen changes its I/O list to `.1` right after it answers
+    /// the call `.0` ("METHOD /url"), once.
+    change_after: Option<(String, String)>,
+    /// Its `GET /api/io_map` calls answered otherwise than by its router
+    /// (round 2, R1): see [`BadReads`].
+    bad_reads: Option<BadReads>,
+}
+
+/// From the call `after` ("METHOD /url"; `None`: at once) on, the next
+/// `times` calls of `GET /api/io_map` are answered `status` with `body`:
+/// an error, no answer at all (status 0), a body that does not parse, or
+/// another list. `answered` counts them.
+struct BadReads {
+    after: Option<String>,
+    status: u16,
+    body: String,
+    times: usize,
+    answered: usize,
 }
 
 /// A source read the Skipper has not answered yet.
@@ -128,6 +158,12 @@ impl Skipper {
             values_open: false,
             lines_seen: Vec::new(),
             forces: Json::Array(Vec::new()),
+            checks: false,
+            checked: None,
+            hold_io_map: false,
+            held_maps: Vec::new(),
+            change_after: None,
+            bad_reads: None,
         }
     }
 
@@ -180,10 +216,82 @@ impl Skipper {
     }
 
     /// `q` through the Skipper's router; a run, stop or deploy changes
-    /// what it runs, as the firmware does.
+    /// what it runs, as the firmware does. Then [`Self::change_after`].
     fn answer(&mut self, q: &PReq) -> Answer {
+        if let Some(r) = self.bad_reads.as_mut()
+            && r.after.is_none()
+            && r.times > 0
+            && q.method == "GET"
+            && q.url == "/api/io_map"
+        {
+            r.times -= 1;
+            r.answered += 1;
+            let a = Answer {
+                status: r.status,
+                retry_after: None,
+                body: r.body.clone(),
+            };
+            self.calls.push(q.clone());
+            return a;
+        }
+        let a = self.answer_now(q);
+        if let Some(r) = self.bad_reads.as_mut()
+            && r.after.as_deref() == Some(format!("{} {}", q.method, q.url).as_str())
+        {
+            r.after = None;
+        }
+        if let Some((call, list)) = self.change_after.take() {
+            if call == format!("{} {}", q.method, q.url) {
+                self.view.io_map = list;
+            } else {
+                self.change_after = Some((call, list));
+            }
+        }
+        a
+    }
+
+    /// The list a check or a save carries: its JSON's `text`, or the body.
+    fn list_in(q: &PReq) -> String {
+        let body = String::from_utf8_lossy(q.body.as_deref().unwrap_or_default()).into_owned();
+        serde_json::from_str::<Json>(&body)
+            .ok()
+            .and_then(|j| j["text"].as_str().map(str::to_string))
+            .unwrap_or(body)
+    }
+
+    /// The comms check and the save of a checked list, when [`Self::checks`].
+    fn check_answer(&mut self, q: &PReq) -> Option<Answer> {
+        let ok = |status: u16, body: Json| Answer {
+            status,
+            retry_after: None,
+            body: body.to_string(),
+        };
+        match (q.method, q.url.as_str()) {
+            ("POST", "/api/io_map/check") => {
+                self.checked = Some(Self::list_in(q));
+                Some(ok(202, serde_json::json!({"checking": true})))
+            }
+            ("GET", "/api/io_map/check") => Some(ok(
+                200,
+                serde_json::json!({"state": "done", "may_save": true, "passed": true,
+                    "text": self.checked.clone().unwrap_or_default(), "devices": []}),
+            )),
+            ("PUT", "/api/io_map") => {
+                self.view.io_map = Self::list_in(q);
+                Some(ok(200, serde_json::json!({"saved": true, "restarting": true})))
+            }
+            _ => None,
+        }
+    }
+
+    fn answer_now(&mut self, q: &PReq) -> Answer {
         use helmsman_nodecore::http::{Read, parse};
         self.calls.push(q.clone());
+        if self.checks
+            && let Some(a) = self.check_answer(q)
+        {
+            return a;
+        }
         let ok = |body: String| Answer {
             status: 200,
             retry_after: None,
@@ -323,6 +431,9 @@ fn step(b: &Bench, jar: &Jar, sk: &mut Skipper, h: &mut Harness) {
                     msgs.push(Msg::Got(what, a));
                 }
             }
+            Cmd::Get(Fetch::IoMap, _) if sk.hold_io_map => {
+                sk.held_maps.push(HeldRead::Live(Fetch::IoMap));
+            }
             Cmd::Get(what, _) => {
                 let a = sk.get(&what);
                 msgs.push(Msg::Got(what, a));
@@ -359,6 +470,10 @@ fn step(b: &Bench, jar: &Jar, sk: &mut Skipper, h: &mut Harness) {
                     sk.held_reads.push(HeldRead::Call(q));
                     return None;
                 }
+            }
+            if sk.hold_io_map && q.call.on_node() && q.method == "GET" && q.url == "/api/io_map" {
+                sk.held_maps.push(HeldRead::Call(q));
+                return None;
             }
             if sk.hold_controls && is_control(&q) {
                 sk.held_controls.push(q);
@@ -398,6 +513,29 @@ fn release_reads(b: &Bench, jar: &Jar, sk: &mut Skipper, h: &mut Harness) {
     h.bv().step_all(&ctx, msgs, answers, now);
     steps(b, jar, sk, h, 5);
     h.wait(0.2);
+}
+
+/// The I/O list reads [`Skipper::hold_io_map`] held, answered now with the
+/// list the Skipper has now.
+fn release_maps(b: &Bench, jar: &Jar, sk: &mut Skipper, h: &mut Harness) {
+    sk.hold_io_map = false;
+    let mut msgs = Vec::new();
+    let mut answers = Vec::new();
+    for r in std::mem::take(&mut sk.held_maps) {
+        match r {
+            HeldRead::Live(what) => {
+                let a = sk.get(&what);
+                msgs.push(Msg::Got(what, a));
+            }
+            HeldRead::Call(q) => {
+                let a = sk.answer(&q);
+                answers.push((q.call, a));
+            }
+        }
+    }
+    let (ctx, now) = (h.ctx.clone(), h.time);
+    h.bv().step_all(&ctx, msgs, answers, now);
+    steps(b, jar, sk, h, 5);
 }
 
 /// The controls [`Skipper::hold_controls`] held, answered now.
@@ -498,6 +636,7 @@ fn skipper_page_as(
             app,
             time: 0.0,
             shapes: Vec::new(),
+            repaint: Duration::MAX,
         };
         h.frame(vec![]);
         h.frame(vec![]);
@@ -848,6 +987,7 @@ fn space_on_a_mismatch_asks_before_it_runs_and_enter_does_not_run_anyway() {
     space(&mut h);
     steps(&b, &jar, &mut sk, &mut h, 3);
     if h.drew("Start the machine?") {
+        h.wait(KEY_ANSWERS_AFTER);
         h.key(egui::Key::Enter);
         h.wait(0.2);
         steps(&b, &jar, &mut sk, &mut h, 3);
@@ -1289,8 +1429,11 @@ fn fails_closed(
         "{case}: Stop is sent at once"
     );
     assert!(!asking(h), "{case}: no question for a stop");
-    steps(b, jar, sk, h, 3);
-    h.wait(0.2);
+    // Run is back two seconds after the Stop press (card stop-press-page).
+    let end = h.time + 2.2;
+    while h.time < end {
+        step(b, jar, sk, h);
+    }
 }
 
 /// Run (or Space) was just pressed and the Skipper answers no read: no
@@ -1400,6 +1543,7 @@ fn run_asks_while_the_skippers_source_has_not_been_read() {
     space(&mut h);
     steps(&b, &jar, &mut sk, &mut h, 3);
     if h.drew("Start the machine?") {
+        h.wait(KEY_ANSWERS_AFTER);
         h.key(egui::Key::Enter);
         h.wait(0.2);
         steps(&b, &jar, &mut sk, &mut h, 3);
@@ -1679,6 +1823,7 @@ fn the_monitors_run_and_space_read_afresh_and_ask() {
     space(&mut h);
     steps(&b, &jar, &mut sk, &mut h, 5);
     if h.drew("Start the machine?") {
+        h.wait(KEY_ANSWERS_AFTER);
         h.key(egui::Key::Enter);
         h.wait(0.2);
         steps(&b, &jar, &mut sk, &mut h, 5);
@@ -1698,12 +1843,15 @@ fn refused_on_the_skipper(map: &str) -> (Harness, bool) {
     const MAP_NOW: &str = "device drive enip-io 192.168.33.1 config=1\nin  di_00 bool drive in:0.0\n";
     let b = Bench::new();
     let jar = Jar::default();
+    // PROJ with its lamp no port: a placeholder for it would make SAME a
+    // list to send (round 2 moved this onto Deploy, which adds them).
+    let main = PROJ.replace("VAR_OUTPUT\n  lamp", "VAR\n  lamp");
     let mut sk = Skipper::new(Some(("main", OLD, State::Running)), MAP_NOW);
     let mut h = skipper_page(
         &b,
         &jar,
         &mut sk,
-        &Made::With(&[("main.st", PROJ), ("io.map", map)]),
+        &Made::With(&[("main.st", &main), ("io.map", map)]),
     );
     let ans = |status: u16, body: &Json| Answer {
         status,
@@ -1715,7 +1863,10 @@ fn refused_on_the_skipper(map: &str) -> (Harness, bool) {
     p.node_map = Some(MAP_NOW.into());
     p.tick(t0);
     let _ = p.poll();
-    p.deploy = Deploy::Checking;
+    // Deploy pressed (round 2: a Skipper write follows only a comparison
+    // this deploy made), its check on the box answered by hand.
+    p.deploy();
+    let _ = p.poll();
     p.answer(
         PCall::Check("first_time".into()),
         &ans(
@@ -1725,21 +1876,35 @@ fn refused_on_the_skipper(map: &str) -> (Harness, bool) {
         ),
     );
     let mut map_saved = false;
+    // The list last checked and the list saved, as the Skipper has them.
+    let mut checked = String::new();
+    let mut saved: Option<String> = None;
     let mut t = t0;
     for _ in 0..40 {
         t += 0.6;
         p.tick(t);
         for q in p.poll() {
             let a = match (q.method, q.url.as_str()) {
-                ("POST", "/api/io_map/check") => ans(202, &serde_json::json!({"checking": true})),
+                ("POST", "/api/io_map/check") => {
+                    checked = Skipper::list_in(&q);
+                    ans(202, &serde_json::json!({"checking": true}))
+                }
                 ("GET", "/api/io_map/check") => ans(
                     200,
-                    &serde_json::json!({"state": "done", "may_save": true, "passed": true, "text": map,
+                    &serde_json::json!({"state": "done", "may_save": true, "passed": true, "text": checked,
                         "devices": []}),
                 ),
                 ("PUT", "/api/io_map") => {
                     map_saved = true;
+                    saved = Some(Skipper::list_in(&q));
                     ans(200, &serde_json::json!({"saved": true, "restarting": true}))
+                }
+                // The Skipper's list, read again before each write: the
+                // list it had, then the one saved.
+                ("GET", "/api/io_map") => {
+                    let mut v = crate::node_api_tests::view();
+                    v.io_map = saved.clone().unwrap_or_else(|| MAP_NOW.into());
+                    ans(200, &node::io_map(&v))
                 }
                 ("PUT", "/api/modules/main") => {
                     let no = router::deploy_refused(&["5:9: expected an expression".into()]);
@@ -2532,3 +2697,5 @@ fn the_checking_note_covers_no_note_or_control_and_sits_alike_on_the_monitor() {
         "the note sits at {a:?} on the Monitor from the Editor and at {b:?} opened directly"
     );
 }
+
+mod stop_press_tests;

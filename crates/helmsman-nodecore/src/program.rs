@@ -8,9 +8,15 @@
 //!
 //! ```text
 //!   0  magic "HMPG"   4  version (2)   6  map len (u16)   8  seq
-//!  12  name len + 32  45  source len (u16)  47  reserved  48  checksum
+//!  12  name len + 32  45  source len (u16)  47  flag  48  checksum
 //!  52  source bytes, then the map bytes
 //! ```
+//!
+//! The flag says whether the program was stopped when the record was
+//! written: 0 running, 1 stopped, and any other value reads as stopped.
+//! No boot starts the program whatever it says
+//! ([`crate::runstate`]); it says what the node was doing. The bytes after
+//! the body are left erased and every reader ignores them.
 //!
 //! Version 1 frames (no map; the bytes at 6 are zero) read as a program
 //! with an empty map, so a node flashed before the map keeps its program.
@@ -45,8 +51,9 @@ const OFF_MAP_LEN: usize = 6;
 const OFF_SEQ: usize = 8;
 const OFF_NAME: usize = 12;
 const OFF_LEN: usize = OFF_NAME + 1 + NAME_MAX;
+const OFF_FLAG: usize = OFF_LEN + 2;
 const OFF_CHECKSUM: usize = 48;
-const _: () = assert!(OFF_LEN + 2 <= OFF_CHECKSUM);
+const _: () = assert!(OFF_FLAG < OFF_CHECKSUM);
 const _: () = assert!(OFF_CHECKSUM + 4 == HEADER);
 
 /// Byte offset of a program slot inside the partition.
@@ -68,6 +75,8 @@ pub struct Stored {
     /// The node's I/O map text ([`crate::iomap`]); empty on a node that
     /// was never given one (the factory map applies).
     pub map: String,
+    /// The record says the program was stopped (the flag byte is not 0).
+    pub stopped: bool,
 }
 
 /// Why a program cannot be stored.
@@ -89,16 +98,12 @@ impl core::fmt::Display for TooBig {
     }
 }
 
-/// Writes `name`, `source` and `map` as record `seq` into `frame`; the
-/// bytes past the record are left as they are (a slot is erased to 0xFF).
+/// Whether `name`, `source` and `map` fit one record ([`encode`] says the
+/// same, without a frame to write into).
 ///
 /// # Errors
 /// A source, map or name longer than the slot holds.
-///
-/// # Panics
-/// If `frame` is shorter than [`SLOT_LEN`].
-pub fn encode(name: &str, source: &str, map: &str, seq: u32, frame: &mut [u8]) -> Result<usize, TooBig> {
-    assert!(frame.len() >= SLOT_LEN, "a program slot is {SLOT_LEN} bytes");
+pub const fn fits(name: &str, source: &str, map: &str) -> Result<(), TooBig> {
     if map.len() > crate::iomap::MAX_TEXT {
         return Err(TooBig::Map(map.len()));
     }
@@ -108,6 +113,28 @@ pub fn encode(name: &str, source: &str, map: &str, seq: u32, frame: &mut [u8]) -
     if name.len() > NAME_MAX {
         return Err(TooBig::Name(name.len()));
     }
+    Ok(())
+}
+
+/// Writes `name`, `source` and `map` as record `seq` into `frame`, with
+/// the flag saying whether the program is `stopped`; the bytes past the
+/// record are left as they are (a slot is erased to 0xFF).
+///
+/// # Errors
+/// A source, map or name longer than the slot holds.
+///
+/// # Panics
+/// If `frame` is shorter than [`SLOT_LEN`].
+pub fn encode(
+    name: &str,
+    source: &str,
+    map: &str,
+    stopped: bool,
+    seq: u32,
+    frame: &mut [u8],
+) -> Result<usize, TooBig> {
+    assert!(frame.len() >= SLOT_LEN, "a program slot is {SLOT_LEN} bytes");
+    fits(name, source, map)?;
     let total = HEADER + source.len() + map.len();
     let frame = &mut frame[..total];
     frame[..HEADER].fill(0);
@@ -120,6 +147,7 @@ pub fn encode(name: &str, source: &str, map: &str, seq: u32, frame: &mut [u8]) -
     frame[OFF_NAME + 1..OFF_NAME + 1 + name.len()].copy_from_slice(name.as_bytes());
     let len = u16::try_from(source.len()).unwrap_or(u16::MAX);
     frame[OFF_LEN..OFF_LEN + 2].copy_from_slice(&len.to_le_bytes());
+    frame[OFF_FLAG] = u8::from(stopped);
     frame[HEADER..HEADER + source.len()].copy_from_slice(source.as_bytes());
     frame[HEADER + source.len()..].copy_from_slice(map.as_bytes());
     // The checksum covers the header (less itself) and the body.
@@ -130,9 +158,10 @@ pub fn encode(name: &str, source: &str, map: &str, seq: u32, frame: &mut [u8]) -
 
 /// Reads a slot: `None` for anything but a frame this firmware wrote
 /// (version 1 or 2), whole, with its checksum: the sequence number, the
-/// name, the source and the map (empty for a version 1 frame).
+/// name, the source, the map (empty for a version 1 frame) and whether
+/// the program was stopped (any flag but 0).
 #[must_use]
-pub fn decode(frame: &[u8]) -> Option<(u32, String, String, String)> {
+pub fn decode(frame: &[u8]) -> Option<(u32, String, String, String, bool)> {
     if frame.len() < HEADER {
         return None;
     }
@@ -164,24 +193,110 @@ pub fn decode(frame: &[u8]) -> Option<(u32, String, String, String)> {
         String::from(name),
         String::from(source),
         String::from(map),
+        frame[OFF_FLAG] != 0,
     ))
+}
+
+fn read(slot: Slot, bytes: &[u8]) -> Option<Stored> {
+    decode(bytes).map(|(seq, name, source, map, stopped)| Stored {
+        slot,
+        seq,
+        name,
+        source,
+        map,
+        stopped,
+    })
 }
 
 /// The newer of the two slots' valid programs, if either holds one.
 #[must_use]
 pub fn choose(a: &[u8], b: &[u8]) -> Option<Stored> {
-    let read = |slot: Slot, bytes: &[u8]| {
-        decode(bytes).map(|(seq, name, source, map)| Stored {
-            slot,
-            seq,
-            name,
-            source,
-            map,
-        })
-    };
     match (read(Slot::A, a), read(Slot::B, b)) {
         (Some(a), Some(b)) => Some(if b.seq > a.seq { b } else { a }),
         (a, b) => a.or(b),
+    }
+}
+
+/// What boot may trust of the two slots ([`select`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Found {
+    /// Both slots erased: no program was ever stored.
+    Blank,
+    /// Two valid records in a row: the newer one, which is known.
+    Good(Stored),
+    /// One valid record beside a slot that is damaged or blank, or two
+    /// that are not in a row: the newest, which may not be the last one
+    /// written (a power cut during a save leaves this).
+    Doubt(Stored),
+    /// Neither slot reads and they are not both erased.
+    Bad,
+}
+
+impl Found {
+    /// The program boot loads, if any.
+    #[must_use]
+    pub const fn stored(&self) -> Option<&Stored> {
+        match self {
+            Self::Good(s) | Self::Doubt(s) => Some(s),
+            Self::Blank | Self::Bad => None,
+        }
+    }
+
+    /// What flash says about the program: `Some(true)` stopped (or nothing
+    /// stored, so nothing to start), `Some(false)` running, `None` not
+    /// known (a record in doubt, or two unreadable slots).
+    #[must_use]
+    pub fn recorded(&self) -> Option<bool> {
+        match self {
+            Self::Blank => Some(true),
+            // An empty program has nothing to start: stopped, whatever
+            // the flag says.
+            Self::Good(s) => Some(s.stopped || s.source.trim().is_empty()),
+            Self::Doubt(_) | Self::Bad => None,
+        }
+    }
+
+    /// A built-in program may be seeded: only on a node that never had a
+    /// record.
+    #[must_use]
+    pub const fn may_seed(&self) -> bool {
+        matches!(self, Self::Blank)
+    }
+}
+
+/// The sequence number written after `seq`.
+const fn after(seq: u32) -> u32 {
+    let n = seq.wrapping_add(1);
+    if n == 0 { 1 } else { n }
+}
+
+/// Reads both slots as boot must trust them: [`Found::Good`] only for two
+/// valid records in a row, the newer one; anything after a record in its
+/// slot is ignored.
+#[must_use]
+pub fn select(a: &[u8], b: &[u8]) -> Found {
+    // Erased flash, a whole slot of it: anything shorter was not read.
+    let blank = |bytes: &[u8]| bytes.len() == SLOT_LEN && bytes.iter().all(|x| *x == 0xFF);
+    match (read(Slot::A, a), read(Slot::B, b)) {
+        (Some(ra), Some(rb)) => {
+            if rb.seq == after(ra.seq) {
+                Found::Good(rb)
+            } else if ra.seq == after(rb.seq) {
+                Found::Good(ra)
+            } else if rb.seq > ra.seq {
+                Found::Doubt(rb)
+            } else {
+                Found::Doubt(ra)
+            }
+        }
+        (Some(r), None) | (None, Some(r)) => Found::Doubt(r),
+        (None, None) => {
+            if blank(a) && blank(b) {
+                Found::Blank
+            } else {
+                Found::Bad
+            }
+        }
     }
 }
 
@@ -207,18 +322,21 @@ mod tests {
     #[test]
     fn round_trips_in_an_erased_slot() {
         let mut slot = vec![0xFFu8; SLOT_LEN];
-        let n = encode("chase", SRC, MAP, 3, &mut slot).unwrap();
+        let n = encode("chase", SRC, MAP, false, 3, &mut slot).unwrap();
         assert_eq!(n, HEADER + SRC.len() + MAP.len());
-        assert_eq!(decode(&slot), Some((3, "chase".into(), SRC.into(), MAP.into())));
+        assert_eq!(
+            decode(&slot),
+            Some((3, "chase".into(), SRC.into(), MAP.into(), false))
+        );
         assert!(
             slot[n..].iter().all(|b| *b == 0xFF),
             "bytes past the record are untouched"
         );
-        let n = encode("chase", SRC, "", 4, &mut slot).unwrap();
+        let n = encode("chase", SRC, "", false, 4, &mut slot).unwrap();
         assert_eq!(n, HEADER + SRC.len());
         assert_eq!(
             decode(&slot),
-            Some((4, "chase".into(), SRC.into(), String::new()))
+            Some((4, "chase".into(), SRC.into(), String::new(), false))
         );
     }
 
@@ -227,7 +345,7 @@ mod tests {
     #[test]
     fn a_version_one_frame_reads_as_a_program_with_no_map() {
         let mut slot = vec![0xFFu8; SLOT_LEN];
-        let n = encode("chase", SRC, "", 9, &mut slot).unwrap();
+        let n = encode("chase", SRC, "", false, 9, &mut slot).unwrap();
         slot[OFF_VERSION] = 1;
         // The version is under the checksum: fix it up as the old firmware
         // would have written it.
@@ -235,7 +353,7 @@ mod tests {
         slot[OFF_CHECKSUM..HEADER].copy_from_slice(&sum.to_le_bytes());
         assert_eq!(
             decode(&slot),
-            Some((9, "chase".into(), SRC.into(), String::new()))
+            Some((9, "chase".into(), SRC.into(), String::new(), false))
         );
         slot[OFF_VERSION] = 3;
         assert!(decode(&slot).is_none(), "a version from the future is not read");
@@ -244,7 +362,7 @@ mod tests {
     #[test]
     fn corruption_anywhere_in_the_record_is_refused() {
         let mut slot = vec![0xFFu8; SLOT_LEN];
-        let n = encode("chase", SRC, MAP, 1, &mut slot).unwrap();
+        let n = encode("chase", SRC, MAP, false, 1, &mut slot).unwrap();
         for i in 0..n {
             let mut c = slot.clone();
             c[i] ^= 0x01;
@@ -264,24 +382,24 @@ mod tests {
         let mut slot = vec![0xFFu8; SLOT_LEN];
         let big = "x".repeat(MAX_SOURCE + 1);
         assert_eq!(
-            encode("p", &big, "", 1, &mut slot),
+            encode("p", &big, "", false, 1, &mut slot),
             Err(TooBig::Source(MAX_SOURCE + 1))
         );
         let exact = "y".repeat(MAX_SOURCE);
-        assert_eq!(encode("p", &exact, "", 1, &mut slot), Ok(SLOT_LEN));
-        assert_eq!(decode(&slot).map(|(_, _, s, _)| s.len()), Some(MAX_SOURCE));
+        assert_eq!(encode("p", &exact, "", false, 1, &mut slot), Ok(SLOT_LEN));
+        assert_eq!(decode(&slot).map(|(_, _, s, _, _)| s.len()), Some(MAX_SOURCE));
         // The map counts against the same slot, and has its own bound.
         assert_eq!(
-            encode("p", &exact, "m", 1, &mut slot),
+            encode("p", &exact, "m", false, 1, &mut slot),
             Err(TooBig::Source(MAX_SOURCE + 1))
         );
         let long_map = "#".repeat(crate::iomap::MAX_TEXT + 1);
         assert_eq!(
-            encode("p", SRC, &long_map, 1, &mut slot),
+            encode("p", SRC, &long_map, false, 1, &mut slot),
             Err(TooBig::Map(crate::iomap::MAX_TEXT + 1))
         );
         assert_eq!(
-            encode(&"n".repeat(NAME_MAX + 1), SRC, "", 1, &mut slot),
+            encode(&"n".repeat(NAME_MAX + 1), SRC, "", false, 1, &mut slot),
             Err(TooBig::Name(NAME_MAX + 1))
         );
         assert!(decode(&[0xFF; SLOT_LEN]).is_none());
@@ -292,8 +410,8 @@ mod tests {
     fn the_newer_slot_wins() {
         let mut a = vec![0xFFu8; SLOT_LEN];
         let mut b = vec![0xFFu8; SLOT_LEN];
-        encode("one", SRC, "", 4, &mut a).unwrap();
-        encode("two", SRC, MAP, 5, &mut b).unwrap();
+        encode("one", SRC, "", false, 4, &mut a).unwrap();
+        encode("two", SRC, MAP, false, 5, &mut b).unwrap();
         let s = choose(&a, &b).unwrap();
         assert_eq!((s.slot, s.name.as_str(), s.map.as_str()), (Slot::B, "two", MAP));
         assert_eq!(next(Some(&s)), (Slot::A, 6));
@@ -312,8 +430,8 @@ mod tests {
         #[test]
         fn sources_round_trip(name in "[A-Za-z0-9_-]{1,32}", src in "[ -~\\n]{0,400}", map in "[ -~\\n]{0,200}", seq in any::<u32>()) {
             let mut slot = vec![0xFFu8; SLOT_LEN];
-            encode(&name, &src, &map, seq, &mut slot).unwrap();
-            prop_assert_eq!(decode(&slot), Some((seq, name, src, map)));
+            encode(&name, &src, &map, false, seq, &mut slot).unwrap();
+            prop_assert_eq!(decode(&slot), Some((seq, name, src, map, false)));
         }
     }
 }

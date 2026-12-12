@@ -189,7 +189,9 @@ redrawn.
   Rename and Delete, and what you copy pastes into any project you open
   next. **Devices** (<kbd>Alt</kbd> <kbd>Shift</kbd> <kbd>4</kbd>): the devices
   the project's `io.map` names, each with its points under it, their live
-  values, and whether the link is up. A row shows the device's name; its
+  values, and whether the link is up. Every input and output not on a
+  device yet is under one more entry at the end, **Simulated**; right-click
+  one there to assign it to a device's channel. A row shows the device's name; its
   address, protocol and link are in its tooltip and under the pencil
   (**Edit**); the bin deletes it. **Scan for Device** under the list asks
   the network and lists what answered, by vendor and model where the

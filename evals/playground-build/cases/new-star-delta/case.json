@@ -1,0 +1,13 @@
+{
+  "id": "new-star-delta",
+  "tags": [
+    "new",
+    "timer",
+    "sequence"
+  ],
+  "instruction": "star delta starter. start and stop buttons. on start main_k and star_k pull in, after 3 s star_k drops and delta_k comes on. stop drops everything. never star and delta together",
+  "expect": "code",
+  "scope": {
+    "kind": "new"
+  }
+}

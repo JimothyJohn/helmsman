@@ -1,0 +1,14 @@
+{
+  "id": "same-comments",
+  "tags": [
+    "unchanged",
+    "easy"
+  ],
+  "instruction": "add a comment on each line saying what it does",
+  "expect": "code",
+  "scope": {
+    "kind": "file",
+    "file": "main.st"
+  },
+  "hidden_passes_on_start": true
+}

@@ -110,12 +110,12 @@ async fn serve(socket: &mut TcpSocket<'_>, ctx: &Ctx) {
 /// Answers one frame; false if the connection should end.
 async fn answer(socket: &mut TcpSocket<'_>, ctx: &Ctx, request: &[u8]) -> bool {
     // A copy of the bank under the lock, the answer outside it.
-    let bank = state::with(ctx.shared, |live| live.bank.clone());
+    let bank = state::with(ctx.shared, |live| live.out.bank.clone());
     let Some(reply) = modbus_server::serve(ctx.shares, &bank, request) else {
         return false;
     };
     if !reply.writes.is_empty() {
-        state::with(ctx.shared, |live| live.bank.apply(ctx.shares, &reply.writes));
+        state::with(ctx.shared, |live| live.out.bank.apply(ctx.shares, &reply.writes));
     }
     matches!(
         with_timeout(WRITE_TIMEOUT, socket.write_all(&reply.frame)).await,

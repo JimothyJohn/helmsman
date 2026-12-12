@@ -1604,5 +1604,36 @@ impl IoMap {
     }
 }
 
+/// What a node makes of the map text kept beside its program at boot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StoredMap {
+    /// No map was saved (the text is empty): the factory map applies.
+    Factory,
+    /// The saved map, which this board runs.
+    Runs(IoMap),
+    /// A saved map that does not parse, or that this board cannot run:
+    /// why. The node makes no devices from it and starts nothing until
+    /// another map is saved; it never drives the factory map in its place.
+    Unusable(String),
+}
+
+/// Reads the stored map `text` for a board that drives one Modbus TCP
+/// block only (`one_block`) or any map.
+#[must_use]
+pub fn stored_map(text: &str, one_block: bool) -> StoredMap {
+    if text.trim().is_empty() {
+        return StoredMap::Factory;
+    }
+    match parse(text) {
+        Ok(map) => {
+            if one_block && let Err(e) = map.one_block() {
+                return StoredMap::Unusable(alloc::format!("{e}"));
+            }
+            StoredMap::Runs(map)
+        }
+        Err(e) => StoredMap::Unusable(alloc::format!("{e}")),
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests;

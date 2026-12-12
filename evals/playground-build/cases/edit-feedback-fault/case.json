@@ -1,0 +1,14 @@
+{
+  "id": "edit-feedback-fault",
+  "tags": [
+    "edit",
+    "timer",
+    "fault"
+  ],
+  "instruction": "If the motor is on but running_fb hasn't come on within 2 s, drop the motor and latch a fault output until reset is pressed. No restart while the fault is latched. Add running_fb and reset as inputs.",
+  "expect": "code",
+  "scope": {
+    "kind": "file",
+    "file": "main.st"
+  }
+}

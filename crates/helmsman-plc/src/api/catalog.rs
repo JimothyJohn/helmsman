@@ -174,7 +174,9 @@ pub struct Devices {
     /// Where each link found its device, as the driver reported it last
     /// (`helmsman_io::Driver::address`): the resolved address of a
     /// `mac=`, `cip=` or `modbus=` endpoint, or the host's.
-    addresses: Mutex<BTreeMap<String, String>>,
+    /// With the device line ([`crate::link::line`]) the link was built for,
+    /// when it said.
+    addresses: Mutex<BTreeMap<String, (String, Option<String>)>>,
     /// By link name: the protocol a device by its profile is on now.
     transports: Mutex<BTreeMap<String, String>>,
     /// By link name: what it says of its device's timing.
@@ -279,12 +281,19 @@ impl Devices {
     /// [`Devices::set`], with where the device was found when the driver
     /// knows (kept until the next report that knows).
     pub fn set_with(&self, name: &str, err: Option<String>, address: Option<String>) {
+        self.set_found(name, err, address, None);
+    }
+
+    /// [`Devices::set_with`], saying which device line the link was built
+    /// for (`LinkReport::line`): the address counts only for that line
+    /// ([`Devices::address_for`]).
+    pub fn set_found(&self, name: &str, err: Option<String>, address: Option<String>, line: Option<String>) {
         self.set(name, err);
         if let Some(a) = address {
             self.addresses
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .insert(name.to_string(), a);
+                .insert(name.to_string(), (a, line));
         }
     }
 
@@ -340,7 +349,18 @@ impl Devices {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .get(name)
-            .cloned()
+            .map(|(a, _)| a.clone())
+    }
+
+    /// Where link `name` found its device, if it found it for `line` (the
+    /// device's driver and endpoint as the running map has them now).
+    #[must_use]
+    pub fn address_for(&self, name: &str, line: &str) -> Option<String> {
+        self.addresses
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(name)
+            .and_then(|(a, l)| (l.as_deref() == Some(line)).then(|| a.clone()))
     }
 
     /// A link that a reload started: state unknown until it reports. A
@@ -359,6 +379,10 @@ impl Devices {
             .unwrap_or_else(PoisonError::into_inner)
             .retain(|(n, _)| n != name);
         self.transports
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(name);
+        self.addresses
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(name);

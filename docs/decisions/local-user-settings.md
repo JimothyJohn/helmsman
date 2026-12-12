@@ -5,6 +5,10 @@ answers the card `local-user-settings`: "Skippers run on-device, so user
 preferences must persist locally on the device. This implies a lightweight
 local user/auth model. Propose a design before building it."
 
+Superseded in part (2026-12-05): the web gets hosted accounts and
+organizations, docs/decisions/accounts-and-orgs.md. Everything here about
+a Skipper stands.
+
 ## The short version
 
 Most of the model exists already. A box has local accounts, sessions and

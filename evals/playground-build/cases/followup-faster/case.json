@@ -1,0 +1,16 @@
+{
+  "id": "followup-faster",
+  "tags": [
+    "followup",
+    "timer"
+  ],
+  "instruction": "faster, about 4 times a second",
+  "expect": "code",
+  "scope": {
+    "kind": "file",
+    "file": "main.st"
+  },
+  "earlier": [
+    "Make lamp blink 1 s on, 1 s off while enable is on.\n  why: The lamp now blinks with a 2 s period while enable is on.\n  result: 1 scenario passed"
+  ]
+}

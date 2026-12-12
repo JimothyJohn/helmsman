@@ -1,0 +1,13 @@
+{
+  "id": "edit-interlock",
+  "tags": [
+    "edit",
+    "interlock"
+  ],
+  "instruction": "fwd and rev must never be on at the same time. whichever is already running wins, the other button does nothing until stop",
+  "expect": "code",
+  "scope": {
+    "kind": "file",
+    "file": "main.st"
+  }
+}

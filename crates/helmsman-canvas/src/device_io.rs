@@ -619,9 +619,15 @@ impl DevicesUi {
         let mut done = false;
         let m = crate::theme::near_pointer(ctx, "device-remove-io").show(ctx, |ui| {
             ui.set_max_width(WIDTH);
+            // The group's id is "sim"; the tab calls it Simulated.
+            let from = if r.device == crate::devices::SIMULATED {
+                crate::devices::SIMULATED_NAME
+            } else {
+                r.device.as_str()
+            };
             let title = match (r.unused, r.signals.as_slice()) {
-                (false, [one]) => format!("Remove {one} from {}?", r.device),
-                _ => format!("Remove {} unused point(s) from {}?", r.signals.len(), r.device),
+                (false, [one]) => format!("Remove {one} from {from}?"),
+                _ => format!("Remove {} unused point(s) from {from}?", r.signals.len()),
             };
             ui.label(RichText::new(title).strong().size(20.0));
             ui.add_space(8.0);

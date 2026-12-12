@@ -160,6 +160,7 @@ mod tests {
             text: String::new(),
             ins: Vec::new(),
             outs: Vec::new(),
+            in_out: Vec::new(),
             stmt: StmtId(0),
             pos: Pos { line: 1, col: 1 },
             region: None,

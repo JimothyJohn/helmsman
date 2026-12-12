@@ -23,6 +23,8 @@
     clippy::similar_names
 )]
 
+mod account_sync;
+mod accounts;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod agent_ladder_tests;
 mod agent_marks;
@@ -107,8 +109,10 @@ mod lint_shipped_tests;
 mod md_view;
 mod messages;
 mod monitor;
+mod monitor_health;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod monitor_tests;
+mod monitor_view;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod node_api_tests;
 mod node_map;
@@ -138,6 +142,7 @@ mod review_view;
 mod scope;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod scope_tests;
+mod settings;
 mod signal_picker;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod sim_plant_tests;
@@ -164,6 +169,7 @@ mod start_state_tests;
 mod steps;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod steps_tests;
+mod stop_watch;
 #[cfg(test)]
 mod test_programs;
 mod theme;

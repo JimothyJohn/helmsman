@@ -122,6 +122,9 @@ pub(crate) fn view() -> NodeView {
         one_block: false,
         check: None,
         firmware: None,
+        keeps_stop: false,
+        stopped: None,
+        map_error: None,
     }
 }
 
@@ -494,6 +497,53 @@ fn check_answer(body: &serde_json::Value) -> crate::box_projects::Answer {
     }
 }
 
+/// Deploy pressed on `p` (round 2, R1: a deploy writes to a Skipper only
+/// after comparing the Skipper's list itself, so no test enters a deploy
+/// part-way): the box's check of the project is what it asks first.
+fn press_deploy(p: &mut crate::box_projects::BoxProjects) {
+    p.deploy();
+    let reqs = p.poll();
+    assert_eq!(reqs.len(), 1, "the box's check first: {reqs:?}");
+    assert_eq!(
+        reqs[0].call,
+        crate::box_projects::PCall::Check("skipper_drive".into())
+    );
+}
+
+/// What `p` asks now, with each read of the Skipper's list (`GET
+/// /api/io_map`, before each write) answered as a Skipper with the list
+/// `list` answers it: the calls that are not such a read.
+fn reads_answered(p: &mut crate::box_projects::BoxProjects, list: &str) -> Vec<crate::box_projects::PReq> {
+    let mut v = view();
+    v.io_map = list.into();
+    let body = api::io_map(&v).to_string();
+    let mut rest = Vec::new();
+    for _ in 0..8 {
+        let reqs = p.poll();
+        if reqs.is_empty() {
+            break;
+        }
+        for q in reqs {
+            if q.call.on_node() && q.method == "GET" && q.url == "/api/io_map" {
+                p.answer(
+                    q.call.clone(),
+                    &crate::box_projects::Answer {
+                        status: 200,
+                        retry_after: None,
+                        body: body.clone(),
+                    },
+                );
+            } else {
+                rest.push(q);
+            }
+        }
+        if !rest.is_empty() {
+            break;
+        }
+    }
+    rest
+}
+
 const FB: &str = "FUNCTION_BLOCK ramp\nVAR_INPUT x : DINT; END_VAR\nEND_FUNCTION_BLOCK\n";
 const TEST: &str = "PROGRAM test_drive\nEND_PROGRAM\n";
 
@@ -503,7 +553,7 @@ const TEST: &str = "PROGRAM test_drive\nEND_PROGRAM\n";
 /// map, under the program's name, which the Skipper's router takes.
 #[test]
 fn a_checked_project_goes_to_the_watched_skipper_as_one_program() {
-    use crate::box_projects::{BoxProjects, Deploy, PCall};
+    use crate::box_projects::{BoxProjects, PCall};
     use helmsman_nodecore::router::{Effect, Outcome};
     let mut p = BoxProjects::default();
     p.available = Some(true);
@@ -516,7 +566,7 @@ fn a_checked_project_goes_to_the_watched_skipper_as_one_program() {
     p.to_node = true;
     // The Skipper runs this I/O list already: only the program goes.
     p.node_map = Some("device drive enip-io 192.168.33.1\n".into());
-    p.deploy = Deploy::Checking;
+    press_deploy(&mut p);
     p.answer(
         PCall::Check("skipper_drive".into()),
         &check_answer(&serde_json::json!({
@@ -539,7 +589,7 @@ fn a_checked_project_goes_to_the_watched_skipper_as_one_program() {
             body: r#"{"replay": 7}"#.into(),
         },
     );
-    let reqs = p.poll();
+    let reqs = reads_answered(&mut p, "device drive enip-io 192.168.33.1\n");
     assert_eq!(reqs.len(), 1, "the program, and no box deploy: {reqs:?}");
     let q = &reqs[0];
     assert!(q.call.on_node());
@@ -583,7 +633,8 @@ fn a_held_or_two_program_project_is_not_sent_to_a_skipper() {
         p.available = Some(true);
         p.open = Some(opened(&[("main.st", NEW)]));
         p.to_node = true;
-        p.deploy = Deploy::Checking;
+        p.node_map = Some(MAP_NOW.into());
+        press_deploy(&mut p);
         p.answer(PCall::Check("skipper_drive".into()), &check_answer(&body));
         assert_eq!(p.poll().len(), 0);
         let Deploy::Failed(why) = &p.deploy else {
@@ -632,7 +683,8 @@ fn a_replay_that_did_not_run_sends_nothing_to_the_skipper() {
     p.available = Some(true);
     p.open = Some(opened(&[("main.st", NEW)]));
     p.to_node = true;
-    p.deploy = Deploy::Checking;
+    p.node_map = Some(MAP_NOW.into());
+    press_deploy(&mut p);
     p.answer(
         PCall::Check("skipper_drive".into()),
         &check_answer(&serde_json::json!({"ok": true, "held": [],
@@ -692,7 +744,7 @@ fn a_node_without_traces_still_draws_its_program() {
 }
 
 const MAP_NOW: &str = "device drive enip-io 192.168.33.1 config=1 o2t=112:36 t2o=100:16 rpi_ms=20\nin moving bool drive in:0.1\n";
-const MAP_NEW: &str = "device drive enip-io 192.168.33.1 config=1 o2t=112:36 t2o=100:16 rpi_ms=20\nin moving bool drive in:0.1\ndevice moxa modbus-tcp 192.168.33.60 unit=1\nin di0 bool moxa di:0\n";
+const MAP_NEW: &str = "device drive enip-io 192.168.33.1 config=1 o2t=112:36 t2o=100:16 rpi_ms=20\nin moving bool drive in:0.1\ndevice moxa modbus-tcp 192.168.33.60 unit=1\nin  di0 bool moxa di:0\n";
 
 fn answer(status: u16, body: &serde_json::Value) -> crate::box_projects::Answer {
     crate::box_projects::Answer {
@@ -704,14 +756,14 @@ fn answer(status: u16, body: &serde_json::Value) -> crate::box_projects::Answer 
 
 /// A project whose I/O list differs from the Skipper's, checked on the box.
 fn checked_with_new_map() -> crate::box_projects::BoxProjects {
-    use crate::box_projects::{BoxProjects, Deploy, PCall};
+    use crate::box_projects::{BoxProjects, PCall};
     let mut p = BoxProjects::default();
     p.available = Some(true);
     p.open = Some(opened(&[("main.st", NEW), ("io.map", MAP_NEW)]));
     p.to_node = true;
     p.node_map = Some(MAP_NOW.into());
     p.tick(10.0);
-    p.deploy = Deploy::Checking;
+    press_deploy(&mut p);
     p.answer(
         PCall::Check("skipper_drive".into()),
         &check_answer(&serde_json::json!({"ok": true, "held": [],
@@ -730,7 +782,7 @@ fn a_changed_io_list_is_checked_and_saved_on_the_skipper_before_the_program() {
     use crate::box_projects::{Deploy, MapStep, PCall};
     use helmsman_nodecore::router::{Effect, Outcome};
     let mut p = checked_with_new_map();
-    let reqs = p.poll();
+    let reqs = reads_answered(&mut p, MAP_NOW);
     assert_eq!(reqs.len(), 1, "the map first, no program yet: {reqs:?}");
     assert_eq!(
         (reqs[0].method, reqs[0].url.as_str()),
@@ -765,7 +817,7 @@ fn a_changed_io_list_is_checked_and_saved_on_the_skipper_before_the_program() {
         &answer(200, &serde_json::json!({"state": "done", "may_save": true, "passed": true, "text": MAP_NEW,
             "devices": [{"name": "moxa", "address": "192.168.33.60:502", "state": "answered", "error": null}]})),
     );
-    let reqs = p.poll();
+    let reqs = reads_answered(&mut p, MAP_NOW);
     assert_eq!(reqs.len(), 1);
     assert_eq!((reqs[0].method, reqs[0].url.as_str()), ("PUT", "/api/io_map"));
     let body: serde_json::Value = serde_json::from_slice(reqs[0].body.as_deref().unwrap()).unwrap();
@@ -777,7 +829,7 @@ fn a_changed_io_list_is_checked_and_saved_on_the_skipper_before_the_program() {
     p.tick(15.0);
     assert!(p.poll().is_empty(), "the Skipper is restarting");
     p.tick(20.3);
-    let reqs = p.poll();
+    let reqs = reads_answered(&mut p, MAP_NEW);
     assert_eq!(
         (reqs[0].method, reqs[0].url.as_str()),
         ("PUT", "/api/modules/drive")
@@ -789,7 +841,7 @@ fn a_changed_io_list_is_checked_and_saved_on_the_skipper_before_the_program() {
     );
     assert!(p.deploy.busy());
     p.tick(22.4);
-    let reqs = p.poll();
+    let reqs = reads_answered(&mut p, MAP_NEW);
     assert_eq!(
         (reqs[0].method, reqs[0].url.as_str()),
         ("PUT", "/api/modules/drive")
@@ -808,7 +860,7 @@ fn a_changed_io_list_is_checked_and_saved_on_the_skipper_before_the_program() {
 fn a_device_that_does_not_answer_stops_the_deploy_and_is_named() {
     use crate::box_projects::{Deploy, MapStep, PCall};
     let mut p = checked_with_new_map();
-    let _ = p.poll();
+    let _ = reads_answered(&mut p, MAP_NOW);
     p.answer(
         PCall::NodeMapSend(MapStep::Check),
         &answer(202, &serde_json::json!({})),
@@ -844,13 +896,13 @@ fn an_unchanged_io_list_is_not_sent_again() {
     p.open = Some(opened(&[("main.st", NEW), ("io.map", MAP_NOW)]));
     p.to_node = true;
     p.node_map = Some(format!("{MAP_NOW}\n"));
-    p.deploy = crate::box_projects::Deploy::Checking;
+    press_deploy(&mut p);
     p.answer(
         crate::box_projects::PCall::Check("skipper_drive".into()),
         &check_answer(&serde_json::json!({"ok": true, "held": [],
             "modules": [{"name": "drive"}], "approval": {"needs": {}}})),
     );
-    let reqs = p.poll();
+    let reqs = reads_answered(&mut p, &format!("{MAP_NOW}\n"));
     assert_eq!(reqs.len(), 1, "{reqs:?}");
     assert_eq!(
         (reqs[0].method, reqs[0].url.as_str()),
@@ -868,7 +920,8 @@ fn a_replay_refused_for_a_port_without_a_signal_says_so_plainly() {
     p.available = Some(true);
     p.open = Some(opened(&[("main.st", NEW)]));
     p.to_node = true;
-    p.deploy = Deploy::Checking;
+    p.node_map = Some(MAP_NOW.into());
+    press_deploy(&mut p);
     p.answer(
         PCall::Check("skipper_drive".into()),
         &check_answer(&serde_json::json!({"ok": true, "held": [],
@@ -889,4 +942,133 @@ fn a_replay_refused_for_a_port_without_a_signal_says_so_plainly() {
     );
     p.tick(100.0);
     assert_eq!(p.poll().len(), 0);
+}
+
+/// Whether a Skipper keeps a stop over a restart is what its `GET
+/// /api/node` says, and no unless that is `true`: older firmware has no
+/// such field, and another Skipper may answer at the same address next.
+#[test]
+fn a_skipper_keeps_a_stop_only_if_it_says_so() {
+    use crate::box_projects::Answer;
+    use crate::skipper_clock::SkipperClock;
+
+    let says = |clock: &mut SkipperClock, body: String| {
+        let a = Answer {
+            status: 200,
+            retry_after: None,
+            body,
+        };
+        clock.node_info(&a, 0.0, 1_795_701_807_000, false);
+        clock.keeps_stop()
+    };
+    let node = |keeps_stop| {
+        let v = NodeView { keeps_stop, ..view() };
+        api::node(&v, &Settings::default())
+    };
+    let mut clock = SkipperClock::default();
+    assert!(!clock.keeps_stop(), "not read yet");
+    assert!(says(&mut clock, node(true).to_string()));
+    assert!(!says(&mut clock, node(false).to_string()));
+
+    let mut older = node(true);
+    older.as_object_mut().unwrap().remove("keeps_stop");
+    let mut others = vec![older.to_string(), "{}".to_string()];
+    for odd in ["null", "1", "\"true\"", "[true]", "{\"keeps_stop\": true}"] {
+        let mut j = node(true);
+        j["keeps_stop"] = serde_json::from_str(odd).unwrap();
+        others.push(j.to_string());
+    }
+    for body in others {
+        assert!(says(&mut clock, node(true).to_string()));
+        assert!(!says(&mut clock, body.clone()), "{body}");
+    }
+
+    // The page stops watching: what the last Skipper said is gone.
+    assert!(says(&mut clock, node(true).to_string()));
+    let _ = clock.step(1.0, false);
+    assert!(!clock.keeps_stop());
+}
+
+/// Only a valid node info is believed (v2 brief: true "only when the latest
+/// valid 200 had JSON true"). Every `GET /api/node` carries `uptime_ms`; a
+/// 200 without it, or with one that is not a count, is not a node info
+/// (something else at that address, a proxy's page) and must not tell the
+/// page a Stop is kept. Saying so when it is not is the unsafe way round.
+#[test]
+fn a_skipper_keeps_a_stop_only_if_a_whole_node_info_says_so() {
+    use crate::box_projects::Answer;
+    use crate::skipper_clock::SkipperClock;
+
+    let says = |clock: &mut SkipperClock, body: String| {
+        let a = Answer {
+            status: 200,
+            retry_after: None,
+            body,
+        };
+        clock.node_info(&a, 0.0, 1_795_701_807_000, false);
+        clock.keeps_stop()
+    };
+    let whole = || {
+        api::node(
+            &NodeView {
+                keeps_stop: true,
+                ..view()
+            },
+            &Settings::default(),
+        )
+    };
+    let mut clock = SkipperClock::default();
+    assert!(says(&mut clock, whole().to_string()));
+    let mut no_uptime = whole();
+    no_uptime.as_object_mut().unwrap().remove("uptime_ms");
+    let mut bodies = vec![no_uptime.to_string(), r#"{"keeps_stop": true}"#.to_string()];
+    for odd in ["null", "\"100000\"", "-1", "1.5", "[1]"] {
+        let mut j = whole();
+        j["uptime_ms"] = serde_json::from_str(odd).unwrap();
+        bodies.push(j.to_string());
+    }
+    for body in bodies {
+        let mut fresh = SkipperClock::default();
+        assert!(!says(&mut fresh, body.clone()), "a fresh page believed {body}");
+        assert!(says(&mut clock, whole().to_string()));
+        assert!(!says(&mut clock, body.clone()), "after a whole one: {body}");
+    }
+}
+
+/// An answer that is not a 200 says nothing about the Skipper: the flag is
+/// what "the latest valid 200" said (v2 brief), true or false, and false
+/// before any. Stopping the watch still clears it.
+#[test]
+fn an_answer_that_is_not_a_200_leaves_keeps_stop_as_it_was() {
+    use crate::box_projects::Answer;
+    use crate::skipper_clock::SkipperClock;
+
+    let answer = |clock: &mut SkipperClock, status: u16, body: String| {
+        let a = Answer {
+            status,
+            retry_after: None,
+            body,
+        };
+        clock.node_info(&a, 0.0, 1_795_701_807_000, false);
+        clock.keeps_stop()
+    };
+    let node = |keeps_stop| api::node(&NodeView { keeps_stop, ..view() }, &Settings::default()).to_string();
+    let others = [500, 503, 502, 404, 401, 204, 0];
+    for status in others {
+        let mut clock = SkipperClock::default();
+        assert!(!answer(&mut clock, status, node(true)), "{status} before any 200");
+        assert!(answer(&mut clock, 200, node(true)));
+        assert!(answer(&mut clock, status, node(false)), "{status} after true");
+        assert!(
+            answer(&mut clock, status, String::new()),
+            "{status} after true, no body"
+        );
+        assert!(!answer(&mut clock, 200, node(false)));
+        assert!(!answer(&mut clock, status, node(true)), "{status} after false");
+    }
+    let mut clock = SkipperClock::default();
+    assert!(answer(&mut clock, 200, node(true)));
+    assert!(answer(&mut clock, 503, String::new()));
+    let _ = clock.step(1.0, false);
+    assert!(!clock.keeps_stop(), "the watch ended");
 }

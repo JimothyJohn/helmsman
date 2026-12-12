@@ -1,0 +1,12 @@
+{
+  "id": "new-counter",
+  "tags": [
+    "new",
+    "counter"
+  ],
+  "instruction": "Count parts. Input part_eye pulses once per part, input reset zeroes it. Output count (INT), and output batch_done on when count reaches 5.",
+  "expect": "code",
+  "scope": {
+    "kind": "new"
+  }
+}

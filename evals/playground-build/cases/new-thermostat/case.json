@@ -1,0 +1,13 @@
+{
+  "id": "new-thermostat",
+  "tags": [
+    "new",
+    "analog",
+    "hysteresis"
+  ],
+  "instruction": "Heater control with hysteresis. Inputs temp (REAL) and setpoint (REAL, default 50). Output heat: on below setpoint - 2, off above setpoint + 2, holds in between.",
+  "expect": "code",
+  "scope": {
+    "kind": "new"
+  }
+}

@@ -249,6 +249,12 @@ pub struct Watching {
     habits: std::collections::BTreeMap<&'static str, u32>,
     /// The problem last said, and how often its kind had come up by then.
     said: Option<(String, u32)>,
+    /// Signed in to an account (`crate::accounts`): the habits it holds,
+    /// by kind, with how often each had come up before this page. `None`:
+    /// no account, and nothing outlives the page.
+    kept: Option<std::collections::BTreeMap<String, u32>>,
+    /// Habits to write to the account: kind, the better way, how often.
+    found: Vec<(String, String, u32)>,
 }
 
 /// A kind of slip said this many times in a session is called a habit.
@@ -287,6 +293,8 @@ impl Watching {
         }
         // Newly said: its kind is counted once. A kind that keeps coming
         // up is said to be a habit.
+        let rule = n.rule;
+        let before = |w: &Self| rule.and_then(|r| w.kept.as_ref()?.get(r).copied()).unwrap_or(0);
         let times = match &self.said {
             Some((key, times)) if *key == n.key => *times,
             _ => {
@@ -294,20 +302,63 @@ impl Watching {
                     let c = self.habits.entry(rule).or_insert(0);
                     *c += 1;
                     *c
-                });
+                }) + before(self);
                 self.said = Some((n.key.clone(), times));
+                if times >= HABIT
+                    && self.kept.is_some()
+                    && let Some(rule) = n.rule
+                {
+                    self.found
+                        .push((rule.to_string(), n.better.clone().unwrap_or_default(), times));
+                }
                 times
             }
         };
         let mut n = n;
         if times >= HABIT {
-            let note = format!("That is {times} times this session.");
+            let note = if before(self) > 0 {
+                format!("That is {times} times so far.")
+            } else {
+                format!("That is {times} times this session.")
+            };
             n.better = Some(match n.better.take() {
                 Some(b) => format!("{b} {note}"),
                 None => note,
             });
         }
         Some(n)
+    }
+
+    /// The habits the account holds (kind, how often), signed in. A kind
+    /// held before and gone now was cleared on the account page: it is
+    /// counted afresh. A kind already counted here keeps its count from
+    /// before this page.
+    pub fn keep(&mut self, held: &[(String, u32)]) {
+        let mut next = std::collections::BTreeMap::new();
+        for (kind, count) in held {
+            let was = self.kept.as_ref().and_then(|k| k.get(kind).copied());
+            let here = self.habits.get(kind.as_str()).copied().unwrap_or(0);
+            // A count this page wrote back holds what was counted here.
+            next.insert(kind.clone(), was.unwrap_or_else(|| count.saturating_sub(here)));
+        }
+        if let Some(old) = &self.kept {
+            for kind in old.keys().filter(|k| !next.contains_key(*k)) {
+                self.habits.retain(|r, _| *r != kind.as_str());
+            }
+        }
+        self.kept = Some(next);
+    }
+
+    /// Signed out: what the account held is no longer counted.
+    pub fn forget(&mut self) {
+        self.kept = None;
+        self.found.clear();
+    }
+
+    /// Habits found since the last call, to write to the account: kind,
+    /// the better way, how often in all.
+    pub fn take_found(&mut self) -> Vec<(String, String, u32)> {
+        std::mem::take(&mut self.found)
     }
 
     /// "Not now": `key` is not said again until something else is wrong.

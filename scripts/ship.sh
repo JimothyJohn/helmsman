@@ -3,7 +3,10 @@
 # default branch, in all four repositories (docs/PARITY.md).
 #
 #   make staging  (scripts/ship.sh --staging)  the four dev tips, checked,
-#                 go to each repository's staging branch. Nothing deploys.
+#                 go to each repository's staging branch. Production is
+#                 untouched; the staging site and its relay, where they
+#                 are set up, then serve the staging branches
+#                 (scripts/staging-site.sh).
 #   make ship     (scripts/ship.sh)  the four staging tips, checked, go to
 #                 the default branches (production); the relay is deployed
 #                 and live is shown to do what staging does, feature by
@@ -48,7 +51,9 @@
 #      ship/<stamp> branch at that commit and a pull request from it into
 #      staging (make staging) or the default branch (make ship), merged (a
 #      merge commit). What lands after the candidate was checked is neither
-#      promoted nor in the way. make staging ends here. For make ship,
+#      promoted nor in the way. make staging then deploys the staging
+#      relay (agent-relay's `make deploy-staging` at its staging branch)
+#      and publishes the staging site, and ends there. For make ship,
 #      agent-relay is then deployed from a
 #      throwaway worktree at main (`make deploy`, which keeps the stack's
 #      settings), so the relay that is live is the one that was checked.
@@ -105,7 +110,7 @@ die() { echo "ship.sh: $*" >&2; exit 2; }
 # two runs used an old ship.sh: the checkout was behind dev, then on master.
 # Refused rather than pulled: the checkout may hold someone else's work.
 # SHIP_LOCAL_SCRIPTS=1 runs local copies (for changing ship itself).
-SHIP_FILES="Makefile scripts/ship.sh scripts/compat.sh scripts/live-state.sh scripts/parity-tabs.py scripts/build-playground.sh crates/helmsman-compat"
+SHIP_FILES="Makefile scripts/ship.sh scripts/compat.sh scripts/live-state.sh scripts/parity-tabs.py scripts/build-playground.sh scripts/staging-site.sh infra/staging-site.yaml crates/helmsman-compat"
 if [ "$REPORT_ONLY" = 0 ] && [ "${SHIP_LOCAL_SCRIPTS:-0}" != 1 ]; then
   git -C "$ROOT" fetch -q origin dev || die "fetching helmsman's dev failed"
   # shellcheck disable=SC2086 # SHIP_FILES is a list of paths
@@ -188,11 +193,14 @@ elif [ "$LIVE_ONLY" = 0 ]; then
     command -v trunk >/dev/null || die "the playground rebuild needs trunk (cargo install trunk --locked)"
     free=${HELMSMAN_FREE_CHAT_URL-$(stack_out DemoUrl)}
     design=${HELMSMAN_DESIGN_URL-$(stack_out DemoDesignUrl)}
+    # None until the production relay serves accounts: the page is then
+    # built without them, as before.
+    accounts=${HELMSMAN_ACCOUNTS_URL-$(stack_out AccountsUrl)}
     [ -n "$free" ] || die "no free chat address (the relay stack's DemoUrl, or HELMSMAN_FREE_CHAT_URL): the page would ask visitors for a key"
     br=site/playground-$(date -u +%Y%m%d%H%M); wt=$MAIN/.claude/worktrees/$(echo "$br" | tr '/' '-')
     git -C "$MAIN" worktree add -q -b "$br" "$wt" origin/dev || die "a worktree for $br failed"
-    echo "  build at $(git -C "$wt" rev-parse --short=12 HEAD) (free chat ${free%/}${design:+, design ${design%/}}; $OUT/playground.log)"
-    (cd "$wt" && HELMSMAN_FREE_CHAT_URL=$free HELMSMAN_DESIGN_URL=$design scripts/build-playground.sh) >"$OUT/playground.log" 2>&1 ||
+    echo "  build at $(git -C "$wt" rev-parse --short=12 HEAD) (free chat ${free%/}${design:+, design ${design%/}}${accounts:+, accounts ${accounts%/}}; $OUT/playground.log)"
+    (cd "$wt" && HELMSMAN_FREE_CHAT_URL=$free HELMSMAN_DESIGN_URL=$design HELMSMAN_ACCOUNTS_URL=$accounts scripts/build-playground.sh) >"$OUT/playground.log" 2>&1 ||
       { tail -20 "$OUT/playground.log" >&2; die "the playground build failed ($OUT/playground.log); worktree left at $wt"; }
     git -C "$wt" add docs/playground
     if git -C "$wt" diff --cached --quiet; then
@@ -361,7 +369,29 @@ fi
 
 if [ "$STAGING" = 1 ]; then
   echo
-  echo "ship.sh: staging holds the candidate in every repository; nothing is deployed. make ship takes staging to production."
+  # The staging site and its relay (scripts/staging-site.sh) follow the
+  # staging branches. Production is untouched: they are their own stacks.
+  if [ "$DRY" = 1 ]; then
+    echo "ship.sh: a real run would now put staging on the staging site."
+  elif ! aws cloudformation describe-stacks --stack-name "${STAGING_SITE_STACK:-helmsman-staging-site}" >/dev/null 2>&1; then
+    echo "ship.sh: staging holds the candidate in every repository. The staging site is not set up here (scripts/staging-site.sh deploy), so nothing is deployed."
+    exit 0
+  else
+    say "deploy the staging relay and publish the staging site"
+    rel=$(src_of agent-relay); wt=$rel/.claude/worktrees/ship-staging
+    git -C "$rel" fetch -q origin staging || die "fetching agent-relay failed; staging is promoted, the staging site is not updated"
+    if git -C "$rel" show origin/staging:Makefile | grep -q '^deploy-staging:'; then
+      git -C "$rel" worktree add -q --detach "$wt" origin/staging || die "a worktree of agent-relay at staging failed; staging is promoted, the staging site is not updated"
+      (cd "$wt" && { ulimit -n 8192 2>/dev/null || true; } && make deploy-staging) >"$OUT/relay-staging-deploy.log" 2>&1; d=$?
+      git -C "$rel" worktree remove --force "$wt"
+      [ "$d" = 0 ] || { tail -30 "$OUT/relay-staging-deploy.log" >&2; die "the staging relay deploy failed ($OUT/relay-staging-deploy.log); staging is promoted, the staging site is not updated"; }
+    else
+      echo "  agent-relay's staging has no deploy-staging yet: the staging relay stays as it is"
+    fi
+    scripts/staging-site.sh publish || die "staging is promoted; the staging site was not published"
+    scripts/staging-site.sh check || die "staging is promoted and published, but the staging site fails its check"
+  fi
+  echo "ship.sh: staging holds the candidate in every repository$([ "$DRY" = 1 ] || echo ", and the staging site serves it"). make ship takes staging to production."
   exit 0
 fi
 

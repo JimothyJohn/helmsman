@@ -1,0 +1,16 @@
+{
+  "id": "followup-make-that-5",
+  "tags": [
+    "followup",
+    "timer"
+  ],
+  "instruction": "make that 5",
+  "expect": "code",
+  "scope": {
+    "kind": "file",
+    "file": "main.st"
+  },
+  "earlier": [
+    "Motor should come on 3 s after start is pressed, not right away. A tap on start is enough. Stop still kills it right away, also during the wait.\n  why: The motor now starts 3 s after start is pressed and stop cancels the wait.\n  result: 2 scenarios passed"
+  ]
+}

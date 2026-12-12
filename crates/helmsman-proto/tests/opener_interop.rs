@@ -202,7 +202,7 @@ mod class1 {
 
     use helmsman_proto::encap;
     use helmsman_proto::io;
-    use helmsman_proto::scanner::{Error, IoConfig, IoConnection, bind_io_socket};
+    use helmsman_proto::scanner::{Error, Input, IoConfig, IoConnection, bind_io_socket};
     use helmsman_proto::session::Session;
 
     const CFG: u16 = 151;
@@ -252,6 +252,23 @@ mod class1 {
         s.close();
     }
 
+    /// Waits for `expected` to arrive as input. A wait that runs out fails the
+    /// test saying it timed out, what each side did and the last input seen,
+    /// so the failure shows which side went quiet.
+    fn wait_for_echo(conn: &IoConnection, expected: &[u8], timeout: Duration) -> Input {
+        match conn.wait_for_input_eq(expected, timeout) {
+            Some(i) if i.data == expected => i,
+            _ => panic!(
+                "timed out after {timeout:?}: the input {expected:?} never arrived. \
+                 Packets sent {}, received {}, ignored {}; last input seen {:?}",
+                conn.packets_sent(),
+                conn.packets_received(),
+                conn.packets_ignored(),
+                conn.latest_input().map(|i| i.data),
+            ),
+        }
+    }
+
     #[test]
     fn exclusive_owner_and_input_only_against_opener() {
         let Some(ip) = io_target() else { return };
@@ -267,9 +284,7 @@ mod class1 {
 
         let pattern: Vec<u8> = (0..LEN).map(|i| u8::try_from(i * 3 % 251).unwrap()).collect();
         conn.set_output(&pattern).unwrap();
-        let input = conn
-            .wait_for_input_eq(&pattern, Duration::from_secs(3))
-            .expect("no T->O data from OpENer within 3s");
+        let input = wait_for_echo(&conn, &pattern, Duration::from_secs(3));
         assert_eq!(input.data, pattern, "OpENer did not echo the output assembly");
         assert_eq!(input.run_idle, None);
         assert!(conn.is_alive());
