@@ -66,9 +66,13 @@ One button sits at the right end of the box. While Helmsman works it is
 **Stop**, and **Send** once you type something in the box: that is a note
 to steer it. <kbd>Enter</kbd> sends the note, and nothing Helmsman is
 doing is thrown away. The next thing it asks for carries your note, and
-a finished answer that came before the note is checked against it. The
-notes show as "You added" and are kept with the change in History.
-Clear the box and Stop is back. When a change is ready and nothing is typed in the box (or only
+a finished answer or a question that came before the note is asked again
+with it. While a plan goes step by step, what you type is a note until
+the plan ends, even while a step is being saved; to give a new
+instruction instead, Stop, then Send. The notes show as "You added" and
+are kept with the change in History. If a request fails, its message
+lists your notes and says whether they were sent, so you can send them
+again. Clear the box and Stop is back. When a change is ready and nothing is typed in the box (or only
 the instruction that was put back), it is the green arrow; otherwise it
 is **Send**. The arrow applies a held change as a version in History and
 then deploys it ("runs" it in the simulation), so there is no separate

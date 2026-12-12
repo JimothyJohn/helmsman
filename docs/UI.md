@@ -640,9 +640,14 @@ staged and slowly implemented specs.
   box shows the instruction as its hint while it works. Nothing in flight
   is thrown away: every request after the note carries it (a plan's next
   step, a fix of what failed, a split), and an answer that would end the
-  run and arrived after the note is held and asked again with it. The tab
-  lists each note as "You added: ..." and the change's History entry
-  keeps them. Up to 8 a run. The green arrow
+  run and arrived after the note is held and asked again with it, a
+  reply of words only (a question) included. A plan is under way until
+  it ends, the moment a step is being saved included: text typed then is
+  a note too, which the next step carries, and a new instruction is Stop,
+  then Send. On a box the note goes with every turn after it in the
+  box's conversation. The tab lists each note as "You added: ..." and the
+  change's History entry keeps them; a request that fails keeps them
+  with its outcome, and says when a note was not sent. Up to 8 a run. The green arrow
   (the Code header's black arrow on a solid green button at Send's
   height, `glyphs::deploy_wide`, "agent deploy") when the box is empty or
   holds only the instruction put back, and a change is held or an

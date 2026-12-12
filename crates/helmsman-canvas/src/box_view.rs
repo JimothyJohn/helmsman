@@ -966,7 +966,15 @@ impl BoxView {
     /// One message of the instruction under way to the box; `fresh` opens
     /// a new conversation there.
     fn agent_send(&mut self, message: &str, fresh: bool, ctx: &egui::Context) {
-        if let Err(why) = self.agent_send_with(message, &[], fresh, ctx) {
+        // A turn that goes on with the conversation the box keeps: the
+        // notes typed since its first request go with it, as they do with
+        // every request the page sends.
+        let message = if fresh {
+            message.to_string()
+        } else {
+            self.instruct.with_notes(message)
+        };
+        if let Err(why) = self.agent_send_with(&message, &[], fresh, ctx) {
             match self.instruct.spared(&why) {
                 Some(apply) => self.agent_hold(apply, ctx),
                 None => self.instruct.failed(&why),

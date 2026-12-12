@@ -902,6 +902,24 @@ impl Instruct {
         self.busy() || (self.between_steps() && self.box_blank())
     }
 
+    /// A run or a plan is under way, the moment a step is being saved
+    /// included: what is typed is a note to it ([`Self::add_note`]), not a
+    /// new instruction. Stop, then Send, starts a new one.
+    #[must_use]
+    pub fn under_way(&self) -> bool {
+        self.busy() || self.between_steps()
+    }
+
+    /// `text`, a turn that goes on with a conversation already under way,
+    /// with the run's notes after it unless it names them all already.
+    #[must_use]
+    pub fn with_notes(&self, text: &str) -> String {
+        if self.notes.iter().all(|n| text.contains(n.as_str())) {
+            return text.to_string();
+        }
+        format!("{text}{}", notes_envelope(&self.notes))
+    }
+
     /// The box is empty, or holds only the instruction put back: the green
     /// arrow may take the button.
     #[must_use]
@@ -1226,6 +1244,15 @@ impl Instruct {
         let step = self.answered_run(run, answer, env);
         let step = match (step, kept) {
             (Step::Apply(_), Some(run)) => self.asked_again(run, answer, &late, env),
+            // Words only (a question, an offer): the run would end on
+            // them, so they are asked again with the notes as well.
+            (Step::Done, Some(run))
+                if self.run.is_none() && self.outcome.as_ref().is_some_and(|o| o.kind == Kind::Said) =>
+            {
+                self.outcome = None;
+                self.answer_wanted = false;
+                self.asked_again(run, answer, &late, env)
+            }
             (step, _) => step,
         };
         let step = self.retry_or_end(step, env);
@@ -1250,14 +1277,17 @@ impl Instruct {
     /// many notes as it takes.
     pub fn add_note(&mut self) -> bool {
         let note = clean(&self.draft, MAX_INSTRUCTION);
-        if self.run.is_none() || note.is_empty() || self.notes.len() >= MAX_NOTES {
+        if !self.under_way() || note.is_empty() || self.notes.len() >= MAX_NOTES {
             return false;
         }
         self.draft.clear();
         let old = notes_envelope(&self.notes);
         let base = self.about.strip_suffix(&old).unwrap_or(&self.about).len();
         self.about.truncate(base);
-        self.late.push(note.clone());
+        // Between two steps no request is out: the next one carries it.
+        if self.busy() {
+            self.late.push(note.clone());
+        }
         self.notes.push(note);
         self.about.push_str(&notes_envelope(&self.notes));
         true
@@ -1341,8 +1371,12 @@ impl Instruct {
                     && let Some(o) = &mut self.outcome
                     && matches!(o.kind, Kind::Refused | Kind::Failed)
                 {
-                    o.problems
-                        .extend(self.notes.iter().map(|n| format!("You added: {n}")));
+                    for n in &self.notes {
+                        let line = format!("You added: {n}");
+                        if !o.problems.contains(&line) {
+                            o.problems.push(line);
+                        }
+                    }
                 }
                 step
             }
@@ -2646,6 +2680,23 @@ impl Instruct {
         }
         if wrote_steps {
             o.problems.clone_from(&self.step_notes);
+        }
+        // The notes are not lost with it: they show, to send again.
+        if back {
+            o.problems
+                .extend(self.notes.iter().map(|n| format!("You added: {n}")));
+            match self.late.len() {
+                0 => {}
+                1 => o.problems.push(
+                    "Your note was not sent: the request ended before it could carry it. Send it again with the instruction."
+                        .into(),
+                ),
+                _ => o.problems.push(
+                    "Your notes were not sent: the request ended before it could carry them. Send them again with the instruction."
+                        .into(),
+                ),
+            }
+            self.late.clear();
         }
         self.outcome = Some(o);
         if back {
@@ -4755,7 +4806,11 @@ fn box_ui(
     .to_string();
     // While it works the box shows what was sent until something is typed
     // in it, and what is typed is a note to steer it ([`Instruct::add_note`]).
-    let (hint, tip) = match &s.run {
+    let (hint, tip) = match s
+        .run
+        .as_ref()
+        .or_else(|| s.ahead.as_deref().filter(|_| s.between_steps()))
+    {
         Some(run) => (
             run.instruction.clone(),
             "Under way. Type a note to steer it and press Enter: the next request carries it, and nothing in flight is thrown away. \
@@ -4969,7 +5024,7 @@ fn buttons_ui(
             .filter(|a| **a == Act::ApplyDeploy || v.deploy.as_ref().is_some_and(|d| d.waiting))
             .copied();
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if s.stoppable() && !empty {
+            if s.under_way() && !empty {
                 // Something typed while it works is a note: this button
                 // sends it, as Enter does, and Stop is back once the box
                 // is empty (Nick, 2026-12-05). Never both.
