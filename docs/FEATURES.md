@@ -667,7 +667,11 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   records "stopped" first, and any boot that finds "running" writes
   "stopped" before it compiles the program. The newest record counts only
   with the one before it whole beside it, so a first save is written
-  twice; a record in doubt is rewritten as stopped. A program that starts
+  twice; a record in doubt is rewritten as stopped. Two records that both
+  fail their check are never written over, at a boot, by a Stop or by a
+  settings save: the Stop turns the outputs off and says it is not saved,
+  and the settings save restarts nothing (tests: `sequence`,
+  `*_on_two_unreadable_slots_*`). A program that starts
   by itself when the power comes back (autostart, approved by an engineer)
   is card `skipper-autostart`, not built.
   - `GET /api/node` says why a program is stopped and whether that is
@@ -686,7 +690,8 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
     is held to what `PUT /api/io_map` holds a list to (422, 409 for one
     not checked), program and list must fit one record (413), and a
     program that does not compile is the deploy's 422; each changes
-    nothing. Otherwise the answer is 202 (`restarting`, `status.state`
+    nothing on a Skipper that was stopped (for one that was running, see
+    the next row). Otherwise the answer is 202 (`restarting`, `status.state`
     "stopped", the new `io_map_sha256`): the outputs are turned off,
     program and list are saved in one record as stopped, and the Skipper
     restarts with both loaded and stopped until Run. A Stop or a power
@@ -698,6 +703,15 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
     fails two gets the first one's answer: the token (401, 403) before
     the body is read, then 400, then 412 before the list or the program
     is looked at, then the list's own refusal, then 413.
+  - A deploy whose program does not compile, on a Skipper whose program
+    was running, says what it changed (main session, 2026-12-12): with a
+    new list (`POST /api/deploy`) the program that ran is left stopped;
+    a plain deploy restarts the program that ran from its start, its
+    outputs turned off and its memory cleared. The 422 then carries
+    `module`, `status.state` as it is after (`stopped`, or `running`),
+    the checker's `errors`, and an `error` that says the program was
+    stopped, or restarted, and differs from the 422 of a Skipper where
+    nothing changed. Tests: `deploy_refused_reply`.
   - A program that faults before the answer to its Run, Restart or
     deploy has gone is never answered as running, and its fault is
     recorded as a stop.

@@ -152,6 +152,12 @@ struct Node {
     /// The program in memory, and the one a deploy put aside.
     loaded: Option<String>,
     before: Option<String>,
+    /// The I/O list the devices were made from (the stored one, read at
+    /// boot: only a boot changes it), the list the program in memory was
+    /// compiled against, and the one the program put aside was.
+    live_list: Option<String>,
+    loaded_list: Option<String>,
+    before_list: Option<String>,
     texts: BTreeMap<Ticket, String>,
     /// The I/O list a deploy on a new list brings.
     maps: BTreeMap<Ticket, String>,
@@ -239,6 +245,9 @@ impl Node {
             ),
             loaded: None,
             before: None,
+            live_list: None,
+            loaded_list: None,
+            before_list: None,
             texts: BTreeMap::new(),
             maps: BTreeMap::new(),
             open: BTreeMap::new(),
@@ -319,9 +328,13 @@ impl Node {
         let (found, cause) = (self.found(), boot.cause);
         self.seq = Sequence::boot(&found, boot);
         self.loaded = self.stored().filter(|_| up.loads);
-        (self.before, self.under_way) = (None, None);
+        self.live_list = choose(&self.slots[0], &self.slots[1]).map(|s| s.map);
+        self.loaded_list = self.loaded.as_ref().and(self.live_list.clone());
+        (self.before, self.before_list, self.under_way) = (None, None, None);
         (self.fetching, self.updating) = (false, false);
         self.texts.clear();
+        // Tickets start again at every boot.
+        self.maps.clear();
         self.open.clear();
         (self.driven, self.quiet) = (false, true);
         assert!(!self.seq.scans(), "a boot started it: {cause:?}, {found:?}");
@@ -382,6 +395,10 @@ impl Node {
         assert_eq!(state.kept, self.loaded == self.stored(), "{state:?}");
         let says = self.found().recorded();
         assert_eq!(says, Some(!state.kept), "it runs against its record: {state:?}");
+        assert_eq!(
+            self.loaded_list, self.live_list,
+            "it scans a program on a list it was not compiled for: {state:?}"
+        );
         (self.driven, self.quiet) = (true, false);
         self.last_ran.clone_from(&self.loaded);
     }
@@ -667,18 +684,23 @@ impl Node {
                     0 => Compiled::TooBig,
                     1 => Compiled::Refused { restored: true },
                     2 if choice > 200 => {
-                        self.loaded = None;
+                        (self.loaded, self.loaded_list) = (None, None);
                         Compiled::Refused { restored: false }
                     }
                     _ => Compiled::Fits,
                 };
                 if matches!(compiled, Compiled::Fits | Compiled::TooBig) {
                     self.before = self.loaded.replace(self.texts[&t].clone());
+                    // A deploy on a new list is compiled against that list
+                    // (J0), any other against the one the devices use.
+                    let list = self.maps.get(&t).cloned().or_else(|| self.live_list.clone());
+                    self.before_list = std::mem::replace(&mut self.loaded_list, list);
                 }
                 self.seq.done(Done::Compiled(compiled));
             }
             Step::Restore => {
                 self.loaded = self.before.take().filter(|_| choice < 230);
+                self.loaded_list = self.before_list.take().filter(|_| self.loaded.is_some());
                 let kept = self.loaded.is_some() && self.loaded == self.stored();
                 let loaded = self.loaded.is_some();
                 self.seq.done(Done::Restored { loaded, kept });
@@ -2230,5 +2252,175 @@ proptest! {
         prop_assert!(!loaded || n.ask_now(Ask::Stop) == STOPPED);
         n.reboot(POWER);
         prop_assert!(!loaded || !n.seq.scans());
+    }
+}
+
+/// A node whose two slots both fail their check (`Found::Bad`).
+fn on_bad_slots() -> Node {
+    let mut n = Node::new(Some(true));
+    n.slots.iter_mut().for_each(|s| s[60] ^= 1);
+    n.reboot(POWER);
+    n.drain();
+    assert!(matches!(n.found(), Found::Bad), "{:?}", n.found());
+    n
+}
+
+/// Two unreadable slots are never written over from nothing: the coder
+/// list's boot table, column "Bad": "nothing loaded, no write"; v2's
+/// accepted choice: "two bad slots are not written at boot and count as
+/// unknown, not as 'no record'". What is on them may be read yet, and a
+/// frame made up from nothing would put an empty program and list in
+/// their place. A Stop on such a node still zeroes at once (the harness
+/// checks that in `ask`) and is answered, saying it is not saved.
+#[test]
+fn a_stop_on_two_unreadable_slots_writes_nothing_over_them() {
+    let mut n = on_bad_slots();
+    let (bad, writes) = (n.slots.clone(), n.writes);
+    let answer = n.ask_now(Ask::Stop);
+    assert_eq!(
+        n.writes - writes,
+        0,
+        "{answer:?}: a write over two unreadable slots"
+    );
+    assert!(
+        n.slots == bad,
+        "{answer:?}: the unreadable slots were written over"
+    );
+    assert_eq!(answer, Answer::Stopped { saved: false });
+    assert!(!n.seq.scans());
+}
+
+/// The same for a settings save (Save::Other): no flag is written over
+/// two unreadable slots, and, the record being unknown, no restart is
+/// planned either (v2 decision 3: "None blocks a planned restart and any
+/// start until a write succeeds"; U1: `may_restart` only when flash says
+/// stopped). The save is answered, and not with "restarting".
+#[test]
+fn a_settings_save_on_two_unreadable_slots_writes_no_flag_over_them() {
+    let mut n = on_bad_slots();
+    let (bad, writes, resets) = (n.slots.clone(), n.writes, n.resets);
+    let answer = n.ask_now(Ask::Save(Save::Other));
+    assert_eq!(
+        n.writes - writes,
+        0,
+        "{answer:?}: a write over two unreadable slots"
+    );
+    assert!(
+        n.slots == bad,
+        "{answer:?}: the unreadable slots were written over"
+    );
+    assert_eq!(
+        n.resets, resets,
+        "{answer:?}: a planned restart on an unknown record"
+    );
+    assert_ne!(answer, Answer::Restarting);
+}
+
+/// Every request is answered through a ticket, and a node runs for months:
+/// what the sequence keeps for answers must stay bounded, or a few
+/// thousand requests since boot exhaust a board's heap. Twenty thousand
+/// requests, each brought to rest, with their answers read as the
+/// firmware does (and, in the second run, never read, as when a client
+/// goes away): the first hundred tickets' answers are gone, and the last
+/// four's (one per connection a board serves at once) can still be read,
+/// and read again (a start's reply is read once more after its first
+/// scan). Time reaches the sequence only through `ask`, a minute apart
+/// here, so a window by time or by count passes alike.
+#[test]
+fn answers_are_kept_for_the_last_few_requests_and_not_for_ever() {
+    fn settle(seq: &mut Sequence) {
+        for _ in 0..20 {
+            match seq.poll() {
+                None => return,
+                Some(Step::AwaitZeros) => seq.done(Done::Zeros),
+                Some(Step::Write { stopped, .. }) => seq.done(Done::Wrote(OnFlash {
+                    ok: true,
+                    recorded: Some(stopped),
+                    kept: true,
+                })),
+                Some(Step::Zero | Step::Start { .. }) => {}
+                Some(other) => panic!("{other:?} for a Run or a Stop"),
+            }
+        }
+        panic!("it never came to rest");
+    }
+    for read in [true, false] {
+        let mut slots = [vec![0xFF; SLOT_LEN], vec![0xFF; SLOT_LEN]];
+        encode("p", &source(0), "# map\n", true, 1, &mut slots[0]).unwrap();
+        encode("p", &source(0), "# map\n", true, 2, &mut slots[1]).unwrap();
+        let boot = Boot {
+            loads: true,
+            map_ok: true,
+            cause: Cause::PowerOn,
+            was_running: Some(false),
+        };
+        let mut seq = Sequence::boot(&select(&slots[0], &slots[1]), boot);
+        let (mut tickets, mut now_ms) = (Vec::new(), 0);
+        for _ in 0..10_000 {
+            for ask in [Ask::Run, Ask::Stop] {
+                now_ms += START_EVERY_MS;
+                let t = seq.ask(ask, now_ms).unwrap_or_else(|e| panic!("{ask:?}: {e:?}"));
+                settle(&mut seq);
+                if read {
+                    assert!(seq.answer(t).is_some(), "{ask:?} {t} at rest and not answered");
+                }
+                tickets.push(t);
+            }
+        }
+        let old = tickets[..100]
+            .iter()
+            .filter(|t| seq.answer(**t).is_some())
+            .count();
+        assert_eq!(old, 0, "read {read}: answers kept for requests 20 000 back");
+        for t in &tickets[tickets.len() - 4..] {
+            assert!(
+                seq.answer(*t).is_some(),
+                "read {read}: a recent answer {t} is gone"
+            );
+            assert!(seq.answer(*t).is_some(), "read {read}: {t} cannot be read twice");
+        }
+    }
+}
+
+/// A deploy on a new list whose frame is reported as not written though
+/// all of it landed, or landed and could not be read back (U14): the
+/// program a node scans is always the one compiled for the list its
+/// devices were made from (J0: one frame, program and list; "a failed
+/// frame write: NotSaved, no reset"; v2's accepted choice "write failed,
+/// the old one is restored"). The harness holds every scan to that pair;
+/// Run and Restart are pressed after it, and again after a power cut.
+#[test]
+fn a_new_list_frame_that_fails_but_lands_never_scans_a_program_on_another_list() {
+    for record in [Some(false), Some(true)] {
+        for flash in [Flash::FailsButLands, Flash::Unread(true)] {
+            let mut n = Node::new(record);
+            n.ask(Ask::DeployMap).unwrap();
+            n.until(|s| {
+                matches!(
+                    s,
+                    Step::Write {
+                        what: What::DeployMap(_),
+                        ..
+                    }
+                )
+            });
+            n.go(flash, 3);
+            n.drain();
+            let what = format!("{record:?}, {flash:?}: {:?}", n.answers);
+            assert!(
+                matches!(n.answers.last(), Some((Ask::DeployMap, Answer::NotSaved { .. }))),
+                "{what}"
+            );
+            assert_eq!(n.resets, 0, "{what}");
+            for ask in [Ask::Run, Ask::Restart, Ask::Stop, Ask::Run] {
+                if n.ask(ask).is_ok() {
+                    n.drain();
+                }
+            }
+            n.reboot(POWER);
+            if n.ask(Ask::Run).is_ok() {
+                n.drain();
+            }
+        }
     }
 }
