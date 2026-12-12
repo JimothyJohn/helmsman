@@ -2030,6 +2030,20 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
       id: skipper-firmware-vs-description
       asked: 2026-12-12
       by: session 18eea7e8
+- [ ] **Skipper page: a deploy that timed out is shown as refused** — when the Skipper does not answer a deploy within its 5 s wait (504, not finished), the page says "Deploy refused ... the old version keeps running ... The Skipper still runs what it ran before", while the new program is in fact running. A wait that runs out must say it timed out and that the outcome is not known, then read the node's state and say which program is there. Seen in the stand-in smoke (target/canvas-smoke skipper-22), 2026-12-12.
+      result: a 504 deploy says it timed out, then shows what the Skipper actually runs; a canvas test pins the text for 504 beside the refusals
+      est: 4h
+      difficulty: med
+      id: skipper-page-504-deploy-says-refused
+      asked: 2026-12-12
+      by: session 18eea7e8
+- [ ] **Skipper page: four smaller findings from the stand-in smoke** — (1) a Stop the Skipper has carried out but not yet written down (202) shows only "mine stopped.", with nothing about the record still pending. (2) While a deploy is in flight Run and Stop draw as blank white squares. (3) The "Deploy refused" block stays on screen through a later device-list save and the reconnect. (4) Fourteen of the page's requests in one smoke run were refused for lack of a free connection (the Skipper serves four at once): the page should hold fewer connections or queue.
+      result: each fixed with a canvas test or a smoke step that shows it
+      est: 1d
+      difficulty: med
+      id: skipper-page-smoke-findings
+      asked: 2026-12-12
+      by: session 18eea7e8
 
 
 ## Accounts and organizations (interview 2026-12-05)
