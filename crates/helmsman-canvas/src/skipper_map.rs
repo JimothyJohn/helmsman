@@ -354,6 +354,10 @@ struct Names {
     /// A Skipper point (its device and name, lower case) to the project's
     /// name for it.
     points: BTreeMap<(String, String), String>,
+    /// Skipper points (device, name; lower case) a project point of the
+    /// same name is not: out of the map, so it never binds the name to a
+    /// channel the project did not give it (the merge is refused anyway).
+    dropped: BTreeSet<(String, String)>,
 }
 
 /// `line` with its `n`th word (from 0) replaced.
@@ -526,6 +530,7 @@ pub fn for_skipper(
             );
         }
     }
+    one_name_each(&c, &names, &mut via, &mut out);
     // Then each line in its order.
     let mut placed: BTreeSet<String> = BTreeSet::new();
     let mut seen: BTreeMap<String, String> = BTreeMap::new();
@@ -570,6 +575,16 @@ pub fn for_skipper(
     // The Skipper's own lines, under the project's names for them.
     let mut map = node
         .lines()
+        .filter(|l| {
+            iomap::skim(l.split('#').next().unwrap_or(""))
+                .signals
+                .first()
+                .is_none_or(|p| {
+                    !names
+                        .dropped
+                        .contains(&(p.device.to_ascii_lowercase(), p.name.to_ascii_lowercase()))
+                })
+        })
         .map(|l| renamed(l, &names))
         .collect::<Vec<_>>()
         .join("\n")
@@ -584,6 +599,37 @@ pub fn for_skipper(
     map.push('\n');
     out.map = map;
     out
+}
+
+/// Refuses a Skipper device sent under the project's name when another of
+/// the Skipper's devices keeps that name in the list sent (two devices of
+/// one name): both named as written. Names the project swaps are no clash.
+fn one_name_each(c: &Ctx, names: &Names, via: &mut BTreeMap<String, Via>, out: &mut ForSkipper) {
+    let sent = |k: usize| {
+        let n = &c.theirs.devices[k].name;
+        names
+            .devices
+            .get(&n.to_ascii_lowercase())
+            .cloned()
+            .unwrap_or_else(|| n.clone())
+    };
+    for (i, n) in c.theirs.devices.iter().enumerate() {
+        let Some(mine) = names.devices.get(&n.name.to_ascii_lowercase()) else {
+            continue;
+        };
+        if mine.eq_ignore_ascii_case(&n.name) {
+            continue;
+        }
+        let Some(j) = (0..c.theirs.devices.len()).find(|&j| j != i && sent(j).eq_ignore_ascii_case(mine))
+        else {
+            continue;
+        };
+        out.refused.push(format!(
+            "{mine}: the project's {mine} is the Skipper's {} ({}) under another name, and the Skipper has a different device called {} ({}). Give the project's device another name",
+            n.name, c.idents[i].shown, c.theirs.devices[j].name, c.idents[j].shown
+        ));
+        via.insert(mine.to_ascii_lowercase(), Via::Refused);
+    }
 }
 
 /// A placeholder written `SIM` (the Skipper reads the word in any case),
@@ -747,15 +793,9 @@ fn device(c: &Ctx, d: &MapDevice, code: &str, names: &mut Names, out: &mut ForSk
             return Via::Refused;
         }
         if !n.name.eq_ignore_ascii_case(name) {
-            // The project's name for it must not be another of the
-            // Skipper's devices.
-            if let Some(j) = by_name {
-                out.refused.push(format!(
-                    "{name}: the project's {name} ({}) is the Skipper's {} under another name, and the Skipper has a different device called {} ({}). Give the project's device another name",
-                    id.shown, n.name, c.theirs.devices[j].name, c.idents[j].shown
-                ));
-                return Via::Refused;
-            }
+            // Whether the project's name for it is another of the
+            // Skipper's devices is judged once every rename is known
+            // ([`one_name_each`]): two names swapped are no clash.
             if name.len() > NAME_MAX {
                 out.refused.push(format!(
                     "{name}: a Skipper names a device in at most {NAME_MAX} characters, and this is {}. Give it a shorter name",
@@ -927,6 +967,23 @@ fn point(
                     && at.as_deref().map(|a| canon(driver, a)) == Some(canon(driver, &q.point));
                 if !same {
                     out.refused.push(clash(s, at.as_deref(), q));
+                    names
+                        .dropped
+                        .insert((q.device.to_ascii_lowercase(), q.name.to_ascii_lowercase()));
+                    // The point on its own channel still takes the
+                    // project's name, so the map shows where it is.
+                    if let Some(p) = at.as_ref().and_then(|at| {
+                        c.theirs.signals.iter().find(|p| {
+                            p.dir == s.dir
+                                && p.device.eq_ignore_ascii_case(n)
+                                && canon(driver, &p.point) == canon(driver, at)
+                        })
+                    }) {
+                        names
+                            .points
+                            .entry((n.to_ascii_lowercase(), p.name.to_ascii_lowercase()))
+                            .or_insert_with(|| name.to_string());
+                    }
                     return;
                 }
                 Some(q)
@@ -973,13 +1030,11 @@ fn point(
             }
         }
         Some(Via::Foreign { why }) => {
-            if let Some(q) = q {
-                out.refused.push(clash(s, None, q));
-            } else {
-                // Its lines cannot go to the Skipper and must not be
-                // dropped from the project's list: no deploy.
-                out.refused.push(format!("{name}: {why}"));
-            }
+            // Its lines cannot go to the Skipper; they stay in the
+            // project's list. A program that uses the point is refused.
+            let words = q.map_or_else(|| format!("{name}: {why}"), |q| clash(s, None, q));
+            out.notes.push(format!("{name} is left out: {why}."));
+            out.held.push((lname, words));
         }
         Some(Via::New {
             driver,
@@ -990,6 +1045,9 @@ fn point(
             let at = at(channels, driver);
             if let Some(q) = q {
                 out.refused.push(clash(s, at.as_deref(), q));
+                names
+                    .dropped
+                    .insert((q.device.to_ascii_lowercase(), q.name.to_ascii_lowercase()));
                 return;
             }
             if name.len() > NAME_MAX {
@@ -1016,6 +1074,9 @@ fn point(
             // Skipper says which).
             if let Some(q) = q {
                 out.refused.push(clash(s, None, q));
+                names
+                    .dropped
+                    .insert((q.device.to_ascii_lowercase(), q.name.to_ascii_lowercase()));
             } else if name.len() > NAME_MAX {
                 too_long(name, out);
             } else {

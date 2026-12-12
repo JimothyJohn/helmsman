@@ -1281,6 +1281,9 @@ fn glyph_row(
             }
             r.on_hover_text(crate::glyph_lib::tip(g));
         }
+        // The room the row really leaves it (a pencil may keep some): a
+        // snap shows it whole.
+        crate::editor::snap_wants(ui, text.clone(), ui.available_width());
         ui.add(egui::Label::new(text).truncate().sense(Sense::click()))
     })
     .inner
