@@ -1,0 +1,13 @@
+{
+  "id": "new-two-hand",
+  "tags": [
+    "new",
+    "timer",
+    "safety-pattern"
+  ],
+  "instruction": "Two hand control: output press only when left_btn and right_btn are both pressed within 0.5 s of each other. Releasing either one drops it.",
+  "expect": "code",
+  "scope": {
+    "kind": "new"
+  }
+}

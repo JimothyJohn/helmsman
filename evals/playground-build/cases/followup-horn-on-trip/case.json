@@ -1,0 +1,17 @@
+{
+  "id": "followup-horn-on-trip",
+  "tags": [
+    "followup",
+    "timer",
+    "fault"
+  ],
+  "instruction": "also sound a horn for 2 s when it trips",
+  "expect": "code",
+  "scope": {
+    "kind": "file",
+    "file": "main.st"
+  },
+  "earlier": [
+    "If the motor is on but running_fb hasn't come on within 2 s, drop the motor and latch a fault output until reset is pressed. No restart while the fault is latched. Add running_fb and reset as inputs.\n  why: The motor now trips and latches a fault when running_fb is missing for 2 s.\n  result: 2 scenarios passed"
+  ]
+}

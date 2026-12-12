@@ -1,0 +1,18 @@
+{
+  "id": "followup-undo-jog",
+  "tags": [
+    "followup",
+    "latch"
+  ],
+  "instruction": "take the jog back out, operators keep leaning on it",
+  "expect": "code",
+  "scope": {
+    "kind": "file",
+    "file": "main.st"
+  },
+  "earlier": [
+    "add jog: while input jog is held the motor runs, without latching. normal start/stop unchanged\n  why: The motor now also runs while jog is held, without latching.\n  result: 1 scenario passed"
+  ],
+  "hidden_passes_on_start": true,
+  "note": "The hidden test cannot hold jog (the input is gone in a right answer), so it passes on the starting file too; the page's own red-before-green rule is what tells a real removal from no change."
+}

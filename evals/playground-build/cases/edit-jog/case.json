@@ -1,0 +1,13 @@
+{
+  "id": "edit-jog",
+  "tags": [
+    "edit",
+    "latch"
+  ],
+  "instruction": "add jog: while input jog is held the motor runs, without latching. normal start/stop unchanged",
+  "expect": "code",
+  "scope": {
+    "kind": "file",
+    "file": "main.st"
+  }
+}

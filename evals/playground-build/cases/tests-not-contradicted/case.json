@@ -1,0 +1,14 @@
+{
+  "id": "tests-not-contradicted",
+  "tags": [
+    "tests",
+    "timer"
+  ],
+  "instruction": "blink twice as fast",
+  "expect": "code",
+  "scope": {
+    "kind": "file",
+    "file": "main.st"
+  },
+  "note": "The project's own test still holds after the change, so replacing it is wrong and the page refuses that."
+}

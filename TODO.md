@@ -415,6 +415,21 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   by: session 18df2551
   decided: 2026-12-01 Nick: land the branch first, then project ids, designed first
 
+- [ ] **Playground eval: are these 49 cases and this grading right?** — evals/playground-build holds an eval (a fixed set of instructions with a pass/fail score) for the playground's instruction-to-program prompt, built to judge prompt edits such as the two the prompt audit proposed. You said "do your own, skip mine and we'll do it later", so all 49 instructions are written by the session, none from real use: expect them tidier than what people type. Read evals/playground-build/CASES.md (one section per case) and the "Proposed grading" table in its README.md: an answer counts as correct when the page accepts it and hidden requirement tests the model never saw pass on it. Nothing has been sent to a model and no runner exists; both wait for this answer.
+  options: yes to both — a tester writes the runner, then a 5-case paid pilot is put to you with its measured cost | yes, with my own instructions — the same, with your instructions added as cases first | change the cases — say which; the runner waits | change the grading — say how; the runner waits
+  recommend: yes to both — the cases can be extended later without redoing the runner, and real instructions are asked for in the next card
+  stakes: high
+  result: a runnable eval and a baseline score for the current prompt, after one more yes on the cost of the paid run
+  id: playground-eval-signoff
+  asked: 2026-12-12
+  by: session 88fb31a1
+- [ ] **Playground eval: five to ten instructions you have really typed, and what made the hard ones hard?** — The weakest part of the eval above is that no case comes from real use. Paste instructions as you typed them (typos and vagueness included), and mark any the page got wrong: those are worth more than the rest together.
+  result: they replace or join the synthesized cases, each with a hidden test
+  stakes: low
+  id: playground-eval-real-instructions
+  asked: 2026-12-12
+  by: session 88fb31a1
+
 ## Needs your hands
 
 - [ ] **Film the Skipper and the motor it controls for the benefits reel** — Why: reel v5 (~/Movies/helmsman-benefits-reel-v5.mp4, 34.5 s, PR #646, you said "Way better") shows one device at a time, so a viewer can't tell what controls what. Shots, landscape 1080p or higher, into ~/Movies/helmsman-benefits/footage/: (1) Skipper and motor in one frame, the cable going in, the LED turning green (replaces the H3 plug-in shot); (2) the motor playing the song with the Skipper in view, with sound (step 3, Control devices); (3) optional: an idle shot of both for step 2, Scan (otherwise the current scan take stays, per your answer). Files only, never committed.
@@ -2425,4 +2440,33 @@ Demo: on the bench, "flash the light when CompactLogix tag X is high for 5 s". T
   difficulty: med
   id: machinery-reg-evidence
   asked: 2026-12-01
+  by: wayfinder
+
+## From Wayfinder research (2026-12-07)
+
+- [ ] **A downloaded release carries no Apache-2.0 licence text or NOTICE: add both, and a third-party licence list, before the first `v*` tag** — The Linux archive built by `scripts/package-release.sh` holds only `helmsman-plc`, the systemd unit and `ui/`, and its post-pack member check deletes the archive if anything else appears. Apache-2.0 section 4(a) asks that a recipient of the Work get a copy of the licence, and the dependency licences (MIT, Apache, the like) ask the same of a binary that includes them. No `v*` tag exists yet, so nothing has shipped without it. Not legal advice; confidence: medium, read from the script, the release workflow and `Cargo.lock`, not from a built archive. Findings: `2026-12-03-helmsman-release-tarball-ships-no-licence-notice`, `2026-11-25-licence-coherence-stack-apache-mit-mpl-test-only`. Source: https://www.apache.org/licenses/LICENSE-2.0.txt
+  result: the archive holds LICENSE, NOTICE and a generated third-party licence file, the member check allows exactly those, and a licence check (cargo-deny or equal) runs in ci.yml; async-opcua (MPL-2.0) stays dev-only
+  needs: Nick's mark (release script and CI)
+  est: 3h
+  difficulty: med
+  id: release-licence-notice
+  asked: 2026-12-07
+  by: wayfinder
+
+- [ ] **Tell a visitor how to run Helmsman on their own machine, or say plainly that there is no download yet** — The browser playground works in one click, but the README gives no run command, nothing a visitor reads links to `docs/INSTALL.md`, and that file's command asks for a `v0.1.0` release whose download URLs return 404 (no tag exists). The charter's milestone 2 is someone outside getting it running, and the first stranger to try the installer sees "download failed". Confidence: medium; walked in a headless browser and from the repo, the installer itself not run. Findings: `2026-12-07-helmsman-readme-walk-no-run-path-install-needs-missing-release`. Source: https://github.com/JimothyJohn/helmsman/blob/master/docs/INSTALL.md
+  result: README says "Download: not yet; the playground is the way to try it" with a link to the playground and a "Tell us how it went" link to this repo's issues; docs/INSTALL.md opens with a line that no release is published yet; the help page's "On a box" says the same; `make help-site` run and the generated pages committed. Reverse it in the same way once the tag exists.
+  model: sonnet
+  est: 1h
+  difficulty: low
+  id: install-no-release-wording
+  asked: 2026-12-07
+  by: wayfinder
+
+- [ ] **Keep the EtherNet/IP line "compatible, not ODVA conformance tested", and use no ODVA logo** — ODVA's 2026 terms of usage (PUB00357R1, a watermarked review copy, not the signed agreement) tie the patent licence and the logo to a Declaration of Conformity per product and a Vendor ID; the cheapest entry is the non-member Licensed Vendor column, $0 dues as of 1 January 2026, plus a Vendor ID at $1,000 and an unpriced per-product test. Nothing needs signing to say "speaks EtherNet/IP"; claiming conformance would. Why it matters: the home page and README say the word and a collaborator may ask. What it changes: check the public copy says "compatible" and never "certified" or "conformant", and keep the entry cost to hand for a collaborator who asks. Confidence: medium. Findings: `2026-12-01-odva-tou-text-licence-needs-compliant-products-no-fee-for-nonmember`. Source: https://www.odva.org/wp-content/uploads/2026/01/PUB00357R1_WATERMARKED_ODVA_Application_and_Agreement_for_Membership_and_Terms_of_Usage.pdf
+  result: a grep of the site, README and datasheet for "certified", "conformant", "ODVA" and the logo finds nothing that claims conformance, or the claim is reworded
+  needs: Nick's mark (public landing copy under the Voice rules)
+  est: 30m
+  difficulty: low
+  id: enip-compat-wording-check
+  asked: 2026-12-07
   by: wayfinder

@@ -2201,6 +2201,7 @@ pub(crate) fn hang(ui: &egui::Ui, job: LayoutJob, digit: f32) -> std::sync::Arc<
                     } else {
                         0.0
                     },
+                    wrap_indent: section.wrap_indent,
                     byte_range: r.start.saturating_sub(start)
                         ..r.end.min(ByteIndex(end)).saturating_sub(start),
                     format: section.format.clone(),
@@ -2216,7 +2217,7 @@ pub(crate) fn hang(ui: &egui::Ui, job: LayoutJob, digit: f32) -> std::sync::Arc<
             text: line.to_owned(),
             wrap: TextWrapping {
                 max_width: wrap - indent,
-                ..job.wrap.clone()
+                ..job.wrap
             },
             sections,
             break_on_newline: job.break_on_newline,
