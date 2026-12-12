@@ -20,7 +20,7 @@
 //! the contract is the reply.
 
 use helmsman_nodecore::http::Response;
-use helmsman_nodecore::router::{deploy_refused, deploy_refused_after};
+use helmsman_nodecore::router::{deploy_refused, deploy_refused_after, deploy_refused_unloaded};
 use serde_json::Value as Json;
 
 fn body(r: &Response) -> Json {
@@ -95,6 +95,38 @@ fn the_checkers_lines_go_through_as_they_are() {
             assert_eq!(r.status, 422, "{j}");
             assert_eq!(j["errors"], Json::from(errors.clone()), "{state}: {j}");
             text(&j);
+        }
+    }
+}
+
+/// A refusal after which the program that ran could not be loaded again
+/// (main session, 2026-12-12): nothing is loaded now. 422, `status.state`
+/// "stopped", no `module` (there is none to name), the checker's lines as
+/// they are, and an error that says no program is loaded and that a
+/// deploy brings one, unlike the refusal where nothing changed and the
+/// two where the program that ran is still there.
+#[test]
+fn a_refusal_that_left_no_program_loaded_says_so() {
+    for errors in [errors(), Vec::new()] {
+        let r = deploy_refused_unloaded(&errors);
+        let j = body(&r);
+        assert_eq!(r.status, 422, "{j}");
+        assert_eq!(j["status"]["state"], "stopped", "{j}");
+        assert!(
+            j.get("module").is_none(),
+            "names a module that is not loaded: {j}"
+        );
+        assert_eq!(j["errors"], Json::from(errors.clone()), "{j}");
+        let said = text(&j).to_lowercase();
+        assert!(said.contains("deploy"), "does not say a deploy brings one: {j}");
+        assert_ne!(
+            said,
+            unchanged().to_lowercase(),
+            "said as if nothing changed: {j}"
+        );
+        for state in ["stopped", "running"] {
+            let other = body(&deploy_refused_after("press", &errors, state));
+            assert_ne!(said, text(&other).to_lowercase(), "said as {state}: {j}");
         }
     }
 }

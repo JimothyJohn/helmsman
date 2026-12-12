@@ -57,7 +57,7 @@ use helmsman_nodecore::program::{self, Found, SLOT_LEN, choose, encode, select};
 use helmsman_nodecore::restart::{Cause, Reason, cause};
 use helmsman_nodecore::runstate::{Boot, OnFlash, RunState, Why, before_compile};
 use helmsman_nodecore::sequence::{
-    ANSWERS_KEPT, Answer, Ask, Compiled, Done, Refused, START_BURST, START_EVERY_MS, Save, Sequence, Step,
+    ANSWER_KEEP_MS, Answer, Ask, Compiled, Done, Refused, START_BURST, START_EVERY_MS, Save, Sequence, Step,
     Ticket, What,
 };
 use helmsman_nodecore::settings::Slot;
@@ -163,6 +163,9 @@ struct Node {
     /// The I/O list a deploy on a new list brings.
     maps: BTreeMap<Ticket, String>,
     open: BTreeMap<Ticket, (Ask, usize)>,
+    /// The latest tickets answered since boot, with their answer and
+    /// whether it has gone from the log since: an answer is given once.
+    given: std::collections::VecDeque<(Ticket, Answer, bool)>,
     under_way: Option<Step>,
     /// A download runs; an update was taken up and has not ended.
     fetching: bool,
@@ -252,6 +255,7 @@ impl Node {
             texts: BTreeMap::new(),
             maps: BTreeMap::new(),
             open: BTreeMap::new(),
+            given: std::collections::VecDeque::new(),
             under_way: None,
             fetching: false,
             updating: false,
@@ -337,6 +341,7 @@ impl Node {
         // Tickets start again at every boot.
         self.maps.clear();
         self.open.clear();
+        self.given.clear();
         (self.driven, self.quiet) = (false, true);
         assert!(!self.seq.scans(), "a boot started it: {cause:?}, {found:?}");
         self.look();
@@ -463,12 +468,28 @@ impl Node {
     }
 
     fn collect(&mut self) {
+        // An answer once given never turns into another (a fault after
+        // "running" aside, U13), and once gone never comes back.
+        for (t, first, gone) in &mut self.given {
+            let now = self.seq.answer(*t);
+            let same = now == Some(*first)
+                || matches!((*first, now), (Answer::Running { .. }, Some(Answer::Faulted)));
+            assert!(
+                now.is_none() || (!*gone && same),
+                "ticket {t} answered again: {first:?}, then {now:?} (gone before: {gone})"
+            );
+            *gone |= now.is_none();
+        }
         let tickets: Vec<Ticket> = self.open.keys().copied().collect();
         for t in tickets {
             let Some(answer) = self.seq.answer(t) else {
                 continue;
             };
             let (ask, starts) = self.open.remove(&t).unwrap();
+            if self.given.len() == 256 {
+                self.given.pop_front();
+            }
+            self.given.push_back((t, answer, false));
             match (ask, answer) {
                 (Ask::Stop, Answer::Stopped { saved }) => {
                     if starts == self.starts_asked {
@@ -2519,14 +2540,18 @@ fn a_stop_during_a_settings_save_on_unreadable_slots_writes_nothing() {
     assert!(n.seq.unreadable());
 }
 
+/// The longest a reply waits for its answer (`ANSWER_KEEP_MS`'s doc: a
+/// start's reply 5 s, then 500 ms for its first scan; a deploy's 5 s).
+const LONGEST_WAIT_MS: u64 = 5_500;
+
 /// The answer of a request is readable for as long as its reply can wait
-/// for it, however many requests come after it in that time (the firmware
-/// reads a start's answer after its first scan or 500 ms, a deploy's for
-/// up to its timeout, while other connections send Stops). A Run is asked
-/// and a Stop cancels it; before the Run's reply has read its answer,
-/// Stops come one a millisecond from the other connections, four times
-/// the number of answers kept, all within 100 ms. The Run's answer is
-/// still there.
+/// for it, however many Stops come after it in that time. Stops are never
+/// refused or queued; a Stop's reply polls every 10 ms, so four
+/// connections ask at most about 400 a second. Here they come one a
+/// millisecond, faster than that, for the whole of the longest wait. A
+/// Run is asked and a Stop cancels it; the Run's answer is still there at
+/// the end. The burst comes from the contract, not from how many answers
+/// the node keeps.
 #[test]
 fn an_answer_not_yet_read_outlives_a_burst_of_stops_after_it() {
     let mut n = Node::new(Some(true));
@@ -2536,11 +2561,10 @@ fn an_answer_not_yet_read_outlives_a_burst_of_stops_after_it() {
     let first = n.seq.answer(run);
     assert_eq!(first, Some(Answer::Cancelled), "{:?}", n.answers);
     let asked_at = n.now_ms;
-    for _ in 0..4 * ANSWERS_KEPT {
+    while n.now_ms - asked_at < LONGEST_WAIT_MS {
         n.ask(Ask::Stop).unwrap();
         n.drain();
     }
-    assert!(n.now_ms - asked_at < 100, "{} ms", n.now_ms - asked_at);
     assert_eq!(
         n.seq.answer(run),
         first,
@@ -2601,7 +2625,7 @@ fn the_start_budget_holds_over_any_span_however_many_starts_came_before() {
         settle(&mut seq);
     }
     assert!(
-        started.len() > 3 * ANSWERS_KEPT,
+        started.len() > 100,
         "too few starts to say anything: {}",
         started.len()
     );
@@ -2615,4 +2639,177 @@ fn the_start_budget_holds_over_any_span_however_many_starts_came_before() {
             );
         }
     }
+}
+
+/// A sequence booted on a good record that says stopped, its program
+/// loaded.
+fn stopped_sequence() -> Sequence {
+    let mut slots = [vec![0xFF; SLOT_LEN], vec![0xFF; SLOT_LEN]];
+    encode("p", &source(0), "# map\n", true, 1, &mut slots[0]).unwrap();
+    encode("p", &source(0), "# map\n", true, 2, &mut slots[1]).unwrap();
+    let boot = Boot {
+        loads: true,
+        map_ok: true,
+        cause: Cause::PowerOn,
+        was_running: Some(false),
+    };
+    Sequence::boot(&select(&slots[0], &slots[1]), boot)
+}
+
+/// Brings a sequence to rest, every step working, and reads no answer.
+/// True: it came to a planned reset.
+fn rest(seq: &mut Sequence) -> bool {
+    for _ in 0..40 {
+        match seq.poll() {
+            None => return false,
+            Some(Step::Reset) => return true,
+            Some(Step::Zero | Step::Start { .. }) => {}
+            Some(Step::AwaitZeros) => seq.done(Done::Zeros),
+            Some(Step::Write { stopped, .. }) => seq.done(Done::Wrote(OnFlash {
+                ok: true,
+                recorded: Some(stopped),
+                kept: true,
+            })),
+            Some(Step::Compile(_)) => seq.done(Done::Compiled(Compiled::Fits)),
+            Some(Step::Restore) => seq.done(Done::Restored {
+                loaded: true,
+                kept: true,
+            }),
+            Some(Step::Change(_)) => seq.done(Done::Changed(true)),
+            Some(Step::Flush) => seq.done(Done::Flushed),
+            Some(step @ Step::Fetch(_)) => panic!("{step:?}"),
+        }
+    }
+    panic!("it never came to rest");
+}
+
+/// Stops one a millisecond for `for_ms`, each brought to rest and its
+/// answer read, as a Stop's reply does.
+fn stops_for(seq: &mut Sequence, now_ms: &mut u64, for_ms: u64) {
+    let from = *now_ms;
+    while *now_ms - from < for_ms {
+        *now_ms += 1;
+        let t = seq.ask(Ask::Stop, *now_ms).unwrap();
+        rest(seq);
+        assert!(seq.answer(t).is_some(), "a Stop at rest with no answer");
+    }
+}
+
+/// U13 over the new answer log: a Run whose program faults on its first
+/// scan is answered as faulted, also when Stops flood in during the 500 ms
+/// its reply waits for that scan, and whether or not the reply read its
+/// answer once before.
+#[test]
+fn a_starts_fault_verdict_outlives_a_burst_of_stops_in_its_first_scan_wait() {
+    for read_first in [true, false] {
+        let mut seq = stopped_sequence();
+        let mut now_ms = 1;
+        let run = seq.ask(Ask::Run, now_ms).unwrap();
+        rest(&mut seq);
+        if read_first {
+            assert_eq!(seq.answer(run), Some(Answer::Running { kept: true }));
+        }
+        seq.fault();
+        stops_for(&mut seq, &mut now_ms, 500);
+        assert_eq!(seq.answer(run), Some(Answer::Faulted), "read first: {read_first}");
+    }
+}
+
+/// A deploy's reply waits up to 5 s for its answer and reads it once. An
+/// answer nobody has read yet (the deploy ran, or a Stop cancelled it
+/// while it compiled) is still there after Stops one a millisecond for the
+/// whole of that wait.
+#[test]
+fn an_unread_deploy_answer_outlives_a_burst_of_stops_for_its_whole_wait() {
+    let cases = [(Ask::Deploy, false), (Ask::Deploy, true), (Ask::DeployMap, true)];
+    for (ask, cancelled) in cases {
+        let mut seq = stopped_sequence();
+        let mut now_ms = 1;
+        let t = seq.ask(ask, now_ms).unwrap();
+        if cancelled {
+            for _ in 0..10 {
+                match seq.poll() {
+                    Some(Step::Compile(_)) => break,
+                    Some(Step::Zero) => {}
+                    Some(Step::AwaitZeros) => seq.done(Done::Zeros),
+                    other => panic!("{ask:?}: {other:?} before its compile"),
+                }
+            }
+            now_ms += 1;
+            seq.ask(Ask::Stop, now_ms).unwrap();
+            seq.done(Done::Compiled(Compiled::Fits));
+        }
+        assert!(!rest(&mut seq), "{ask:?} restarted");
+        stops_for(&mut seq, &mut now_ms, 5_000);
+        let got = seq.answer(t);
+        let what = format!("{ask:?}, cancelled {cancelled}: {got:?}");
+        if cancelled {
+            assert_eq!(got, Some(Answer::Cancelled), "{what}");
+        } else {
+            assert!(matches!(got, Some(Answer::Running { .. })), "{what}");
+        }
+    }
+}
+
+/// A settings save is answered once. Its answer may be gone from the log
+/// before its restart (here it is given at the Flush, and Stops asked well
+/// past every reply's wait come in after it); it is never given again,
+/// nor another, and the restart still happens.
+#[test]
+fn a_settings_save_is_answered_once_even_once_its_answer_is_gone() {
+    let mut seq = stopped_sequence();
+    let save = seq.ask(Ask::Save(Save::Other), 1).unwrap();
+    for _ in 0..10 {
+        match seq.poll() {
+            Some(Step::Flush) => break,
+            Some(Step::Zero) => {}
+            Some(Step::AwaitZeros) => seq.done(Done::Zeros),
+            Some(Step::Change(_)) => seq.done(Done::Changed(true)),
+            other => panic!("{other:?} before its Flush"),
+        }
+    }
+    assert_eq!(seq.answer(save), Some(Answer::Restarting));
+    // Stops, long after; they wait for the Flush, then are answered.
+    let mut now_ms = 2 + ANSWER_KEEP_MS;
+    let mut stops = Vec::new();
+    for _ in 0..1_000 {
+        now_ms += 1;
+        stops.push(seq.ask(Ask::Stop, now_ms).unwrap());
+    }
+    seq.done(Done::Flushed);
+    let mut reset = false;
+    let mut gone = false;
+    for _ in 0..40 {
+        let step = seq.poll();
+        let got = seq.answer(save);
+        gone |= got.is_none();
+        assert!(
+            got.is_none() || (!gone && got == Some(Answer::Restarting)),
+            "the save answered again: {got:?} at {step:?}"
+        );
+        match step {
+            None => break,
+            Some(Step::Reset) => {
+                reset = true;
+                break;
+            }
+            Some(Step::Zero) => {}
+            Some(Step::AwaitZeros) => seq.done(Done::Zeros),
+            Some(Step::Write { stopped, .. }) => seq.done(Done::Wrote(OnFlash {
+                ok: true,
+                recorded: Some(stopped),
+                kept: true,
+            })),
+            other => panic!("{other:?} after the save's Flush"),
+        }
+    }
+    assert!(
+        gone,
+        "nothing pushed the save's answer out: the test proves nothing"
+    );
+    assert!(reset, "the save never restarted");
+    assert!(
+        seq.answer(*stops.last().unwrap()).is_some(),
+        "the last Stop was not answered"
+    );
 }

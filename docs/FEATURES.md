@@ -717,7 +717,10 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
     `module`, `status.state` as it is after (`stopped`, or `running`),
     the checker's `errors`, and an `error` that says the program was
     stopped, or restarted, and differs from the 422 of a Skipper where
-    nothing changed. Tests: `deploy_refused_reply`.
+    nothing changed. When the program that ran cannot be loaded again,
+    nothing is loaded: the 422 has `status.state` `stopped` and no
+    `module`, and says no program is loaded and that a deploy brings
+    one. Tests: `deploy_refused_reply`.
   - A program that faults before the answer to its Run, Restart or
     deploy has gone is never answered as running, and its fault is
     recorded as a stop.
