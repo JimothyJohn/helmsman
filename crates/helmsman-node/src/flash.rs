@@ -14,7 +14,7 @@ use esp_bootloader_esp_idf::partitions::{
 };
 use esp_println::println;
 use esp_storage::FlashStorage;
-use helmsman_nodecore::program::{self, Stored};
+use helmsman_nodecore::program::{self, Found as ProgramFound, Stored};
 use helmsman_nodecore::settings::{self, Found, Settings};
 
 /// Why the partition could not be read or written.
@@ -46,7 +46,9 @@ pub struct Store {
     flash: FlashStorage<'static>,
     table: Vec<u8>,
     settings: Option<Found>,
-    program: Option<Stored>,
+    /// Both program slots as last read: every frame is composed from
+    /// this, and it is read again after every write (U14).
+    program: ProgramFound,
 }
 
 impl Store {
@@ -66,15 +68,7 @@ impl Store {
             region
                 .read(settings::Slot::B.offset(), &mut b)
                 .map_err(|_| StoreError::Flash)?;
-            let mut pa = vec![0u8; program::SLOT_LEN];
-            let mut pb = vec![0u8; program::SLOT_LEN];
-            region
-                .read(program::offset(settings::Slot::A), &mut pa)
-                .map_err(|_| StoreError::Flash)?;
-            region
-                .read(program::offset(settings::Slot::B), &mut pb)
-                .map_err(|_| StoreError::Flash)?;
-            (settings::choose(&a, &b), program::choose(&pa, &pb))
+            (settings::choose(&a, &b), read_program(&mut region)?)
         };
         Ok(Self {
             flash,
@@ -89,9 +83,26 @@ impl Store {
         self.settings.as_ref().map(|f| &f.settings)
     }
 
+    /// The stored program, if the slots hold one ([`ProgramFound::stored`]).
     #[must_use]
     pub fn program(&self) -> Option<&Stored> {
-        self.program.as_ref()
+        self.program.stored()
+    }
+
+    /// Both program slots as last read.
+    #[must_use]
+    pub fn found(&self) -> &ProgramFound {
+        &self.program
+    }
+
+    /// Reads both program slots again; a read that fails leaves them
+    /// unknown ([`ProgramFound::Bad`]).
+    pub fn reread(&mut self) -> &ProgramFound {
+        self.program = match region(&mut self.flash, &mut self.table) {
+            Ok(mut r) => read_program(&mut r).unwrap_or(ProgramFound::Bad),
+            Err(_) => ProgramFound::Bad,
+        };
+        &self.program
     }
 
     /// Writes `settings` as the next record into the other slot, read back.
@@ -123,58 +134,93 @@ impl Store {
         Ok(())
     }
 
-    /// Writes the program as the next record into the other slot, read back.
+    /// The stored program with its list again, flagged `stopped`.
     ///
     /// # Errors
-    /// A program too big for a slot, the flash failing or the read-back
+    /// As [`Store::write_record`].
+    pub fn write_flag(&mut self, stopped: bool) -> Result<(), StoreError> {
+        let (name, source, map) = self.parts();
+        self.write_record(&name, &source, &map, stopped)
+    }
+
+    /// A program beside the stored list.
+    ///
+    /// # Errors
+    /// As [`Store::write_record`].
+    pub fn write_program(&mut self, name: &str, source: &str, stopped: bool) -> Result<(), StoreError> {
+        let (_, _, map) = self.parts();
+        self.write_record(name, source, &map, stopped)
+    }
+
+    /// A list beside the stored program.
+    ///
+    /// # Errors
+    /// As [`Store::write_record`].
+    pub fn write_map(&mut self, map: &str, stopped: bool) -> Result<(), StoreError> {
+        let (name, source, _) = self.parts();
+        self.write_record(&name, &source, map, stopped)
+    }
+
+    /// The stored record's name, source and list, as last read.
+    fn parts(&self) -> (String, String, String) {
+        self.program
+            .stored()
+            .map(|p| (p.name.clone(), p.source.clone(), p.map.clone()))
+            .unwrap_or_default()
+    }
+
+    /// Writes one frame as the next record into the other slot, then reads
+    /// both slots back whatever happened: what flash says afterwards is
+    /// [`Store::found`], never what was meant to be written.
+    ///
+    /// # Errors
+    /// A frame too big for a slot, the flash failing or the read-back
     /// differing.
-    pub fn write_program(&mut self, name: &str, source: &str) -> Result<(), StoreError> {
-        // The map rides along unchanged (card node-io-map).
-        let map = self.program.as_ref().map(|p| p.map.clone()).unwrap_or_default();
-        self.write_slot(name, source, &map)
+    pub fn write_record(
+        &mut self,
+        name: &str,
+        source: &str,
+        map: &str,
+        stopped: bool,
+    ) -> Result<(), StoreError> {
+        let written = self.write_slot(name, source, map, stopped);
+        self.reread();
+        written
     }
 
-    /// Writes the I/O map text beside the program (kept as it is) as the
-    /// next record into the other slot, read back.
-    ///
-    /// # Errors
-    /// A map too big for the slot beside the program, the flash failing or
-    /// the read-back differing.
-    pub fn write_map(&mut self, map: &str) -> Result<(), StoreError> {
-        let (name, source) = self
-            .program
-            .as_ref()
-            .map(|p| (p.name.clone(), p.source.clone()))
-            .unwrap_or_default();
-        self.write_slot(&name, &source, map)
-    }
-
-    fn write_slot(&mut self, name: &str, source: &str, map: &str) -> Result<(), StoreError> {
-        let (slot, seq) = program::next(self.program.as_ref());
+    fn write_slot(&mut self, name: &str, source: &str, map: &str, stopped: bool) -> Result<(), StoreError> {
+        let (slot, seq) = program::next(self.program.stored());
         let mut frame = vec![0xFFu8; program::SLOT_LEN];
-        let used = program::encode(name, source, map, seq, &mut frame).map_err(|_| StoreError::TooBig)?;
-        {
-            let mut region = region(&mut self.flash, &mut self.table)?;
-            region
-                .write(program::offset(slot), &frame[..used])
-                .map_err(|_| StoreError::Flash)?;
-            let mut check = vec![0u8; used];
-            region
-                .read(program::offset(slot), &mut check)
-                .map_err(|_| StoreError::Flash)?;
-            if check != frame[..used] {
-                return Err(StoreError::Flash);
-            }
+        let used =
+            program::encode(name, source, map, stopped, seq, &mut frame).map_err(|_| StoreError::TooBig)?;
+        let mut region = region(&mut self.flash, &mut self.table)?;
+        region
+            .write(program::offset(slot), &frame[..used])
+            .map_err(|_| StoreError::Flash)?;
+        let mut check = vec![0u8; used];
+        region
+            .read(program::offset(slot), &mut check)
+            .map_err(|_| StoreError::Flash)?;
+        if check != frame[..used] {
+            return Err(StoreError::Flash);
         }
-        self.program = Some(Stored {
-            slot,
-            seq,
-            name: String::from(name),
-            source: String::from(source),
-            map: String::from(map),
-        });
         Ok(())
     }
+}
+
+/// Both program slots, as boot must trust them.
+fn read_program(
+    region: &mut partitions::FlashRegion<'_, FlashStorage<'static>>,
+) -> Result<ProgramFound, StoreError> {
+    let mut pa = vec![0u8; program::SLOT_LEN];
+    let mut pb = vec![0u8; program::SLOT_LEN];
+    region
+        .read(program::offset(settings::Slot::A), &mut pa)
+        .map_err(|_| StoreError::Flash)?;
+    region
+        .read(program::offset(settings::Slot::B), &mut pb)
+        .map_err(|_| StoreError::Flash)?;
+    Ok(program::select(&pa, &pb))
 }
 
 fn region<'a>(
