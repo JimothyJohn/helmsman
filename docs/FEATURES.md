@@ -692,7 +692,10 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
     restarts with both loaded and stopped until Run. A Stop or a power
     cut on the way leaves the old program with the old list, or the new
     with the new, never one with the other's. 400 for anything but that
-    object.
+    object. The checks come in that order, and a request that fails two
+    gets the first one's answer: the token (401, 403) before the body is
+    read, then 400, then 412 before the list or the program is looked
+    at, then the list's own refusal, then 413.
   - A program that faults before the answer to its Run, Restart or
     deploy has gone is never answered as running, and its fault is
     recorded as a stop.
@@ -742,14 +745,17 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
     An empty list is still the factory list. A bench build puts its own
     program only on a Skipper that never had one, and leaves it stopped.
   - `GET /api/node` says whether a Skipper does all this (`keeps_stop`).
-    The page takes a Skipper without the field, or with `false`, as one
-    that does not.
+    The page takes a Skipper as one that does not when the field is
+    missing or `false`, or when the answer is not a whole node info (no
+    `uptime_ms` count in it), whatever that answer says.
   - Not covered:
     - A crash or a power cut after Stop and before the answer says
       `saved` leaves "running" on flash. No boot starts it now; autostart,
       when it is built, must not either.
     - Which program is loaded after the newest record was lost: it is the
-      one before it, with its own I/O list, stopped. `why` is `doubt` only
+      one before it, with its own I/O list, stopped. A first deploy cut
+      off after the first of its two writes comes back with the new
+      program, stopped, `why` `doubt`. `why` is `doubt` only
       until the next restart, and then `recorded`. Run starts that older
       program, so compare it with the project first.
     - A Skipper that hangs. No watchdog runs, so it stays as it is, with
