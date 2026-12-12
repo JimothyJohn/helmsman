@@ -2030,7 +2030,7 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
       id: skipper-firmware-vs-description
       asked: 2026-12-12
       by: session 18eea7e8
-- [ ] **Skipper page: a deploy that timed out is shown as refused** — when the Skipper does not answer a deploy within its 5 s wait (504, not finished), the page says "Deploy refused ... the old version keeps running ... The Skipper still runs what it ran before", while the new program is in fact running. A wait that runs out must say it timed out and that the outcome is not known, then read the node's state and say which program is there. Seen in the stand-in smoke (target/canvas-smoke skipper-22), 2026-12-12.
+- [ ] **Skipper page: a deploy that timed out is shown as refused** — when the Skipper does not answer a deploy within its 5 s wait (504, not finished), the page says "Deploy refused ... the old version keeps running ... The Skipper still runs what it ran before", while the new program is in fact running. A wait that runs out must say it timed out and that the outcome is not known, then read the node's state and say which program is there. The text today also tells the engineer to "read GET /api/modules" and says "the node": plain words and "the Skipper" instead. Seen in the stand-in smoke (target/canvas-smoke skipper-22), 2026-12-12.
       result: a 504 deploy says it timed out, then shows what the Skipper actually runs; a canvas test pins the text for 504 beside the refusals
       est: 4h
       difficulty: med
@@ -2042,6 +2042,20 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
       est: 1d
       difficulty: med
       id: skipper-page-smoke-findings
+      asked: 2026-12-12
+      by: session 18eea7e8
+- [ ] **Skipper: a start sent just after a fault is told "a Stop came first"** — a Run, Restart or deploy that arrives in the few ms between a program fault and the stop that follows it is cancelled with 409 "a Stop came first: ... was not done and will not be", although the engineer sent no Stop; the fault cancelled it (nodecore sequence.rs, the cancel on a due fault). Found by the stand-in's tests under load, 2026-12-12.
+      result: the reply names the fault as the cause; a nodecore test pins the text
+      est: 2h
+      difficulty: med
+      id: skipper-fault-cancel-says-stop
+      asked: 2026-12-12
+      by: session 18eea7e8
+- [ ] **Stand-in Skipper: leftovers from its review** — (1) the parts copied by hand from the P4 firmware (the runner from node.rs, the request path from server.rs) can drift silently when the firmware changes: a test that hashes the cited ranges and fails when they change, so whoever edits the firmware re-syncs the stand-in. (2) The comms check is timed by uptime, not by the clock the control port moves, so no test can show a check expiring. (3) Three planted faults no test catches: a Run that clears the list of pending Stops (may change nothing visible), the runner's diverged guard on a list write (may be unreachable), and the keeps-stop flag, caught only as a reported value. (4) The browser smoke for the Skipper page asserts through the stand-in's log and state and nothing about what the page shows; it has no list of known failures and one exit code for every problem. (5) A deploy with a new list whose write errors but lands has no test: the firmware's rule for it is not written down.
+      result: each closed with a test, or written into the stand-in's list of differences
+      est: 1d
+      difficulty: med
+      id: nodesim-review-leftovers
       asked: 2026-12-12
       by: session 18eea7e8
 
