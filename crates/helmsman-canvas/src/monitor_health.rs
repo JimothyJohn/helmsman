@@ -74,6 +74,8 @@ pub enum DeviceState {
     Connected,
     Slow,
     NotAnswering,
+    /// The controller is restarting it for its configuration, on purpose.
+    Restarting,
     /// Not known yet.
     Checking,
 }
@@ -85,6 +87,7 @@ impl DeviceState {
             Self::Connected => "Connected",
             Self::Slow => "Slow",
             Self::NotAnswering => "Not answering",
+            Self::Restarting => "Restarting",
             Self::Checking => "Checking",
         }
     }
@@ -328,7 +331,20 @@ fn device_issues(devices: &[Device], out: &mut Vec<Issue>, causes: &mut Vec<(Str
                 check: "If it stays slow, look at its network cable and at what else is on that network."
                     .into(),
             }),
-            DeviceState::Connected | DeviceState::Checking => {}
+            DeviceState::Restarting => out.push(Issue {
+                level: Level::Attention,
+                what: format!("{} is restarting to take its new configuration.", d.name),
+                check: "This takes about half a minute, and the controller connects to it again by itself."
+                    .into(),
+            }),
+            DeviceState::Checking => out.push(Issue {
+                level: Level::Attention,
+                what: format!("{} has not reported yet.", d.name),
+                check: "The controller is still connecting to it. If this stays, make sure the device \
+                        has power and its network cable."
+                    .into(),
+            }),
+            DeviceState::Connected => {}
         }
     }
 }
@@ -440,6 +456,11 @@ pub fn health(feed: &dyn Feed, now: f64, unconfirmed: &[String], alarm: &[String
         .iter()
         .filter(|p| p.run == Run::Running && matches!(p.fresh, Fresh::Live))
         .count();
+    // Running, as far as the page last heard, with no current data.
+    let unknown = programs
+        .iter()
+        .filter(|p| p.run == Run::Running && !matches!(p.fresh, Fresh::Live))
+        .count();
     let connected = devices
         .iter()
         .filter(|d| d.state == DeviceState::Connected)
@@ -491,12 +512,24 @@ pub fn health(feed: &dyn Feed, now: f64, unconfirmed: &[String], alarm: &[String
             kind: CardKind::Programs,
             level: Some(worst),
             word: worst.short().into(),
-            value: if link_down {
+            value: if link_down || (unknown > 0 && unknown == programs.len()) {
                 "No current data".into()
             } else if programs.is_empty() {
                 "none running".into()
             } else {
-                format!("{running} of {} running", programs.len())
+                // A program with no current data is not counted as not
+                // running: the page does not know.
+                let known = programs.len() - unknown;
+                let base = if running == known {
+                    format!("{running} running")
+                } else {
+                    format!("{running} of {known} running")
+                };
+                if unknown > 0 {
+                    format!("{base} · {unknown} no current data")
+                } else {
+                    base
+                }
             },
             detail: String::new(),
             tip,
@@ -633,7 +666,7 @@ pub fn health(feed: &dyn Feed, now: f64, unconfirmed: &[String], alarm: &[String
         let mut lines = Vec::new();
         let mut shown = Vec::new();
         for p in &programs {
-            for l in load_lines(p, true) {
+            for l in load_lines(p, detail) {
                 lines.push(format!("{}: {}", p.name, l.text));
                 shown.push(format!("{}: {}", p.name, l.text));
             }
@@ -668,19 +701,26 @@ pub fn health(feed: &dyn Feed, now: f64, unconfirmed: &[String], alarm: &[String
         });
     }
 
-    // The line under the headline.
+    // The line under the headline: only counts the page knows. Under No
+    // data it knows none; a program with no current data is counted apart,
+    // never as not running.
     let mut parts = Vec::new();
-    if !programs.is_empty() {
-        parts.push(if running == programs.len() {
+    let known = programs.len() - unknown;
+    let counts = level != Level::NoData && !link_down;
+    if counts && known > 0 {
+        parts.push(if running == known {
             format!("{} running", plural(running, "program", "programs"))
         } else {
-            format!(
-                "{running} of {} running",
-                plural(programs.len(), "program", "programs")
-            )
+            format!("{running} of {} running", plural(known, "program", "programs"))
         });
     }
-    if !sim && !devices.is_empty() {
+    if counts && unknown > 0 {
+        parts.push(format!(
+            "{} with no current data",
+            plural(unknown, "program", "programs")
+        ));
+    }
+    if counts && !sim && !devices.is_empty() {
         parts.push(if connected == devices.len() {
             format!("{} connected", plural(connected, "device", "devices"))
         } else {

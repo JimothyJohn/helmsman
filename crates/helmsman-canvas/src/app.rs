@@ -1278,6 +1278,9 @@ impl App {
     fn box_popup(&mut self, ctx: &egui::Context, now: f64) {
         use crate::box_popup::{Act, Seen, show, which};
         self.monitor.notice = None;
+        // What was pressed in the Monitor's notice this frame: taken
+        // whatever happens next, so a press never waits for a later one.
+        let inline_act = self.monitor.notice_act.take();
         let Some(b) = &self.boxv else { return };
         if self.source == Source::Box {
             self.watch_from.get_or_insert(now);
@@ -1309,7 +1312,7 @@ impl App {
             );
         let pressed = if on_monitor {
             self.monitor.notice = Some((p, here.clone()));
-            self.monitor.notice_act.take()
+            inline_act
         } else {
             show(ctx, &mut self.chrome, p, &here)
         };

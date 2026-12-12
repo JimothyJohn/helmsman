@@ -691,7 +691,10 @@ pub struct DeviceRow {
     /// The protocol a device by its profile is reached over, once the box
     /// said (`transport`).
     pub transport: Option<String>,
-    /// `healthy`, `slow` or `lost`, once the link reported (`health`).
+    /// `healthy`, `slow` or `lost`, once the link reported (`health`);
+    /// `restarting` while the box itself restarts the device for its
+    /// configuration (the list's `restarting: true`), a planned outage
+    /// it lists as lost.
     pub health: Option<String>,
 }
 
@@ -703,7 +706,11 @@ impl DeviceRow {
             error: j["error"].as_str().map(str::to_string),
             address: j["address"].as_str().map(str::to_string),
             transport: j["transport"].as_str().map(str::to_string),
-            health: j["health"].as_str().map(str::to_string),
+            health: if j["restarting"].as_bool() == Some(true) {
+                Some("restarting".to_string())
+            } else {
+                j["health"].as_str().map(str::to_string)
+            },
         })
     }
 }

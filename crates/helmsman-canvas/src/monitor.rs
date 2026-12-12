@@ -39,7 +39,7 @@ use helmsman_iec::ast::{self, PouKind, Section, TypeRef};
 use crate::editor::Chrome;
 use crate::glyphs;
 use crate::hotkeys::Action;
-use crate::monitor_health::{Device, DeviceState, health};
+use crate::monitor_health::{Device, DeviceState, Level, health};
 use crate::monitor_view;
 use crate::playground_view::PlaygroundView;
 use crate::remote::{BoxState, Link, ScanTiming};
@@ -195,6 +195,7 @@ impl Feed for BoxState {
             .map(|d| Device {
                 name: d.name.clone(),
                 state: match (d.state.as_str(), d.health.as_deref()) {
+                    (_, Some("restarting")) => DeviceState::Restarting,
                     ("down", _) | (_, Some("lost")) => DeviceState::NotAnswering,
                     (_, Some("slow")) => DeviceState::Slow,
                     ("up", _) => DeviceState::Connected,
@@ -557,6 +558,8 @@ pub struct Monitor {
     pub watched: Vec<String>,
     /// The verdict's list of issues is open past the first three.
     pub issues_open: bool,
+    /// The last frame scrolled the verdict out of view.
+    verdict_gone: bool,
     /// The reconnect notice the app wants drawn in this page's layout
     /// (and the address it names), set each frame by the app.
     pub notice: Option<(crate::box_popup::Popup, String)>,
@@ -717,6 +720,7 @@ impl Monitor {
                 self.at = None;
             }
         }
+        let several = self.at.is_none() && programs.len() > 1;
         let mut out = Vec::new();
         for p in &programs {
             let prefix = match &self.at {
@@ -777,7 +781,13 @@ impl Monitor {
                         tiles.push(Tile {
                             key: format!("tile {name}/{}", s.prefix),
                             title: s.name.clone(),
-                            sub: s.fb.clone(),
+                            // Beside other programs, the tile says whose it is:
+                            // two can have an instance of the same name.
+                            sub: if several {
+                                format!("{} in {name}", s.fb)
+                            } else {
+                                s.fb.clone()
+                            },
                             kind: TileKind::Instance,
                             lamps: lamps(&s.outs),
                             stale: stale.clone(),
@@ -905,17 +915,38 @@ impl Monitor {
                 let health = health(feed, now, &self.unconfirmed, &self.alarm, detail);
                 let devices = feed.devices();
                 ui.add_space(10.0 * k);
-                egui::ScrollArea::vertical()
+                // No data stays in view: where the verdict is not on the
+                // screen (a level down, or scrolled past), one line over
+                // the scroll says it, since nothing below it is current.
+                let no_data = health.level == Level::NoData || trouble.is_some();
+                if no_data && (!top_level || self.verdict_gone) {
+                    let why = health
+                        .issues
+                        .iter()
+                        .find(|i| i.level == Level::NoData)
+                        .map_or_else(|| health.headline.clone(), |i| i.what.clone());
+                    monitor_view::no_data_line(ui, &why, k, chrome);
+                    ui.add_space(8.0 * k);
+                }
+                // Where the verdict starts in the scroll.
+                let mut verdict_at = 0.0;
+                // The content's top on the screen: above the view by the
+                // scroll offset.
+                let mut start = 0.0;
+                let scrolled = egui::ScrollArea::vertical()
                     .id_salt("monitor-scroll")
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        // Is everything OK, and if not why: the first
-                        // question (Nick, 2026-12-05).
+                        start = ui.cursor().top();
+                        // The reconnect notice: a row of the page.
                         if let Some((p, here)) = self.notice.clone() {
                             self.notice_act = crate::box_popup::inline(ui, chrome, p, &here, k);
                             ui.add_space(10.0 * k);
                         }
+                        // Is everything OK, and if not why: the first
+                        // question (Nick, 2026-12-05).
                         if top_level {
+                            verdict_at = ui.cursor().top() - start;
                             monitor_view::verdict(
                                 ui,
                                 &health,
@@ -957,6 +988,8 @@ impl Monitor {
                             ui.add_space(8.0 * k);
                         }
                     });
+                // Gone once its first line (the level word) has scrolled away.
+                self.verdict_gone = top_level && scrolled.inner_rect.top() - start > verdict_at + 24.0 * k;
             });
     }
 

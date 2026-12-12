@@ -106,24 +106,30 @@ The **Monitor** (the Editor | Monitor toggle, or View › Monitor) is the
 watch-only screen for a phone, a tablet or a wall display. It answers
 one question first: is everything OK, and if not, why. A card at the top
 says **All good**, **Needs attention**, **Problem** or **No data**, with
-a line of words, and lists what is wrong, each with what to check: a
-program stopped on a fault, a device that does not answer, a signal set
-by hand, a scan that ran late, or a box the page cannot reach (grey, never
-green, because old data is not a good sign). Under it are four small
-cards, Programs, Devices, Signals and Scan, each with a lamp and a word;
-hover one for the detail. Then the list of devices, the device picker
-(**Watch more signals**) and a tile of each program's outputs, green ON,
-red OFF, with a tap into each block instance (the crumbs above go back
-up to the **Overview**). The header names each program with a lamp and
-its state: green running, red faulted, yellow held, grey stopped (and
-grey whatever it was while the data is stale); hover it for a fault's
-text or who stopped it. A phone opens on the Monitor. The Log and the
-Trend are along the bottom, the Editor's own panel. An engineer can turn
-on **Scan detail** to see each program's scan period and counts, how long
-its scan takes, how late each scan starts (jitter) and its overruns in
-the Scan card's tooltip and under it; they are hidden otherwise. An
-overrun in the last minute shows for everyone, as "ran late" on the Scan
-card and in the list of what needs attention.
+a line of words and the counts the page knows (programs running, devices
+connected, how old the data is), and lists what is wrong, each with what
+to check under it: a program stopped on a fault, a device that does not
+answer or has not reported yet, a device the controller is restarting
+for its new configuration, a signal set by hand, a scan that ran late,
+or a controller the page cannot reach (grey, never green, because old
+data is not a good sign). While the page has no current data, a line
+saying so stays at the top of the page, also when you scroll or tap into
+an instance. Under the card are four small cards, Programs, Devices,
+Signals and Scan, each with a lamp and a word; hover one for the detail.
+Then the device picker (**Watch more signals**), a tile of each
+program's outputs, green ON, red OFF, with a tap into each block instance
+(the crumbs above go back up to **All programs**; beside other programs
+an instance's tile names its program), and last the list of devices. The
+header names each program with a lamp and its state: green running, red
+faulted, yellow held, grey stopped (and grey whatever it was while the
+data is stale); hover it for a fault's text or who stopped it. A phone
+opens on the Monitor. The Log and the Trend are along the bottom, the
+Editor's own panel. An engineer can turn on **Scan detail** to see each
+program's scan period and counts, how long its scan takes, how late each
+scan starts (jitter) and its overruns, under the Scan card and in its
+tooltip; they are hidden otherwise. An overrun in the last minute shows
+for everyone, as "ran late" on the Scan card and in the list of what
+needs attention.
 
 Signed in as an engineer, the Monitor's header also has **Stop** and
 **Restart** for the program on the box: the one shown, or every program

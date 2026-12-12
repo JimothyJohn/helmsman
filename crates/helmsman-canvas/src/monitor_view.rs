@@ -266,6 +266,50 @@ pub fn verdict(ui: &mut egui::Ui, h: &Health, link_down: bool, open: &mut bool, 
     }
 }
 
+/// One line held over the scroll while the page has no current data and
+/// the verdict is not in view: the grey mark, "No data" and why, wrapped
+/// to the width there is. Hit `monitor no data`.
+pub fn no_data_line(ui: &mut egui::Ui, why: &str, k: f32, chrome: &mut Chrome) {
+    let t = theme(ui);
+    let width = ui.available_width();
+    let (pad, r_mark) = (8.0 * k, 10.0 * k);
+    let text_x = pad + 2.0 * r_mark + pad;
+    let size = text_size(k, 17.0);
+    let mut job = LayoutJob::default();
+    job.wrap.max_width = (width - text_x - pad).max(60.0);
+    job.wrap.break_anywhere = false;
+    job.append(
+        Level::NoData.word(),
+        0.0,
+        TextFormat::simple(FontId::proportional(size), ink(t, Level::NoData)),
+    );
+    job.append(
+        why,
+        10.0 * k,
+        TextFormat::simple(FontId::proportional(size), t.fg),
+    );
+    let g = ui.fonts_mut(|f| f.layout_job(job));
+    let height = (g.size().y).max(2.0 * r_mark) + 2.0 * pad;
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
+    let p = ui.painter_at(rect);
+    p.rect(
+        rect,
+        CornerRadius::same(8),
+        mix(t.panel, fill(t, Level::NoData), 0.07),
+        Stroke::new(1.5, t.rule),
+        StrokeKind::Inside,
+    );
+    mark(
+        &p,
+        rect.min + Vec2::new(pad + r_mark, height / 2.0),
+        r_mark,
+        Level::NoData,
+        t,
+    );
+    p.galley(rect.min + Vec2::new(text_x, (height - g.size().y) / 2.0), g, t.fg);
+    chrome.hit("monitor no data", rect);
+}
+
 /// The summary cards, equal, in as many columns as fit. Hits
 /// `monitor card {programs|devices|signals|scan}`.
 pub fn cards(ui: &mut egui::Ui, cards: &[Card], k: f32, chrome: &mut Chrome) {
@@ -406,7 +450,7 @@ pub fn devices(ui: &mut egui::Ui, list: &[Device], link_down: bool, k: f32, chro
         .map(|d| {
             let lvl = match d.state {
                 DeviceState::Connected => Level::Good,
-                DeviceState::Slow => Level::Attention,
+                DeviceState::Slow | DeviceState::Restarting => Level::Attention,
                 DeviceState::NotAnswering => Level::Problem,
                 DeviceState::Checking => Level::NoData,
             };
@@ -475,7 +519,7 @@ pub fn devices(ui: &mut egui::Ui, list: &[Device], link_down: bool, k: f32, chro
         } else {
             let lv = match row.state {
                 DeviceState::Connected => Level::Good,
-                DeviceState::Slow => Level::Attention,
+                DeviceState::Slow | DeviceState::Restarting => Level::Attention,
                 _ => Level::Problem,
             };
             p.circle_filled(c, dot, fill(t, lv));
