@@ -816,30 +816,25 @@ struct AfterSave {
 
 impl AfterSave {
     fn words(&self) -> String {
-        let mut w = format!(
-            "Not completed: {}, after this deploy had sent the Skipper its new I/O list to save. The new program was not sent.",
-            self.why
-        );
-        match &self.saved {
+        let saved = match &self.saved {
             None => {
-                w.push_str(" The Skipper may have restarted on the new I/O list, with its program stopped.")
+                " The Skipper may have restarted on the new I/O list, with its program stopped.".to_string()
             }
-            Some(Ok(())) => w.push_str(
-                " The Skipper saved the new I/O list and restarts on it, with its program stopped.",
-            ),
-            Some(Err(e)) => w.push_str(&format!(
-                " The Skipper answered that it did not save the new I/O list ({e})."
-            )),
-        }
-        match &self.list {
-            None => w.push_str(" The page is reading the Skipper's I/O list again."),
-            Some(Ok(which)) => w.push_str(&format!(" The Skipper has {which} now.")),
-            Some(Err(e)) => w.push_str(&format!(
-                " The Skipper's I/O list could not be read ({e}): look at the Skipper."
-            )),
-        }
-        w.push_str(" Deploy again.");
-        w
+            Some(Ok(())) => {
+                " The Skipper saved the new I/O list and restarts on it, with its program stopped."
+                    .to_string()
+            }
+            Some(Err(e)) => format!(" The Skipper answered that it did not save the new I/O list ({e})."),
+        };
+        let list = match &self.list {
+            None => " The page is reading the Skipper's I/O list again.".to_string(),
+            Some(Ok(which)) => format!(" The Skipper has {which} now."),
+            Some(Err(e)) => format!(" The Skipper's I/O list could not be read ({e}): look at the Skipper."),
+        };
+        format!(
+            "Not completed: {}, after this deploy had sent the Skipper its new I/O list to save. The new program was not sent.{saved}{list} Deploy again.",
+            self.why
+        )
     }
 }
 
