@@ -17,6 +17,10 @@
 //!   the outputs, waits for them, and resets only with flash saying
 //!   stopped, so it comes back stopped. Nothing starts at boot
 //!   ([`crate::runstate`]).
+//! - Nothing is written over two program slots that do not read
+//!   ([`Sequence::unreadable`]): a Stop there answers not saved, and a
+//!   settings save or an update is not done, until a deploy writes a
+//!   program.
 //! - One start, deploy or save at a time; any number of Stops.
 //! - Starts are limited by a budget ([`START_BURST`], then one every
 //!   [`START_EVERY_MS`]), so repeated requests cannot wear the flash out.
@@ -38,6 +42,10 @@ use crate::runstate::{self, Boot, OnFlash, RunState, Stopped, Why};
 pub const START_BURST: u32 = 20;
 /// Once the burst is spent, one more start every this many ms.
 pub const START_EVERY_MS: u64 = 60_000;
+/// Answers kept for reading, the newest; an older one is gone. A reply
+/// reads its answer within seconds of it, so a handful is plenty, and
+/// the log never grows however many requests a node takes.
+pub const ANSWERS_KEPT: usize = 16;
 
 /// One request taken; its answer is read with [`Sequence::answer`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -279,6 +287,10 @@ pub struct Sequence {
     boot_write: u8,
     fetched: Option<bool>,
     reset: bool,
+    /// Neither program slot reads ([`Found::Bad`]): nothing on flash can
+    /// be composed into a frame, so nothing is written over the slots
+    /// until a deploy brings a program to write.
+    unreadable: bool,
 }
 
 impl Sequence {
@@ -309,7 +321,16 @@ impl Sequence {
             boot_write: u8::from(found.stored().is_some() && run.recorded != Some(true)),
             fetched: None,
             reset: false,
+            unreadable: matches!(found, Found::Bad),
         }
+    }
+
+    /// Neither program slot reads: a Stop is not written down and a
+    /// settings save or an update is not done, until a deploy writes a
+    /// program again.
+    #[must_use]
+    pub const fn unreadable(&self) -> bool {
+        self.unreadable
     }
 
     fn ticket(&mut self) -> Ticket {
@@ -480,7 +501,7 @@ impl Sequence {
 
     fn answer_with(&mut self, ticket: Ticket, a: Answer) {
         self.answers.retain(|(t, _)| *t != ticket);
-        self.answers.push((ticket, a));
+        keep_last(&mut self.answers, (ticket, a));
     }
 
     /// The fetch of an update ended.
@@ -551,6 +572,33 @@ impl Sequence {
 
     /// What to do next, or nothing for now.
     pub fn poll(&mut self) -> Option<Step> {
+        loop {
+            let step = self.next_step()?;
+            if self.unreadable
+                && matches!(
+                    step,
+                    Step::Write {
+                        what: What::Stored,
+                        ..
+                    }
+                )
+            {
+                // The stored record would be composed from nothing and
+                // written over slots that may still be read: it is not
+                // written, as a write that failed.
+                let kept = self.run.kept;
+                self.done(Done::Wrote(OnFlash {
+                    ok: false,
+                    recorded: None,
+                    kept,
+                }));
+                continue;
+            }
+            return Some(step);
+        }
+    }
+
+    fn next_step(&mut self) -> Option<Step> {
         if self.reset {
             return None;
         }
@@ -778,7 +826,7 @@ impl Sequence {
         self.run.stopped = false;
         let kept = self.run.kept;
         self.starts.retain(|(t, _)| *t != j.ticket);
-        self.starts.push((j.ticket, self.faults));
+        keep_last(&mut self.starts, (j.ticket, self.faults));
         self.end_job(Answer::Running { kept });
         Some(Step::Start { reset })
     }
@@ -927,6 +975,10 @@ impl Sequence {
                 self.job_phase(next);
             }
             (Phase::Frame { tries }, Done::Wrote(f)) => {
+                if f.ok || f.recorded.is_some() {
+                    // A request's own frame landed: the slots read again.
+                    self.unreadable = false;
+                }
                 if f.ok && f.recorded.is_none() && tries < 2 {
                     self.run.recorded = None;
                     self.job_phase(Phase::Frame { tries: tries + 1 });
@@ -1064,4 +1116,12 @@ impl Sequence {
             _ => {}
         }
     }
+}
+
+/// Pushes `item`, dropping the oldest once [`ANSWERS_KEPT`] are held.
+fn keep_last<T>(log: &mut Vec<T>, item: T) {
+    if log.len() >= ANSWERS_KEPT {
+        log.remove(0);
+    }
+    log.push(item);
 }

@@ -1028,6 +1028,30 @@ pub fn deploy_refused(errors: &[String]) -> Response {
     )
 }
 
+/// The reply when a deploy did not compile on a node whose program was
+/// running, so the refusal changed something: `state` is the state the
+/// program `name` is in now. "stopped": a deploy with a new list stopped
+/// it first; "running": the program before it was loaded again and
+/// started from its beginning. [`deploy_refused`] is for a node that was
+/// stopped already, where nothing changed.
+#[must_use]
+pub fn deploy_refused_after(name: &str, errors: &[String], state: &str) -> Response {
+    let error = if state == "running" {
+        "the program does not compile, so it was not deployed. The program that was running was started again from its beginning and is running now"
+    } else {
+        "the program does not compile, so it was not deployed. The program that was running was stopped before the check and stays stopped: press Run to start it again"
+    };
+    Response::json(
+        422,
+        &json!({
+            "module": name,
+            "status": { "state": state },
+            "error": error,
+            "errors": errors,
+        }),
+    )
+}
+
 /// The reply when a [`Effect::Deploy`] compiled but could not be kept
 /// (no flash to write it to, or too big for the slot): it runs until the
 /// next restart.
