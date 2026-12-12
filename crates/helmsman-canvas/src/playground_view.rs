@@ -2661,7 +2661,10 @@ impl PlaygroundView {
             quick: false,
         };
         match self.chat.send_turn(&ask.message, &ask.context, turn) {
-            Ok((seq, req)) => self.link.send(seq, req, ctx),
+            Ok((seq, req)) => {
+                self.instruct.carried();
+                self.link.send(seq, req, ctx);
+            }
             Err(why) => match self.instruct.spared(&why) {
                 Some(apply) => self.landed(apply, ctx),
                 None => self.instruct.failed(&why),

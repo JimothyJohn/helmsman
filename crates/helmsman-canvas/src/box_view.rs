@@ -974,11 +974,12 @@ impl BoxView {
         } else {
             self.instruct.with_notes(message)
         };
-        if let Err(why) = self.agent_send_with(&message, &[], fresh, ctx) {
-            match self.instruct.spared(&why) {
+        match self.agent_send_with(&message, &[], fresh, ctx) {
+            Ok(_) => self.instruct.carried(),
+            Err(why) => match self.instruct.spared(&why) {
                 Some(apply) => self.agent_hold(apply, ctx),
                 None => self.instruct.failed(&why),
-            }
+            },
         }
     }
 

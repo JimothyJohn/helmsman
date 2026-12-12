@@ -127,15 +127,19 @@ own. In the simulation the changed program runs at once.</p>
 is <strong>Stop</strong>, and <strong>Send</strong> once you type
 something in the box: that is a note to steer it. <kbd>Enter</kbd> sends
 the note, and nothing Helmsman is doing is thrown away. The next thing
-it asks for carries your note, and a finished answer or a question that
-came before the note is asked again with it. While a plan goes step by
-step, what you type is a note until the plan ends, even while a step is
-being saved; to give a new instruction instead, Stop, then Send. The
-notes show as "You added" and are kept with the change in History. If a
-request fails, its message lists your notes and says whether they were
-sent, so you can send them again. Clear the box and Stop is back. When a
-change is ready and nothing is typed in the box (or only the instruction
-that was put back), it is the green arrow; otherwise it is
+it asks for carries your note. An answer or a question that arrives
+after your note, and would finish the work, is not taken as the last
+word: Helmsman is asked again with your note, the plan's last step too.
+While a plan goes step by step, what you type is a note until the plan
+ends, even while a step is being saved; to give a new instruction
+instead, Stop, then Send. While a question from Helmsman waits for your
+answer, answer it first; after that, notes work again. A note is one
+line, and a run takes up to 8. The notes show as "You added", and
+History keeps the ones Helmsman was given with the change. However the
+work ends, its message lists your notes and says which were not sent, so
+you can send them again. Clear the box and Stop is back. When a change
+is ready and nothing is typed in the box (or only the instruction that
+was put back), it is the green arrow; otherwise it is
 <strong>Send</strong>. The arrow applies a held change as a version in
 History and then deploys it ("runs" it in the simulation), so there is
 no separate Apply under the change. <kbd>Enter</kbd> with nothing typed

@@ -641,13 +641,22 @@ staged and slowly implemented specs.
   is thrown away: every request after the note carries it (a plan's next
   step, a fix of what failed, a split), and an answer that would end the
   run and arrived after the note is held and asked again with it, a
-  reply of words only (a question) included. A plan is under way until
-  it ends, the moment a step is being saved included: text typed then is
-  a note too, which the next step carries, and a new instruction is Stop,
-  then Send. On a box the note goes with every turn after it in the
-  box's conversation. The tab lists each note as "You added: ..." and the
-  change's History entry keeps them; a request that fails keeps them
-  with its outcome, and says when a note was not sent. Up to 8 a run. The green arrow
+  reply of words only (a question) and the answer to the request for a
+  plan included; a plan's last step whose save was on its way when the
+  note came is asked once more. A plan is under way until it ends, the
+  moment a step is being saved included: text typed then is a note too,
+  which the next step carries, and a new instruction is Stop, then Send;
+  the instruction put back unedited (Up) is no note, and Stop stays.
+  Between steps the tab shows the wait line and the notes, not the
+  step's outcome. On a box the note goes with every turn after it in the
+  box's conversation. While the question card waits for its answer the
+  box takes no note and its tip says to answer first; while the
+  question is being asked, and once it is answered, it takes notes. A
+  note is one line (`Instruct::unsent` counts those no request carried
+  yet). The tab lists each note as "You added: ..."; the change's History
+  entry keeps the ones a request carried; a run that ends by any path
+  lists every note with its outcome and says which were not sent. Up to
+  8 a run. The green arrow
   (the Code header's black arrow on a solid green button at Send's
   height, `glyphs::deploy_wide`, "agent deploy") when the box is empty or
   holds only the instruction put back, and a change is held or an
