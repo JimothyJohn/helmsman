@@ -470,6 +470,14 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   id: skipper-list-save-stateless-rule
   asked: 2026-12-12
   by: session 18eea7e8
+- [ ] **How much of #684 (device names on a Skipper's page) should land now?** — #684 began on 2026-11-29 as five fixes from your screen recording: the project's device and point names survive a deploy, the first edit starts from the list shown, the project's name wins over the Skipper's, + Add I/O offers a known device's points, and point rows get a pencil. Review rounds then grew it into rules for what a deploy to a Skipper may claim (the replay as evidence, what is compared before sending, what the page says after a write whose result is unknown). The branch is 38 commits and 12,500 lines, 535 commits behind dev, and conflicts with dev in ten files. Its code was last green at commit ff563a76 (2026-11-30); the 13 test commits after that pin a ten-section list nobody has built. Part of that list describes a Skipper that answers one request at a time and gives up after 2 s, which #761 replaced on 2026-12-12, so those tests would have to be rewritten against today's firmware (the stand-in from #762 can now play it). Until you answer I am bringing the built part (up to ff563a76) onto today's dev, which every choice but "drop" needs.
+      options: built part now, rest as cards — the five fixes and the replay-before-deploy rules already built land once green on today's dev; the unbuilt list becomes cards rewritten against today's firmware, each its own PR | all of it in one PR — nothing lands until the whole list is rebuilt and re-tested, likely several more days and more review rounds | drop it — close #684; the names bug from the recording stays
+      recommend: built part now, rest as cards — the bug you recorded gets fixed this week, and the rules written for the old firmware are not built twice
+      stakes: high
+      est: 2d
+      id: how-much-of-684-lands-now
+      asked: 2026-12-12
+      by: session 18eea7e8
 
 ## Needs your hands
 
