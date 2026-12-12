@@ -2015,6 +2015,21 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
       id: skipper-761-leftovers
       asked: 2026-12-12
       by: session 18eea7e8
+- [ ] **Skipper: a settings save can say "nothing was changed" and still take effect** — the program and device-list writes are judged by reading both stored copies back (#761); the settings write is not (crates/helmsman-node-p4/src/flash.rs 224-247). When the storage driver reports an error after the record has landed, the reply is 500 "nothing was changed", yet the next boot applies the new settings, the access token and the IP address among them, so the node can come back at an address nobody was told about. Read in the source while the stand-in's tests were written, not tried on a board.
+      result: a settings save is judged by its read-back like the other writes; the reply says saved, not saved, or could not be confirmed; a host test pins each
+      est: 4h
+      difficulty: high
+      id: skipper-settings-write-not-read-back
+      asked: 2026-12-12
+      by: session 18eea7e8
+- [ ] **Skipper: where the firmware and its description disagree after #761** — found while the stand-in's tests were re-targeted to today's firmware; each is read in the source, none tried on a board. (1) docs/FEATURES.md says a stored device list that cannot be used leaves the program "loaded and stopped" and answers 409; the P4 (node.rs 340-358) does not load the program at all: Run 404, Stop 404, deploy 409. (2) After a Stop of a faulted program the module list keeps `faulted` while the Stop's reply says stopped and the node info says a Stop was asked. (3) The start budget lives in RAM, so every restart refills it. (4) A request that finishes after 5 s is still answered 504 "not finished" (server.rs 221), although it was done. (5) "Stop says not saved" cannot happen on the P4 when both stored copies were unreadable at boot: nothing is loaded and Stop is 404. (6) A save restarts the node 1 s after its write whether or not its reply has left (node.rs 825-831), so a slow client can lose the answer.
+      needs: for (1), which of the two is intended: the tester changes FEATURES.md or the firmware loads the program stopped
+      result: each either fixed in the firmware or the description corrected by the tester; the stand-in follows the firmware either way
+      est: 1d
+      difficulty: med
+      id: skipper-firmware-vs-description
+      asked: 2026-12-12
+      by: session 18eea7e8
 
 
 ## Accounts and organizations (interview 2026-12-05)
