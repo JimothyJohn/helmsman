@@ -1,0 +1,44 @@
+{
+  "metrics": [
+    {
+      "id": "correct",
+      "kind": "binary",
+      "label": "Correct"
+    },
+    {
+      "id": "correct_after_retries",
+      "kind": "binary",
+      "label": "Correct, retry"
+    },
+    {
+      "id": "page_green",
+      "kind": "binary",
+      "label": "Page green"
+    },
+    {
+      "id": "hidden_pass",
+      "kind": "binary",
+      "label": "Hidden pass"
+    },
+    {
+      "id": "kind_right",
+      "kind": "binary",
+      "label": "Right kind"
+    }
+  ],
+  "perf_fields": [
+    {
+      "id": "out_tokens",
+      "label": "Output tokens"
+    },
+    {
+      "id": "attempts",
+      "label": "Requests"
+    },
+    {
+      "id": "latency_s",
+      "label": "Latency",
+      "unit": "s"
+    }
+  ]
+}

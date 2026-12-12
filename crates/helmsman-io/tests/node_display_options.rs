@@ -269,6 +269,9 @@ fn view(io_map: &str, names: &[(&str, &'static str, bool)]) -> NodeView {
         one_block: false,
         check: None,
         firmware: None,
+        keeps_stop: false,
+        stopped: None,
+        map_error: None,
     }
 }
 
