@@ -2531,12 +2531,10 @@ impl Instruct {
         plan.files.clone_from(env.files);
         plan.written = Some(written.clone());
         if plan.done >= plan.steps.len() {
-            // A note sent while the last step was saved came too late
-            // for the plan: its outcome lists it as not sent (Nick,
-            // 2026-12-12), and the step stands.
-            if self.unsent() > 0 {
-                self.keep_notes();
-            }
+            // The plan is over: its outcome lists the notes. One sent
+            // while the last step was saved came too late for it and is
+            // listed as not sent (Nick, 2026-12-12); the step stands.
+            self.keep_notes();
             return None;
         }
         self.sent = crate::change::hash(env.files.get(&written).map_or("", String::as_str));
@@ -2677,6 +2675,11 @@ impl Instruct {
         }
         o.undo = undo;
         self.outcome = Some(o);
+        // The run that made it is over (not a plan's step with more to
+        // come): its notes stay with it.
+        if self.run.is_none() && !self.ahead.as_deref().is_some_and(per_step) {
+            self.keep_notes();
+        }
     }
 
     /// [`Self::applied`] for the answer of the request in flight, written
@@ -5421,6 +5424,11 @@ fn answer_area(
             arrow,
         )
         .or(act);
+        // The notes of the run that made it, when its change does not
+        // carry them itself and no later answer shows them.
+        if s.outcome.is_none() && !p.apply.warnings.iter().any(|w| note_line(w)) {
+            notes_ui(ui, chrome, &s.note_lines());
+        }
         // The answer to a later instruction, while the change stays held.
         if let Some(o) = &s.outcome {
             ui.add_space(8.0);
@@ -5475,6 +5483,25 @@ fn answer_area(
 /// outputs it moves, and Show Changes, Apply and Discard. Apply is off,
 /// with the reason on the page, when the change is too big for one step
 /// (an output the instruction does not name is a warning, Apply stays on).
+/// The engineer's notes beside a held change or an outcome, and the line
+/// on those not sent: one muted label, each note whole and wrapped, so
+/// what is to be sent again can be read. No check that failed.
+fn notes_ui<S: AsRef<str>>(ui: &mut egui::Ui, chrome: &mut crate::editor::Chrome, notes: &[S]) {
+    if notes.is_empty() {
+        return;
+    }
+    let text = notes.iter().map(AsRef::as_ref).collect::<Vec<_>>().join("\n");
+    let t = crate::theme::theme(ui);
+    let r = ui
+        .add(
+            egui::Label::new(egui::RichText::new(text).color(t.muted))
+                .wrap()
+                .selectable(true),
+        )
+        .tip("Your notes to this instruction, and whether Helmsman got them.");
+    chrome.hit("agent note", r.rect);
+}
+
 fn pending_ui(
     ui: &mut egui::Ui,
     chrome: &mut crate::editor::Chrome,
@@ -5646,17 +5673,7 @@ fn pending_ui(
     }
     // The engineer's notes, and whether they were sent, before the
     // checks: they are what the engineer asked for.
-    if !notes.is_empty() {
-        let text = notes
-            .iter()
-            .map(|n| clean(n, ANSWER_CHARS))
-            .collect::<Vec<_>>()
-            .join("\n");
-        let r = ui
-            .add(egui::Label::new(RichText::new(text).color(t.muted)).wrap())
-            .tip("Your notes to this instruction, and whether Helmsman got them.");
-        chrome.hit("agent note", r.rect);
-    }
+    notes_ui(ui, chrome, &notes);
     // Which checks, under the buttons: the list never pushes Apply out
     // of sight.
     if checks {
@@ -5745,7 +5762,10 @@ fn outcome_ui(ui: &mut egui::Ui, chrome: &mut crate::editor::Chrome, o: &Outcome
             }
         }
     }
-    for line in &a.lines {
+    // The notes first, whole: they are what the engineer asked for.
+    let notes: Vec<&String> = o.problems.iter().filter(|p| note_line(p)).collect();
+    notes_ui(ui, chrome, &notes);
+    for line in a.lines.iter().filter(|l| !note_line(l)) {
         ui.add(
             egui::Label::new(RichText::new(line).color(ink))
                 .wrap()
