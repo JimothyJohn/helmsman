@@ -452,13 +452,11 @@ fn perform(sim: &Arc<Sim>, boot: &Arc<Boot>, effect: Effect) -> Option<Response>
                     if live.check.running {
                         return false;
                     }
-                    match gate.take() {
-                        Some(Mode::Drop | Mode::Refuse) => false,
-                        _ => {
-                            live.check = Check::begin(&map);
-                            true
-                        }
+                    if matches!(gate.take(), Some(Mode::Drop | Mode::Refuse)) {
+                        return false;
                     }
+                    live.check = Check::begin(&map);
+                    true
                 })
             });
             if gate.dropped() {
