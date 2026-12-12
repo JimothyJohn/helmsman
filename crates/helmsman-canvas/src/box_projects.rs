@@ -1329,6 +1329,13 @@ impl BoxProjects {
         }
     }
 
+    /// The page moved on: an ended deploy's list reads stop (the queued
+    /// ones with it), and an answer to one already out drives nothing.
+    fn drop_after_save(&mut self) {
+        self.after_save = None;
+        self.queue.retain(|r| !matches!(r.call, PCall::NodeListAfter(_)));
+    }
+
     /// A deploy to a Skipper is under way (a sheet's check and replay
     /// included).
     fn node_active(&self) -> bool {
@@ -1960,6 +1967,7 @@ impl BoxProjects {
     pub fn open_project(&mut self, name: &str) {
         // A deploy to a Skipper is of the project it began with: another one
         // (its files read or not), or the same one read again, ends it.
+        self.drop_after_save();
         self.abandon("another project was opened");
         self.open = Some(OpenProject {
             name: name.into(),
@@ -2097,6 +2105,7 @@ impl BoxProjects {
     /// Forgets the open project, the edits and the file to show (another
     /// person signed in on this page), and asks for the projects again.
     pub fn start_over(&mut self) {
+        self.drop_after_save();
         self.abandon("the page started over for another person");
         self.open = None;
         self.restore = Restore::default();
