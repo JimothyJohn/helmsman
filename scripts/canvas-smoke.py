@@ -1152,7 +1152,7 @@ SKIPPER_TOO_WIDE = SKIPPER_PROJECT.replace("  n : INT;\n", "  n : INT;\n  far AT
 # What the stand-in runs to begin with: another program, with an output on
 # the map's device.
 SKIPPER_OTHER = "PROGRAM other\nVAR_OUTPUT lamp : BOOL; END_VAR\nlamp := TRUE;\nEND_PROGRAM\n"
-SKIPPER_MAP = "device rio modbus-tcp 192.168.3.60\nout lamp bool rio coil:0\n"
+SKIPPER_MAP = "device rio modbus-tcp 192.168.254.60\nout lamp bool rio coil:0\n"
 # The Run and Stop buttons of the page's controls, the Run anyway question's
 # three buttons, in points (measured from the screenshots, 1400 x 860).
 RUN = (1139, 114)
@@ -1231,10 +1231,12 @@ def start_skipper(dist, work):
     env = dict(os.environ, STATE_DIRECTORY=state)
     subprocess.run([PLC, "account", "add", USER, "engineer"], input=PASSWORD + "\n", text=True, env=env, check=True, capture_output=True)
     port = free_port()
+    # The box too: a killed script leaves nothing listening.
     box = subprocess.Popen(
         [PLC, "--projects", "--api", f"127.0.0.1:{port}", "--https", "off", "--opcua", "off", "--ui", dist,
          "--bind", "127.0.0.1", "--encap-port", "0", "--io-port", "0", "--node", f"http://{info['api']}"],
-        env=env, cwd=state, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        env=dict(env, HELMSMAN_EXIT_WITH_STDIN="1"), cwd=state,
+        stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     )
     if not wait_for(f"http://127.0.0.1:{port}/api"):
         box.kill()
@@ -1294,15 +1296,23 @@ def skipper(browser, dist, out):
         r.page.reload(wait_until="load")
         r.wait(5000)
         r.shot("connected")
-        # Every boot comes back stopped (PR #761): Run, as an engineer
-        # would, before the Stop step.
-        print(f"[skipper] boot: /api/node stopped {stand.stopped()}; run other -> {stand.call('POST', '/api/modules/other/run')[0]}", flush=True)
-        r.wait(2500)
-
         def expect(step, ok, saw):
             print(f"[skipper] {step}: {'ok' if ok else 'NOT AS EXPECTED'}: {saw}", flush=True)
             if not ok:
                 problems.append(f"[smoke] skipper: {step}: {saw}")
+
+        def run_straight(step, name):
+            """A Run sent to the Skipper directly, to set a step up: one it
+            does not take is a problem, so no step quietly starts from
+            stopped."""
+            status, body = stand.call("POST", f"/api/modules/{name}/run")
+            expect(f"{step}: run {name}", status == 200, f"{status} {body}")
+
+        # Every boot comes back stopped (PR #761): Run, as an engineer
+        # would, before the Stop step.
+        print(f"[skipper] boot: /api/node stopped {stand.stopped()}", flush=True)
+        run_straight("setup", "other")
+        r.wait(2500)
 
         def state():
             return stand.ctl("/state")
@@ -1313,6 +1323,10 @@ def skipper(browser, dist, out):
             end = time.time() + 8
             while time.time() < end and state()["run"] != want:
                 time.sleep(0.1)
+            got = state()["run"]
+            if got != want:
+                r.shot(f"press-{want}-missed")
+                expect(f"press {want}", False, f"the Skipper is {got} 8 s after the click; see skipper-{r.n:02d}-press-{want}-missed.png")
             r.wait(2500)
 
         def reset():
@@ -1379,7 +1393,7 @@ def skipper(browser, dist, out):
             r.page.reload(wait_until="load")
             r.wait(5000)
 
-        print(f"[skipper] run other -> {stand.call('POST', '/api/modules/other/run')[0]}", flush=True)
+        run_straight("deploy-refused", "other")
         project_file(SKIPPER_TOO_WIDE)
         r.shot("too-wide-open")
         before = len(stand.sent())
@@ -1455,16 +1469,27 @@ def skipper(browser, dist, out):
         def call_into(key, method, path):
             results[key] = stand.call(method, path)
 
+        def until(secs, ok):
+            end = time.time() + secs
+            while time.time() < end:
+                if ok():
+                    return True
+                time.sleep(0.05)
+            return False
+
         stand.ctl("/scan", "POST", {"hold": "store"})
         run_t = threading.Thread(target=call_into, args=("run", "POST", "/api/modules/mine/run"))
         run_t.start()
-        time.sleep(1.0)
+        # The Run's write waits on the store.
+        until(4, lambda: stand.ctl("/scan")["waiting"] == "write")
         waiting = stand.ctl("/scan")
         stop_t = threading.Thread(target=call_into, args=("stop", "POST", "/api/modules/mine/stop"))
         stop_t.start()
-        # Released inside the replies' 5 s wait: the Run's write lands,
-        # the Stop cancels the Run before it starts, then writes "stopped".
-        time.sleep(1.0)
+        # Released inside the replies' 5 s wait, once the Stop is taken
+        # (the boot said `recorded`; a taken Stop says `asked`): the Run's
+        # write lands, the Stop cancels the Run before it starts, then
+        # writes "stopped".
+        until(4, lambda: (stand.stopped() or {}).get("why") == "asked")
         stand.ctl("/scan", "POST", {"hold": None})
         stop_t.join(10)
         run_t.join(10)
@@ -1478,7 +1503,7 @@ def skipper(browser, dist, out):
 
         # 9. A Stop from the page whose write waits past the reply's 5 s:
         # 202 stop_pending. The page must show stopped, not saved.
-        print(f"[skipper] run mine -> {stand.call('POST', '/api/modules/mine/run')[0]}", flush=True)
+        run_straight("stop-pending", "mine")
         r.wait(2500)
         stand.ctl("/scan", "POST", {"hold": "store"})
         before = len(stand.sent())
@@ -1542,40 +1567,22 @@ def skipper(browser, dist, out):
             r.wait(4000)
             r.shot(f"edit-map-checked-{label}")
             was = state()["run"]
-            # A screenshot takes longer than the Skipper's restart, so a
-            # thread watches the API while the page does it.
-            gone = threading.Event()
-            stop_watch = threading.Event()
-
-            def watch():
-                while not stop_watch.is_set():
-                    try:
-                        urllib.request.urlopen(f"http://{stand.api}/api/node", timeout=1).read(1)
-                    except Exception:
-                        gone.set()
-                    time.sleep(0.05)
-
-            watcher = threading.Thread(target=watch, daemon=True)
-            watcher.start()
             r.click(235, 337); r.wait(600)
             r.shot(f"map-saved-api-down-{label}")
-            t0 = time.time()
-            while time.time() - t0 < 30 and not (gone.is_set() and state()["boots"] == boots):
-                time.sleep(0.2)
-            stop_watch.set()
-            down = gone.is_set()
+            # The Skipper restarted: its boot count went up.
+            down = until(30, lambda: state()["boots"] == boots)
             r.wait(8000)
             r.shot(f"map-saved-reconnected-{label}")
             s = state()
             why = stand.stopped()
             expect(f"map-save-{label}", down and s["boots"] == boots and s["run"] == "stopped" and why and why["why"] == "recorded",
-                   f"from {was}: the API went down: {down}; boots {s['boots']}; the program is {s['run']!r}, /api/node stopped {why}; "
+                   f"from {was}: restarted: {down}; boots {s['boots']}, want {boots}; the program is {s['run']!r}, /api/node stopped {why}; "
                    f"outputs {stand.ctl('/outputs')}; screenshot skipper-{r.n:02d}-map-saved-reconnected-{label}.png shows what the page says")
 
         if state()["run"] != "stopped":
             press("stopped")
         map_save("from-stopped", 2)
-        print(f"[skipper] boot: run mine -> {stand.call('POST', '/api/modules/mine/run')[0]}", flush=True)
+        run_straight("map-save-from-running", "mine")
         r.wait(2500)
         map_save("from-running", 3)
     finally:
@@ -1587,8 +1594,8 @@ def skipper(browser, dist, out):
         dropped = sum(("ERR_EMPTY_RESPONSE" in x or "ERR_CONNECTION_RESET" in x) for t, x in r.console)
         # Finding (2026-11-29): the page opens more than the four connections
         # the Skipper serves at once (server.rs CONNECTIONS) when it loads;
-        # the stand-in, like the firmware, refuses the rest and the page
-        # carries on. With 40 slots in the stand-in none are refused.
+        # the stand-in, like the firmware, serves 4 at once and refuses the
+        # rest, and the page carries on.
         print(f"[skipper] finding: {refused} request(s) refused for want of a free connection (ERR_SOCKET_NOT_CONNECTED), "
               f"{dropped} cut off (the dropped reads, the reset after the map save)", flush=True)
     return problems
