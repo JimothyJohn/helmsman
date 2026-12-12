@@ -2080,6 +2080,27 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
       id: stale-pr-merges-on-old-checks
       asked: 2026-12-12
       by: session 18eea7e8
+- [ ] **The account-page test fails when six copies of the suite run at once** — `crates/helmsman-canvas/tests/account_page.rs` `the_script_leaves_no_temporary_file_behind` looks for leftover temp files in a directory every copy shares, so it sees the other copies' files (5 of 6 copies red on 2026-12-12; passes alone). The repo's rule is that the suite passes with six copies running.
+      result: the test looks only at its own run's files (its own directory, or names it made); six copies at once green
+      est: 1h
+      difficulty: low
+      id: account-page-test-not-isolated
+      asked: 2026-12-12
+      by: session 18eea7e8
+- [ ] **+ Add I/O offers points that cannot deploy, and drops a point's safe value** — for a device known from the library, + Add I/O lists every channel of its profile, including channels the device's transport on this Skipper has no address for; such a point is then held or refused at deploy. It also leaves out the profile's `safe=` setting on the line it writes (canvas device_io.rs, the library channel list; #684 salvage review, 2026-12-12).
+      result: only channels this device's transport reaches are offered; the line written carries the profile's safe value; a canvas test for both
+      est: 3h
+      difficulty: med
+      id: add-io-offers-unreachable-channels
+      asked: 2026-12-12
+      by: session 18eea7e8
+- [ ] **Skipper deploy: answers are matched to requests by arrival order** — the page's deploy to a Skipper pairs each program send and each list re-read with its answer by the order they come back (canvas box_projects.rs, the module and re-read queues). One connection keeps that order today; a retried or reordered answer would be taken for another request's (#684 salvage review, 2026-12-12, no failure seen).
+      result: each answer carries or is matched by its request's number, as the check, replay and list sends already are; a test with answers out of order
+      est: 3h
+      difficulty: med
+      id: skipper-deploy-answers-by-order
+      asked: 2026-12-12
+      by: session 18eea7e8
 
 
 ## Accounts and organizations (interview 2026-12-05)
