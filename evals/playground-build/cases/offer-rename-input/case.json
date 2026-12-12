@@ -1,0 +1,17 @@
+{
+  "id": "offer-rename-input",
+  "tags": [
+    "no-code",
+    "rename"
+  ],
+  "instruction": "call the stop button e_stop instead",
+  "expect": "rename",
+  "scope": {
+    "kind": "file",
+    "file": "main.st"
+  },
+  "rename": {
+    "old": "stop",
+    "new": "e_stop"
+  }
+}

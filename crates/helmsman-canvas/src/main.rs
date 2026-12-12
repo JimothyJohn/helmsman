@@ -109,8 +109,10 @@ mod lint_shipped_tests;
 mod md_view;
 mod messages;
 mod monitor;
+mod monitor_health;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod monitor_tests;
+mod monitor_view;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod node_api_tests;
 mod node_map;
@@ -127,6 +129,8 @@ mod placeholders;
 mod placeholders_tests;
 mod plant;
 mod playground;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod playground_eval_tests;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod playground_tests;
 mod playground_view;

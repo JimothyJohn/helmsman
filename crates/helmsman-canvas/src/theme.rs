@@ -293,7 +293,7 @@ fn style(s: &mut egui::Style, dark: bool) {
     v.popup_shadow = shadow;
     v.extreme_bg_color = if dark { Color32::from_gray(0x12) } else { WHITE };
     v.faint_bg_color = k.raised;
-    v.code_bg_color = k.rest;
+    v.code.bg_color = k.rest;
     v.hyperlink_color = t.accent;
     v.warn_fg_color = crate::st_view::brand::WARN;
     v.error_fg_color = crate::st_view::brand::RED;

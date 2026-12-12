@@ -42,7 +42,7 @@ outputs.
    approved under the policy. See [On a box](box.html).
 6. **Watch it run.** The diagram is live: inputs and outputs show their
    real state, and the trend along the bottom streams. The Monitor (the
-   Editor | Monitor toggle) shows one tile per program with its state.
+   Editor | Monitor toggle) says whether everything is OK and shows one tile per program with its outputs.
 
 A deploy keeps every variable whose name and type did not change, so a
 counter or a recipe step carries over; the rest start from their initial

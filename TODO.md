@@ -415,6 +415,40 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   by: session 18df2551
   decided: 2026-12-01 Nick: land the branch first, then project ids, designed first
 
+- [ ] **Playground eval: five to ten instructions you have really typed, and what made the hard ones hard?** — The weakest part of the eval above is that no case comes from real use. Paste instructions as you typed them (typos and vagueness included), and mark any the page got wrong: those are worth more than the rest together.
+  result: they replace or join the synthesized cases, each with a hidden test
+  stakes: low
+  id: playground-eval-real-instructions
+  asked: 2026-12-12
+  by: session 88fb31a1
+- [ ] **May the bench Skipper be flashed to prove the stop fix?** — the firmware fix that keeps a stopped program stopped across a restart (it only starts on power-up when Start was pressed, except the approved autostart case) can be built and tested without hardware. Proving it on the bench Skipper (press-5, 192.168.33.56) means flashing it, which replaces what runs there now.
+  options: no — build and test only, the bench proof waits | yes — flash press-5 once the tests pass and report the round trip
+  recommend: yes — it is the only way to see a restart keep the stop
+  stakes: low
+  id: flash-bench-skipper-for-stop-fix
+  asked: 2026-12-07
+  by: session 18eea7e8
+- [ ] **Monitor: should the bottom trend panel start collapsed?** — the redesigned Monitor (#757) leads with one verdict and four cards; the trend panel under it takes a third of the screen before any signal is picked.
+  options: collapsed — the verdict and tiles get the room, one click opens trends | open — as today
+  recommend: collapsed — an operator reads the verdict first and the panel is empty until signals are picked
+  stakes: low
+  id: monitor-trend-collapsed
+  asked: 2026-12-07
+  by: session 18eea7e8
+- [ ] **Should the staging demo require an account?** — staging.helmsman.advin.io is behind one shared password. `DEMO_REQUIRE=account` would make Describe on staging ask for a signed-in account as production will.
+  options: unset — the shared password is enough, as today | account — staging behaves like the release, testers need an account
+  recommend: account — staging should show what the release does
+  stakes: low
+  id: staging-demo-require-account
+  asked: 2026-12-07
+  by: session 18eea7e8
+- [ ] **Draft PR #745 `feat/tag-limits`: whose is it, and should it be finished?** — signal display range, warn and alarm limits and decimals; six commits, last touched 2026-12-07, with a 12 GB build directory in worktree `tag-limits`. It is not in this session's notes, so it was left alone.
+  options: finish — tester, review and merge it in the queue | leave — another session owns it | drop — close the PR and remove the worktree
+  stakes: low
+  id: tag-limits-pr-745
+  asked: 2026-12-12
+  by: session 18eea7e8
+
 ## Needs your hands
 
 - [ ] **Film the Skipper and the motor it controls for the benefits reel** — Why: reel v5 (~/Movies/helmsman-benefits-reel-v5.mp4, 34.5 s, PR #646, you said "Way better") shows one device at a time, so a viewer can't tell what controls what. Shots, landscape 1080p or higher, into ~/Movies/helmsman-benefits/footage/: (1) Skipper and motor in one frame, the cable going in, the LED turning green (replaces the H3 plug-in shot); (2) the motor playing the song with the Skipper in view, with sound (step 3, Control devices); (3) optional: an idle shot of both for step 2, Scan (otherwise the current scan take stays, per your answer). Files only, never committed.
@@ -1794,7 +1828,151 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   id: fill-width-helper
   asked: 2026-12-02
   by: session 18df2551
+- [ ] **Describe: the limit sentences say "relay steps" and "model turns"** — when a controller ends a plan's step at its limit of turns (#756), the status reads "It reached the limit of 30 relay steps for one answer…". Both words are internals, and the Voice section says not to feature the relay. Only a rare limit stop on a controller shows it. A test asserts the words "model turns", so the tester changes it with the text.
+      result: the sentence says it in plain words, e.g. the most back-and-forth one answer may take
+      est: 1h
+      difficulty: low
+      id: describe-limit-words
+      asked: 2026-12-12
+      by: session 18eea7e8
+- [ ] **Describe: a "Not done" line can sit under "N checks did not pass:"** — after a plan that ended early is applied with a real failed check as well (#756), the head ends "1 check did not pass:" and the two lines under it are the first two problems, so the second can be "Not done: step 2: …". The count is right; the list under the colon is mixed.
+      result: under the colon only failed checks; the steps not done are listed apart
+      est: 1h
+      difficulty: low
+      id: describe-not-done-under-checks
+      asked: 2026-12-12
+      by: session 18eea7e8
+- [ ] **Describe: after the instruction is put back, emptying the box leaves recall empty** — after a new project that ended early is named (#756) the instruction goes back in the box and the remembered one is cleared so the button shows Send. If the engineer then empties the box, Up brings nothing back until the next Send. The reviewer's way: keep the remembered instruction and give the blank-box check a one-shot flag.
+      result: Up still recalls the instruction after it was put back and cleared by hand
+      est: 1h
+      difficulty: low
+      id: describe-recall-after-put-back
+      asked: 2026-12-12
+      by: session 18eea7e8
+- [ ] **Describe: a long reason clips the kept-steps advice from the head line** — the per-step end of a plan (#756) heads with "Step k of n applied; step k+1 was not done and changed nothing. {reason} The steps applied are kept: the green arrow deploys them. Send the instruction again for the rest." A failed head is clipped at 300 characters, so a reason of a few check failures cuts the advice off. Messages has the whole text.
+      result: the advice survives the clip (clip the reason, not the sentence after it)
+      est: 1h
+      difficulty: low
+      id: describe-head-clips-advice
+      asked: 2026-12-12
+      by: session 18eea7e8
+- [ ] **Describe: a single instruction that times out on a controller keeps the controller's wording** — outside a plan, a time stop on a controller reads "… stopped at the time budget; send another message to continue." It does say it timed out (pinned in #756), but "send another message" is the controller's own text, not the page's. Also untested on a controller: a real failed check beside "Not done" lines.
+      result: the page's own sentence: it timed out, nothing was changed, send the instruction again
+      est: 1h
+      difficulty: low
+      id: describe-box-time-stop-wording
+      asked: 2026-12-12
+      by: session 18eea7e8
+- [ ] **Describe: an error, a timeout or Stop during the automatic retry on a controller adds no "Not done" lines** — when the retry of a failed step itself ends on a relay error, a timeout or Stop (#756), the outcome has no "Not done: step k" lines, unlike the end after two failed tries.
+      result: every early end of a plan lists the steps not done
+      needs: a tester's red test first
+      est: 2h
+      difficulty: med
+      id: describe-retry-ends-without-not-done
+      asked: 2026-12-12
+      by: session 18eea7e8
+- [ ] **Monitor: the pinned "No data" line appears a frame late and the page jumps** — when the verdict scrolls off (#757) the pinned line shows one frame later and the content shifts 53 pt and back, because whether the verdict is gone is worked out after the scroll area is drawn. Cosmetic; it cannot oscillate.
+      result: no jump: read the scroll offset before laying out, or reserve the line's height
+      est: 2h
+      difficulty: med
+      id: monitor-no-data-line-jump
+      asked: 2026-12-12
+      by: session 18eea7e8
+- [ ] **Header: a long program name overlaps "Sign in" at tablet width** — at 601 pt wide a 28-character program name with its state runs past the window edge and covers "Sign in" and "?". Not from #757 (the header is unchanged there), found by its tester. No Monitor test looks at the header.
+      result: the name is cut with … before the sign-in at every width, with a test at 601 pt
+      est: 2h
+      difficulty: med
+      id: header-long-name-overlap
+      asked: 2026-12-12
+      by: session 18eea7e8
+- [ ] **"Controller" and "box" are mixed on the Editor and in the help** — the Monitor says "the controller" everywhere (#757), and the Editor toolbar's Stop/Run/Restart tooltips with it, while the rest of the Editor, the lost-connection popup, the alarm and the help's Stop/Restart paragraph say "box". docs/UI.md also still calls the simulation mark on the Monitor "a neutral chip"; it is part of the sub line.
+      result: one word per page an operator reads; UI.md matches
+      est: 2h
+      difficulty: low
+      id: controller-or-box-wording
+      asked: 2026-12-12
+      by: session 18eea7e8
+- [ ] **Monitor: green OK cards beside a "No data" verdict** — on a controller with no program running the verdict reads "No data: No program is running" while the Signals and Scan cards beside it show a green OK ("none set by hand", "on time"). Seen in the #757 smoke screenshot. Not wrong, but it reads oddly; and is "No data" the right word when the page knows nothing is running?
+      result: Nick looks at it on staging; then either the cards go neutral with nothing running or the verdict gets its own word
+      est: 1h
+      difficulty: med
+      id: monitor-ok-beside-no-data
+      asked: 2026-12-12
+      by: session 18eea7e8
+- [ ] **Monitor: the link advice matches exact error strings** — the advice under a lost connection (#757) is picked by comparing the exact text of each connection error. A rewording of one changes the advice shown, never the verdict level, and nothing pins the pairs.
+      result: the advice hangs on the kind of failure, with a test per kind
+      est: 2h
+      difficulty: med
+      id: monitor-link-advice-by-kind
+      asked: 2026-12-12
+      by: session 18eea7e8
+- [ ] **`wip/sim-points-bench` holds nothing dev lacks** — the branch is only merges of #628 to #632, all in dev. Drop it.
+      result: the branch is deleted
+      est: 10m
+      difficulty: low
+      id: drop-wip-sim-points-bench
+      asked: 2026-12-12
+      by: session 18eea7e8
+- [ ] **Steering notes: three wordings that can mislead** — from the #759 review. (1) "Your note was not sent: the run ended before Helmsman was asked anything with it" is false when Stop or a lost connection lands while an answer to a request carrying the note is still arriving; counting it as not sent is right, the sentence is not ("Helmsman had not answered with it when the run ended"). (2) "Send it again with the instruction" is wrong after a plan that finished ("All 3 steps applied"): sending the instruction again redoes the plan; say to send it as a new instruction there. During the last step's save, Send's tip still says the note is added to what Helmsman is doing, though nothing more will be asked. (3) Two tips and docs/help/agent.md call a request to the model a "question", beside the question card Helmsman shows the engineer: pick another word.
+      result: each sentence is true in every case it is shown, pinned by a test per case; help follows
+      est: 2h
+      difficulty: med
+      id: steer-note-wordings
+      asked: 2026-12-12
+      by: session 18eea7e8
+- [ ] **Steering notes: text typed while a question is fetched hides behind the card** — once the question card opens, the Describe box draws the instruction, not the draft, yet Send stays live and adds the hidden text as a note (#759 review, instruct.rs around `under_way() && !blank`). Nothing gets stuck: Send empties the box and Stop comes back.
+      result: the draft stays visible, or Send is off while the card is open; a test types during the fetch
+      est: 2h
+      difficulty: med
+      id: steer-draft-hidden-by-question
+      asked: 2026-12-12
+      by: session 18eea7e8
+- [ ] **Steering notes: applying a held change after a later run lists the later run's notes** — change A is held, run B begins (clearing A's notes) and ends with a question, then A is applied: A's outcome lists B's notes (`applied()` in instruct.rs, #759 review). Unlikely, but the outcome names notes the change never saw.
+      result: a held change keeps its own notes; a test walks that order
+      est: 2h
+      difficulty: med
+      id: steer-held-change-keeps-its-notes
+      asked: 2026-12-12
+      by: session 18eea7e8
+- [ ] **Steering notes: notes go after Result in the History record** — the record lists notes before Why and Result, and the record is cut at a byte limit: eight notes at the 2,000-character cap, a long instruction, or non-ASCII text (the cap counts characters, "°C" is two bytes) push Result and the scenarios past the cut, and later History reads lose them (#759 review). The existing test uses 1,968-character notes and ends about 200 bytes under the limit.
+      result: notes are written after Result; a test with eight notes at the cap and non-ASCII text keeps Result and the scenarios
+      est: 2h
+      difficulty: med
+      id: steer-notes-after-result
+      asked: 2026-12-12
+      by: session 18eea7e8
+- [ ] **Steering notes: a superseded question stays in the conversation** — an answer of words only that is asked again with a note is still kept in the conversation sent to the model, so the model sees its own dropped question (#759 review, instruct.rs `talk`). Also put back the "nothing is asked after apply" assertion a rewritten steering test dropped.
+      result: the dropped answer is not sent back, or a test shows it does no harm; the assertion is back
+      est: 2h
+      difficulty: med
+      id: steer-superseded-question
+      asked: 2026-12-12
+      by: session 18eea7e8
+- [ ] **Steering has not been driven against a live relay** — #759 is covered by the canvas unit suite with scripted answers only: the browser smoke build has no Describe. Nothing shows the deployed relay answering a request that carries notes, or a note shown on a real page.
+      needs: #759 on staging
+      result: one run on staging: an instruction that plans, a note sent mid-plan, the outcome listing it; screenshots kept
+      est: 1h
+      difficulty: low
+      model: fable
+      id: steer-live-run
+      asked: 2026-12-12
+      by: session 18eea7e8
+- [ ] **Browser smoke: one WebKit page error with no cause found** — on #759 the CI job `canvas-browsers (webkit, software)` failed once with a page error, "access to a null reference" inside a browser callback of the page (run 48966174223, 63 screenshots taken before it, artifact `canvas-smoke-webkit-software`). The same commit passed WebKit in default mode, the rerun of the job passed, and the change touched no callback code. Seen once; the log does not say which step of the smoke raised it.
+      result: the smoke names the step a page error came from; the cause is found (a callback firing after its page is gone is the guess), or the tester writes down why it cannot be
+      est: 3h
+      difficulty: high
+      id: webkit-null-reference-page-error
+      asked: 2026-12-12
+      by: session 18eea7e8
 
+
+- [ ] **Playground eval: make the five lint-refused reference answers lint-clean, and check how a planned ask is graded** — The page's linter refuses the references of edit-feedback-fault, edit-fill-timeout, new-debounce, followup-horn-on-trip (PLCOPEN-CP12, an output written in two places) and edit-sequence-dwell (HELMSMAN-L1, a timer called inside a CASE); the runner's oracle test adds the page's own `{lint: off ...}` pragma to get them through. Rewrite those five `reference/main.st` so the page takes them as written, then the tester removes the pragma step from `reference_answer` in crates/helmsman-canvas/src/playground_eval_tests.rs. Also read the three new-star-delta transcripts of the 2026-12-12 baseline (the page plans that ask in steps and all three scored "the page did not take it"): decide whether that is the model or the runner's handling of the plan flow, and whether followup-undo-jog (0 of 3 first answers, "the scenario does not distinguish the change") is a fair case.
+  result: the oracle passes on unmodified references, and the baseline's three always-failing cases are each known to be a model miss or a harness artefact
+  est: 2h
+  difficulty: med
+  id: playground-eval-references-lint
+  asked: 2026-12-12
+  by: session 88fb31a1
 
 ## Accounts and organizations (interview 2026-12-05)
 
@@ -2425,4 +2603,33 @@ Demo: on the bench, "flash the light when CompactLogix tag X is high for 5 s". T
   difficulty: med
   id: machinery-reg-evidence
   asked: 2026-12-01
+  by: wayfinder
+
+## From Wayfinder research (2026-12-07)
+
+- [ ] **A downloaded release carries no Apache-2.0 licence text or NOTICE: add both, and a third-party licence list, before the first `v*` tag** — The Linux archive built by `scripts/package-release.sh` holds only `helmsman-plc`, the systemd unit and `ui/`, and its post-pack member check deletes the archive if anything else appears. Apache-2.0 section 4(a) asks that a recipient of the Work get a copy of the licence, and the dependency licences (MIT, Apache, the like) ask the same of a binary that includes them. No `v*` tag exists yet, so nothing has shipped without it. Not legal advice; confidence: medium, read from the script, the release workflow and `Cargo.lock`, not from a built archive. Findings: `2026-12-03-helmsman-release-tarball-ships-no-licence-notice`, `2026-11-25-licence-coherence-stack-apache-mit-mpl-test-only`. Source: https://www.apache.org/licenses/LICENSE-2.0.txt
+  result: the archive holds LICENSE, NOTICE and a generated third-party licence file, the member check allows exactly those, and a licence check (cargo-deny or equal) runs in ci.yml; async-opcua (MPL-2.0) stays dev-only
+  needs: Nick's mark (release script and CI)
+  est: 3h
+  difficulty: med
+  id: release-licence-notice
+  asked: 2026-12-07
+  by: wayfinder
+
+- [ ] **Tell a visitor how to run Helmsman on their own machine, or say plainly that there is no download yet** — The browser playground works in one click, but the README gives no run command, nothing a visitor reads links to `docs/INSTALL.md`, and that file's command asks for a `v0.1.0` release whose download URLs return 404 (no tag exists). The charter's milestone 2 is someone outside getting it running, and the first stranger to try the installer sees "download failed". Confidence: medium; walked in a headless browser and from the repo, the installer itself not run. Findings: `2026-12-07-helmsman-readme-walk-no-run-path-install-needs-missing-release`. Source: https://github.com/JimothyJohn/helmsman/blob/master/docs/INSTALL.md
+  result: README says "Download: not yet; the playground is the way to try it" with a link to the playground and a "Tell us how it went" link to this repo's issues; docs/INSTALL.md opens with a line that no release is published yet; the help page's "On a box" says the same; `make help-site` run and the generated pages committed. Reverse it in the same way once the tag exists.
+  model: sonnet
+  est: 1h
+  difficulty: low
+  id: install-no-release-wording
+  asked: 2026-12-07
+  by: wayfinder
+
+- [ ] **Keep the EtherNet/IP line "compatible, not ODVA conformance tested", and use no ODVA logo** — ODVA's 2026 terms of usage (PUB00357R1, a watermarked review copy, not the signed agreement) tie the patent licence and the logo to a Declaration of Conformity per product and a Vendor ID; the cheapest entry is the non-member Licensed Vendor column, $0 dues as of 1 January 2026, plus a Vendor ID at $1,000 and an unpriced per-product test. Nothing needs signing to say "speaks EtherNet/IP"; claiming conformance would. Why it matters: the home page and README say the word and a collaborator may ask. What it changes: check the public copy says "compatible" and never "certified" or "conformant", and keep the entry cost to hand for a collaborator who asks. Confidence: medium. Findings: `2026-12-01-odva-tou-text-licence-needs-compliant-products-no-fee-for-nonmember`. Source: https://www.odva.org/wp-content/uploads/2026/01/PUB00357R1_WATERMARKED_ODVA_Application_and_Agreement_for_Membership_and_Terms_of_Usage.pdf
+  result: a grep of the site, README and datasheet for "certified", "conformant", "ODVA" and the logo finds nothing that claims conformance, or the claim is reworded
+  needs: Nick's mark (public landing copy under the Voice rules)
+  est: 30m
+  difficulty: low
+  id: enip-compat-wording-check
+  asked: 2026-12-07
   by: wayfinder

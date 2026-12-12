@@ -39,6 +39,8 @@ use helmsman_iec::ast::{self, PouKind, Section, TypeRef};
 use crate::editor::Chrome;
 use crate::glyphs;
 use crate::hotkeys::Action;
+use crate::monitor_health::{Device, DeviceState, Level, health};
+use crate::monitor_view;
 use crate::playground_view::PlaygroundView;
 use crate::remote::{BoxState, Link, ScanTiming};
 use crate::st_view::TAP;
@@ -63,7 +65,7 @@ pub const RED: Color32 = Color32::from_rgb(0xE5, 0x39, 0x35);
 /// What the box's `stop` control says on hover (the Editor's and the
 /// Monitor's): it always stops, so a list that is out of date cannot turn
 /// it into a Run.
-pub const STOP_TIP: &str = "Stop on the box: always sends Stop to every program shown, also one the list does not show running, and again on every press. Use it when the page may be out of date. It is no emergency stop: if the machine must stop now, use its own stop (an engineer's; audited).";
+pub const STOP_TIP: &str = "Stop on the controller: always sends Stop to every program shown, also one the list does not show running, and again on every press. Use it when the page may be out of date. It is no emergency stop: if the machine must stop now, use its own stop (an engineer's; audited).";
 
 /// The same on a Skipper's page: it names the Skipper and claims no audit.
 pub const STOP_TIP_NODE: &str = "Stop on the Skipper: always sends Stop to every program shown, also one the list does not show running, and again on every press. Use it when the page may be out of date. It is no emergency stop: if the machine must stop now, use its own stop.";
@@ -82,9 +84,9 @@ pub const fn face_tips(node: bool) -> (&'static str, &'static str, &'static str,
     } else {
         (
             STOP_TIP,
-            "Stop on the box: the program stops scanning until you run it again. The page says it worked only on the machine's own word, in its reply or a fresh read (an engineer's; audited).",
-            "Run on the box: the program scans again from where it was (an engineer's; audited).",
-            "Restart on the box: every variable back to its initial value, then run (an engineer's; audited).",
+            "Stop on the controller: the program stops scanning until you run it again. The page says it worked only on the machine's own word, in its reply or a fresh read (an engineer's; audited).",
+            "Run on the controller: the program scans again from where it was (an engineer's; audited).",
+            "Restart on the controller: every variable back to its initial value, then run (an engineer's; audited).",
         )
     }
 }
@@ -168,11 +170,45 @@ pub trait Feed {
     fn signals(&self) -> Option<&[crate::remote::SignalRow]> {
         None
     }
+    /// The devices the source talks to, with how each link stands.
+    fn devices(&self) -> Vec<Device> {
+        Vec::new()
+    }
+    /// The source is a simulation in the page: no machine is connected.
+    fn simulated(&self) -> bool {
+        false
+    }
+    /// Seconds since the newest values came, when the source knows.
+    fn updated_ago(&self, _now: f64) -> Option<f64> {
+        None
+    }
 }
 
 impl Feed for BoxState {
     fn signals(&self) -> Option<&[crate::remote::SignalRow]> {
         Some(&self.signals)
+    }
+
+    fn devices(&self) -> Vec<Device> {
+        self.devices
+            .iter()
+            .map(|d| Device {
+                name: d.name.clone(),
+                state: match (d.state.as_str(), d.health.as_deref()) {
+                    (_, Some("restarting")) => DeviceState::Restarting,
+                    ("down", _) | (_, Some("lost")) => DeviceState::NotAnswering,
+                    (_, Some("slow")) => DeviceState::Slow,
+                    ("up", _) => DeviceState::Connected,
+                    _ => DeviceState::Checking,
+                },
+                error: d.error.clone(),
+                address: d.address.clone(),
+            })
+            .collect()
+    }
+
+    fn updated_ago(&self, now: f64) -> Option<f64> {
+        self.values_at.map(|t| (now - t).max(0.0))
     }
 
     fn programs(&self, now: f64) -> Vec<Program<'_>> {
@@ -224,15 +260,15 @@ impl Feed for BoxState {
         match self.link() {
             Link::Connected => match self.values_at {
                 Some(t) if now - t > STALE_AFTER => {
-                    Some(format!("no data from the box for {}", age_text(now - t)))
+                    Some(format!("no data from the controller for {}", age_text(now - t)))
                 }
-                None => Some("waiting for the box".into()),
+                None => Some("waiting for the controller".into()),
                 Some(_) => None,
             },
-            Link::Connecting => Some("connecting to the box".into()),
-            Link::SignIn => Some("sign in to watch this box".into()),
-            Link::Reconnecting { .. } => Some("lost the box; reconnecting".into()),
-            Link::Unreachable { .. } => Some("box unreachable".into()),
+            Link::Connecting => Some("connecting to the controller".into()),
+            Link::SignIn => Some("sign in to watch this controller".into()),
+            Link::Reconnecting { .. } => Some("lost the controller; reconnecting".into()),
+            Link::Unreachable { .. } => Some("controller unreachable".into()),
         }
     }
 }
@@ -275,6 +311,10 @@ impl Feed for PlaygroundView {
 
     fn trouble(&self, _now: f64) -> Option<String> {
         None
+    }
+
+    fn simulated(&self) -> bool {
+        true
     }
 }
 
@@ -487,6 +527,7 @@ pub struct Transport {
 }
 
 /// The Monitor's own state: which level is shown. Values are the feed's.
+#[allow(clippy::struct_excessive_bools)] // independent flags, as `Chrome`'s are
 #[derive(Default)]
 pub struct Monitor {
     /// The level shown: (program, instance prefix); `None`: every
@@ -516,6 +557,18 @@ pub struct Monitor {
     pub picker: crate::signal_picker::Picker,
     /// The I/O points picked to watch, in the order picked.
     pub watched: Vec<String>,
+    /// The verdict's list of issues is open past the first three.
+    pub issues_open: bool,
+    /// The last frame scrolled the verdict out of view.
+    verdict_gone: bool,
+    /// The reconnect notice the app wants drawn in this page's layout
+    /// (and the address it names), set each frame by the app.
+    pub notice: Option<(crate::box_popup::Popup, String)>,
+    /// What was pressed in it, for the app to take.
+    pub notice_act: Option<crate::box_popup::Act>,
+    /// This frame drew `notice`, for the app to take: a frame that
+    /// switched screens before or after the Monitor drew gets the window.
+    pub notice_drawn: bool,
 }
 
 /// "12 s", "3 min", "2 h".
@@ -572,7 +625,7 @@ pub fn micros_text(us: f64) -> String {
 /// choice): scan time, start lateness and overruns, when the box measured
 /// them. Without: only an overrun in the last [`OVERRUN_RECENT`] seconds.
 /// None for the simulation, which has no real clock to measure.
-fn load_lines(p: &Program<'_>, detail: bool) -> Vec<Line> {
+pub(crate) fn load_lines(p: &Program<'_>, detail: bool) -> Vec<Line> {
     let Some(load) = p.load else {
         return Vec::new();
     };
@@ -671,6 +724,7 @@ impl Monitor {
                 self.at = None;
             }
         }
+        let several = self.at.is_none() && programs.len() > 1;
         let mut out = Vec::new();
         for p in &programs {
             let prefix = match &self.at {
@@ -711,18 +765,14 @@ impl Monitor {
                     let scope = &shape.scopes[k];
                     if !scope.outs.is_empty() || k > 0 {
                         let title = if k == 0 {
-                            "Outputs".to_string()
+                            scope.name.clone()
                         } else {
                             format!("{} outputs", scope.name)
                         };
                         tiles.push(Tile {
                             key: format!("outputs {name}/{}", scope.prefix),
                             title,
-                            sub: if k == 0 {
-                                format!("PROGRAM {}", scope.name)
-                            } else {
-                                scope.fb.clone()
-                            },
+                            sub: if k == 0 { String::new() } else { scope.fb.clone() },
                             kind: TileKind::Outputs,
                             lamps: lamps(&scope.outs),
                             stale: stale.clone(),
@@ -735,7 +785,13 @@ impl Monitor {
                         tiles.push(Tile {
                             key: format!("tile {name}/{}", s.prefix),
                             title: s.name.clone(),
-                            sub: s.fb.clone(),
+                            // Beside other programs, the tile says whose it is:
+                            // two can have an instance of the same name.
+                            sub: if several {
+                                format!("{} in {name}", s.fb)
+                            } else {
+                                s.fb.clone()
+                            },
                             kind: TileKind::Instance,
                             lamps: lamps(&s.outs),
                             stale: stale.clone(),
@@ -848,52 +904,97 @@ impl Monitor {
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(t.bg).inner_margin(12.0 * k))
             .show(ui, |ui| {
-                self.top(ui, k, trouble.as_deref(), chrome, engineer, transport);
+                self.top(ui, k, chrome, engineer, transport);
+                let detail = engineer && chrome.scan;
                 // After the toggle, so a tap shows on the same frame.
-                let mut groups = self.groups(feed, now, engineer && chrome.scan);
+                let mut groups = self.groups(feed, now, detail);
                 // The program's state is the header's (`Self::banner`).
                 for g in &mut groups {
                     g.tiles.retain(|t| !matches!(t.kind, TileKind::Status(_)));
                 }
-                if let Some(rows) = feed.signals()
-                    && let Some(g) = self.watched_group(rows, trouble.as_deref())
-                {
-                    groups.insert(0, g);
-                }
+                let watched = feed
+                    .signals()
+                    .and_then(|rows| self.watched_group(rows, trouble.as_deref()));
+                let top_level = self.at.is_none();
+                let health = health(feed, now, &self.unconfirmed, &self.alarm, detail);
+                let devices = feed.devices();
                 ui.add_space(10.0 * k);
-                egui::ScrollArea::vertical()
+                // No data stays in view: where the verdict is not on the
+                // screen (a level down, or scrolled past), one line over
+                // the scroll says it, since nothing below it is current.
+                let no_data = health.level == Level::NoData || trouble.is_some();
+                if no_data && (!top_level || self.verdict_gone) {
+                    let why = health
+                        .issues
+                        .iter()
+                        .find(|i| i.level == Level::NoData)
+                        .map_or_else(|| health.headline.clone(), |i| i.what.clone());
+                    monitor_view::no_data_line(ui, &why, k, chrome);
+                    ui.add_space(8.0 * k);
+                }
+                // Where the verdict starts in the scroll.
+                let mut verdict_at = 0.0;
+                // The content's top on the screen: above the view by the
+                // scroll offset.
+                let mut start = 0.0;
+                let scrolled = egui::ScrollArea::vertical()
                     .id_salt("monitor-scroll")
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        // First, so the choice of what to watch is at the
-                        // top of the page (Nick, 2026-11-26).
+                        start = ui.cursor().top();
+                        // The reconnect notice: a row of the page.
+                        if let Some((p, here)) = self.notice.clone() {
+                            self.notice_act = crate::box_popup::inline(ui, chrome, p, &here, k);
+                            self.notice_drawn = true;
+                            ui.add_space(10.0 * k);
+                        }
+                        // Is everything OK, and if not why: the first
+                        // question (Nick, 2026-12-05).
+                        if top_level {
+                            verdict_at = ui.cursor().top() - start;
+                            monitor_view::verdict(
+                                ui,
+                                &health,
+                                trouble.is_some(),
+                                &mut self.issues_open,
+                                k,
+                                chrome,
+                            );
+                            ui.add_space(12.0 * k);
+                            monitor_view::cards(ui, &health.cards, k, chrome);
+                        }
+                        // The choice of what to watch leads the outputs (Nick,
+                        // 2026-11-26), under the verdict and the cards.
                         if let Some(rows) = feed.signals() {
+                            monitor_view::heading(ui, "Watch more signals", k);
                             self.signals_ui(ui, chrome, rows, map);
-                            ui.add_space(14.0 * k);
+                            ui.add_space(8.0 * k);
+                            if let Some(g) = &watched {
+                                self.grid(ui, &g.tiles, k, chrome);
+                            }
+                        }
+                        if groups.iter().any(|g| !g.tiles.is_empty()) {
+                            monitor_view::heading(ui, "Outputs", k);
                         }
                         for g in &groups {
-                            if groups.len() > 1 && self.at.is_none() {
+                            if let Some(n) = &g.note {
                                 ui.label(
-                                    egui::RichText::new(&g.program)
-                                        .font(FontId::proportional(20.0 * k))
-                                        .strong()
-                                        .color(t.accent),
+                                    egui::RichText::new(n)
+                                        .size((14.0 * k).max(crate::theme::MIN_TEXT))
+                                        .color(t.muted),
                                 );
                             }
-                            if let Some(n) = &g.note {
-                                ui.label(egui::RichText::new(n).size(14.0 * k).color(t.muted));
-                            }
                             self.grid(ui, &g.tiles, k, chrome);
-                            ui.add_space(14.0 * k);
+                            ui.add_space(6.0 * k);
                         }
-                        if groups.is_empty() {
-                            ui.label(
-                                egui::RichText::new("No program is running.")
-                                    .size(18.0 * k)
-                                    .color(t.muted),
-                            );
+                        if top_level && !devices.is_empty() {
+                            monitor_view::heading(ui, "Devices", k);
+                            monitor_view::devices(ui, &devices, trouble.is_some(), k, chrome);
+                            ui.add_space(8.0 * k);
                         }
                     });
+                // Gone once its first line (the level word) has scrolled away.
+                self.verdict_gone = top_level && scrolled.inner_rect.top() - start > verdict_at + 24.0 * k;
             });
     }
 
@@ -980,14 +1081,15 @@ impl Monitor {
         })
     }
 
-    /// The crumbs (the way up from an instance), the simulation's
-    /// transport, an engineer's "Scan detail" toggle, and a red banner when the source
-    /// cannot be trusted.
+    /// The toolbar: the crumbs (the way up from an instance) on the left,
+    /// the transport in one framed group and an engineer's "Scan detail"
+    /// toggle on the right (stacked under the crumbs on a phone), then the
+    /// red alarm of a Stop that is not confirmed. The page cannot be
+    /// trusted banner is the verdict's now (`monitor_view::verdict`).
     fn top(
         &mut self,
         ui: &mut egui::Ui,
         k: f32,
-        trouble: Option<&str>,
         chrome: &mut Chrome,
         engineer: bool,
         transport: Option<Transport>,
@@ -995,14 +1097,15 @@ impl Monitor {
         let mut go: Option<Option<(String, String)>> = None;
         let crumbs = self.crumbs();
         let t = theme(ui);
-        ui.horizontal_wrapped(|ui| {
-            let size = 16.0 * k;
+        let narrow = ui.available_width() < NARROW;
+        let size = 16.0 * k;
+        let mut crumb_row = |ui: &mut egui::Ui, chrome: &mut Chrome| {
             for (i, (text, to)) in crumbs.iter().enumerate() {
                 if i > 0 {
                     ui.label(egui::RichText::new("›").size(size).color(t.muted));
                 }
                 let last = i + 1 == crumbs.len();
-                let rt = egui::RichText::new(text).size(size);
+                let rt = egui::RichText::new(text).size(size * 1.15);
                 // The crumb you are on is the accent; at the top, where it
                 // is the only one, it is a plain title and no link.
                 let rt = if last && crumbs.len() > 1 {
@@ -1026,8 +1129,17 @@ impl Monitor {
                     go = Some(to.clone());
                 }
             }
-            if let Some(t) = transport {
-                self.transport(ui, t, chrome);
+        };
+        let controls = |this: &mut Self, ui: &mut egui::Ui, chrome: &mut Chrome| {
+            if let Some(tr) = transport {
+                egui::Frame::new()
+                    .fill(t.panel)
+                    .stroke(Stroke::new(1.0, t.rule))
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(egui::Margin::symmetric(6, 2))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| this.transport(ui, tr, chrome));
+                    });
             }
             if engineer {
                 let scan = ui
@@ -1036,26 +1148,31 @@ impl Monitor {
                             .min_size(Vec2::new(TAP * 2.5 * k, TAP * k)),
                     )
                     .on_hover_text(
-                        "the scan period and count, scan time, jitter and overruns on each status tile (kept in this browser)",
+                        "the scan period and count, scan time, jitter and overruns on the Scan card (kept in this browser)",
                     );
                 chrome.hit("monitor scan", scan.rect);
                 if scan.clicked() {
                     chrome.scan = !chrome.scan;
                 }
             }
-        });
+        };
+        if narrow {
+            ui.horizontal_wrapped(|ui| crumb_row(ui, chrome));
+            ui.horizontal_wrapped(|ui| controls(self, ui, chrome));
+        } else {
+            ui.horizontal(|ui| {
+                crumb_row(ui, chrome);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    // Right to left: the toggle is the rightmost, so it is
+                    // laid first; the group sits left of it.
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        controls(self, ui, chrome);
+                    });
+                });
+            });
+        }
         if let Some(to) = go {
             self.at = to;
-        }
-        if let Some(t) = trouble {
-            let r = ui.label(
-                egui::RichText::new(format!("NO DATA · {t}"))
-                    .size(18.0 * k)
-                    .strong()
-                    .color(WHITE)
-                    .background_color(RED),
-            );
-            chrome.hit("monitor banner", r.rect);
         }
         if !self.alarm.is_empty() {
             let size = (16.0 * k).max(crate::theme::MIN_TEXT);
@@ -1196,8 +1313,6 @@ impl Monitor {
         // width between them, each up to twice the least width, where a
         // four-column grid left half the screen empty.
         let cols = (((width + gap) / (min + gap)).floor() as usize).clamp(1, tiles.len().max(1));
-        // All in one row (one tile, since the status card went to the
-        // header: 2026-11-26), they share the whole width.
         let w = (width - gap * (cols - 1) as f32) / cols as f32;
         let w = if tiles.len() > cols { w.min(min * 2.0) } else { w };
         for row in tiles.chunks(cols) {
@@ -1379,11 +1494,31 @@ pub fn layout_tile(ui: &egui::Ui, t: &Tile, k: f32, w: f32) -> Laid {
                     pad
                 };
                 let size = (18.0 * k).max(crate::theme::MIN_TEXT);
+                // A lamp says ON or OFF in words too, never by colour alone.
+                let value = match (lamp.value, value) {
+                    (Some(Value::Bool(on)), _) => Some(
+                        if stale {
+                            "no data"
+                        } else if on {
+                            "ON"
+                        } else {
+                            "OFF"
+                        }
+                        .to_string(),
+                    ),
+                    (_, v) => v,
+                };
+                let word = matches!(lamp.value, Some(Value::Bool(_)));
                 // The value keeps its room (at most half the row); the
                 // name gets what is left and is elided to it.
                 let value = value.map(|v| {
-                    let color = if stale { th.muted } else { th.accent };
-                    elided(ui, &v, FontId::monospace(size), color, l.inner * 0.5)
+                    let color = if stale || word { th.muted } else { th.accent };
+                    let font = if word {
+                        FontId::proportional((15.0 * k).max(crate::theme::MIN_TEXT))
+                    } else {
+                        FontId::monospace(size)
+                    };
+                    elided(ui, &v, font, color, l.inner * 0.5)
                 });
                 let gap = if value.is_some() { 10.0 * k } else { 0.0 };
                 let room = w - pad - x - value.as_ref().map_or(0.0, |g| g.size().x) - gap;

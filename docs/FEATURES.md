@@ -239,28 +239,61 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   ordinary change over the size that is not such a step is still
   refused, and a change that cannot be worked out is refused either
   way. A step that runs out of room (no checked answer) whose split
-  fails, or a step
-  that fails its checks after its retries, pauses the plan: nothing of
-  that step is written, the reason says nothing was changed by it and
-  never asks the engineer for a part, and "Try this step again" (`agent
-  run steps`) asks for the same step; Stop keeps the steps applied and
-  drops the rest, and the pause text and Stop's tooltip say the same. A
+  fails, or a step that fails its checks after its retries, is asked for
+  again by itself at once, once per step of each run (the same
+  instruction sent again, after a Stop, an error, an Undo or in another
+  project, gets its own retry), with nothing pressed and no pause (Nick, 2026-12-05: "you should automatically try this step again
+  and if it fails find a way to deploy what's been done with notes");
+  nothing of the failed answer is written. Failing again, the plan ends
+  there: the steps already written stay applied (on a box the green
+  arrow offers their deploy; nothing deploys by itself), nothing is held,
+  and the outcome names the step not done and why (never asking the
+  engineer for a part), says "changed nothing" once, says the steps
+  applied are kept (on a box, that the green arrow deploys them; the
+  playground, with no box and no arrow, never mentions either) and what
+  to do next ("Send the instruction again for the rest"), e.g. "Step 1
+  of 3 applied; step 2 was not done and changed nothing, after two
+  tries. Step 2 is too big for one answer and could not be split. The
+  steps applied are kept: the green arrow deploys them. Send the
+  instruction again for the rest." on a box, keeps the notes of the steps written, and adds
+  "Not done: step {k}: {the step}" for it and each step after it. No
+  "Try this step again" or other way to retry is left on the page, by
+  pointer or keyboard. Stop while the retry is out keeps the steps
+  applied and drops the rest, as Stop's tooltip says, and its late
+  answer changes nothing. On a box a step whose answer runs out of room
+  (the box says `budget` or `max_tokens`) goes the page's way: it is
+  asked to be split first, its parts saved as they come when it splits,
+  and when it cannot be split it is retried the same way. A
   plan request answered with code, with prose that has no numbered
   steps, or with a one-step plan ends there: nothing more is asked, and
   the engineer reads that the change is bigger than one step, no plan of
   smaller steps came back and nothing was changed, never that it "did
   not fit". A design's batch and a new project still run every step on
   a copy and write once: their plan's tooltip does not say to apply each
-  step, and a design batch or a new project's plan that pauses says
-  nothing has been written and promises no steps already applied, as its
-  Stop tooltip says. On a box, a step whose save is
+  step. One whose step fails twice writes the steps it finished, with the
+  same notes, in one version whose record in History keeps them. A
+  design batch's end is held for Apply like any built batch (decided
+  2026-12-06), and only the steps it finished count as built: the next
+  Build starts at the step not done, and its notes use the design's own
+  step numbers ("Not done: step 5: ..." in a batch of steps 4 to 6). A new
+  project's step that fails its checks is written with the failed check
+  flagged, as before, and is not retried; while its name is asked, the
+  page says the plan stopped at step k and which steps were not done, and
+  a Cancel keeps that in the outcome with the fact that no project was
+  made. With no step finished nothing is written
+  and nothing promises steps already applied, as its Stop tooltip says. On a box, a step whose save is
   refused (a version conflict) says the step was not saved and the plan
   stopped; a project switched while a step saves ends the plan with an
   outcome saying it stopped, that the project is no longer open, that it
   is not known whether the box saved that step, and to look at History
   before sending the instruction again, never that the step was saved
-  or applied; a new
-  instruction sent while a step saves drops the old plan, whose next
+  or applied. Text sent while a step saves is a note (decided
+  2026-12-12): no new run starts, the plan goes on, and once the save
+  lands the next step is asked once, carrying it; each step is saved
+  once, in order. A new instruction is Stop, then Send (the save
+  moment included, where Stop is the button with the box empty): the
+  plan ends with the steps saved kept, the new instruction goes out
+  with none of the old plan's steps or notes, and the old plan's next
   step is never asked for. Tests: `ui_tests::too_big_steps`,
   `box_projects_tests::too_big_steps_tests`, `steps_tests`,
   `design_page_tests::a_design_batch_*`,
@@ -298,19 +331,18 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   project. An answer over the size cap asked for again in steps keeps
   the wait's clock, and step 1 follows the plan in the same wait. The
   clock starts again on Send, on Apply's next step of a plan applied a
-  step at a time, on "Try this step again" and when a design's batch
-  starts. The same holds on a box's Describe tab (Nick, 2026-12-04):
+  step at a time, and when a design's batch starts (the automatic retry
+  of a failed step may keep it or start it again). The same holds on a box's Describe tab (Nick, 2026-12-04):
   open a project on a box, Send, and the one line carries the clock and
   the bound as above; a retry and the requests a plan makes by itself
-  keep its clock, Send, Apply's next step and "Try this step again" start
-  it again, and nothing of it shows once no instruction runs. Tests:
+  keep its clock, Send and Apply's next step start it again, and nothing of it shows once no instruction runs. Tests:
   `instruct_tests::the_clock_*`,
   `instruct_tests::the_bound_of_a_wait_*`,
   `instruct_tests::a_bound_beyond_reason_*`,
   `instruct_tests::the_waiting_line_*`,
   `instruct_tests::the_requests_still_to_come_*`,
   `ui_tests::too_big_steps::a_running_plan_*`,
-  `ui_tests::too_big_steps::a_paused_plan_*`,
+  `ui_tests::too_big_steps::the_automatic_retry_*`,
   `ui_tests::too_big_steps::a_plan_written_by_step_*`,
   `ui_tests::too_big_steps::an_answer_over_the_cap_asked_again_*`,
   `ui_tests::too_big_steps::a_new_projects_bound_never_rises_*`,
@@ -370,6 +402,43 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   new and naming Ctrl Shift Enter. Tests:
   `ui_tests::enter_deploy`, `box_projects_tests::enter_deploy_tests`,
   `ui_tests::polish::the_agent_tab_is_a_tall_box_*`.
+- **A note steers a run** (docs/UI.md "One button", Nick 2026-12-05:
+  "type up another response or an addendum that I can send while it's
+  working"). Describe tab, Send an instruction, then type in the box
+  while the Agent works: the row's one button turns from Stop
+  (`agent stop`) to Send (`agent send`, tip "Send (Enter): adds this
+  note. ...") and back to Stop when the box is cleared, never both.
+  Enter, a click on Send, or Tab onto Send then Enter or Space adds the
+  note: the box empties, nothing in flight is thrown away and nothing is
+  sent at once, and the tab lists "You added: <note>" (a long note
+  wraps; the panels keep their width). Every request the run sends
+  after it (a fix, a plan's next step, a split, the automatic retry)
+  carries every note, in the order typed; an answer that would end the
+  run and came after a note (a reply of words only, a question,
+  included) is asked again with it, and the outcome is the second
+  answer's. A failed request is not asked again: its outcome lists the
+  notes and says when one was not sent. A note counts as sent once a
+  request carrying it was answered, an error status included; one whose
+  request never reached the service (connection refused) was not sent.
+  However a run ends (Stop, a failure, a limit, a plan ended early, a
+  plan on a copy held, named or applied) its outcome lists every note
+  as "You added: ..." and says "Your note was not sent ..." (or "notes
+  were") for those no answered request carried; those lines are never
+  counted as checks that did not pass. A run takes 8 notes: the ninth is refused, what
+  was typed stays and Send's tip says so. A blank note is no note; a
+  note with line breaks or that imitates the list stays one note. A new
+  run, or one after Stop, starts with none. The applied change's History
+  record keeps only the notes a request of that change carried, a
+  stopped or failed run's never reach a later change. On a box the same,
+  step requests and the moment a step is being saved included: the next
+  step carries a note typed then; a note typed while the last step is
+  being saved comes too late, so the plan ends as it would have ("All 3
+  steps applied", nothing more asked, step 3 saved once) and the
+  outcome lists the note as not sent. While a question card waits for
+  its answer the box takes no note and its tip says to answer first.
+  Tests: `ui_tests::steer_notes`, `ui_tests::steer_notes_lost`,
+  `box_projects_tests::steer_notes_tests`,
+  `box_projects_tests::steer_notes_lost_tests`.
 - **Show Changes.** `agent show changes` with a change held: the Code tab
   shows the proposed file read-only (`st proposed`, `changes code note`)
   and the canvas the proposed diagram under the banner "Proposed change,
@@ -627,6 +696,158 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   not run yet. Deploy it to see it here." is said only when the Skipper
   runs nothing (Nick's recording, 2026-11-29). Tests:
   `box_projects_tests::skipper_running_tests`.
+- **A Skipper never starts its program by itself.** After any restart (a
+  power-on, a save or an update that restarts it, a crash, a watchdog, a
+  dip in the supply, the reset button) the stored program is loaded and
+  shown as stopped until someone presses Run (Nick, 2026-11-30). So a
+  Stop holds over every restart. Its record still says whether the
+  program was left running: Stop, a fault, a stored program that does
+  not compile and a deploy that ran but did not fit in flash are recorded
+  as stopped; Run, Restart and a deploy that is kept are recorded as
+  running before the program starts, and are refused, with the program
+  left stopped, when that fails. A restart the Skipper plans itself
+  records "stopped" first, and any boot that finds "running" writes
+  "stopped" before it compiles the program. The newest record counts only
+  with the one before it whole beside it, so a first save is written
+  twice; a record in doubt is rewritten as stopped. Two records that both
+  fail their check are never written over by anything but a deploy: not
+  at a boot, by a Stop, by a settings save or by an update. The Stop turns
+  the outputs off and says it is not saved; the settings save and the
+  update are refused, saying so, and restart nothing. A list save is
+  refused there too, by the Skipper's flash (a list with no program is
+  not written over them; not covered by a host test). A deploy whose own
+  record is written and read back makes them readable again, and from
+  then on a Stop is saved and a settings save restarts; one whose record
+  fails leaves them as they were (tests: `sequence`,
+  `*unreadable_slots*`). A program that starts
+  by itself when the power comes back (autostart, approved by an engineer)
+  is card `skipper-autostart`, not built.
+  - `GET /api/node` says why a program is stopped and whether that is
+    `saved` (`stopped`: `why` is `asked`, `fault`, `unexpected_restart`,
+    `recorded`, `doubt`, `map`, `not_loaded`, `save_failed` or
+    `no_program`; `null` while it is not). `unexpected_restart`: it was
+    running and the Skipper restarted without planning to (a power cut or
+    a crash). After a save or an update it is `recorded`. After the next
+    restart the reason is `recorded`: the record holds no reason.
+  - **One-step deploy with its I/O list** (`POST /api/deploy`, the token):
+    `name`, `source`, `io_map` and `base_io_map_sha256`, the SHA-256 of
+    the list the page last read (`GET /api/io_map` gives it as `sha256`).
+    If the Skipper's list has changed since, it is a 412 with the list's
+    `io_map_sha256` now, and nothing changes. With the same list it is
+    the deploy of `PUT /api/modules/{name}`. With another list, that list
+    is held to what `PUT /api/io_map` holds a list to (422, 409 for one
+    not checked), program and list must fit one record (413), and a
+    program that does not compile is the deploy's 422; each changes
+    nothing on a Skipper that was stopped (for one that was running, see
+    the next row). Otherwise the answer is 202 (`restarting`, `status.state`
+    "stopped", the new `io_map_sha256`): the outputs are turned off,
+    program and list are saved in one record as stopped, and the Skipper
+    restarts with both loaded and stopped until Run. A Stop or a power
+    cut on the way leaves the old program with the old list, or the new
+    with the new, never one with the other's. 400 for anything but that
+    object, a body that names any key twice among them (however the key
+    is spelt with escapes). An empty program on a new list is a 400 too,
+    after the 412. The checks come in that order, and a request that
+    fails two gets the first one's answer: the token (401, 403) before
+    the body is read, then 400, then 412 before the list or the program
+    is looked at, then the list's own refusal, then 413.
+  - A deploy whose program does not compile, on a Skipper whose program
+    was running, says what it changed (main session, 2026-12-12): with a
+    new list (`POST /api/deploy`) the program that ran is left stopped;
+    a plain deploy restarts the program that ran from its start, its
+    outputs turned off and its memory cleared. The 422 then carries
+    `module`, `status.state` as it is after (`stopped`, or `running`),
+    the checker's `errors`, and an `error` that says the program was
+    stopped, or restarted, and differs from the 422 of a Skipper where
+    nothing changed. When the program that ran cannot be loaded again,
+    nothing is loaded: the 422 has `status.state` `stopped` and no
+    `module`, and says no program is loaded and that a deploy brings
+    one. Tests: `deploy_refused_reply`.
+  - A program that faults before the answer to its Run, Restart or
+    deploy has gone is never answered as running, and its fault is
+    recorded as a stop.
+  - The scan loop gives way after every scan, at least 1 ms, also when a
+    scan takes longer than its period: a late scan skips the ticks it
+    missed (counted in `overruns`), so requests, a Stop and the devices
+    are never shut out. One scan is bounded by the interpreter's
+    instruction budget; a Stop waits for the scan under way.
+  - Stop turns the outputs off first, gives every device a short time to
+    be sent that, and then saves the stop. The answer says whether it is
+    `saved` (if not, the program is stopped now and a restart could start
+    it) and, under `outputs`, what is known for each device: `answered`,
+    `sent` (nothing says it arrived), `not_sent`, `link_down` or
+    `no_outputs`. None of these says that a machine has stopped moving.
+  - A Stop with the token stops what is loaded, whatever name it is sent
+    to, and its answer names that program. With no program it is a 404
+    that claims no stop, and still calls off a first deploy on its way.
+    Run and Restart need the program's own name.
+  - A Stop is always taken, also while the Skipper saves, updates or is
+    about to restart, and calls off a start that has not happened yet.
+    Meanwhile Run, Restart and Deploy are refused (503). Starts that
+    write to flash, repeated too fast, are refused (429); a Stop never
+    is.
+  - **A firmware update needs the program stopped.** While one runs `POST
+    /api/firmware` is a 409 that says to stop it first; it is taken when
+    the program is stopped or faulted, or there is none. The Skipper
+    comes back stopped. If the stop cannot be saved the new image is not
+    selected, and however an update fails the program is still stopped.
+    The new firmware can be confirmed without a program having run on it.
+  - After a stop, a fault, a deploy or a restart of the program, no output
+    or shared value left over in the outputs is sent. A deploy and Restart
+    also clear the program's `%M` memory. Run goes on where the program
+    left off, with its variables and `%M`, and can turn an output on at
+    once; only Restart begins again. A refused deploy of a running program
+    puts the one before it back from its initial values.
+  - The outputs are sent as soon as they are turned off, also to an
+    EtherNet/IP device with a long RPI, and to a Modbus device before
+    anything more is read from it.
+  - A stored I/O list that does not read, or is not for this board, is
+    not used, and nor is the factory list in its place. The program is
+    loaded and stopped, and Run, Restart and Deploy are refused (409,
+    naming the I/O list) until one that can be used is saved. Stop, a
+    save and an update still work. `GET /api/io_map` gives the saved
+    text, and why it is not used in `error` (`null` if it is). While it
+    is not used the Skipper knows no device, so it cannot send zeros
+    either.
+    An empty list is still the factory list. A bench build puts its own
+    program only on a Skipper that never had one, and leaves it stopped.
+  - `GET /api/node` says whether a Skipper does all this (`keeps_stop`).
+    The page takes a Skipper as one that does not when the field is
+    missing or `false`, or when the answer is not a whole node info (no
+    `uptime_ms` count in it), whatever that answer says. An answer that
+    is not a 200 changes nothing: the page goes by the last node info
+    it read, until it stops watching that Skipper.
+  - Not covered:
+    - A crash or a power cut after Stop and before the answer says
+      `saved` leaves "running" on flash. No boot starts it now; autostart,
+      when it is built, must not either.
+    - Which program is loaded after the newest record was lost: it is the
+      one before it, with its own I/O list, stopped. A first deploy cut
+      off after the first of its two writes comes back with the new
+      program, stopped, `why` `doubt`. `why` is `doubt` only
+      until the next restart, and then `recorded`. Run starts that older
+      program, so compare it with the project first.
+    - A Skipper that hangs. No watchdog runs, so it stays as it is, with
+      its devices' outputs, until someone resets it or cuts its power.
+    - Firmware from before this, also after an update falls back to it,
+      starts a stopped program, and clears the stop when it saves a
+      program or an I/O list. It does the first update to this firmware,
+      and takes it with the program running and its outputs on; this
+      firmware then comes up stopped.
+    - The outputs between a crash and the zeros that follow it: the
+      devices can keep their last outputs until the links are back. A
+      drive that keeps turning when its controller goes quiet (the MDrive
+      does) is not stopped by a restart, a crash or a power cut of the
+      Skipper: it needs a stop of its own.
+    - How long one scan can hold up a Stop on a board (the instruction
+      budget's time there) has not been measured.
+  - Tests: helmsman-nodecore `tests/sequence.rs`, `tests/runstate.rs`,
+    `tests/restart_cause.rs`, `tests/deploy_with_list.rs`,
+    `tests/pace.rs`, `tests/program_select.rs`,
+    `tests/boot_map.rs`, `tests/outputs.rs`, `tests/zeros.rs`,
+    `tests/stop_reply.rs`, `tests/stop_and_update_routes.rs`,
+    `tests/stop_record.rs`, `tests/program_flag_frames.rs`,
+    `tests/keeps_stop.rs`, and the canvas's `node_api_tests`.
 - **Run on a mismatch asks first.** With that line up, Run on the toolbar
   and its key (Space) send nothing: a question (`skipper run ask`) names
   the project and the Skipper's program and offers Deploy (`skipper run

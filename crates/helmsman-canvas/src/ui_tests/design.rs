@@ -667,10 +667,16 @@ fn on_a_box_the_window_takes_documents_with_the_boxs_caps() {
 
 /// The waiting line the last frame drew (`agent working`), as one string.
 fn waiting_line(h: &Harness) -> String {
-    fn walk(s: &eframe::egui::Shape, r: Rect, out: &mut String) {
+    // Only text seen there: the box's hint (the instruction, while the
+    // Agent works) is a tall galley clipped to the box, whose centre can
+    // fall on this row without a pixel of it showing.
+    fn walk(s: &eframe::egui::Shape, r: Rect, clip: Rect, out: &mut String) {
         match s {
-            eframe::egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, r, out)),
-            eframe::egui::Shape::Text(t) if r.expand(2.0).contains(t.visual_bounding_rect().center()) => {
+            eframe::egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, r, clip, out)),
+            eframe::egui::Shape::Text(t)
+                if r.expand(2.0).contains(t.visual_bounding_rect().center())
+                    && clip.contains(t.visual_bounding_rect().center()) =>
+            {
                 out.push_str(t.galley.text());
                 out.push(' ');
             }
@@ -680,7 +686,7 @@ fn waiting_line(h: &Harness) -> String {
     let r = h.rect("agent working");
     let mut out = String::new();
     for c in &h.shapes {
-        walk(&c.shape, r, &mut out);
+        walk(&c.shape, r, c.clip_rect, &mut out);
     }
     out.split_whitespace().collect::<Vec<_>>().join(" ")
 }

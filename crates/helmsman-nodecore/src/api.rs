@@ -145,6 +145,13 @@ pub struct NodeView {
     /// The firmware half (`GET /api/firmware`); `None` on a board that
     /// cannot update itself over the network.
     pub firmware: Option<crate::ota::status::Firmware>,
+    /// A Stop on this node survives any restart: it is written down
+    /// before the reply, and no boot starts the program.
+    pub keeps_stop: bool,
+    /// Why the program is stopped, while it is.
+    pub stopped: Option<crate::runstate::Stopped>,
+    /// Why the stored I/O list cannot run here, if it cannot.
+    pub map_error: Option<String>,
 }
 
 impl NodeView {
@@ -233,12 +240,27 @@ fn value(v: Option<SignalValue>) -> Json {
 /// `GET /api/signals`, and the `signals` of a values event.
 #[must_use]
 pub fn signals(view: &NodeView) -> Json {
+    // The unit and the display options come from the map's text; a view
+    // with no readable map lists its signals without them.
+    let map = crate::iomap::parse(&view.io_map).ok();
     Json::Array(
         view.signals
             .iter()
             .map(|s| {
+                let point = map
+                    .as_ref()
+                    .and_then(|m| m.points.iter().find(|p| p.name.eq_ignore_ascii_case(&s.name)));
+                let show = point.map(|p| p.show).unwrap_or_default();
                 json!({
                     "name": s.name,
+                    "unit": point.and_then(|p| p.unit.as_deref()),
+                    "min": show.min,
+                    "max": show.max,
+                    "lo_warn": show.lo_warn,
+                    "hi_warn": show.hi_warn,
+                    "lo_alarm": show.lo_alarm,
+                    "hi_alarm": show.hi_alarm,
+                    "decimals": show.decimals,
                     "dir": s.dir,
                     "value": value(s.value),
                     "quality": s.quality,
@@ -274,7 +296,12 @@ pub fn devices(view: &NodeView) -> Json {
 /// `GET /api/io_map`.
 #[must_use]
 pub fn io_map(view: &NodeView) -> Json {
-    let mut j = json!({ "snapshot": "node", "text": view.io_map });
+    let mut j = json!({
+        "snapshot": "node",
+        "text": view.io_map,
+        "error": view.map_error,
+        "sha256": text_sha256(&view.io_map),
+    });
     // The values this node shares on its own Modbus TCP tables (a box's
     // reply has none): the server is on exactly when there are some.
     j["modbus_port"] = if view.shares.is_empty() {
@@ -309,6 +336,15 @@ pub fn io_map(view: &NodeView) -> Json {
         );
     }
     j
+}
+
+/// Lowercase hex of the SHA-256 of `text`'s bytes: what `GET /api/io_map`
+/// says as `sha256`, and what `POST /api/deploy` checks its base against.
+#[must_use]
+pub fn text_sha256(text: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let d: [u8; 32] = Sha256::digest(text.as_bytes()).into();
+    crate::ota::request::encode_hex32(&d)
 }
 
 /// The `values` event the canvas's live view is built from.
@@ -406,6 +442,8 @@ pub fn node(view: &NodeView, settings: &Settings) -> Json {
         "net": net_json(settings.net),
         "program_bytes": view.module.as_ref().map_or(0, |m| m.source.len()),
         "log_sink": settings.log_sink.map(|(ip, port)| format!("{}:{port}", ip_text(ip))),
+        "keeps_stop": view.keeps_stop,
+        "stopped": view.stopped.map(|s| json!({ "why": s.why.word(), "saved": s.saved })),
     })
 }
 
@@ -833,6 +871,9 @@ pub(crate) fn sample_view() -> NodeView {
             trial: crate::ota::status::Trial::Confirmed,
             fetch: crate::ota::status::Fetch::Idle,
         }),
+        keeps_stop: false,
+        stopped: None,
+        map_error: None,
     }
 }
 

@@ -1,0 +1,14 @@
+{
+  "id": "edit-sequence-dwell",
+  "tags": [
+    "edit",
+    "sequence",
+    "timer"
+  ],
+  "instruction": "add a 1 s dwell between drilling and eject where only the clamp is on",
+  "expect": "code",
+  "scope": {
+    "kind": "file",
+    "file": "main.st"
+  }
+}

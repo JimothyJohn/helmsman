@@ -27,11 +27,17 @@ changed so far, and when the last step is in, the marks show everything
 the plan changed. On a box nothing runs until you deploy, once, at the
 end. An answer that changes more than one step may (8 blocks or 30
 lines) is planned the same way, with nothing to type again. A step that
-fails its checks pauses the plan with what went wrong: Try this step
-again, or Stop to keep what is applied so far. The arrows and History
+fails its checks is tried again by itself. If it fails a second time the
+plan stops there and keeps what is applied so far, and the answer says
+which step was not done, why, and which steps came after it. On a box,
+a step whose answer reaches the box's time limit or its limit of turns
+is not tried again: the plan stops there in the same way, and says which
+limit it reached. The arrows and History
 take you back to the version before any step. A
-new project is built in steps on a copy and written once, when every
-step has passed.
+new project is built in steps on a copy and written once, at the end:
+when every step has passed, or, if a step fails twice, with the steps
+that passed. Before you name the program, the page says where the plan
+stopped and which steps were not done.
 
 An instruction can be a new behaviour ("the lamp latches until stop is
 pressed"), a change ("add a two-second delay before the belt starts") or
@@ -57,7 +63,24 @@ On a box nothing runs until you deploy it, as with any edit of your own.
 In the simulation the changed program runs at once.
 
 One button sits at the right end of the box. While Helmsman works it is
-**Stop**. When a change is ready and nothing is typed in the box (or only
+**Stop**, and **Send** once you type something in the box: that is a note
+to steer it. <kbd>Enter</kbd> sends the note, and nothing Helmsman is
+doing is thrown away. The next thing it asks for carries your note. An
+answer or a question that arrives after your note, and would finish the
+work, is not taken as the last word: Helmsman is asked again with your
+note. A note typed while a plan's last step is being saved comes too
+late for it: the plan ends as it would have, and the message says the
+note was not sent. While a plan goes step by step, what you
+type is a note until the plan ends, even while a step is being saved; to
+give a new instruction instead, Stop, then Send. While a question from
+Helmsman waits for your answer, answer it first; after that, notes work
+again. A note is one line, and a run takes up to 8. The notes show as
+"You added", and History keeps the ones Helmsman was given with the
+change. A note counts as sent once Helmsman has answered a question
+that carried it; if the connection broke on the way, it was not sent.
+However the work ends, its message lists your notes and says which were
+not sent, so you can send them again. Clear the box and Stop
+is back. When a change is ready and nothing is typed in the box (or only
 the instruction that was put back), it is the green arrow; otherwise it
 is **Send**. The arrow applies a held change as a version in History and
 then deploys it ("runs" it in the simulation), so there is no separate
@@ -274,9 +297,10 @@ untested and never red, and the status says how many. A check that did not
 pass is not kept, but its requirement is, in the same way. Anything collected with **Chat about this**
 goes with every step of the batch, as it does with an instruction. The
 steps run on a copy, each checked like any answer, and the file changes once, when
-the batch has passed. A step that runs out of room pauses the run and is
-not split, because a smaller step would lose the parts and requirements it
-names. The next press builds the next batch, until every step is built. A
+the batch ends. A step that runs out of room is not split, because
+a smaller step would lose the parts and requirements it names: it is tried
+again by itself, and if it fails again the steps already built are written
+and the answer lists what was not done. Only the steps written count as built. The next press builds the next batch, from the first step not built, until every step is built. A
 design of 19 steps is built in four batches.
 
 ## In the simulation

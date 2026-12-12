@@ -19,10 +19,12 @@ use alloc::vec::Vec;
 use core::time::Duration;
 
 use esp_backtrace as _;
+// The panic handler's `custom_halt` lives in the library.
 use esp_hal::clock::CpuClock;
 use esp_hal::time::Instant;
 use esp_println::println;
 use helmsman_iec::{Image, ImageSizes, compile};
+use helmsman_node as _;
 
 // The bootloader's application descriptor (espflash's esp-idf bootloader
 // refuses an image without one). Version, name, build stamps, the IDF

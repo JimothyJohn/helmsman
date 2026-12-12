@@ -561,6 +561,9 @@ pub struct Answer {
     /// (Nick, 2026-11-14: the thoughts themselves flickered past too fast
     /// to read, so only the stage shows).
     pub thinking: bool,
+    /// The service answered at all (an event, its end or a status of its
+    /// own); a request that never reached it has not.
+    pub heard: bool,
 }
 
 impl Default for Answer {
@@ -573,6 +576,7 @@ impl Default for Answer {
             text_blocks: Vec::new(),
             cut: false,
             thinking: false,
+            heard: false,
         }
     }
 }
@@ -597,6 +601,7 @@ impl Answer {
     /// adds them over time); `ping` shows nothing, and a thinking delta
     /// only sets [`Self::thinking`].
     pub fn apply(&mut self, e: &Event) {
+        self.heard = true;
         if !self.running() {
             return;
         }
@@ -672,6 +677,7 @@ impl Answer {
 
     /// The body ended: an answer without `message_stop` was cut off.
     pub fn end(&mut self) {
+        self.heard = true;
         if self.running() {
             self.phase = Phase::Failed("the answer stopped before it was finished. Try again".into());
         }
@@ -679,6 +685,7 @@ impl Answer {
 
     /// A non-200 response: its status and body.
     pub fn refused(&mut self, status: u16, body: &str) {
+        self.heard = true;
         let err = serde_json::from_str::<Json>(body).ok();
         let kind = err
             .as_ref()

@@ -62,6 +62,11 @@ cargo clippy -q -p helmsman-nodecore --target thumbv7em-none-eabihf -- -D warnin
 NODE_BOARD=p4-eth scripts/node-build.sh clippy
 if rustup toolchain list | grep -q '^esp'; then
   scripts/node-build.sh clippy
+  # With `api` (which implies `net`): the `node` binary, its server and its
+  # flash code, which the default features leave out (`required-features`).
+  # Without it the firmware the Skipper runs was never compiled by this gate
+  # (found 2026-12-12, the stop-survives-restart fix).
+  scripts/node-build.sh clippy api
 else
   echo "lint: no esp toolchain here; crates/helmsman-node (the ESP32 node) was NOT linted" >&2
 fi

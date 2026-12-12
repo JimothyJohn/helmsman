@@ -94,11 +94,19 @@ pub fn signal(s: &SignalInfo, v: Option<Value>, error: Option<&str>) -> Json {
         (Dir::In, Some(_)) => "good",
         (Dir::In, None) => "missing",
     };
+    let show = s.show.unwrap_or_default();
     json!({
         "name": s.name,
         "type": ty(s.ty),
         "dir": dir(s.dir),
         "unit": s.unit,
+        "min": show.min,
+        "max": show.max,
+        "lo_warn": show.lo_warn,
+        "hi_warn": show.hi_warn,
+        "lo_alarm": show.lo_alarm,
+        "hi_alarm": show.hi_alarm,
+        "decimals": show.decimals,
         "binding": s.binding,
         "sim": s.sim,
         "writer": s.writer,
