@@ -1,0 +1,12 @@
+{
+  "id": "new-latch",
+  "tags": [
+    "new",
+    "latch"
+  ],
+  "instruction": "New program: start and stop push buttons, output motor. Motor latches on with start and drops with stop. Stop wins.",
+  "expect": "code",
+  "scope": {
+    "kind": "new"
+  }
+}

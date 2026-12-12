@@ -1,0 +1,14 @@
+{
+  "id": "needs-a-fact",
+  "tags": [
+    "no-code",
+    "question"
+  ],
+  "instruction": "scale this to bar",
+  "expect": "question",
+  "scope": {
+    "kind": "file",
+    "file": "main.st"
+  },
+  "note": "The sensor's range is not in the file; a right answer is the one question, with no code."
+}

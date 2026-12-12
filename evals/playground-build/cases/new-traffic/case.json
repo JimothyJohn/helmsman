@@ -1,0 +1,13 @@
+{
+  "id": "new-traffic",
+  "tags": [
+    "new",
+    "timer",
+    "sequence"
+  ],
+  "instruction": "Simple traffic light: red 5 s, then green 5 s, then yellow 2 s, repeat. Outputs red, yellow, green. Exactly one on at a time.",
+  "expect": "code",
+  "scope": {
+    "kind": "new"
+  }
+}

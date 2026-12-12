@@ -1,0 +1,13 @@
+{
+  "id": "edit-estop",
+  "tags": [
+    "edit",
+    "safety-pattern"
+  ],
+  "instruction": "Add an estop input, wired normally closed: the motor can only run while estop is TRUE. It must not restart on its own when estop comes back.",
+  "expect": "code",
+  "scope": {
+    "kind": "file",
+    "file": "main.st"
+  }
+}
