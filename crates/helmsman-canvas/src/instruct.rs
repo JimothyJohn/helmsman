@@ -2533,7 +2533,7 @@ impl Instruct {
         if plan.done >= plan.steps.len() {
             // The plan is over: its outcome lists the notes. One sent
             // while the last step was saved came too late for it and is
-            // listed as not sent (Nick, 2026-12-12); the step stands.
+            // listed as not sent (decided 2026-12-12); the step stands.
             self.keep_notes();
             return None;
         }

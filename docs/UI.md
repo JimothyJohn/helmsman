@@ -643,7 +643,7 @@ staged and slowly implemented specs.
   run and arrived after the note is held and asked again with it, a
   reply of words only (a question) and the answer to the request for a
   plan included. A note sent while a box plan's last step is being saved
-  is not asked again (Nick, 2026-12-12): the plan ends as it would have,
+  is not asked again (decided 2026-12-12): the plan ends as it would have,
   and its outcome lists the note as not sent. A plan is under way until it ends, the
   moment a step is being saved included: text typed then is a note too,
   which the next step carries, and a new instruction is Stop, then Send;
