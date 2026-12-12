@@ -99,6 +99,8 @@ type TlsStream = StreamOwned<ClientConnection, TcpStream>;
 
 /// A TLS connection to `addr` trusting only `pin`, handshake done.
 fn connect(addr: SocketAddr, pin: &str) -> Result<TlsStream, String> {
+    // rustls 0.23.48 deprecates the ring-only provider (no PQ kx); backend unchanged.
+    #[allow(deprecated)]
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let cfg = ClientConfig::builder_with_provider(Arc::clone(&provider))
         .with_safe_default_protocol_versions()

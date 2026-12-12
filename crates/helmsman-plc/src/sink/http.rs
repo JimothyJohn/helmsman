@@ -301,6 +301,8 @@ mod tls {
 
     use super::{Request, SendError, Timed};
 
+    // rustls 0.23.48 deprecates the ring-only provider (no PQ kx); backend unchanged.
+    #[allow(deprecated)]
     fn config() -> Result<Arc<ClientConfig>, SendError> {
         static CFG: OnceLock<Result<Arc<ClientConfig>, String>> = OnceLock::new();
         CFG.get_or_init(|| {
