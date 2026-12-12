@@ -696,12 +696,15 @@ fn a_settings_write_that_failed_but_landed_is_in_force_from_the_next_boot() {
 }
 
 /// The brief (S11): a fault is for requests the node would carry out. One
-/// the node refuses outright, here 503 busy because a list save is under
-/// way (held at its write), is answered at once as the firmware answers
-/// it (router.rs `refused`) and uses no fault up: the next request of that
-/// step the node takes is the one that meets it.
+/// the node refuses outright is answered at once as the firmware answers
+/// it and uses no fault up: the next request of that step the node takes
+/// is the one that meets it. Refused while a list save is under way, a
+/// start is 503 restarting (sequence.rs `held`: a save's job is a
+/// restart); while a Run waits on its write, 503 busy (router.rs
+/// `refusal`).
 #[test]
 fn a_request_refused_while_a_save_runs_meets_no_fault_and_leaves_it_armed() {
+    const RESTARTING: &str = "the node is restarting; nothing was changed. Try again when it is back";
     const BUSY: &str =
         "the node is busy with another start, deploy or save; nothing was changed. Try again in a moment";
     let deploy = || {
@@ -714,44 +717,55 @@ fn a_request_refused_while_a_save_runs_meets_no_fault_and_leaves_it_armed() {
         )
     };
     let run = || request("POST", "/api/modules/press/run", Some(TOKEN), None, b"");
-    for (step, mode) in [
-        ("deploy", "drop"),
-        ("deploy", "delay"),
-        ("control", "drop"),
-        ("control", "delay"),
-    ] {
-        let at = format!("{step} {mode}");
-        let raw = if step == "deploy" { deploy() } else { run() };
-        let sim = ready();
-        sim.hold(Some("store"));
-        let api = sim.api;
-        let save = std::thread::spawn(move || try_raw(api, &sent("save")));
-        sim.wait_waiting("write");
-        let mut fault = json!({ "step": step, "mode": mode });
-        if mode == "delay" {
-            fault["ms"] = json!(20_000);
-        }
-        sim.fault(&fault);
-        let asked = Instant::now();
-        let r = try_raw(sim.api, &raw);
-        let took = asked.elapsed();
-        let r = r.unwrap_or_else(|| panic!("{at}: no reply to a request the node refuses"));
-        assert_eq!(r.status, 503, "{at}: {}", r.text());
-        assert_eq!(r.json(), json!({ "error": BUSY }), "{at}");
-        assert!(took < Duration::from_secs(10), "{at}: refused after {took:?}");
-
-        sim.hold(None);
-        let _ = save.join();
-        sim.wait_boot(2);
-        if mode == "drop" {
+    for (window, refused) in [("save", RESTARTING), ("run", BUSY)] {
+        for (step, mode) in [
+            ("deploy", "drop"),
+            ("deploy", "delay"),
+            ("control", "drop"),
+            ("control", "delay"),
+        ] {
+            let at = format!("{step} {mode} while a {window} waits");
+            let raw = if step == "deploy" { deploy() } else { run() };
+            let sim = ready();
+            if window == "run" {
+                sim.control("press", "stop").expect(200);
+            }
+            sim.hold(Some("store"));
+            let api = sim.api;
+            let first = if window == "save" { sent("save") } else { run() };
+            let waits = std::thread::spawn(move || try_raw(api, &first));
+            sim.wait_waiting("write");
+            let mut fault = json!({ "step": step, "mode": mode });
+            if mode == "delay" {
+                fault["ms"] = json!(20_000);
+            }
+            sim.fault(&fault);
+            let asked = Instant::now();
             let r = try_raw(sim.api, &raw);
-            assert!(r.is_none(), "{at}: the refusal used the fault up: {r:?}");
-            let s = sim.state();
-            assert_eq!(
-                (&s["module"], &s["run"]),
-                (&json!("press"), &json!("stopped")),
-                "{at}: the dropped request was carried out: {s}"
-            );
+            let took = asked.elapsed();
+            let r = r.unwrap_or_else(|| panic!("{at}: no reply to a request the node refuses"));
+            assert_eq!(r.status, 503, "{at}: {}", r.text());
+            assert_eq!(r.json(), json!({ "error": refused }), "{at}");
+            assert!(took < Duration::from_secs(10), "{at}: refused after {took:?}");
+
+            sim.hold(None);
+            let _ = waits.join();
+            if window == "save" {
+                sim.wait_boot(2);
+            } else {
+                sim.wait_run("running");
+            }
+            if mode == "drop" {
+                let r = try_raw(sim.api, &raw);
+                assert!(r.is_none(), "{at}: the refusal used the fault up: {r:?}");
+                let s = sim.state();
+                let run = if window == "save" { "stopped" } else { "running" };
+                assert_eq!(
+                    (&s["module"], &s["run"]),
+                    (&json!("press"), &json!(run)),
+                    "{at}: the dropped request was carried out: {s}"
+                );
+            }
         }
     }
 }
