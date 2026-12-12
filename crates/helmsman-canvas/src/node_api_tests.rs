@@ -405,8 +405,10 @@ fn an_edited_module_reaches_the_skippers_router_and_becomes_what_runs() {
     assert_eq!(p.module.as_ref().unwrap().text, NEW);
 }
 
-/// A program the Skipper will not compile is refused with its lines, the
-/// old one keeps running, and the edits stay in the editor to fix.
+/// A program that will not compile is refused with its lines, and the
+/// edits stay in the editor to fix. On a page that does not deploy to a
+/// Skipper (a box's), a reply that says nothing of the program: the old
+/// one keeps running. A Skipper's refusals are below.
 #[test]
 fn a_refused_module_keeps_the_edits_and_says_why() {
     use crate::box_projects::{Answer, BoxProjects, Deploy, PCall};
@@ -1187,4 +1189,95 @@ fn an_answer_that_is_not_a_200_leaves_keeps_stop_as_it_was() {
     assert!(answer(&mut clock, 503, String::new()));
     let _ = clock.step(1.0, false);
     assert!(!clock.keeps_stop(), "the watch ended");
+}
+
+/// What the page says when a module deploy is refused with `reply`, on a
+/// page that deploys to a Skipper (`to_node`) or not, and whether the edits
+/// stayed in the editor.
+fn refused_module(to_node: bool, reply: &helmsman_nodecore::http::Response) -> (String, bool) {
+    use crate::box_projects::{Answer, BoxProjects, Deploy, PCall};
+    let mut p = BoxProjects::default();
+    p.available = Some(false);
+    p.to_node = to_node;
+    p.track_module("drive", OLD);
+    p.module.as_mut().unwrap().text = "PROGRAM drive\nslew := ;\nEND_PROGRAM\n".into();
+    p.deploy_module();
+    let _ = p.poll();
+    p.answer(
+        PCall::DeployModule("drive".into()),
+        &Answer {
+            status: reply.status,
+            retry_after: None,
+            body: String::from_utf8(reply.body.clone()).unwrap(),
+        },
+    );
+    let Deploy::Failed(why) = &p.deploy else {
+        panic!("refused: {:?}", p.deploy)
+    };
+    (why.clone(), p.module.as_ref().unwrap().dirty())
+}
+
+/// K2 after #761 (docs/EDGE.md, "A program that does not compile"): a
+/// Skipper that refuses a program says what became of the one it had, and
+/// the page says that, never that the old version keeps running. A
+/// stopped Skipper's program stays stopped; a running one's was stopped
+/// for a new list, or started again from its beginning; one that could
+/// not be loaded again leaves no program.
+#[test]
+fn a_skipper_refusing_a_module_is_reported_as_the_skipper_says() {
+    use helmsman_nodecore::router::{deploy_refused, deploy_refused_after, deploy_refused_unloaded};
+    let errs = vec!["2:9: expected an expression".to_string()];
+    for (what, reply, words) in [
+        ("a stopped Skipper", deploy_refused(&errs), &["stopped"][..]),
+        (
+            "stopped for a new list",
+            deploy_refused_after("drive", &errs, "stopped"),
+            &["stopped"][..],
+        ),
+        (
+            "started again",
+            deploy_refused_after("drive", &errs, "running"),
+            &["running", "beginning"][..],
+        ),
+        (
+            "nothing loaded again",
+            deploy_refused_unloaded(&errs),
+            &["no program is loaded"][..],
+        ),
+    ] {
+        let (why, dirty) = refused_module(true, &reply);
+        let low = why.to_lowercase();
+        assert!(!low.contains("keeps running"), "{what}: {why}");
+        for w in words {
+            assert!(low.contains(w), "{what}: says {w}: {why}");
+        }
+        assert!(why.contains("2:9: expected an expression"), "{what}: {why}");
+        assert!(dirty, "{what}: the edits stay");
+    }
+}
+
+/// Whatever the page takes itself to be, a refusal whose reply says the
+/// program is stopped is never reported as the old version running: on a
+/// Skipper's own page (the module editor, no projects) the page set no
+/// `to_node`, and "the old version keeps running" beside the Skipper's
+/// "stays stopped" tells the engineer the opposite of what happened.
+#[test]
+fn a_refusal_whose_reply_says_stopped_is_never_called_running() {
+    use helmsman_nodecore::router::{deploy_refused_after, deploy_refused_unloaded};
+    let errs = vec!["2:9: expected an expression".to_string()];
+    for (what, reply) in [
+        (
+            "stopped for a new list",
+            deploy_refused_after("drive", &errs, "stopped"),
+        ),
+        ("nothing loaded again", deploy_refused_unloaded(&errs)),
+    ] {
+        for to_node in [false, true] {
+            let (why, _) = refused_module(to_node, &reply);
+            assert!(
+                !why.to_lowercase().contains("keeps running"),
+                "{what}, to_node {to_node}: {why}"
+            );
+        }
+    }
 }

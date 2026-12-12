@@ -348,7 +348,13 @@ fn an_identity_under_a_skippers_name_is_scanned_for_before_it_is_compared() {
         p.scanned(vec![(identity.into(), host.into())]);
         if same {
             assert!(p.deploy.busy(), "{host}: goes on: {:?}", p.deploy);
-            assert_eq!(text_of(p, "io.map"), BENCH, "the list it sent before");
+            let sent = p.for_skipper().map(|m| m.map).unwrap_or_default();
+            same_lines(&sent, BENCH, "the list it sent before");
+            assert_eq!(
+                text_of(p, "io.map"),
+                map,
+                "{host}: io.map keeps the project's lines"
+            );
         } else {
             assert!(
                 matches!(&p.deploy, Deploy::Failed(w) if rewires(w).is_none()),
@@ -363,15 +369,30 @@ fn an_identity_under_a_skippers_name_is_scanned_for_before_it_is_compared() {
 // ---- what goes as before ----
 
 /// What the page makes of `map` on a deploy to a Skipper with `node`: the
-/// deploy's state and the io.map it would save.
-fn placed(node: &str, map: &str, main: &str) -> (Deploy, String) {
+/// deploy's state, the io.map it keeps, and the list it would send the
+/// Skipper (since this salvage of #684 the two differ: io.map keeps the
+/// project's lines, the list sent is the merge, contract C).
+fn placed(node: &str, map: &str, main: &str) -> (Deploy, String, String) {
     let b = Bench::new();
     let jar = Jar::default();
     let (mut h, _sk) = page_for(&b, &jar, node, map, main);
     let p = &mut h.bv().projects;
     p.node_map = Some(node.into());
     p.deploy();
-    (p.deploy.clone(), text_of(p, "io.map"))
+    let sent = p.for_skipper().map(|m| m.map).unwrap_or_default();
+    (p.deploy.clone(), text_of(p, "io.map"), sent)
+}
+
+/// `a` and `b` have the same lines, by their words, in any order.
+#[track_caller]
+fn same_lines(a: &str, b: &str, what: &str) {
+    let mut x = lines_of(a);
+    let mut y = lines_of(b);
+    x.retain(|l| !l.is_empty());
+    y.retain(|l| !l.is_empty());
+    x.sort();
+    y.sort();
+    assert_eq!(x, y, "{what}:\n{a}\n---\n{b}");
 }
 
 /// A port with no line in the project's io.map is the Skipper's point of
@@ -382,13 +403,30 @@ fn a_port_with_no_line_binds_as_before_and_the_pages_own_placeholder_is_no_clash
     let main = "PROGRAM main\nVAR_INPUT\n  go : BOOL;\nEND_VAR\nVAR_OUTPUT\n  valve : BOOL;\nEND_VAR\nvalve := go;\nEND_PROGRAM\n";
     let first = "device line modbus-tcp 192.168.33.70 unit=1\n";
     let want = format!("{U1}{first}{}\nin  go bool sim\n", crate::placeholders::HEADER);
-    let (deploy, map) = placed(U1, first, main);
+    let (deploy, map, sent) = placed(U1, first, main);
     assert!(deploy.busy(), "{deploy:?}");
-    assert_eq!(map, want);
-    // Again, the Skipper on the list that was sent.
-    let (deploy, map) = placed(&want, &want, main);
+    same_lines(&sent, &want, "the list sent");
+    // io.map keeps the project's lines and gets the page's placeholder for
+    // `go`, and none of the Skipper's lines (contract C).
+    keeps_the_projects_lines(first, &map);
+    assert!(
+        sim_line(&map, "go").is_some(),
+        "the placeholder for go in io.map:\n{map}"
+    );
+    assert!(
+        sim_line(&map, "valve").is_none(),
+        "valve is the Skipper's:\n{map}"
+    );
+    assert!(
+        !device_lines_named(&map, "rio"),
+        "the Skipper's device in io.map:\n{map}"
+    );
+    // Again, the Skipper on the list that was sent, the project on the
+    // io.map the first deploy left: the placeholder is no clash.
+    let (deploy, again, sent) = placed(&want, &map, main);
     assert!(deploy.busy(), "again: {deploy:?}");
-    assert_eq!(map, want, "again");
+    assert_eq!(again, map, "again: io.map as the first deploy left it");
+    same_lines(&sent, &want, "again: the list sent");
 }
 
 /// A saved placeholder that has since become a real point of the Skipper's
@@ -400,7 +438,7 @@ fn a_placeholder_whose_point_became_real_is_refused_until_its_line_is_gone() {
     let header = crate::placeholders::HEADER;
     let saved = format!("{U1}{header}\nin  go bool sim\n");
     let now = format!("{U1}in  go bool rio di:7\n");
-    let (deploy, map) = placed(&now, &saved, main);
+    let (deploy, map, _) = placed(&now, &saved, main);
     assert!(
         matches!(&deploy, Deploy::Failed(w) if ["go", "rio", "di:7", "rename", "delete"]
             .iter()
@@ -408,9 +446,17 @@ fn a_placeholder_whose_point_became_real_is_refused_until_its_line_is_gone() {
         "{deploy:?}"
     );
     assert_eq!(map, saved, "not rewritten");
-    let (deploy, map) = placed(&now, U1, main);
+    let (deploy, map, sent) = placed(&now, U1, main);
     assert!(deploy.busy(), "its line gone: {deploy:?}");
-    assert_eq!(map, now);
+    same_lines(
+        &sent,
+        &now,
+        "its line gone: the list sent binds go to the real point",
+    );
+    assert_eq!(
+        map, U1,
+        "its line gone: io.map is the project's, no placeholder for go"
+    );
 }
 
 /// A device under a Skipper device's name at another host, none of its
@@ -422,7 +468,7 @@ fn a_placeholder_whose_point_became_real_is_refused_until_its_line_is_gone() {
 fn a_same_named_device_elsewhere_that_the_program_does_not_use_is_refused_and_io_map_kept() {
     let main = "PROGRAM main\nVAR_OUTPUT\n  valve : BOOL;\nEND_VAR\nvalve := TRUE;\nEND_PROGRAM\n";
     let map = "device rio modbus-tcp 192.168.33.61 unit=1\nout pump bool rio coil:5\n";
-    let (deploy, sent) = placed(U1, map, main);
+    let (deploy, sent, _) = placed(U1, map, main);
     assert!(
         matches!(&deploy, Deploy::Failed(w) if rewires(w).is_none()),
         "not refused at Deploy: {deploy:?}"
@@ -439,9 +485,10 @@ fn the_bench_and_an_ordinary_project_place_the_map_they_did() {
         (BENCH.to_string(), BENCH.to_string()),
         (new.into(), format!("{BENCH}{new}")),
     ] {
-        let (deploy, sent) = placed(BENCH, &map, &program(&map));
+        let (deploy, kept, sent) = placed(BENCH, &map, &program(&map));
         assert!(deploy.busy(), "{map}: {deploy:?}");
-        assert_eq!(sent, want);
+        same_lines(&sent, &want, "the list sent");
+        assert_eq!(kept, map, "io.map keeps the project's lines (contract C)");
     }
 }
 
@@ -452,12 +499,20 @@ fn the_bench_and_an_ordinary_project_place_the_map_they_did() {
 #[test]
 fn the_bench_e1213_under_the_projects_name_keeps_that_name_in_io_map() {
     let map = "device IO device:moxa-iologik-e1213 192.168.33.60\nin  iologik_e1213_di_00 bool IO ch:DI-00\n";
-    let (deploy, sent) = placed(BENCH, map, &program(map));
+    let (deploy, kept, sent) = placed(BENCH, map, &program(map));
     assert!(deploy.busy(), "{deploy:?}");
-    keeps_the_projects_lines(map, &sent);
+    keeps_the_projects_lines(map, &kept);
+    assert!(
+        !device_lines_named(&kept, "iologik_e1213"),
+        "the Skipper's name for the project's IO:\n{kept}"
+    );
+    assert!(
+        device_lines_named(&sent, "IO"),
+        "sent under the project's name:\n{sent}"
+    );
     assert!(
         !device_lines_named(&sent, "iologik_e1213"),
-        "the Skipper's name for the project's IO:\n{sent}"
+        "the Skipper's name for the project's IO is sent too:\n{sent}"
     );
 }
 
@@ -488,16 +543,22 @@ fn device_lines_named(map: &str, name: &str) -> bool {
 #[test]
 fn the_same_channel_under_another_name_goes_under_the_projects_name() {
     let map = "device line modbus-tcp 192.168.33.60 unit=1\nout clamp bool line coil:0\n";
-    let (deploy, sent) = placed(U1, map, &program(map));
+    let (deploy, kept, sent) = placed(U1, map, &program(map));
     assert!(deploy.busy(), "{deploy:?}");
     assert!(rewires(&format!("{deploy:?}")).is_none(), "{deploy:?}");
-    keeps_the_projects_lines(map, &sent);
-    assert!(!device_lines_named(&sent, "rio"), "{sent}");
+    keeps_the_projects_lines(map, &kept);
+    for (what, list) in [("io.map", &kept), ("the list sent", &sent)] {
+        assert!(!device_lines_named(list, "rio"), "{what}: {list}");
+        assert!(
+            !lines_of(list)
+                .iter()
+                .any(|l| l.split(' ').nth(1) == Some("valve")),
+            "{what}: {list}"
+        );
+    }
     assert!(
-        !lines_of(&sent)
-            .iter()
-            .any(|l| l.split(' ').nth(1) == Some("valve")),
-        "{sent}"
+        lines_of(&sent).iter().any(|l| l == "out clamp bool line coil:0"),
+        "clamp on line's coil:0 is sent:\n{sent}"
     );
 }
 

@@ -37,10 +37,6 @@ use crate::remote::Fetch;
 /// Skipper's own name.
 const RUNNING_USES_DI_00: &str = "PROGRAM first_time\nVAR_INPUT\n  iologik_e1213_di_00 : BOOL;\nEND_VAR\nVAR_OUTPUT\n  lamp_on : BOOL;\nEND_VAR\nlamp_on := iologik_e1213_di_00;\nEND_PROGRAM\n";
 
-/// What runs on the Skipper now, reading only the drive's `enabled`,
-/// which the project does not rename.
-const RUNNING_USES_ENABLED: &str = "PROGRAM first_time\nVAR_INPUT\n  enabled : BOOL;\nEND_VAR\nVAR_OUTPUT\n  lamp_on : BOOL;\nEND_VAR\nlamp_on := enabled;\nEND_PROGRAM\n";
-
 /// The project's program: the same input under the user's name.
 const PROJECT: &str = "PROGRAM first_time\nVAR_INPUT\n  light_switch : BOOL;\nEND_VAR\nVAR_OUTPUT\n  lamp_on : BOOL;\nEND_VAR\nlamp_on := light_switch;\nEND_PROGRAM\n";
 

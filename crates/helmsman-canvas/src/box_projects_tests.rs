@@ -9725,15 +9725,29 @@ mod skipper_names {
         on_to_the_skipper(b, jar, p)
     }
 
-    /// A deploy under way, carried on as [`to_the_skipper`].
+    /// A deploy under way, carried on as [`to_the_skipper`]. Each read of
+    /// the Skipper's list (`GET /api/io_map`) is answered as a Skipper
+    /// whose list is still `p.node_map` answers it, and the first write
+    /// must come after such a read (dev R1, 2026-11-30: a write goes only
+    /// on a read it compared): the first other call to the Skipper is
+    /// returned.
     pub(super) fn on_to_the_skipper(b: &Bench, jar: &Jar, p: &mut BoxProjects) -> Option<PReq> {
+        let mut read = false;
         for _ in 0..40 {
             let reqs = p.poll();
             if reqs.is_empty() {
                 return None;
             }
             for q in reqs {
+                if skippers_read_answered(p, &q) {
+                    read = true;
+                    continue;
+                }
                 if q.call.on_node() {
+                    assert!(
+                        read,
+                        "a write to the Skipper with no read of its list before it: {q:?}"
+                    );
                     return Some(q);
                 }
                 let a = b.send(jar, &q);
@@ -9741,6 +9755,23 @@ mod skipper_names {
             }
         }
         panic!("the deploy never stopped: {:?}", p.deploy);
+    }
+
+    /// When `q` is a read of the Skipper's list (`GET /api/io_map`), it
+    /// answered as a Skipper whose list is still `p.node_map` answers it.
+    fn skippers_read_answered(p: &mut BoxProjects, q: &PReq) -> bool {
+        if !(q.call.on_node() && q.method == "GET" && q.url == "/api/io_map") {
+            return false;
+        }
+        let mut v = crate::node_api_tests::view();
+        v.io_map = p.node_map.clone().unwrap_or_default();
+        let a = crate::box_projects::Answer {
+            status: 200,
+            retry_after: None,
+            body: helmsman_nodecore::api::io_map(&v).to_string(),
+        };
+        p.answer(q.call.clone(), &a);
+        true
     }
 
     /// The text a Skipper's router reads from the page's map check.
@@ -10385,13 +10416,22 @@ mod skipper_names {
     fn to_the_skipper_logged(b: &Bench, jar: &Jar, p: &mut BoxProjects) -> (Option<PReq>, Vec<(PReq, u16)>) {
         p.deploy();
         let mut log = Vec::new();
+        let mut read = false;
         for _ in 0..40 {
             let reqs = p.poll();
             if reqs.is_empty() {
                 return (None, log);
             }
             for q in reqs {
+                if skippers_read_answered(p, &q) {
+                    read = true;
+                    continue;
+                }
                 if q.call.on_node() {
+                    assert!(
+                        read,
+                        "a write to the Skipper with no read of its list before it: {q:?}"
+                    );
                     return (Some(q), log);
                 }
                 let a = b.send(jar, &q);
@@ -10673,7 +10713,7 @@ mod skipper_names {
         assert!(h.bv().watches_node, "the page watches the Skipper");
         // Every call the page makes, the box's answered by the box, until
         // the first to the Skipper (returned) or quiet.
-        let drive = |h: &mut Harness| -> Option<PReq> {
+        let drive = |h: &mut Harness, reads: bool| -> Option<PReq> {
             for _ in 0..60 {
                 h.frame(vec![]);
                 let reqs = std::mem::take(&mut h.bv().psent);
@@ -10691,6 +10731,19 @@ mod skipper_names {
                     if matches!(q.call, PCall::NodeMapSend { .. } | PCall::DeployModule { .. }) {
                         return Some(q);
                     }
+                    // A read of the Skipper's list before a write (dev R1)
+                    // is answered with the list the Skipper has.
+                    if reads && q.call.on_node() && q.method == "GET" && q.url == "/api/io_map" {
+                        let mut view = crate::node_api_tests::view();
+                        view.io_map = recorded();
+                        let a = crate::box_projects::Answer {
+                            status: 200,
+                            retry_after: None,
+                            body: helmsman_nodecore::api::io_map(&view).to_string(),
+                        };
+                        answers.push((q.call, a));
+                        continue;
+                    }
                     if q.call.on_node() {
                         continue;
                     }
@@ -10703,13 +10756,13 @@ mod skipper_names {
             panic!("the page never went quiet");
         };
         h.press("code deploy");
-        assert!(drive(&mut h).is_none());
+        assert!(drive(&mut h, false).is_none());
         h.wait(0.3);
         assert!(h.app.chrome.rect("deploy sheet").is_some(), "the sheet is up");
         if let Some(r) = h.app.chrome.rect("deploy sheet deploy") {
             h.click(r.center());
         }
-        let sent = drive(&mut h);
+        let sent = drive(&mut h, false);
         assert!(
             sent.is_none(),
             "unread: the Skipper was sent {:?}",
@@ -10719,7 +10772,7 @@ mod skipper_names {
         h.wait(0.3);
         if h.app.chrome.rect("deploy sheet").is_none() {
             h.press("code deploy");
-            assert!(drive(&mut h).is_none());
+            assert!(drive(&mut h, false).is_none());
             h.wait(0.3);
         }
         assert!(
@@ -10732,20 +10785,25 @@ mod skipper_names {
             .state
             .apply(crate::remote::Msg::Got(Fetch::IoMap, Ok(body)), t);
         h.wait(0.3);
-        assert!(drive(&mut h).is_none());
+        assert!(drive(&mut h, true).is_none());
         h.wait(0.3);
         h.press("deploy sheet deploy");
-        let q = drive(&mut h)
+        let q = drive(&mut h, true)
             .unwrap_or_else(|| panic!("read: nothing reached the Skipper: {:?}", h.bv().projects.deploy));
         has_line(&checked_text(&q), MOTOR_LINE);
     }
 
-    /// 3, deployed: the user adds DO-00 of `IO` as `lamp` from + Add I/O;
-    /// the Skipper lists only di:0 on that unit. `lamp` is in the map the
-    /// Skipper is sent, on `IO` at do:0, and no `sim` placeholder stands
-    /// in for it, on the page, on the box or in the map sent.
+    /// 3: the user adds DO-00 of `IO` as `lamp` from + Add I/O; the
+    /// Skipper lists only di:0 on that unit, and the program writes
+    /// `lamp`. Until 2026-11-30 (#684 round two) it was sent on `IO` at
+    /// do:0; dev's W5 (main session, 2026-11-30, card
+    /// `skipper-wrong-unit`) refuses a used point where the Skipper's
+    /// device lists none until it is on the Skipper's own I/O list. So:
+    /// refused before anything reaches the Skipper, naming `lamp`, its
+    /// channel and the Skipper's own list, and no `sim` placeholder stands
+    /// in for it, on the page or on the box.
     #[test]
-    fn a_point_added_on_a_skippers_device_is_deployed_on_it_not_as_a_placeholder() {
+    fn a_used_point_added_on_a_skippers_device_is_refused_by_name_never_a_placeholder() {
         let b = Bench::new();
         let jar = Jar::default();
         let users = "device IO device:moxa-iologik-e1213 192.168.33.60\nin  light_switch bool IO ch:DI-00\nout lamp bool IO ch:DO-00 safe=false\n";
@@ -10764,21 +10822,27 @@ mod skipper_names {
         p.to_node = true;
         let (sent, log) = to_the_skipper_logged(&b, &jar, p);
         let deploy = p.deploy.clone();
+        assert!(
+            sent.is_none(),
+            "the Skipper was sent {sent:?} ({deploy:?}) after {log:?}"
+        );
+        let Deploy::Failed(why) = &deploy else {
+            panic!("refused: {deploy:?}")
+        };
+        let low = why.to_lowercase();
+        assert!(
+            why.contains("lamp")
+                && (why.contains("DO-00") || why.contains("do:0"))
+                && low.contains("skipper's own i/o list"),
+            "names lamp, its channel and the Skipper's own I/O list: {why}"
+        );
+        assert!(crate::skipper_map_tests::rewires(why).is_none(), "{why}");
         assert_eq!(
             io_map(&mut h).as_deref(),
             Some(users),
             "no placeholder for lamp ({deploy:?})"
         );
         assert_eq!(b.json("/api/projects/first_time/files/io.map")["text"], users);
-        let q = sent.unwrap_or_else(|| panic!("nothing reached the Skipper: {deploy:?} after {log:?}"));
-        let text = checked_text(&q);
-        assert!(
-            lines_of(&text)
-                .iter()
-                .any(|l| l.starts_with("out lamp bool IO do:0")),
-            "lamp on IO at do:0:\n{text}"
-        );
-        assert!(!text.contains("lamp bool sim"), "{text}");
     }
 }
 

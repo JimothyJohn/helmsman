@@ -1546,7 +1546,7 @@ fn the_line_the_refusal_and_the_question_leave_the_panels_their_width() {
     held(&h, "the line");
     // And the refusal under it.
     h.bv().projects.deploy = Deploy::Failed(
-        "Not deployed: di_00 is the Skipper's iologik_e1213_di_00 (the same channel): use iologik_e1213_di_00, not di_00, in the program, or rename the Skipper's point; a long reason that must wrap and not widen anything at all".into(),
+        "Not deployed: di_00 is on iologik_e1213 (DI-04, di:4), where the Skipper's list for iologik_e1213 has no point. Add that line to the Skipper's own I/O list first (that restarts the Skipper, which comes back stopped), then deploy again; a long reason that must wrap and not widen anything at all".into(),
     );
     h.wait(0.3);
     assert!(h.app.chrome.rect(REFUSED).is_some(), "the refusal");
@@ -2674,7 +2674,7 @@ fn a_long_project_name_wraps_the_line_and_the_refusal_short_of_the_run_controls(
         );
         h.app.chrome.dock(crate::editor::Pane::Io, true);
         h.bv().projects.deploy = Deploy::Failed(format!(
-            "Not deployed: di_00 is the Skipper's iologik_e1213_di_00 (the same channel): use iologik_e1213_di_00, not di_00, in {LONG_NAME}'s program"
+            "Not deployed: di_00 is on iologik_e1213 (DI-04, di:4), where the Skipper's list for iologik_e1213 has no point. Add that line to the Skipper's own I/O list first, then deploy {LONG_NAME}'s program again"
         ));
         settle(&mut h);
         let at = format!("{}x{}", size.x, size.y);

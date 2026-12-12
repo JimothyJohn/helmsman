@@ -852,7 +852,9 @@ fn apply(r: &mut Rig, fails: bool) {
         );
         r.p().open_file("main.st");
     }
-    apply_on_box(r.h.bv());
+    // A deploy is under way, so the green arrow cannot apply and deploy:
+    // the Apply tick shows and applies (dev 7b50970d, Nick 2026-12-04).
+    apply_by_tick_on_box(r.h.bv());
     if fails {
         r.p().open_file(helmsman_project::IO_MAP);
         r.p().current_mut().unwrap().text = DESCRIBED_MAP.into();
@@ -864,13 +866,58 @@ fn apply(r: &mut Rig, fails: bool) {
 
 /// A Describe change applied during the check or the replay changes the
 /// project: nothing is sent.
+///
+/// With `fails`, the line that makes the placeholder pass fail is itself
+/// typed into io.map while the deploy waits, and that edit stops the
+/// deploy at once, saying the project changed (the feature: any edit of
+/// the open project stops it). No deploy is then under way, so the green
+/// arrow applies and deploys: that deploy is refused, naming the point
+/// and the channel the unit lacks. The line typed back, the first
+/// deploy's late answer comes: still nothing is sent.
 #[track_caller]
 fn an_apply_sends_nothing(fails: bool) {
     for (when, hold) in &BEFORE_THE_SAVE[..2] {
         let case = format!("applied {when}, its placeholder pass fails: {fails}");
         let mut r = described();
         r.deploy_until(*hold);
-        apply(&mut r, fails);
+        if fails {
+            r.p().open_file(helmsman_project::IO_MAP);
+            r.p().current_mut().unwrap().text = format!("{DESCRIBED_MAP}in  bad bool IO ch:DI-99\n");
+            r.p().open_file("main.st");
+            r.steps(1);
+            r.nothing_sent(&case);
+            r.not_busy(&case);
+            let why = r.reason(&case);
+            assert!(
+                why.to_lowercase().contains("chang"),
+                "{case}: the edit stops it: {why}"
+            );
+            // The edit saves the desk (the open tab moved); that save is
+            // answered before the held change is applied.
+            for _ in 0..20 {
+                if !r.h.bv().psent.iter().any(|q| q.method == "PUT") {
+                    break;
+                }
+                r.steps(1);
+            }
+            r.nothing_sent(&case);
+            apply_on_box(r.h.bv());
+            r.steps(4);
+            r.nothing_sent(&case);
+            let why = r.reason(&case);
+            assert!(
+                why.contains("bad") && why.contains("DI-99"),
+                "{case}: the arrow's deploy is refused by name: {why}"
+            );
+            r.p().open_file(helmsman_project::IO_MAP);
+            r.p().current_mut().unwrap().text = DESCRIBED_MAP.into();
+            r.p().open_file("main.st");
+            r.late(*hold);
+            r.nothing_sent(&case);
+            r.not_busy(&case);
+            continue;
+        }
+        apply(&mut r, false);
         r.late(*hold);
         r.nothing_sent(&case);
         r.not_busy(&case);
@@ -1057,12 +1104,12 @@ fn the_copy_drives_nothing(pick: fn(&PReq) -> bool, from_the_sheet: bool, case: 
     assert!(!r.deploy().busy(), "setup: {case}: {:?}", r.deploy());
     r.sk.writes.clear();
     // Another program and another list, saved, so the edits are no part
-    // of the later deploy.
+    // of the later deploy. The list differs by the E1213's name in the
+    // project, which the Skipper is sent (contract C); a new point on a
+    // channel the Skipper lists none for would be left out (W5), so it
+    // would not make another list.
     for (file, text) in [
-        (
-            helmsman_project::IO_MAP,
-            format!("{MAP_IO}in  spare bool IO ch:DI-01\n"),
-        ),
+        (helmsman_project::IO_MAP, MAP_IO.replace(" IO ", " spare ")),
         ("main.st", second()),
     ] {
         r.p().open_file(file);
@@ -1093,7 +1140,13 @@ fn the_copy_drives_nothing(pick: fn(&PReq) -> bool, from_the_sheet: bool, case: 
     r.only_what_was_replayed(case);
     assert!(matches!(r.deploy(), Deploy::Done(_)), "{case}: {:?}", r.deploy());
     assert_eq!(r.sk.view.module.as_ref().unwrap().source, second(), "{case}");
-    assert!(r.sk.view.io_map.contains("spare"), "{case}: {}", r.sk.view.io_map);
+    assert!(
+        lines_of(&r.sk.view.io_map)
+            .iter()
+            .any(|l| l.starts_with("device spare ")),
+        "{case}: the later list is the Skipper's: {}",
+        r.sk.view.io_map
+    );
 }
 
 #[test]
@@ -1215,21 +1268,38 @@ fn a_program_using_a_moved_devices_point_at_the_old_address_is_refused_by_name()
     a_moved_point_is_refused("enabled");
 }
 
-/// A program that uses neither deploys as today, without the moved unit.
+/// A program that uses neither is refused too, before anything is sent:
+/// the project's `drive` has lines and is not the Skipper's drive (dev
+/// round three, Q3, 2026-11-30, later than #684's "deploys as today"). The
+/// refusal names the device, says it is not the Skipper's of that name
+/// and to give it another name, and the moved unit never reaches the
+/// Skipper.
 #[test]
-fn a_program_using_no_point_of_a_moved_device_deploys_as_today() {
+fn a_program_using_no_point_of_a_moved_device_is_refused_naming_the_device() {
+    let case = "no point of the moved device used";
     let mut r = Rig::new(
         &recorded(),
         &[("main.st", MAIN_ST), (helmsman_project::IO_MAP, MOVED)],
     );
     r.p().deploy();
     r.steps(80);
-    assert!(matches!(r.deploy(), Deploy::Done(_)), "{:?}", r.deploy());
-    r.only_what_was_replayed("no point of the moved device");
+    r.nothing_sent(case);
+    r.not_busy(case);
+    let why = r.reason(case);
+    let low = why.to_lowercase();
+    assert!(
+        why.contains("drive") && low.contains("not the skipper's drive") && low.contains("another name"),
+        "{case}: names drive, says it is not the Skipper's and to rename it: {why}"
+    );
     assert!(
         !r.sk.view.io_map.contains("192.168.33.99"),
-        "{}",
+        "{case}: {}",
         r.sk.view.io_map
+    );
+    assert_eq!(
+        text_of(r.p(), helmsman_project::IO_MAP),
+        MOVED,
+        "{case}: io.map as it was"
     );
 }
 

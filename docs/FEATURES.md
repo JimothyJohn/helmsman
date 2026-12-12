@@ -755,7 +755,9 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
     earlier one's comparison.
   - A point left out and kept in io.map keeps its device line with it:
     the io.map saved still loads, means the same devices, and deploying
-    it again goes as the first time did.
+    it again ends as the first time did: the same io.map and Skipper
+    list, the program sent again, and no list sent when the Skipper
+    already has the one the first deploy sent.
   - The program sent is the program checked: an edit in the editor or a
     Describe Apply while the deploy is under way is never sent unchecked
     (the deploy sends the program it checked, or stops and says the
