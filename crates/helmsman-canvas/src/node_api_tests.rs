@@ -1034,3 +1034,41 @@ fn a_skipper_keeps_a_stop_only_if_a_whole_node_info_says_so() {
         assert!(!says(&mut clock, body.clone()), "after a whole one: {body}");
     }
 }
+
+/// An answer that is not a 200 says nothing about the Skipper: the flag is
+/// what "the latest valid 200" said (v2 brief), true or false, and false
+/// before any. Stopping the watch still clears it.
+#[test]
+fn an_answer_that_is_not_a_200_leaves_keeps_stop_as_it_was() {
+    use crate::box_projects::Answer;
+    use crate::skipper_clock::SkipperClock;
+
+    let answer = |clock: &mut SkipperClock, status: u16, body: String| {
+        let a = Answer {
+            status,
+            retry_after: None,
+            body,
+        };
+        clock.node_info(&a, 0.0, 1_795_701_807_000, false);
+        clock.keeps_stop()
+    };
+    let node = |keeps_stop| api::node(&NodeView { keeps_stop, ..view() }, &Settings::default()).to_string();
+    let others = [500, 503, 502, 404, 401, 204, 0];
+    for status in others {
+        let mut clock = SkipperClock::default();
+        assert!(!answer(&mut clock, status, node(true)), "{status} before any 200");
+        assert!(answer(&mut clock, 200, node(true)));
+        assert!(answer(&mut clock, status, node(false)), "{status} after true");
+        assert!(
+            answer(&mut clock, status, String::new()),
+            "{status} after true, no body"
+        );
+        assert!(!answer(&mut clock, 200, node(false)));
+        assert!(!answer(&mut clock, status, node(true)), "{status} after false");
+    }
+    let mut clock = SkipperClock::default();
+    assert!(answer(&mut clock, 200, node(true)));
+    assert!(answer(&mut clock, 503, String::new()));
+    let _ = clock.step(1.0, false);
+    assert!(!clock.keeps_stop(), "the watch ended");
+}

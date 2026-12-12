@@ -1292,31 +1292,75 @@ fn a_node_with_one_record_comes_up_stopped_once() {
     }
 }
 
-/// A Run asked while a Stop's save is in doubt (its write could not be
-/// read back, and the one made again was reported as failed though it
-/// landed) records "running" before the program scans, as every Run does
-/// (the coder list: Run "record 'running' (kept) before Start"). The
-/// harness's scan holds flash to that; found by
-/// `whatever_happens_the_rule_holds`, here made to happen every run.
+/// A Run or Restart asked while a Stop's save is in doubt (its write could
+/// not be read back, and the one made again was reported as failed though
+/// it landed) records "running" before the program scans, as every start
+/// of the stored program does (the coder list: Run "record 'running'
+/// (kept) before Start"), with one write for it and no more. A Stop asked
+/// during that write still wins. The harness's scan holds flash to the
+/// record; found by `whatever_happens_the_rule_holds`.
 #[test]
-fn a_run_asked_while_a_stops_save_is_in_doubt_is_recorded_before_it_scans() {
-    let mut n = Node::new(None);
-    n.ask(Ask::Deploy).unwrap();
-    n.until(is_write);
-    n.go(Flash::Lands, 3);
-    n.ask(Ask::Stop).unwrap();
-    n.until(is_write);
-    n.go(Flash::Unread(false), 3);
-    assert_eq!(n.state().recorded, None);
-    n.ask(Ask::Run).unwrap();
-    n.until(is_write);
-    n.go(Flash::FailsButLands, 3);
-    assert_eq!(n.found().recorded(), Some(true), "flash says stopped");
-    n.drain();
-    let ran = n.answers.contains(&(Ask::Run, Answer::Running { kept: true }));
-    assert_eq!(n.seq.scans(), ran, "{:?}", n.answers);
-    if ran {
-        assert_eq!(n.found().recorded(), Some(false), "it runs; flash says stopped");
+fn a_start_asked_while_a_stops_save_is_in_doubt_is_recorded_before_it_scans() {
+    let in_doubt = |ask: Ask| {
+        let mut n = Node::new(None);
+        n.ask(Ask::Deploy).unwrap();
+        n.until(is_write);
+        n.go(Flash::Lands, 3);
+        n.ask(Ask::Stop).unwrap();
+        n.until(is_write);
+        n.go(Flash::Unread(false), 3);
+        assert_eq!(n.state().recorded, None);
+        n.ask(ask).unwrap();
+        n.until(is_write);
+        n.go(Flash::FailsButLands, 3);
+        assert_eq!(n.found().recorded(), Some(true), "flash says stopped");
+        assert_eq!(n.writes, 3);
+        n
+    };
+    for ask in [Ask::Run, Ask::Restart] {
+        let mut n = in_doubt(ask);
+        n.drain();
+        let ran = n.answers.contains(&(ask, Answer::Running { kept: true }));
+        assert_eq!(n.seq.scans(), ran, "{ask:?}: {:?}", n.answers);
+        if ran {
+            assert_eq!(
+                n.found().recorded(),
+                Some(false),
+                "{ask:?}: it runs; flash says stopped"
+            );
+            assert_eq!(n.writes, 4, "{ask:?}: one write for the start");
+        }
+
+        // A Stop asked while that "running" write is under way.
+        let mut n = in_doubt(ask);
+        let mut running_write = false;
+        for _ in 0..50 {
+            if matches!(n.under_way, Some(Step::Write { stopped: false, .. })) {
+                running_write = true;
+                break;
+            }
+            if !n.go(Flash::Lands, 3) {
+                break;
+            }
+        }
+        assert_eq!(running_write, ran, "{ask:?}");
+        if running_write {
+            n.ask(Ask::Stop).unwrap();
+            n.go(Flash::Lands, 3);
+            n.drain();
+            assert!(!n.seq.scans(), "{ask:?}: the Stop lost: {:?}", n.answers);
+            assert_eq!(n.found().recorded(), Some(true), "{ask:?}");
+            assert!(
+                n.answers.contains(&(Ask::Stop, STOPPED)),
+                "{ask:?}: {:?}",
+                n.answers
+            );
+            let started = n
+                .answers
+                .iter()
+                .any(|a| matches!(a, (k, Answer::Running { .. }) if *k == ask));
+            assert!(!started, "{ask:?}: answered as running: {:?}", n.answers);
+        }
     }
 }
 

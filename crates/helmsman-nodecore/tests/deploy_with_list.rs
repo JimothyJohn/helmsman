@@ -469,3 +469,273 @@ fn the_refusals_come_in_their_order() {
         assert_eq!(reply(&got).status, want, "{list:?} with a program too big");
     }
 }
+
+/// A body that names any top-level key twice is not "that object" (main
+/// session, 2026-12-12): 400 with `error`, whatever the two values are,
+/// before anything else in it is looked at (no 412, 413 or 422 leaks
+/// through, and nothing is taken). A key spelt with escapes is the same
+/// key. The token still comes first. JSON-like text inside a string value
+/// is text, not a key.
+#[test]
+fn a_body_that_names_a_key_twice_is_a_400() {
+    let v = view(ONE, Some(State::Running));
+    let (base, wrong) = (sha(ONE), sha(NEW));
+    // Each field as JSON, so a body can be put together key by key.
+    let s = |x: &str| Json::from(x).to_string();
+    let field = |k: &str, val: &str| format!("{}:{}", s(k), s(val));
+    let obj = |fields: &[String]| format!("{{{}}}", fields.join(","));
+    let name = field("name", "press");
+    let source = field("source", SRC);
+    let new_list = field("io_map", NEW);
+    let same_list = field("io_map", ONE);
+    let right = field("base_io_map_sha256", &base);
+    let wrong_base = field("base_io_map_sha256", &wrong);
+    let huge = field("source", &format!("{SRC}{}", "x".repeat(SLOT_LEN)));
+    let bad_list = field("io_map", "device\n");
+    let twice: Vec<(&str, String)> = vec![
+        (
+            "wrong base, then the right one",
+            obj(&[
+                name.clone(),
+                source.clone(),
+                new_list.clone(),
+                wrong_base.clone(),
+                right.clone(),
+            ]),
+        ),
+        (
+            "right base, then a wrong one",
+            obj(&[
+                name.clone(),
+                source.clone(),
+                new_list.clone(),
+                right.clone(),
+                wrong_base.clone(),
+            ]),
+        ),
+        (
+            "a bad name, then a good one",
+            obj(&[
+                field("name", "a b"),
+                name.clone(),
+                source.clone(),
+                new_list.clone(),
+                right.clone(),
+            ]),
+        ),
+        (
+            "a good name, then a bad one",
+            obj(&[
+                name.clone(),
+                field("name", "a b"),
+                source.clone(),
+                new_list.clone(),
+                right.clone(),
+            ]),
+        ),
+        (
+            "the same name twice",
+            obj(&[
+                name.clone(),
+                name.clone(),
+                source.clone(),
+                new_list.clone(),
+                right.clone(),
+            ]),
+        ),
+        (
+            "the same base twice",
+            obj(&[
+                name.clone(),
+                source.clone(),
+                new_list.clone(),
+                right.clone(),
+                right.clone(),
+            ]),
+        ),
+        (
+            "the same list twice, the one it has",
+            obj(&[
+                name.clone(),
+                source.clone(),
+                same_list.clone(),
+                same_list.clone(),
+                right.clone(),
+            ]),
+        ),
+        (
+            "a list, then another",
+            obj(&[
+                name.clone(),
+                source.clone(),
+                same_list.clone(),
+                new_list.clone(),
+                right.clone(),
+            ]),
+        ),
+        (
+            "a program too big, then one that fits",
+            obj(&[
+                name.clone(),
+                huge.clone(),
+                source.clone(),
+                new_list.clone(),
+                right.clone(),
+            ]),
+        ),
+        (
+            "twice, and a wrong base",
+            obj(&[
+                name.clone(),
+                name.clone(),
+                source.clone(),
+                new_list.clone(),
+                wrong_base.clone(),
+            ]),
+        ),
+        (
+            "twice, and a program too big",
+            obj(&[
+                name.clone(),
+                name.clone(),
+                huge.clone(),
+                new_list.clone(),
+                right.clone(),
+            ]),
+        ),
+        (
+            "twice, and a list that does not read",
+            obj(&[
+                name.clone(),
+                source.clone(),
+                bad_list.clone(),
+                bad_list.clone(),
+                right.clone(),
+            ]),
+        ),
+        (
+            "an escaped name",
+            obj(&[
+                name.clone(),
+                format!(r#""name":{}"#, s("press")),
+                source.clone(),
+                new_list.clone(),
+                right.clone(),
+            ]),
+        ),
+        (
+            "an escaped base, wrong then right",
+            obj(&[
+                name.clone(),
+                source.clone(),
+                new_list.clone(),
+                format!(r#""base_io_map_sha256":{}"#, s(&wrong)),
+                right.clone(),
+            ]),
+        ),
+        (
+            "every key escaped once more",
+            obj(&[
+                name.clone(),
+                source.clone(),
+                new_list.clone(),
+                right.clone(),
+                format!(r#""name":{}"#, s("press")),
+            ]),
+        ),
+        (
+            "whitespace between",
+            format!("{{ {name} ,\n\t{source} , {new_list} , {right} ,\r\n {name} }}"),
+        ),
+        (
+            "an unknown key twice",
+            obj(&[
+                name.clone(),
+                source.clone(),
+                new_list.clone(),
+                right.clone(),
+                r#""x":1"#.into(),
+                r#""x":1"#.into(),
+            ]),
+        ),
+    ];
+    for (what, body) in &twice {
+        let got = handle(&request("POST", "/api/deploy", TOKEN, body), &v, &node());
+        let r = reply(&got);
+        assert_eq!(r.status, 400, "{what}: {body}");
+        let j = body_json(r);
+        assert!(
+            j["error"].as_str().is_some_and(|e| !e.trim().is_empty()),
+            "{what}: {j}"
+        );
+        // The token first.
+        for auth in ["", "Authorization: Bearer nope\r\n"] {
+            let got = handle(&request("POST", "/api/deploy", auth, body), &v, &node());
+            assert_eq!(reply(&got).status, 401, "{what}");
+        }
+        let got = handle(
+            &request("POST", "/api/deploy", TOKEN, body),
+            &v,
+            &Settings::default(),
+        );
+        assert_eq!(reply(&got).status, 403, "{what}");
+    }
+
+    // Keys inside string values are text: a program and a list that hold
+    // what looks like a key twice, or a whole JSON body, still deploy.
+    let tricky =
+        "PROGRAM press\n(* {\"name\":\"a\",\"name\":\"b\"} \"source\": \"io_map\": *)\nEND_PROGRAM\n";
+    let list = format!("{NEW}# \"io_map\": \"io_map\": {{\"base_io_map_sha256\":1}}\n");
+    let body = obj(&[
+        name.clone(),
+        field("source", tricky),
+        field("io_map", &list),
+        right.clone(),
+    ]);
+    let got = handle(&request("POST", "/api/deploy", TOKEN, &body), &v, &node());
+    let want = Effect::DeployMap {
+        name: "press".into(),
+        source: tricky.into(),
+        io_map: list.clone(),
+    };
+    assert_eq!(got, Outcome::Effect(want), "{body}");
+    // Keys that differ only in case, or by a space, are other keys: a key
+    // this route does not take, not the same one twice.
+    for other in [r#""Name":"press""#, r#""name ":"press""#] {
+        let body = obj(&[
+            name.clone(),
+            source.clone(),
+            new_list.clone(),
+            right.clone(),
+            other.into(),
+        ]);
+        let got = handle(&request("POST", "/api/deploy", TOKEN, &body), &v, &node());
+        assert_eq!(reply(&got).status, 400, "{body}");
+    }
+    // Deep nesting in a value does not bring the node down.
+    let deep = format!("{}{}", "[".repeat(5_000), "]".repeat(5_000));
+    let body = format!("{{{name},\"source\":{deep},{new_list},{right}}}");
+    let got = handle(&request("POST", "/api/deploy", TOKEN, &body), &v, &node());
+    assert_eq!(reply(&got).status, 400);
+}
+
+fn body_json(r: &Response) -> Json {
+    body(r)
+}
+
+/// An empty program on a new list is a 400 (kept as it is, main session
+/// 2026-12-12), after the token and the 412, and nothing is taken.
+#[test]
+fn an_empty_program_on_a_new_list_is_a_400_after_the_412() {
+    let v = view(ONE, Some(State::Running));
+    let got = deploy(&v, TOKEN, &ask("press", "", NEW, &sha(ONE)));
+    let r = reply(&got);
+    assert_eq!(r.status, 400);
+    assert!(body(r)["error"].as_str().is_some_and(|e| !e.trim().is_empty()));
+    let got = deploy(&v, TOKEN, &ask("press", "", NEW, &sha(NEW)));
+    assert_eq!(reply(&got).status, 412);
+    assert_eq!(
+        reply(&deploy(&v, "", &ask("press", "", NEW, &sha(ONE)))).status,
+        401
+    );
+}
