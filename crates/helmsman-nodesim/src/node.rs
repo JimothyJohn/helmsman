@@ -461,6 +461,14 @@ impl Sim {
     /// Takes the armed fault of `step` for one request, if there is one
     /// and `takes` says this request uses it.
     pub fn take_fault_if(&self, step: Step, takes: impl FnOnce(Mode) -> bool) -> Option<Mode> {
+        self.take_fault_at(step, takes).map(|(mode, _)| mode)
+    }
+
+    /// As [`Sim::take_fault_if`], with the release count read in the same
+    /// hold of the faults: a `DELETE /faults` after this releases the
+    /// delay ([`Sim::wait_released`]), however late the request gets to
+    /// its wait.
+    pub fn take_fault_at(&self, step: Step, takes: impl FnOnce(Mode) -> bool) -> Option<(Mode, u64)> {
         let mut faults = lock(&self.faults);
         let f = faults.get_mut(&step)?;
         let mode = f.mode;
@@ -471,11 +479,7 @@ impl Sim {
         if f.times == 0 {
             faults.remove(&step);
         }
-        Some(mode)
-    }
-
-    pub fn take_fault(&self, step: Step) -> Option<Mode> {
-        self.take_fault_if(step, |_| true)
+        Some((mode, *lock(&self.released)))
     }
 
     /// The fault a save's own write takes now, if one is armed.
@@ -544,11 +548,12 @@ impl Sim {
     }
 
     /// Waits `ms`, or until `DELETE /faults` or the boot ends.
-    pub fn wait_released(&self, boot: &Boot, ms: u64) {
+    /// Waits `ms`, or until a release after `since` (the count
+    /// [`Sim::take_fault_at`] read), or until the node goes down.
+    pub fn wait_released(&self, boot: &Boot, ms: u64, since: u64) {
         let deadline = Instant::now() + Duration::from_millis(ms);
         let mut g = lock(&self.released);
-        let epoch = *g;
-        while *g == epoch && boot.is_alive() {
+        while *g == since && boot.is_alive() {
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
                 break;
@@ -561,10 +566,15 @@ impl Sim {
         }
     }
 
-    pub fn release_delayed(&self) {
+    /// Clears every fault and releases every delay taken before.
+    pub fn clear_faults(&self) {
+        let mut faults = lock(&self.faults);
+        faults.clear();
         *lock(&self.released) += 1;
+        drop(faults);
         self.release_cv.notify_all();
     }
+
 
     /// Resets the node: every connection ends now, the API stays down for
     /// `reboot_ms`, a hold ends, and the next boot starts from the flash.

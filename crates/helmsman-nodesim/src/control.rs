@@ -127,8 +127,7 @@ fn route(sim: &Arc<Sim>, req: &Request) -> Response {
     match (req.path.as_str(), method) {
         ("/faults", "POST") => arm(sim, &req.body),
         ("/faults", "DELETE") => {
-            lock(&sim.faults).clear();
-            sim.release_delayed();
+            sim.clear_faults();
             Response::json(200, &json!({"cleared": true}))
         }
         ("/devices", "POST") => answer(sim, &req.body),

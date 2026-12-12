@@ -1,6 +1,10 @@
 //! The stand-in Skipper (card `node-sim`): the P4 node's API and behaviour
-//! on loopback, with a control port for tests. It does what the firmware
-//! does today, including what is unsafe about it, and drives no device.
+//! on loopback, with a control port for tests. Every request goes through
+//! `helmsman_nodecore::sequence::Sequence` and the router's reply
+//! builders, as on both firmwares; [`runner::Runner`] carries out each
+//! `Step` the way the P4's does (node.rs:754-1172), on a two-slot flash
+//! ([`flash::Flash`]) judged by reading both slots back. It drives no
+//! device.
 //!
 //! ```text
 //! helmsman-nodesim [--listen ADDR] [--control ADDR] [--token T]
@@ -12,35 +16,43 @@
 //! docs/ARCHITECTURE.md has the map of what follows the firmware where.
 //!
 //! Where the stand-in is not the firmware:
-//! - The settings record is the factory one with the token from `--token`;
-//!   a settings save answers 500 and changes nothing (a save that took would
-//!   move the node's address). The firmware writes it and restarts.
+//! - It keeps listening on `--listen` whatever a saved settings record says
+//!   about the address or the API port; a DHCP setting reports no address
+//!   (there is no lease), where the P4 waits for its link.
+//! - A `half` fault on the save step is not taken by a settings save (the
+//!   settings record is one copy, as flash.rs writes it): it stays armed
+//!   for the next list or deploy-with-list frame.
 //! - A firmware update answers 404, as a board with one app slot does; the
 //!   P4 has two slots and fetches the image.
 //! - There are no device links. Each device is up unless the control port
-//!   says otherwise (a Modbus device with no points stays unknown), real
-//!   inputs stay zero (a sim input takes what `PUT /api/signals` sets), and
-//!   the driven outputs are written to no device. No Modbus server on 502
-//!   (the share binding still runs), no beacon, no report line, no trial.
+//!   says otherwise (a Modbus device with no points stays unknown); a link
+//!   follows its answer within a scan tick, so a Stop's zeros are
+//!   `answered` or `sent` a tick after they are due. Real inputs stay zero,
+//!   the driven outputs go to no device. No Modbus server on 502 (the
+//!   share binding still runs), no beacon, no trial.
 //! - The scan loop is a host thread on a 10 ms sleep, not the esp-rtos
 //!   executor: timing, lateness and overrun counts say nothing about the
-//!   board. The firmware's single executor cannot run a request between a
-//!   scan loop taking it and publishing its result; `Boot::applying` stands
-//!   in for that.
+//!   board. Hold `step` stands in for the single executor (nothing on the
+//!   API port runs during a slow step); without it requests and scans
+//!   interleave as threads do. A held step does its work only at release,
+//!   so a power cycle during the hold leaves it undone.
+//! - Any reset ends a hold, a planned one included (the brief says a power
+//!   cycle does).
+//! - `drop` and `delay` on the save step apply to the list or settings
+//!   save request; `refuse`, `refuse_written` and `half` to its frame or
+//!   settings write. The deploy step's faults also apply to
+//!   `POST /api/deploy`.
+//! - The comms check reads uptime, not the clock `POST /clock` moves, and
+//!   takes about a millisecond a device; the board dials, waits its turn
+//!   after a silent device (dial.rs) and can take seconds.
 //! - `helmsman-iec` is the std build here, the `libm` one on the board: a
 //!   float function can differ in the last bits.
-//! - Heap figures are 0, the board name, MAC and address are fixed.
+//! - Heap figures are 0, the board name and MAC are fixed.
 //! - A reset is `--reboot-ms` of a closed API port, not a boot (no link
-//!   wait). The flash never fails, except that a program or map that does
-//!   not fit the slot (`helmsman_nodecore::program::encode`) is refused as
-//!   on the board.
+//!   wait). `--io-map` alone seeds one record (the boot's stopped write
+//!   adds the second); `--program` seeds two, as the bench seed does.
 //! - A fifth connection is accepted and closed unanswered; the board
 //!   refuses it. `drop` closes the connection; the board has no such step.
-//! - A check takes about a millisecond a device; the board dials, waits
-//!   its turn after a silent device (dial.rs) and can take seconds.
-//! - A stored program or map that no longer compiles or parses is reported
-//!   on stderr and the node boots without it (the factory map), as the
-//!   firmware prints to its serial line.
 #![forbid(unsafe_code)]
 
 extern crate alloc;
@@ -56,7 +68,7 @@ mod runner;
 /// needs only helmsman-iec and helmsman-nodecore, so the stand-in runs the
 /// code the node runs. Some of it only the firmware calls.
 #[path = "../../helmsman-node-p4/src/bind.rs"]
-#[allow(dead_code)]
+#[allow(dead_code, reason = "clear_share_outputs has no caller in the firmware either")]
 mod bind;
 
 use std::collections::HashMap;
@@ -127,7 +139,7 @@ fn parse_args(args: &[String]) -> Result<Config, String> {
     };
     let mut it = args.iter();
     while let Some(arg) = it.next() {
-        if !arg.starts_with("--") {
+        if !arg.starts_with('-') {
             return Err(String::from(
                 "unexpected argument (not shown); every value follows its flag",
             ));

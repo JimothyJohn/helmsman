@@ -124,11 +124,11 @@ fn serve(sim: &Arc<Sim>, boot: &Arc<Boot>, mut stream: TcpStream) {
                 && segments[..2] == ["api", "modules"]
                 && r.status == 200;
             let r = if is_module_read {
-                match sim.take_fault(Step::Module) {
-                    Some(Mode::Refuse) => Response::error(404, "no such module on this node"),
-                    Some(Mode::Drop) => return,
-                    Some(Mode::Delay(ms)) => {
-                        sim.wait_released(boot, ms);
+                match sim.take_fault_at(Step::Module, |_| true) {
+                    Some((Mode::Refuse, _)) => Response::error(404, "no such module on this node"),
+                    Some((Mode::Drop, _)) => return,
+                    Some((Mode::Delay(ms), since)) => {
+                        sim.wait_released(boot, ms, since);
                         r
                     }
                     _ => r,
@@ -313,20 +313,20 @@ fn store_read<R>(sim: &Sim, boot: &Boot, f: impl FnOnce(&crate::flash::Flash) ->
 /// the node went down under.
 fn perform(sim: &Arc<Sim>, boot: &Arc<Boot>, effect: Effect) -> Option<Response> {
     let fault = match &effect {
-        Effect::Deploy { .. } | Effect::DeployMap { .. } => sim.take_fault(Step::Deploy),
-        Effect::Control { .. } => sim.take_fault(Step::Control),
-        Effect::CheckIoMap { .. } => sim.take_fault(Step::Check),
+        Effect::Deploy { .. } | Effect::DeployMap { .. } => sim.take_fault_at(Step::Deploy, |_| true),
+        Effect::Control { .. } => sim.take_fault_at(Step::Control, |_| true),
+        Effect::CheckIoMap { .. } => sim.take_fault_at(Step::Check, |_| true),
         // A save's refusals go to its write (the runner); the request
         // takes only a drop or a delay.
         Effect::SaveIoMap { .. } | Effect::SaveSettings { .. } => {
-            sim.take_fault_if(Step::Save, |m| matches!(m, Mode::Drop | Mode::Delay(_)))
+            sim.take_fault_at(Step::Save, |m| matches!(m, Mode::Drop | Mode::Delay(_)))
         }
         _ => None,
     };
     let delay = match fault {
-        Some(Mode::Drop) => return None,
-        Some(Mode::Refuse) => return Some(router::check_not_started("a check is already running")),
-        Some(Mode::Delay(ms)) => Some(ms),
+        Some((Mode::Drop, _)) => return None,
+        Some((Mode::Refuse, _)) => return Some(router::check_not_started("a check is already running")),
+        Some((Mode::Delay(ms), since)) => Some((ms, since)),
         _ => None,
     };
     let reply = match effect {
@@ -394,8 +394,8 @@ fn perform(sim: &Arc<Sim>, boot: &Arc<Boot>, effect: Effect) -> Option<Response>
         }
         Effect::SaveIoMap { text, page } => save_io_map(sim, boot, &text, page)?,
     };
-    if let Some(ms) = delay {
-        sim.wait_released(boot, ms);
+    if let Some((ms, since)) = delay {
+        sim.wait_released(boot, ms, since);
     }
     boot.is_alive().then_some(reply)
 }
