@@ -492,6 +492,10 @@ fn a_body_that_names_a_key_twice_is_a_400() {
     let wrong_base = field("base_io_map_sha256", &wrong);
     let huge = field("source", &format!("{SRC}{}", "x".repeat(SLOT_LEN)));
     let bad_list = field("io_map", "device\n");
+    // A JSON escape of one character, the backslash made here so that no
+    // tool on the way decodes it in this file.
+    let u = |c: char| format!("{}u{:04x}", char::from(92), u32::from(c));
+    let all = |k: &str| format!("\"{}\"", k.chars().map(u).collect::<String>());
     let twice: Vec<(&str, String)> = vec![
         (
             "wrong base, then the right one",
@@ -617,7 +621,7 @@ fn a_body_that_names_a_key_twice_is_a_400() {
             "an escaped name",
             obj(&[
                 name.clone(),
-                format!(r#""name":{}"#, s("press")),
+                format!("\"n{}me\":{}", u('a'), s("press")),
                 source.clone(),
                 new_list.clone(),
                 right.clone(),
@@ -629,7 +633,7 @@ fn a_body_that_names_a_key_twice_is_a_400() {
                 name.clone(),
                 source.clone(),
                 new_list.clone(),
-                format!(r#""base_io_map_sha256":{}"#, s(&wrong)),
+                format!("\"base_io_map_sha{}{}{}\":{}", u('2'), u('5'), u('6'), s(&wrong)),
                 right.clone(),
             ]),
         ),
@@ -640,7 +644,7 @@ fn a_body_that_names_a_key_twice_is_a_400() {
                 source.clone(),
                 new_list.clone(),
                 right.clone(),
-                format!(r#""name":{}"#, s("press")),
+                format!("{}:{}", all("name"), s("press")),
             ]),
         ),
         (
@@ -659,6 +663,9 @@ fn a_body_that_names_a_key_twice_is_a_400() {
             ]),
         ),
     ];
+    let escaped = format!("{}u00", char::from(92));
+    let with_escapes = twice.iter().filter(|(_, b)| b.contains(&escaped)).count();
+    assert_eq!(with_escapes, 3, "the escaped keys are escaped in the body");
     for (what, body) in &twice {
         let got = handle(&request("POST", "/api/deploy", TOKEN, body), &v, &node());
         let r = reply(&got);
