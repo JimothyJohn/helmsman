@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc abe8d984e919fc5b97d2ec1d5c1caf303bcea1ba5d6406c1726a54af8c0c42ed # shrinks to record = None, ops = [Ask(Deploy), Go(Lands, 0), Go(Lands, 26), Go(Lands, 0), Go(Lands, 0), Go(Lands, 0), Go(Lands, 0), Go(Lands, 0), Ask(Stop), Go(Lands, 0), Go(Lands, 0), Go(Lands, 0), Go(Unread(false), 0), Ask(Run), Go(Lands, 0), Go(FailsButLands, 0), Fault]

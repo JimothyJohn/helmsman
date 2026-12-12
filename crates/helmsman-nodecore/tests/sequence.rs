@@ -1157,11 +1157,30 @@ fn a_node_with_no_record_saves_restarts_and_takes_its_first_program() {
     assert!(!n.seq.scans());
 }
 
-/// A power cut at every step of a node's first deploy, and a Stop: it
-/// starts only from two whole writes, and the second never says "running"
-/// once a Stop is in.
+/// A power cut at every step of a node's first deploy, and a Stop: what a
+/// boot finds counts (is a good record) only from two whole writes, and
+/// the second never says "running" once a Stop is in. The boot itself
+/// rewrites a lone record as stopped (the coder list's boot table, column
+/// "Doubt": write "stopped", why `doubt`), and that second record makes
+/// the pair whole: stopped, never started.
 #[test]
 fn a_first_deploy_cut_or_stopped_at_any_step_never_starts_by_half() {
+    let came_up = |n: &Node, writes: usize, at: &str| {
+        assert!(!n.seq.scans(), "{at}");
+        match writes {
+            0 => assert!(matches!(n.found(), Found::Blank), "{at}: {:?}", n.found()),
+            1 => {
+                let good = matches!(n.found(), Found::Good(ref s) if s.source == source(1) && s.stopped);
+                assert!(
+                    good,
+                    "{at}: the lone record, rewritten as stopped: {:?}",
+                    n.found()
+                );
+                assert_eq!(says(n), (Why::Doubt, true), "{at}");
+            }
+            _ => assert_eq!(n.found().recorded(), Some(true), "{at}"),
+        }
+    };
     for steps in 0..14 {
         let mut n = Node::new(None);
         n.ask(Ask::Deploy).unwrap();
@@ -1169,10 +1188,11 @@ fn a_first_deploy_cut_or_stopped_at_any_step_never_starts_by_half() {
             n.go(Flash::Lands, 3);
         }
         let (writes, under_way) = (n.writes, n.under_way);
-        n.reboot(POWER);
-        assert!(!n.seq.scans(), "{steps} steps, at {under_way:?}");
+        let at = format!("{steps} steps, at {under_way:?}");
         let whole = matches!(n.found(), Found::Good(ref s) if s.source == source(1));
-        assert_eq!(whole, writes == 2, "{steps} steps, at {under_way:?}");
+        assert_eq!(whole, writes == 2, "{at}: what a boot finds");
+        n.reboot(POWER);
+        came_up(&n, writes, &at);
         if writes < 2 {
             assert_eq!(n.ask_now(Ask::Deploy), Answer::Running { kept: true });
         }
@@ -1181,14 +1201,23 @@ fn a_first_deploy_cut_or_stopped_at_any_step_never_starts_by_half() {
         for nth in 1..=2 {
             let mut n = Node::new(None);
             n.ask(Ask::Deploy).unwrap();
-            for k in 1..=nth {
+            for _ in 1..nth {
                 n.until(is_write);
-                n.go(if k == nth { cut } else { Flash::Lands }, 3);
+                n.go(Flash::Lands, 3);
             }
+            n.until(is_write);
+            // The cut, as `go` makes it, with a look at what the boot finds.
+            let Some(Step::Write { what, stopped }) = n.under_way.take() else {
+                unreachable!()
+            };
+            n.write(what, stopped, cut);
             let whole = nth == 2 && matches!(cut, Flash::CutAfter);
-            assert!(!n.seq.scans(), "{cut:?} in write {nth}");
             let counts = matches!(n.found(), Found::Good(_));
-            assert_eq!(counts, whole, "{cut:?} in write {nth}");
+            let at = format!("{cut:?} in write {nth}");
+            assert_eq!(counts, whole, "{at}: what a boot finds");
+            let landed = nth - 1 + usize::from(matches!(cut, Flash::CutAfter));
+            n.reboot(POWER);
+            came_up(&n, landed, &at);
         }
     }
     // During the first write, and between the two.
@@ -1260,6 +1289,34 @@ fn a_node_with_one_record_comes_up_stopped_once() {
         assert_eq!(n.ask_now(Ask::Run), Answer::Running { kept: true });
         assert!(matches!(n.found(), Found::Good(ref s) if !s.stopped));
         assert_eq!(n.writes, 2);
+    }
+}
+
+/// A Run asked while a Stop's save is in doubt (its write could not be
+/// read back, and the one made again was reported as failed though it
+/// landed) records "running" before the program scans, as every Run does
+/// (the coder list: Run "record 'running' (kept) before Start"). The
+/// harness's scan holds flash to that; found by
+/// `whatever_happens_the_rule_holds`, here made to happen every run.
+#[test]
+fn a_run_asked_while_a_stops_save_is_in_doubt_is_recorded_before_it_scans() {
+    let mut n = Node::new(None);
+    n.ask(Ask::Deploy).unwrap();
+    n.until(is_write);
+    n.go(Flash::Lands, 3);
+    n.ask(Ask::Stop).unwrap();
+    n.until(is_write);
+    n.go(Flash::Unread(false), 3);
+    assert_eq!(n.state().recorded, None);
+    n.ask(Ask::Run).unwrap();
+    n.until(is_write);
+    n.go(Flash::FailsButLands, 3);
+    assert_eq!(n.found().recorded(), Some(true), "flash says stopped");
+    n.drain();
+    let ran = n.answers.contains(&(Ask::Run, Answer::Running { kept: true }));
+    assert_eq!(n.seq.scans(), ran, "{:?}", n.answers);
+    if ran {
+        assert_eq!(n.found().recorded(), Some(false), "it runs; flash says stopped");
     }
 }
 
