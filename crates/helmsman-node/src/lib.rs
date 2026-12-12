@@ -23,3 +23,14 @@ pub mod modbus;
 pub mod server;
 #[cfg(feature = "api")]
 pub mod state;
+
+/// What esp-backtrace calls once the panic message and the backtrace are
+/// on the console: restart. The node comes back with its program loaded
+/// and stopped (no boot starts it), not silent until its reset button is
+/// pressed, which esp-backtrace's default would leave it.
+#[unsafe(no_mangle)]
+extern "Rust" fn custom_halt() -> ! {
+    // Let the console drain first, as on the P4.
+    esp_hal::delay::Delay::new().delay_millis(250);
+    esp_hal::system::software_reset()
+}

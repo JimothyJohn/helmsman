@@ -324,7 +324,7 @@ fn check(shape: Shape, got: &Generated) -> Result<(), String> {
         ));
     }
     let mut frame = vec![0xFF_u8; SLOT_LEN];
-    encode(program.name(), source, map_text, 1, &mut frame)
+    encode(program.name(), source, map_text, false, 1, &mut frame)
         .map_err(|big| format!("the node cannot store it: {big}"))?;
 
     // A port named as a point binds to it, in the port's own direction.

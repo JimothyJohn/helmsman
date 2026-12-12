@@ -1,7 +1,7 @@
 //! What the scan loop, the I/O task and the HTTP server share: the live
-//! image, the module's counters, the device link's state, and the one
-//! slot a request puts a deploy or a control into for the scan loop to
-//! take at its next scan. One blocking mutex (critical section); every
+//! image, the module's counters, the device link's state, and the step
+//! machine requests are taken by and the scan loop carries out. One
+//! blocking mutex (critical section); every
 //! holder copies out and releases, nothing awaits while holding it.
 
 use alloc::string::String;
@@ -13,11 +13,17 @@ use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_time::Instant;
 use helmsman_iec::Program;
 use helmsman_nodecore::api::{self, SignalValue, SignalView, Spread, State, Timing};
-use helmsman_nodecore::router::Control;
+use helmsman_nodecore::outputs::Outputs;
+use helmsman_nodecore::sequence::{Sequence, Ticket};
+use helmsman_nodecore::settings::Settings;
+use helmsman_nodecore::zeros::Zeros;
 
 /// Bytes of the image the I/O task moves each way (the E1213: DI bits in
 /// byte 0 of the inputs, DO bits in byte 0 of the outputs).
 pub const IO_BYTES: usize = 4;
+/// A Stop on this board is written down before its reply, survives any
+/// restart, and no boot starts the program.
+pub const KEEPS_STOP: bool = true;
 /// Scans the timing numbers cover.
 pub const WINDOW: usize = 128;
 
@@ -101,28 +107,28 @@ pub struct DeviceLive {
     pub reconnects: u32,
 }
 
-/// What a request asked the scan loop to do; cleared once done.
-pub enum Pending {
-    /// Compile and run `source` as `name`. The scan loop compiles, not the
-    /// server: the running program is dropped first, so only one compiled
-    /// program and one compile peak are ever in the WROOM's heap at once
-    /// (compiling a second program beside the first ran it out of memory
-    /// on 2026-11-08).
-    Deploy {
+/// What a request taken by the [`Sequence`] carries, kept by its ticket
+/// until the step that needs it. The sequence runs one at a time.
+#[derive(Clone)]
+pub enum Job {
+    /// A program on the list the node has.
+    Deploy { name: String, source: String },
+    /// A program and a new list, written in one frame.
+    DeployMap {
         name: String,
         source: String,
+        map: String,
     },
-    Control(Control),
+    /// A new list.
+    Map(String),
+    /// New settings.
+    Settings(Settings),
 }
 
-/// What became of a deploy: `Ok` runs, `Err` lists the checker's lines
-/// and the previous program runs again (or nothing, if that failed too).
-pub type DeployResult = Result<(), Vec<String>>;
-
-#[derive(Default)]
 pub struct Live {
     pub inputs: [u8; IO_BYTES],
-    pub outputs: [u8; IO_BYTES],
+    /// What the link sends (this board has no shares).
+    pub out: Outputs<IO_BYTES>,
     pub module: ModuleLive,
     pub device: DeviceLive,
     /// The I/O map text the node runs (card node-io-map): what
@@ -132,15 +138,58 @@ pub struct Live {
     /// signals were refreshed.
     pub seq: u64,
     pub at: Option<Instant>,
-    pub pending: Option<Pending>,
-    /// The last control's resulting state, for the request's reply.
-    pub controlled: Option<&'static str>,
-    /// The last deploy's outcome, for the request's reply.
-    pub deployed: Option<DeployResult>,
+    /// The order requests are carried out in; set at boot.
+    pub steps: Option<Sequence>,
+    /// What each taken request carries.
+    pub jobs: Vec<(Ticket, Job)>,
+    /// The program a Stop stopped, named when it was taken.
+    pub stop_names: Vec<(Ticket, Option<String>)>,
+    /// A deploy's checker lines, for its reply.
+    pub refused: Vec<(Ticket, Vec<String>)>,
+    /// A write failed in this boot and left flash holding a record other
+    /// than the one before it, and flash does not hold the loaded program
+    /// on the list it runs on: a list save would pair a list with a
+    /// program nobody ran with it, so it is refused until the restart.
+    pub diverged: bool,
+    /// The last list save was refused by that guard after it stopped the
+    /// program (its reply says so).
+    pub list_refused: bool,
+    /// The zeros' way to the block.
+    pub zeros: Zeros,
+    /// The reply of the request being saved went out.
+    pub flushed: bool,
+    /// Why the stored list cannot run here.
+    pub map_error: Option<String>,
     pub link_up: bool,
     pub ip: Option<[u8; 4]>,
     /// Wall clock minus uptime in ms, set by `PUT /api/time`; RAM only.
     pub clock_offset_ms: Option<u64>,
+}
+
+impl Default for Live {
+    fn default() -> Self {
+        Self {
+            inputs: [0; IO_BYTES],
+            out: Outputs::new(Vec::new()),
+            module: ModuleLive::default(),
+            device: DeviceLive::default(),
+            io_map: String::new(),
+            seq: 0,
+            at: None,
+            steps: None,
+            jobs: Vec::new(),
+            stop_names: Vec::new(),
+            refused: Vec::new(),
+            diverged: false,
+            list_refused: false,
+            zeros: Zeros::new(&[]),
+            flushed: false,
+            map_error: None,
+            link_up: false,
+            ip: None,
+            clock_offset_ms: None,
+        }
+    }
 }
 
 pub type Shared = Mutex<CriticalSectionRawMutex, RefCell<Live>>;
@@ -224,6 +273,9 @@ pub fn view(
             one_block: true,
             check: None,
             firmware: None,
+            keeps_stop: KEEPS_STOP,
+            stopped: live.steps.as_ref().and_then(Sequence::stopped),
+            map_error: live.map_error.clone(),
         }
     })
 }

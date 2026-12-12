@@ -8,7 +8,12 @@
 //! (`http://192.168.127.250:8080/`) sets the name, site, address and token;
 //! a deploy is `PUT /api/modules/{name}` with the ST source and the token
 //! as a bearer. Build-time: `E1213_ADDR` (the block), `NODE_SEED_CHASE=1`
-//! (write the chase program to flash when none is there, for the bench).
+//! (write the chase program to flash, stopped, on a node that never had
+//! one, for the bench).
+//!
+//! No boot starts the program: after a power-on, a planned restart or a
+//! crash the stored program is loaded and shown stopped until Run, Restart
+//! or a deploy (helmsman-nodecore's `runstate` and `sequence`).
 //!
 //! Power rule, until the Waveshare power-over-Ethernet module's isolation is known: never
 //! USB and the Ethernet cable together.
@@ -26,7 +31,7 @@ use embassy_executor::Spawner;
 use embassy_net::udp::{PacketMetadata, UdpSocket};
 use embassy_net::{IpAddress, IpEndpoint, Ipv4Address, Ipv4Cidr, StaticConfigV4};
 use embassy_sync::blocking_mutex::Mutex;
-use embassy_time::{Duration, Instant, Ticker, Timer};
+use embassy_time::{Duration, Instant, Timer, with_timeout};
 use esp_alloc as _;
 use esp_backtrace as _;
 use esp_hal::clock::CpuClock;
@@ -36,13 +41,19 @@ use esp_println::println;
 use esp_storage::FlashStorage;
 use helmsman_iec::{Image, ImageSizes, Program, compile};
 use helmsman_node_p4::report::parse_endpoint;
-use helmsman_node_p4::state::{self, DeviceLive, IO_BYTES, Pending, Shared};
+use helmsman_node_p4::state::{self, DeviceLive, IO_BYTES, Job, Live, Shared};
 use helmsman_node_p4::{beacon, bind, board, check, ethernet, flash, io, ota, server, share_server};
 use helmsman_nodecore::api::State;
-use helmsman_nodecore::iomap::{self, IoMap, Share};
+use helmsman_nodecore::iomap::{self, IoMap, Share, StoredMap};
 use helmsman_nodecore::ioplan::Plan;
-use helmsman_nodecore::router::Control;
+use helmsman_nodecore::outputs::Outputs;
+use helmsman_nodecore::pace;
+use helmsman_nodecore::program::{self as record, Found};
+use helmsman_nodecore::restart;
+use helmsman_nodecore::runstate::{self, Boot, OnFlash};
+use helmsman_nodecore::sequence::{Compiled, Done, Sequence, Step as Next, Ticket, What};
 use helmsman_nodecore::settings::{Net, Settings};
+use helmsman_nodecore::zeros::Zeros;
 use static_cell::StaticCell;
 
 esp_bootloader_esp_idf::esp_app_desc!();
@@ -63,6 +74,8 @@ const E1213_PORT: u16 = 502;
 const SEED_CHASE: bool = option_env!("NODE_SEED_CHASE").is_some();
 
 const SCAN: Duration = Duration::from_millis(10);
+/// How long a save's reply gets to leave before the node restarts.
+const FLUSH_WAIT: Duration = Duration::from_secs(1);
 /// The bench build (`NODE_BENCH=1` at build time, for
 /// scripts/node-capacity-bench.py): the report line comes every second and
 /// carries where a scan's time goes over the whole run ([`Bench`]), and goes
@@ -176,7 +189,11 @@ impl Bench {
         self.late_max = self.late_max.max(late_us);
         if let Some(last) = self.last {
             let gap = u32::try_from(t0.saturating_duration_since(last).as_micros()).unwrap_or(u32::MAX);
-            self.gap_min = if self.gap_min == 0 { gap } else { self.gap_min.min(gap) };
+            self.gap_min = if self.gap_min == 0 {
+                gap
+            } else {
+                self.gap_min.min(gap)
+            };
             self.gap_max = self.gap_max.max(gap);
             let scan = u32::try_from(SCAN.as_micros()).unwrap_or(u32::MAX);
             self.gaps_over += u32::from(gap > 2 * scan);
@@ -252,17 +269,84 @@ async fn main(spawner: Spawner) -> ! {
         Some(s) => flash::boot_settings(s),
         None => Settings::factory(),
     });
+    // Why this boot. No boot starts the program whatever the cause; the
+    // cause is where an autostart rule would look.
+    let cause = restart::cause(restart::Reason::from_code(
+        esp_hal::system::reset_reason().map(|r| r as u32),
+    ));
+    let found = store.as_ref().map_or(Found::Bad, |s| s.found().clone());
+    let saved_map = found.stored().map(|s| s.map.clone()).unwrap_or_default();
+    let map_ok = !matches!(iomap::stored_map(&saved_map, false), StoredMap::Unusable(_));
+    // A record that says running is written down as stopped before the
+    // compile: a crash in it, or any later boot, finds it stopped.
+    let early = runstate::before_compile(&found, cause, map_ok);
+    if early.write
+        && let Some(s) = store.as_mut()
+    {
+        match s.write_flag(true) {
+            Ok(()) => println!("program: written down as stopped before it is loaded"),
+            Err(e) => println!("program: could not write it down as stopped ({e})"),
+        }
+    }
+    if SEED_CHASE
+        && let Some(s) = store.as_mut()
+        && s.found().may_seed()
+    {
+        // Twice, so the two slots hold two records in a row.
+        let seeded = s
+            .write_program("chase", CHASE, true)
+            .and_then(|()| s.write_program("chase", CHASE, true));
+        match seeded {
+            Ok(()) => println!("program: chase seeded to flash, stopped"),
+            Err(e) => println!("program: chase not kept ({e})"),
+        }
+    }
+    let found = store.as_mut().map_or(Found::Bad, |s| s.reread().clone());
+    // The I/O map (card node-io-map): the text kept beside the program,
+    // else the factory map at the build-time block address. A saved map
+    // this board cannot run makes no devices, and nothing starts.
+    let factory_host = parse_endpoint(E1213_ADDR, E1213_PORT).map_or([192, 168, 3, 60], |e| match e.addr {
+        IpAddress::Ipv4(a) => a.octets(),
+    });
+    let saved_map = found.stored().map(|s| s.map.clone()).unwrap_or_default();
+    let mut map_error = None;
+    let map = match iomap::stored_map(&saved_map, false) {
+        StoredMap::Factory => {
+            println!("io map: none on flash; the factory map ({E1213_ADDR}, di0..7, do0..3)");
+            IoMap::factory(factory_host, "rio")
+        }
+        StoredMap::Runs(m) => {
+            println!(
+                "io map: {} device(s), {} point(s)",
+                m.devices.len(),
+                m.points.len()
+            );
+            m
+        }
+        StoredMap::Unusable(why) => {
+            println!(
+                "io map: the saved list cannot run here ({why}); no devices, and nothing starts until another list is saved"
+            );
+            map_error = Some(why);
+            IoMap {
+                devices: alloc::vec::Vec::new(),
+                points: alloc::vec::Vec::new(),
+                shares: alloc::vec::Vec::new(),
+                text: saved_map.clone(),
+            }
+        }
+    };
     let mut program: Option<(String, String, Program)> = None;
-    if let Some(stored) = store.as_ref().and_then(|s| s.program().cloned()) {
-        match compile(&stored.source, SIZES) {
+    match found.stored().filter(|s| !s.source.trim().is_empty()) {
+        Some(stored) if map_error.is_none() => match compile(&stored.source, SIZES) {
             Ok(p) => {
                 println!(
-                    "program: {} ({} bytes) from flash slot {:?}",
+                    "program: {} ({} bytes) from flash slot {:?}, stopped",
                     stored.name,
                     stored.source.len(),
                     stored.slot
                 );
-                program = Some((stored.name, stored.source, p));
+                program = Some((stored.name.clone(), stored.source.clone(), p));
             }
             Err(diags) => {
                 println!("program: the stored program no longer compiles:");
@@ -270,50 +354,19 @@ async fn main(spawner: Spawner) -> ! {
                     println!("  {}: {}", d.pos, d.msg);
                 }
             }
-        }
-    } else if SEED_CHASE {
-        if let Ok(p) = compile(CHASE, SIZES) {
-            if let Some(s) = store.as_mut() {
-                match s.write_program("chase", CHASE) {
-                    Ok(()) => println!("program: chase seeded to flash"),
-                    Err(e) => println!("program: chase not kept ({e})"),
-                }
-            }
-            program = Some((String::from("chase"), String::from(CHASE), p));
-        } else {
-            println!("program: the built-in chase does not compile?!");
-        }
-    } else {
-        println!("program: none; deploy one with PUT /api/modules/{{name}}");
+        },
+        Some(_) => println!("program: not loaded while the list cannot run here"),
+        None => println!("program: none; deploy one with PUT /api/modules/{{name}}"),
     }
-    // The I/O map (card node-io-map): the text kept beside the program,
-    // else the factory map at the build-time block address.
-    let factory_host = parse_endpoint(E1213_ADDR, E1213_PORT).map_or([192, 168, 3, 60], |e| match e.addr {
-        IpAddress::Ipv4(a) => a.octets(),
-    });
-    let stored_map = store
-        .as_ref()
-        .and_then(|s| s.program().map(|p| p.map.clone()))
-        .unwrap_or_default();
-    let map = if stored_map.trim().is_empty() {
-        println!("io map: none on flash; the factory map ({E1213_ADDR}, di0..7, do0..3)");
-        IoMap::factory(factory_host, "rio")
-    } else {
-        match iomap::parse(&stored_map) {
-            Ok(m) => {
-                println!(
-                    "io map: {} device(s), {} point(s)",
-                    m.devices.len(),
-                    m.points.len()
-                );
-                m
-            }
-            Err(e) => {
-                println!("io map: the stored map no longer parses ({e}); the factory map");
-                IoMap::factory(factory_host, "rio")
-            }
-        }
-    };
+    let steps = Sequence::boot(
+        &found,
+        Boot {
+            loads: program.is_some(),
+            map_ok: map_error.is_none(),
+            cause,
+            was_running: early.was_running,
+        },
+    );
     let map: &'static IoMap = MAP.init(map);
     let shares: &'static [Share] = &map.shares;
     let plans: &'static [Plan] = PLANS.init((0..map.devices.len()).map(|k| map.plan(k)).collect());
@@ -346,13 +399,47 @@ async fn main(spawner: Spawner) -> ! {
             .collect();
         live.io_map.clone_from(&map.text);
         live.shares.clone_from(&map.shares);
+        live.out = Outputs::new(map.shares.clone());
+        live.zeros = Zeros::new(&io::kinds(plans));
+        live.map_error = map_error;
+        live.steps = Some(steps);
         if let Some((name, source, p)) = &program {
             live.module.name.clone_from(name);
             live.module.source.clone_from(source);
-            live.module.state = Some(State::Running);
+            live.module.state = Some(State::Stopped);
             live.module.signals = state::signals_of(p, map, &[0; IO_BYTES], &[0; IO_BYTES], &[]);
         }
     });
+
+    // What the boot still has to write down (a record in doubt, a stored
+    // program that did not load), before the network.
+    let mut runner = Runner {
+        shared,
+        store,
+        map,
+        shares,
+        program: None,
+        binds: alloc::vec::Vec::new(),
+        share_binds: alloc::vec::Vec::new(),
+        waiting: None,
+        fresh: false,
+        before: None,
+        boot_list: saved_map.clone(),
+        frame_failed: false,
+    };
+    if let Some((_, _, p)) = program {
+        runner.load(p);
+    }
+    let boot_steps = Instant::now();
+    while boot_steps.elapsed() < Duration::from_secs(3) {
+        if runner.drive() {
+            continue;
+        }
+        if runner.waiting.is_none() {
+            break;
+        }
+        Timer::after(Duration::from_millis(10)).await;
+    }
 
     // The network, as the settings say.
     let addressing = match settings.net {
@@ -382,11 +469,11 @@ async fn main(spawner: Spawner) -> ! {
         phy_reset: peripherals.GPIO51,
     };
     let mac = board::mac_address();
-    let (stack, runner) = match ethernet::init(pins, addressing, seed).await {
+    let (stack, net_runner) = match ethernet::init(pins, addressing, seed).await {
         Ok(parts) => parts,
         Err(e) => halt(&alloc::format!("ethernet init failed: {e:?}")).await,
     };
-    match ethernet::net_task(runner) {
+    match ethernet::net_task(net_runner) {
         Ok(task) => spawner.spawn(task),
         Err(_) => halt("the network task would not spawn").await,
     }
@@ -502,141 +589,52 @@ async fn main(spawner: Spawner) -> ! {
         let _ = log.send_to(ota_line.as_bytes(), to).await;
     }
 
-    // The scan loop.
+    // The scan loop: the steps a request needs, then the scan while the
+    // step machine says the program runs. Paced by `pace::next`, so a
+    // late scan is followed by the next due one, not by a burst.
     let mut image = Image::new(SIZES);
-    let mut running = program.map(|(_, _, p)| p);
-    // The ports bound to the map's points by name (bind.rs), once a load.
-    let mut binds = running
-        .as_ref()
-        .map(|p| bind::binds_of(p, map))
-        .unwrap_or_default();
-    // The same for the map's shares and the program's ports.
-    let mut share_binds = running
-        .as_ref()
-        .map(|p| bind::share_binds_of(p, map))
-        .unwrap_or_default();
-    publish_share_masks(shared, &share_binds, shares);
-    let mut stopped = false;
     let start = Instant::now();
-    let mut ticker = Ticker::every(SCAN);
-    let mut deadline = start + SCAN;
+    let period_us = SCAN.as_micros();
+    let mut due_us = start.as_micros() + period_us;
     let mut last_report = start;
     let mut scan_count: u64 = 0;
     let mut bench = Bench::default();
     loop {
-        ticker.next().await;
+        Timer::at(Instant::from_micros(due_us)).await;
         let t0 = Instant::now();
         assert!(
             !(ota::BREAK && start.elapsed() > Duration::from_secs(12)),
             "NODE_OTA_BREAK: this image is broken on purpose and never confirms"
         );
+        let deadline = Instant::from_micros(due_us);
         let late_us = u32::try_from(t0.saturating_duration_since(deadline).as_micros()).unwrap_or(u32::MAX);
         let was_late = t0 > deadline + SCAN;
-        deadline += SCAN;
         let mut counted = BENCH && bench.start(t0, late_us);
 
-        // What a request asked for.
-        let pending = state::with(shared, |live| live.pending.take());
-        match pending {
-            Some(Pending::Deploy { name, source }) => {
-                // Free the running program first: one compiled program and
-                // one compile peak at a time is all this heap holds.
-                let old_source = state::with(shared, |live| live.module.source.clone());
-                running = None;
-                let result = match compile(&source, SIZES) {
-                    Ok(p) => {
-                        binds = bind::binds_of(&p, map);
-                        share_binds = bind::share_binds_of(&p, map);
-                        publish_share_masks(shared, &share_binds, shares);
-                        running = Some(p);
-                        stopped = false;
-                        state::with(shared, |live| {
-                            live.module.name.clone_from(&name);
-                            live.module.source = source;
-                            live.module.state = Some(State::Running);
-                            live.module.scans = 0;
-                            live.module.late = 0;
-                            live.module.over = 0;
-                            live.module.last_overrun = None;
-                            live.module.exec = state::Ring::default();
-                            live.module.lateness = state::Ring::default();
-                        });
-                        println!("deployed: {name}");
-                        // This scan held the compile: it is not the new run's.
-                        bench = Bench::after_deploy();
-                        counted = false;
-                        Ok(())
-                    }
-                    Err(diags) => {
-                        let errors: alloc::vec::Vec<String> = diags
-                            .iter()
-                            .map(|d| alloc::format!("{}: {}", d.pos, d.msg))
-                            .collect();
-                        // Back to what ran, if it still compiles.
-                        if !old_source.is_empty() {
-                            match compile(&old_source, SIZES) {
-                                Ok(p) => {
-                                    binds = bind::binds_of(&p, map);
-                                    share_binds = bind::share_binds_of(&p, map);
-                                    publish_share_masks(shared, &share_binds, shares);
-                                    running = Some(p);
-                                }
-                                Err(_) => state::with(shared, |live| {
-                                    live.module.state = Some(State::Faulted(String::from(
-                                        "deploy refused and the previous program could not be restored",
-                                    )));
-                                    live.outputs = [0; IO_BYTES];
-                                    bind::clear_share_outputs(&share_binds, shares, &mut live.bank.image);
-                                }),
-                            }
-                        }
-                        println!("deploy refused: {} error(s)", errors.len());
-                        Err(errors)
-                    }
-                };
-                state::with(shared, |live| live.deployed = Some(result));
+        // What the requests need done: a compile or a flash write stalls
+        // this scan, the rest takes no time.
+        for _ in 0..8 {
+            if !runner.drive() {
+                break;
             }
-            Some(Pending::Control(action)) => {
-                let state = match (action, running.as_mut()) {
-                    (Control::Stop, Some(_)) => {
-                        stopped = true;
-                        image.q.fill(0);
-                        "stopped"
-                    }
-                    (Control::Run, Some(_)) => {
-                        stopped = false;
-                        "running"
-                    }
-                    (Control::Restart, Some(p)) => {
-                        p.reset();
-                        image.q.fill(0);
-                        stopped = false;
-                        "running"
-                    }
-                    (_, None) => "unknown",
-                };
-                state::with(shared, |live| {
-                    live.controlled = Some(state);
-                    live.module.state = match state {
-                        "stopped" => Some(State::Stopped),
-                        "running" => Some(State::Running),
-                        _ => live.module.state.clone(),
-                    };
-                    if state == "stopped" {
-                        live.outputs = [0; IO_BYTES];
-                        bind::clear_share_outputs(&share_binds, shares, &mut live.bank.image);
-                    }
-                });
-            }
-            None => {}
+        }
+        if runner.fresh {
+            runner.fresh = false;
+            // This scan held the compile: it is not the new run's.
+            bench = Bench::after_deploy();
+            counted = false;
         }
 
-        if let Some(p) = running.as_mut().filter(|_| !stopped) {
-            let (inputs, bank_in) = state::with(shared, |live| (live.inputs, live.bank.image));
+        let scans = state::with(shared, |live| live.steps.as_ref().is_some_and(Sequence::scans));
+        if let Some(p) = runner.program.as_mut().filter(|_| scans) {
+            let (inputs, bank_in, scan) = state::with(shared, |live| {
+                let scan = live.out.begin(&mut image.q, &mut image.m);
+                (live.inputs, live.out.bank.image, scan)
+            });
             image.i[..IO_BYTES].copy_from_slice(&inputs);
             let now = CoreDuration::from_micros(start.elapsed().as_micros());
-            bind::apply_inputs(&binds, p, map, &inputs);
-            bind::apply_share_inputs(&share_binds, p, shares, &bank_in);
+            bind::apply_inputs(&runner.binds, p, map, &inputs);
+            bind::apply_share_inputs(&runner.share_binds, p, shares, &bank_in);
             let t_program = Instant::now();
             let result = p.scan_at(&mut image, now);
             let t_outputs = Instant::now();
@@ -644,10 +642,9 @@ async fn main(spawner: Spawner) -> ! {
             // into the bank in the same short hold as the rest.
             let mut bank_out = [0u8; helmsman_nodecore::iomap::SHARE_BYTES];
             if result.is_ok() {
-                bind::apply_outputs(&binds, p, map, &mut image.q[..IO_BYTES]);
-                bind::apply_share_outputs(&share_binds, p, shares, &mut bank_out);
+                bind::apply_outputs(&runner.binds, p, map, &mut image.q[..IO_BYTES]);
+                bind::apply_share_outputs(&runner.share_binds, p, shares, &mut bank_out);
             }
-            let share_ok = result.is_ok();
             let t_done = Instant::now();
             let exec_us = u32::try_from(t0.elapsed().as_micros()).unwrap_or(u32::MAX);
             scan_count += 1;
@@ -658,6 +655,8 @@ async fn main(spawner: Spawner) -> ! {
                 state::signals_of(p, map, &inputs, &outputs, &links)
             });
             let faulted = result.as_ref().err().map(|f| alloc::format!("{f}"));
+            let next = pace::next(period_us, due_us, Instant::now().as_micros());
+            let share_binds = &runner.share_binds;
             let t_publish = Instant::now();
             state::with(shared, |live| {
                 live.module.scans += 1;
@@ -667,19 +666,21 @@ async fn main(spawner: Spawner) -> ! {
                     live.module.late += 1;
                     live.module.last_overrun = Some(t0);
                 }
-                if t0.elapsed() > SCAN {
+                if t0.elapsed() > SCAN || next.missed > 0 {
                     live.module.over += 1;
                 }
-                match &faulted {
-                    Some(text) => {
-                        live.module.state = Some(State::Faulted(text.clone()));
-                        live.outputs = [0; IO_BYTES];
-                        bind::clear_share_outputs(&share_binds, shares, &mut live.bank.image);
+                if let Some(text) = &faulted {
+                    // Stopped, zeroed and written down as stopped.
+                    live.module.state = Some(State::Faulted(text.clone()));
+                    live.out.zero();
+                    live.zeros.begin(Instant::now().as_millis());
+                    if let Some(s) = live.steps.as_mut() {
+                        s.fault();
                     }
-                    None => live.outputs = outputs,
-                }
-                if share_ok {
-                    bind::publish_share_outputs(&share_binds, shares, &bank_out, &mut live.bank.image);
+                } else {
+                    live.out.publish(scan, &outputs, |bank| {
+                        bind::publish_share_outputs(share_binds, shares, &bank_out, bank);
+                    });
                 }
                 if let Some(s) = signals {
                     live.module.signals = s;
@@ -696,18 +697,18 @@ async fn main(spawner: Spawner) -> ! {
             }
             if let Some(text) = faulted {
                 println!("fault: {text}");
-                stopped = true;
             }
-        } else if scan_count.is_multiple_of(10) {
-            scan_count += 1;
-            state::with(shared, |live| {
-                live.seq += 1;
-                live.at = Some(t0);
-            });
+            due_us = next.at_us;
         } else {
+            if scan_count.is_multiple_of(10) {
+                state::with(shared, |live| {
+                    live.seq += 1;
+                    live.at = Some(t0);
+                });
+            }
             scan_count += 1;
+            due_us = pace::next(period_us, due_us, Instant::now().as_micros()).at_us;
         }
-
         if last_report.elapsed() >= REPORT_EVERY {
             last_report = Instant::now();
             let (link_up, ip) = match stack.config_v4() {
@@ -742,20 +743,432 @@ async fn main(spawner: Spawner) -> ! {
             }
             println!("{line}");
             if let Some(to) = sink {
-                let _ = log.send_to(line.as_bytes(), to).await;
+                // Never holds the scan up: a line that cannot go at once
+                // is dropped (U11).
+                let _ = with_timeout(Duration::from_millis(1), log.send_to(line.as_bytes(), to)).await;
             }
         }
     }
 }
 
-/// Tells the Modbus server which shares a program's ports make writable
-/// and which have a variable at all.
-fn publish_share_masks(shared: &Shared, binds: &[bind::ShareBind], list: &[Share]) {
-    let (writable, bound) = bind::share_masks(binds, list);
-    state::with(shared, |live| {
-        live.bank.writable = writable;
-        live.bank.bound = bound;
-    });
+/// A step that has to wait: the zeros on their way to the devices, a
+/// reply on its way out, or the flash store while a request holds it.
+#[derive(Clone, Copy)]
+enum Wait {
+    Zeros,
+    Flush(Instant),
+    Again(Next),
+}
+
+/// Carries out the steps [`Sequence::poll`] gives, between scans, and owns
+/// the loaded program.
+struct Runner {
+    shared: &'static Shared,
+    store: &'static server::StoreCell,
+    map: &'static IoMap,
+    shares: &'static [Share],
+    program: Option<Program>,
+    binds: alloc::vec::Vec<bind::Bind>,
+    share_binds: alloc::vec::Vec<bind::ShareBind>,
+    waiting: Option<Wait>,
+    /// A program was compiled this tick: the scan that held it is not the
+    /// new run's.
+    fresh: bool,
+    /// The name and source of the program loaded before the deploy under
+    /// way, which a Restore loads again.
+    before: Option<(String, String)>,
+    /// The list text stored when this boot loaded its list: the list every
+    /// program loaded until the next restart runs with.
+    boot_list: String,
+    /// A request's frame write failed since the last Restore: the Restore
+    /// settles whether flash still holds what it loads.
+    frame_failed: bool,
+}
+
+impl Runner {
+    fn load(&mut self, p: Program) {
+        self.binds = bind::binds_of(&p, self.map);
+        self.share_binds = bind::share_binds_of(&p, self.map);
+        let (writable, bound) = bind::share_masks(&self.share_binds, self.shares);
+        state::with(self.shared, |live| live.out.load(writable, bound));
+        self.program = Some(p);
+    }
+
+    /// One compiled program and one compile peak at a time is all this
+    /// heap holds.
+    fn unload(&mut self) {
+        self.program = None;
+        self.binds.clear();
+        self.share_binds.clear();
+    }
+
+    fn done(&self, done: Done) {
+        state::with(self.shared, |live| {
+            if let Some(s) = live.steps.as_mut() {
+                s.done(done);
+            }
+        });
+    }
+
+    /// Carries out one step; false when there is none to take now.
+    fn drive(&mut self) -> bool {
+        let now = Instant::now();
+        match self.waiting {
+            Some(Wait::Zeros) => {
+                if !state::with(self.shared, |live| live.zeros.over(now.as_millis())) {
+                    return false;
+                }
+                self.waiting = None;
+                self.done(Done::Zeros);
+                return true;
+            }
+            Some(Wait::Flush(since)) => {
+                if !state::with(self.shared, |live| live.flushed) && since.elapsed() < FLUSH_WAIT {
+                    return false;
+                }
+                self.waiting = None;
+                self.done(Done::Flushed);
+                return true;
+            }
+            Some(Wait::Again(step)) => {
+                self.waiting = None;
+                self.slow(step);
+                // Still busy: nothing more to do this tick.
+                return self.waiting.is_none();
+            }
+            None => {}
+        }
+        let step = state::with(self.shared, |live| {
+            let step = live.steps.as_mut()?.poll()?;
+            match step {
+                Next::Zero => {
+                    live.out.zero();
+                    live.zeros.begin(now.as_millis());
+                    if live.module.state == Some(State::Running) {
+                        live.module.state = Some(State::Stopped);
+                    }
+                }
+                Next::Start { reset } => {
+                    if reset {
+                        live.out.restart();
+                    }
+                    live.module.state = Some(State::Running);
+                }
+                Next::Reset => {
+                    println!("restarting, stopped on flash");
+                    esp_hal::system::software_reset();
+                }
+                _ => {}
+            }
+            Some(step)
+        });
+        let Some(step) = step else { return false };
+        match step {
+            Next::Zero | Next::Reset => {}
+            Next::AwaitZeros => self.waiting = Some(Wait::Zeros),
+            Next::Flush => self.waiting = Some(Wait::Flush(now)),
+            Next::Start { reset } => {
+                if reset && let Some(p) = self.program.as_mut() {
+                    p.reset();
+                }
+                println!("program: running");
+            }
+            Next::Fetch(t) => {
+                let fetch = state::with(self.shared, |live| job(live, t));
+                match fetch {
+                    Some(Job::Update(f)) => ota::FETCH.signal(f),
+                    _ => state::with(self.shared, |live| {
+                        if let Some(s) = live.steps.as_mut() {
+                            s.fetched(false);
+                        }
+                    }),
+                }
+            }
+            Next::Compile(_) | Next::Restore | Next::Write { .. } | Next::Change(_) => self.slow(step),
+        }
+        true
+    }
+
+    /// The steps that take the flash store or the heap; a store busy with
+    /// a request is tried again next tick.
+    fn slow(&mut self, step: Next) {
+        let Ok(guard) = self.store.try_lock() else {
+            self.waiting = Some(Wait::Again(step));
+            return;
+        };
+        let done = match step {
+            Next::Compile(t) => Done::Compiled(self.compile(t)),
+            Next::Restore => self.restore(&guard),
+            Next::Write { what, stopped } => Done::Wrote(self.write(&guard, what, stopped)),
+            Next::Change(t) => Done::Changed(self.change(&guard, t)),
+            _ => return,
+        };
+        drop(guard);
+        self.done(done);
+    }
+
+    fn compile(&mut self, t: Ticket) -> Compiled {
+        let Some(j) = state::with(self.shared, |live| job(live, t)) else {
+            return Compiled::Refused {
+                restored: self.program.is_some(),
+            };
+        };
+        let (name, source, map_text, with_map) = match j {
+            Job::Deploy { name, source } => {
+                let text = state::with(self.shared, |live| live.io_map.clone());
+                (name, source, text, false)
+            }
+            Job::DeployMap { name, source, map } => (name, source, map, true),
+            _ => {
+                return Compiled::Refused {
+                    restored: self.program.is_some(),
+                };
+            }
+        };
+        let (old_name, old_source) = state::with(self.shared, |live| {
+            let loaded = live.module.state.is_some();
+            (
+                live.module.name.clone(),
+                if loaded {
+                    live.module.source.clone()
+                } else {
+                    String::new()
+                },
+            )
+        });
+        self.before = (!old_source.trim().is_empty()).then(|| (old_name, old_source.clone()));
+        self.frame_failed = false;
+        self.unload();
+        self.fresh = true;
+        let fits = || {
+            if record::fits(&name, &source, &map_text).is_ok() {
+                Compiled::Fits
+            } else {
+                Compiled::TooBig
+            }
+        };
+        match compile(&source, SIZES) {
+            // A new list's program runs only after the restart that loads
+            // the list; this one is dropped.
+            Ok(p) if with_map => {
+                drop(p);
+                println!("deploy with a new list: {name} compiles; it runs after the restart");
+                fits()
+            }
+            Ok(p) => {
+                self.load(p);
+                state::with(self.shared, |live| {
+                    live.module.name.clone_from(&name);
+                    live.module.source.clone_from(&source);
+                    live.module.state = Some(State::Stopped);
+                    live.module.scans = 0;
+                    live.module.late = 0;
+                    live.module.over = 0;
+                    live.module.last_overrun = None;
+                    live.module.exec = state::Ring::default();
+                    live.module.lateness = state::Ring::default();
+                });
+                println!("deployed: {name}");
+                fits()
+            }
+            Err(diags) => {
+                let errors: alloc::vec::Vec<String> = diags
+                    .iter()
+                    .map(|d| alloc::format!("{}: {}", d.pos, d.msg))
+                    .collect();
+                println!("deploy refused: {} error(s)", errors.len());
+                state::with(self.shared, |live| {
+                    // A reply that timed out never takes its errors back:
+                    // only the last few are kept.
+                    if live.refused.len() >= 4 {
+                        live.refused.remove(0);
+                    }
+                    live.refused.push((t, errors));
+                });
+                // Back to what was loaded, if it still compiles.
+                if !old_source.trim().is_empty()
+                    && let Ok(p) = compile(&old_source, SIZES)
+                {
+                    self.load(p);
+                }
+                Compiled::Refused {
+                    restored: self.program.is_some(),
+                }
+            }
+        }
+    }
+
+    /// The program loaded before the deploy under way, loaded again and
+    /// stopped, on the list it ran with. Kept only when flash holds that
+    /// same program and list: after a frame that failed but landed, flash
+    /// holds the deploy's pair, and its program is never loaded on a list
+    /// it was not deployed with.
+    fn restore(&mut self, cell: &ota::Cell) -> Done {
+        self.unload();
+        let before = self.before.take();
+        let failed = core::mem::take(&mut self.frame_failed);
+        let Some((name, source)) = before else {
+            state::with(self.shared, |live| {
+                // Nothing is loaded, and flash may hold a failed frame's
+                // program.
+                live.diverged |= failed;
+                live.module.state = None;
+                live.module.name.clear();
+                live.module.source.clear();
+            });
+            println!("program: nothing was loaded before the deploy; none is loaded");
+            return Done::Restored {
+                loaded: false,
+                kept: false,
+            };
+        };
+        let stored = cell.borrow().as_ref().and_then(|s| s.program().cloned());
+        let kept = stored
+            .as_ref()
+            .is_some_and(|s| s.name == name && s.source == source && s.map == self.boot_list);
+        // After a failed frame, flash may hold what that frame meant (in one
+        // copy) instead of what is loaded now.
+        if failed && !kept {
+            state::with(self.shared, |live| live.diverged = true);
+        }
+        if let Ok(p) = compile(&source, SIZES) {
+            self.load(p);
+            state::with(self.shared, |live| {
+                live.module.name.clone_from(&name);
+                live.module.source.clone_from(&source);
+                live.module.state = Some(State::Stopped);
+            });
+            if kept {
+                println!("program: {name} loaded again, stopped");
+            } else {
+                println!("program: {name} loaded again, stopped; flash no longer holds it");
+            }
+            Done::Restored { loaded: true, kept }
+        } else {
+            state::with(self.shared, |live| {
+                live.module.state = None;
+                live.module.name.clear();
+                live.module.source.clear();
+            });
+            println!("program: {name} no longer compiles; none is loaded");
+            Done::Restored {
+                loaded: false,
+                kept: false,
+            }
+        }
+    }
+
+    /// Writes a frame, reads both slots back and says what flash holds.
+    fn write(&mut self, cell: &ota::Cell, what: What, stopped: bool) -> OnFlash {
+        let j = match what {
+            What::Stored => None,
+            What::Deploy(t) | What::Map(t) | What::DeployMap(t) => {
+                state::with(self.shared, |live| job(live, t))
+            }
+        };
+        let mut slot = cell.borrow_mut();
+        let Some(s) = slot.as_mut() else {
+            return OnFlash {
+                ok: false,
+                recorded: None,
+                kept: false,
+            };
+        };
+        let before = s.program().map(|p| (p.slot, p.seq));
+        let diverged = state::with(self.shared, |live| live.diverged);
+        let result = match (what, j) {
+            (What::Map(_), _) if diverged => {
+                println!("flash: list not saved; what is stored differs from what runs since a save failed");
+                state::with(self.shared, |live| live.list_refused = true);
+                Err(flash::StoreError::Flash)
+            }
+            (What::Stored, _) => s.write_flag(stopped),
+            // Beside the list this boot runs on, never flash's: after a
+            // frame that failed but landed, flash may hold a list the
+            // program was never loaded with.
+            (What::Deploy(_), Some(Job::Deploy { name, source })) => {
+                s.write_record(&name, &source, &self.boot_list, stopped)
+            }
+            (What::Map(_), Some(Job::Map(text))) => s.write_map(&text, stopped),
+            (What::DeployMap(_), Some(Job::DeployMap { name, source, map })) => {
+                s.write_record(&name, &source, &map, stopped)
+            }
+            _ => Err(flash::StoreError::NoPartition),
+        };
+        if let Err(e) = &result {
+            println!("flash: not written ({e})");
+        }
+        let recorded = s.reread().recorded();
+        // Kept: flash holds the loaded program with the list it runs on.
+        let stored = s
+            .program()
+            .filter(|p| p.map == self.boot_list)
+            .map(|p| (p.name.clone(), p.source.clone()));
+        let loaded = self.program.is_some();
+        let changed = s.program().map(|p| (p.slot, p.seq)) != before;
+        let kept = state::with(self.shared, |live| {
+            let kept = loaded
+                && stored
+                    .as_ref()
+                    .is_some_and(|(n, src)| *n == live.module.name && *src == live.module.source);
+            // A failed write that still changed the record parts flash
+            // from what runs; only a write judged written that leaves flash
+            // holding what runs joins them again.
+            if result.is_err() && changed && !kept {
+                live.diverged = true;
+            } else if result.is_ok() && kept {
+                live.diverged = false;
+            }
+            kept
+        });
+        if result.is_err() && !matches!(what, What::Stored) {
+            self.frame_failed = true;
+        }
+        OnFlash {
+            ok: result.is_ok(),
+            recorded,
+            kept,
+        }
+    }
+
+    fn change(&self, cell: &ota::Cell, t: Ticket) -> bool {
+        match state::with(self.shared, |live| job(live, t)) {
+            Some(Job::Settings(settings)) => {
+                let written = cell
+                    .borrow_mut()
+                    .as_mut()
+                    .map_or(Err(flash::StoreError::NoPartition), |s| {
+                        s.write_settings(&settings)
+                    });
+                if let Err(e) = &written {
+                    println!("settings: not written ({e})");
+                }
+                written.is_ok()
+            }
+            Some(Job::Update(f)) => match ota::select(cell, self.shared) {
+                Ok(()) => {
+                    state::with(self.shared, |live| {
+                        live.fw.fetch =
+                            helmsman_nodecore::ota::status::Fetch::Restarting { sha256: f.sha256 };
+                    });
+                    true
+                }
+                Err(why) => {
+                    println!("ota: not selected ({why})");
+                    state::with(self.shared, |live| {
+                        live.fw.fetch = helmsman_nodecore::ota::status::Fetch::Failed(why);
+                    });
+                    false
+                }
+            },
+            _ => false,
+        }
+    }
+}
+
+/// What the request with this ticket carries.
+fn job(live: &Live, t: Ticket) -> Option<Job> {
+    live.jobs.iter().find(|(k, _)| *k == t).map(|(_, j)| j.clone())
 }
 
 /// Prints the reason and stops.

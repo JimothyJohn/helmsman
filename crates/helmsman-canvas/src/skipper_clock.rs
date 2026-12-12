@@ -51,6 +51,8 @@ pub struct SkipperClock {
     asked: Option<f64>,
     set_at: Option<f64>,
     out: Vec<PReq>,
+    /// The last node info said `"keeps_stop": true`.
+    keeps_stop: bool,
 }
 
 impl SkipperClock {
@@ -74,12 +76,16 @@ impl SkipperClock {
         if a.status != 200 {
             return;
         }
+        // Only a whole node info (its uptime a count) says the Skipper
+        // keeps a Stop; any other 200 says it does not.
+        self.keeps_stop = false;
         let Ok(j) = serde_json::from_str::<Json>(&a.body) else {
             return;
         };
         let Some(uptime_ms) = j["uptime_ms"].as_u64() else {
             return;
         };
+        self.keeps_stop = j["keeps_stop"] == Json::Bool(true);
         let theirs = j["unix_ms"].as_u64();
         self.base = Some(Base {
             uptime_ms,
@@ -97,6 +103,15 @@ impl SkipperClock {
                 &serde_json::json!({ "unix_ms": wall_ms }),
             ));
         }
+    }
+
+    /// The Skipper said it keeps a Stop across any restart (no boot starts
+    /// its program); false until its node info was read. No panel reads
+    /// it yet.
+    #[must_use]
+    #[allow(dead_code)] // what a test reads
+    pub const fn keeps_stop(&self) -> bool {
+        self.keeps_stop
     }
 
     /// The answer to `PUT /api/time`: read the node info again at once.

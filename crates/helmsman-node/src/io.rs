@@ -11,6 +11,8 @@ use embassy_net::{IpEndpoint, Stack};
 use embassy_time::{Duration, Timer};
 use static_cell::StaticCell;
 
+use helmsman_nodecore::zeros::{Request, Round};
+
 use crate::modbus;
 use crate::state::{self, Shared};
 
@@ -56,38 +58,59 @@ pub async fn io_task(
         // the block came up 3.1 or 5.5 s after start, by luck).
         stack.wait_link_up().await;
         let round = embassy_time::Instant::now();
-        let read = if inputs == 0 {
-            Ok(alloc::vec::Vec::new())
-        } else {
-            client.read_discrete_inputs(0, inputs).await
-        };
-        let outputs = state::with(shared, |live| {
-            if let Ok(bits) = &read {
-                let mut bytes = [0u8; 2];
-                for (i, on) in bits.iter().take(usize::from(MAX_POINTS)).enumerate() {
-                    if *on {
-                        bytes[i / 8] |= 1 << (i % 8);
+        // The requests in the order [`Round`] gives: once the outputs were
+        // zeroed, the write goes before the read. The write copies the
+        // outputs and their generation in one lock hold.
+        let mut order = Round::new(usize::from(coils > 0), usize::from(inputs > 0));
+        let mut read: Result<(), modbus::Error> = Ok(());
+        let mut write: Result<(), modbus::Error> = Ok(());
+        loop {
+            let (next, outputs) = state::with(shared, |live| {
+                (order.next(live.zeros.generation()), live.out.get())
+            });
+            match next {
+                None => break,
+                Some(Request::Read(_)) => match client.read_discrete_inputs(0, inputs).await {
+                    Ok(bits) => state::with(shared, |live| {
+                        let mut bytes = [0u8; 2];
+                        for (i, on) in bits.iter().take(usize::from(MAX_POINTS)).enumerate() {
+                            if *on {
+                                bytes[i / 8] |= 1 << (i % 8);
+                            }
+                        }
+                        live.inputs[0] = bytes[0];
+                        live.inputs[1] = bytes[1];
+                    }),
+                    Err(e) => {
+                        read = Err(e);
+                        break;
+                    }
+                },
+                Some(Request::Write(_)) => {
+                    let mut coil_bits = [false; 16];
+                    for (i, c) in coil_bits.iter_mut().enumerate() {
+                        *c = outputs[i / 8] & (1 << (i % 8)) != 0;
+                    }
+                    if let Err(e) = client.write_coils(0, &coil_bits[..usize::from(coils)]).await {
+                        write = Err(e);
+                        break;
                     }
                 }
-                live.inputs[0] = bytes[0];
-                live.inputs[1] = bytes[1];
             }
-            live.outputs
-        });
-        let mut coil_bits = [false; 16];
-        for (i, c) in coil_bits.iter_mut().enumerate() {
-            *c = outputs[i / 8] & (1 << (i % 8)) != 0;
         }
-        let write = if coils == 0 {
-            Ok(())
-        } else {
-            client.write_coils(0, &coil_bits[..usize::from(coils)]).await
-        };
+        // The write answered: those outputs reached the block.
+        if read.is_ok()
+            && write.is_ok()
+            && let Some(g) = order.written()
+        {
+            state::with(shared, |live| live.zeros.went(0, g));
+        }
         state::with(shared, |live| {
             let connects = client.connects;
             live.device.reconnects = connects.saturating_sub(1);
+            live.zeros.link(0, read.is_ok() && write.is_ok());
             match (&read, &write) {
-                (Ok(_), Ok(())) => {
+                (Ok(()), Ok(())) => {
                     live.device.up = Some(true);
                     live.device.error = None;
                 }
@@ -99,7 +122,9 @@ pub async fn io_task(
             }
         });
         let took = round.elapsed();
-        if took < MIN_ROUND {
+        // Zeroed outputs owed to the block go at once.
+        let due = state::with(shared, |live| live.zeros.due(0));
+        if took < MIN_ROUND && !due {
             Timer::after(MIN_ROUND - took).await;
         }
     }

@@ -48,6 +48,9 @@ fn view() -> NodeView {
         one_block: false,
         check: None,
         firmware: None,
+        keeps_stop: false,
+        stopped: None,
+        map_error: None,
     }
 }
 
