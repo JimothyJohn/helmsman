@@ -346,13 +346,22 @@ pub fn show(ctx: &egui::Context, chrome: &mut Chrome, p: Popup, here: &str) -> O
     if matches!(p, Popup::Connecting | Popup::Lost { .. }) {
         // Said, not asked: the page behind stays usable (the last diagram
         // of a lost box is still worth reading), so not a modal.
+        // A window egui has not sized yet is laid out unseen on its first
+        // pass; that pass is discarded and run again, so no frame on the
+        // screen lacks it (a switch from the Monitor's inline notice).
+        let id = egui::Id::unique("box-status");
+        let new = egui::AreaState::load(ctx, id).is_none();
         egui::Window::new("box-status")
+            .id(id)
             .title_bar(false)
             .resizable(false)
             .collapsible(false)
             .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 90.0))
             .order(egui::Order::Foreground)
             .show(ctx, body);
+        if new {
+            ctx.request_discard("the box status window is sized");
+        }
     } else {
         egui::Modal::new(egui::Id::unique("box-popup")).show(ctx, body);
     }

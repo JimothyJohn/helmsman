@@ -1281,6 +1281,7 @@ impl App {
         // What was pressed in the Monitor's notice this frame: taken
         // whatever happens next, so a press never waits for a later one.
         let inline_act = self.monitor.notice_act.take();
+        let drawn = std::mem::take(&mut self.monitor.notice_drawn);
         let Some(b) = &self.boxv else { return };
         if self.source == Source::Box {
             self.watch_from.get_or_insert(now);
@@ -1310,8 +1311,17 @@ impl App {
                 p,
                 crate::box_popup::Popup::Connecting | crate::box_popup::Popup::Lost { .. }
             );
+        // Exactly one of the two in every frame: a switch to the Monitor
+        // made before it drew (it drew no notice) still gets the window
+        // this frame, and a switch away after it drew gets none.
         let pressed = if on_monitor {
             self.monitor.notice = Some((p, here.clone()));
+            if drawn {
+                inline_act
+            } else {
+                show(ctx, &mut self.chrome, p, &here)
+            }
+        } else if drawn {
             inline_act
         } else {
             show(ctx, &mut self.chrome, p, &here)

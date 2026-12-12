@@ -527,6 +527,7 @@ pub struct Transport {
 }
 
 /// The Monitor's own state: which level is shown. Values are the feed's.
+#[allow(clippy::struct_excessive_bools)] // independent flags, as `Chrome`'s are
 #[derive(Default)]
 pub struct Monitor {
     /// The level shown: (program, instance prefix); `None`: every
@@ -565,6 +566,9 @@ pub struct Monitor {
     pub notice: Option<(crate::box_popup::Popup, String)>,
     /// What was pressed in it, for the app to take.
     pub notice_act: Option<crate::box_popup::Act>,
+    /// This frame drew `notice`, for the app to take: a frame that
+    /// switched screens before or after the Monitor drew gets the window.
+    pub notice_drawn: bool,
 }
 
 /// "12 s", "3 min", "2 h".
@@ -941,6 +945,7 @@ impl Monitor {
                         // The reconnect notice: a row of the page.
                         if let Some((p, here)) = self.notice.clone() {
                             self.notice_act = crate::box_popup::inline(ui, chrome, p, &here, k);
+                            self.notice_drawn = true;
                             ui.add_space(10.0 * k);
                         }
                         // Is everything OK, and if not why: the first
