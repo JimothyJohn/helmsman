@@ -130,6 +130,8 @@ mod placeholders_tests;
 mod plant;
 mod playground;
 #[cfg(all(test, not(target_arch = "wasm32")))]
+mod playground_eval_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod playground_tests;
 mod playground_view;
 mod projects;
