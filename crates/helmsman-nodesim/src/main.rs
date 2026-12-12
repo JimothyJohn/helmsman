@@ -33,11 +33,12 @@
 //! - The scan loop is a host thread on a 10 ms sleep, not the esp-rtos
 //!   executor: timing, lateness and overrun counts say nothing about the
 //!   board. Hold `step` stands in for the single executor (nothing on the
-//!   API port runs during a slow step); without it requests and scans
-//!   interleave as threads do. A held step does its work only at release,
+//!   API port runs during a slow step, and a comms check waits); without
+//!   it requests, the check and scans interleave as threads do. A held step does its work only at release,
 //!   so a power cycle during the hold leaves it undone.
 //! - Any reset ends a hold, a planned one included (the brief says a power
-//!   cycle does).
+//!   cycle does). A hold asked for while the node restarts is refused
+//!   (409), so a reset always completes.
 //! - `drop` and `delay` on the save step apply to the list or settings
 //!   save request; `refuse`, `refuse_written` and `half` to its frame or
 //!   settings write. The deploy step's faults also apply to
@@ -236,6 +237,7 @@ fn build(cfg: &Config) -> Result<Arc<Sim>, String> {
         conns: Mutex::new(HashMap::new()),
         advance_ms: AtomicU64::new(0),
         waiting: Mutex::new(None),
+        number: 0,
     });
     let sim = Arc::new(Sim {
         reboot_ms: cfg.reboot_ms,

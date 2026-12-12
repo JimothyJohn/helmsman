@@ -6,6 +6,7 @@
 //! hold) and answered by its ticket, as server.rs:171-563 does; the steps
 //! themselves are the scan loop's ([`crate::runner::Runner`]).
 
+use std::cell::Cell;
 use std::io::{Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::sync::Arc;
@@ -225,46 +226,131 @@ fn events(boot: &Boot, stream: &mut TcpStream) {
     }
 }
 
+/// The test tool's fault for one request: taken only in the lock hold
+/// where the node takes the request, and only when it takes it, so a
+/// request the node refuses uses none up and is answered as the firmware
+/// answers it (brief: "a fault applies only to requests the node would
+/// carry out").
+struct Gate<'a> {
+    sim: Option<&'a Sim>,
+    step: Step,
+    takes: fn(Mode) -> bool,
+    got: Cell<Option<(Mode, u64)>>,
+}
+
+impl<'a> Gate<'a> {
+    fn new(sim: &'a Sim, step: Step, takes: fn(Mode) -> bool) -> Self {
+        Self {
+            sim: Some(sim),
+            step,
+            takes,
+            got: Cell::new(None),
+        }
+    }
+
+    const fn none() -> Self {
+        Self {
+            sim: None,
+            step: Step::Module,
+            takes: |_| false,
+            got: Cell::new(None),
+        }
+    }
+
+    /// Takes the armed fault, if any, for a request the node takes now.
+    fn take(&self) -> Option<Mode> {
+        let got = self.sim?.take_fault_at(self.step, self.takes);
+        self.got.set(got);
+        got.map(|(m, _)| m)
+    }
+
+    /// The request was dropped: closed unanswered, not carried out.
+    fn dropped(&self) -> bool {
+        matches!(self.got.get(), Some((Mode::Drop, _)))
+    }
+
+    fn delay(&self) -> Option<(u64, u64)> {
+        match self.got.get() {
+            Some((Mode::Delay(ms), since)) => Some((ms, since)),
+            _ => None,
+        }
+    }
+}
+
+/// What a take came to: the ticket, a refusal, or a drop by the test tool.
+enum Taken<T> {
+    Yes(T),
+    No(Refused),
+    Dropped,
+}
+
 /// server.rs:171-175.
-fn take(boot: &Boot, ask: Ask, job: Option<Job>) -> Result<Ticket, Refused> {
-    take_seen(boot, ask, job).map(|(t, ..)| t)
+fn take(boot: &Boot, ask: Ask, job: Option<Job>, gate: &Gate) -> Taken<Ticket> {
+    match take_seen(boot, ask, job, gate) {
+        Taken::Yes((t, ..)) => Taken::Yes(t),
+        Taken::No(r) => Taken::No(r),
+        Taken::Dropped => Taken::Dropped,
+    }
 }
 
 /// server.rs:177-182.
-fn take_seen(boot: &Boot, ask: Ask, job: Option<Job>) -> Result<(Ticket, bool, bool), Refused> {
+fn take_seen(boot: &Boot, ask: Ask, job: Option<Job>, gate: &Gate) -> Taken<(Ticket, bool, bool)> {
     let now = boot.node_ms();
-    boot.with(|live| take_locked(live, ask, job, now))
+    boot.with(|live| take_locked(live, ask, job, now, gate))
 }
 
-/// server.rs:184-196.
-fn take_list(boot: &Boot, job: Job) -> Option<Result<Ticket, Refused>> {
+/// server.rs:184-196. `None`: refused, as the stored list differs from
+/// what runs.
+fn take_list(boot: &Boot, job: Job, gate: &Gate) -> Option<Taken<Ticket>> {
     let now = boot.node_ms();
     boot.with(|live| {
         if live.diverged {
             return None;
         }
         live.list_refused = false;
-        Some(take_locked(live, Ask::Save(Save::Map), Some(job), now).map(|(t, ..)| t))
+        Some(
+            match take_locked(live, Ask::Save(Save::Map), Some(job), now, gate) {
+                Taken::Yes((t, ..)) => Taken::Yes(t),
+                Taken::No(r) => Taken::No(r),
+                Taken::Dropped => Taken::Dropped,
+            },
+        )
     })
 }
 
-/// server.rs:198-215.
+/// server.rs:198-215. The step machine is asked on a copy first, so the
+/// test tool's fault is taken only for a request it takes; a dropped one
+/// is never asked for real.
 fn take_locked(
     live: &mut Live,
     ask: Ask,
     job: Option<Job>,
     now: u64,
-) -> Result<(Ticket, bool, bool), Refused> {
-    let steps = live.steps.as_mut().ok_or(Refused::Busy)?;
+    gate: &Gate,
+) -> Taken<(Ticket, bool, bool)> {
+    let Some(steps) = live.steps.as_mut() else {
+        return Taken::No(Refused::Busy);
+    };
+    if gate.sim.is_some() {
+        if let Err(r) = steps.clone().ask(ask, now) {
+            return Taken::No(r);
+        }
+        if gate.take() == Some(Mode::Drop) {
+            return Taken::Dropped;
+        }
+    }
     let running = steps.scans();
     let loaded = live.module.state.is_some();
-    let t = steps.ask(ask, now)?;
+    let t = match steps.ask(ask, now) {
+        Ok(t) => t,
+        Err(r) => return Taken::No(r),
+    };
     if let Some(job) = job {
         live.jobs.clear();
         live.jobs.push((t, job));
     }
     live.flushed = false;
-    Ok((t, running, loaded))
+    Taken::Yes((t, running, loaded))
 }
 
 /// Waits for `ticket`'s answer, up to [`APPLY_TIMEOUT`] of real time, the
@@ -312,31 +398,26 @@ fn store_read<R>(sim: &Sim, boot: &Boot, f: impl FnOnce(&crate::flash::Flash) ->
 /// request the test tool drops (closed unanswered, not carried out) or one
 /// the node went down under.
 fn perform(sim: &Arc<Sim>, boot: &Arc<Boot>, effect: Effect) -> Option<Response> {
-    let fault = match &effect {
-        Effect::Deploy { .. } | Effect::DeployMap { .. } => sim.take_fault_at(Step::Deploy, |_| true),
-        Effect::Control { .. } => sim.take_fault_at(Step::Control, |_| true),
-        Effect::CheckIoMap { .. } => sim.take_fault_at(Step::Check, |_| true),
+    let gate = match &effect {
+        Effect::Deploy { .. } | Effect::DeployMap { .. } => Gate::new(sim, Step::Deploy, |_| true),
+        Effect::Control { .. } => Gate::new(sim, Step::Control, |_| true),
+        Effect::CheckIoMap { .. } => Gate::new(sim, Step::Check, |_| true),
         // A save's refusals go to its write (the runner); the request
         // takes only a drop or a delay.
         Effect::SaveIoMap { .. } | Effect::SaveSettings { .. } => {
-            sim.take_fault_at(Step::Save, |m| matches!(m, Mode::Drop | Mode::Delay(_)))
+            Gate::new(sim, Step::Save, |m| matches!(m, Mode::Drop | Mode::Delay(_)))
         }
-        _ => None,
-    };
-    let delay = match fault {
-        Some((Mode::Drop, _)) => return None,
-        Some((Mode::Refuse, _)) => return Some(router::check_not_started("a check is already running")),
-        Some((Mode::Delay(ms), since)) => Some((ms, since)),
-        _ => None,
+        _ => Gate::none(),
     };
     let reply = match effect {
-        Effect::Deploy { name, source } => deploy(boot, &name, source),
-        Effect::DeployMap { name, source, io_map } => deploy_map(sim, boot, &name, &source, &io_map)?,
-        Effect::Control { name, action } => control(boot, &name, action),
+        Effect::Deploy { name, source } => deploy(boot, &name, source, &gate)?,
+        Effect::DeployMap { name, source, io_map } => deploy_map(sim, boot, &name, &source, &io_map, &gate)?,
+        Effect::Control { name, action } => control(boot, &name, action, &gate)?,
         Effect::SaveSettings { settings, page } => {
-            let t = match take(boot, Ask::Save(Save::Other), Some(Job::Settings(settings))) {
-                Ok(t) => t,
-                Err(r) if page => {
+            let t = match take(boot, Ask::Save(Save::Other), Some(Job::Settings(settings)), &gate) {
+                Taken::Yes(t) => t,
+                Taken::Dropped => return None,
+                Taken::No(r) if page => {
                     return Some(router::settings_not_saved(
                         page,
                         &view(boot),
@@ -344,7 +425,7 @@ fn perform(sim: &Arc<Sim>, boot: &Arc<Boot>, effect: Effect) -> Option<Response>
                         router::refusal(r).1,
                     ));
                 }
-                Err(r) => return Some(router::refused(r)),
+                Taken::No(r) => return Some(router::refused(r)),
             };
             match answer(boot, t) {
                 Some(Answer::Restarting) => router::settings_saved(page, true),
@@ -365,16 +446,24 @@ fn perform(sim: &Arc<Sim>, boot: &Arc<Boot>, effect: Effect) -> Option<Response>
             Response::error(404, "this board cannot update its firmware over the network")
         }
         Effect::CheckIoMap { text, page } => {
+            // The fault is taken only for a check that starts.
             let started = helmsman_nodecore::iomap::parse(&text).is_ok_and(|map| {
                 boot.with(|live| {
                     if live.check.running {
-                        false
-                    } else {
-                        live.check = Check::begin(&map);
-                        true
+                        return false;
+                    }
+                    match gate.take() {
+                        Some(Mode::Drop | Mode::Refuse) => false,
+                        _ => {
+                            live.check = Check::begin(&map);
+                            true
+                        }
                     }
                 })
             });
+            if gate.dropped() {
+                return None;
+            }
             if started {
                 let (sim, boot) = (Arc::clone(sim), Arc::clone(boot));
                 std::thread::spawn(move || crate::node::run_check(&sim, &boot));
@@ -392,24 +481,25 @@ fn perform(sim: &Arc<Sim>, boot: &Arc<Boot>, effect: Effect) -> Option<Response>
             boot.with(|live| live.clock_offset_ms = Some(unix_ms.saturating_sub(up)));
             router::time_set(unix_ms)
         }
-        Effect::SaveIoMap { text, page } => save_io_map(sim, boot, &text, page)?,
+        Effect::SaveIoMap { text, page } => save_io_map(sim, boot, &text, page, &gate)?,
     };
-    if let Some((ms, since)) = delay {
+    if let Some((ms, since)) = gate.delay() {
         sim.wait_released(boot, ms, since);
     }
     boot.is_alive().then_some(reply)
 }
 
 /// server.rs:320-367.
-fn save_io_map(sim: &Sim, boot: &Boot, text: &str, page: bool) -> Option<Response> {
-    let Some(taken) = take_list(boot, Job::Map(text.to_string())) else {
+fn save_io_map(sim: &Sim, boot: &Boot, text: &str, page: bool, gate: &Gate) -> Option<Response> {
+    let Some(taken) = take_list(boot, Job::Map(text.to_string()), gate) else {
         let bad = store_read(sim, boot, |f| matches!(f.found(), Found::Bad))?;
         let why = if bad { UNREADABLE_LIST } else { DIVERGED_LIST };
         return Some(router::io_map_not_saved(page, &view(boot), &boot.settings, why));
     };
     let t = match taken {
-        Ok(t) => t,
-        Err(r) if page => {
+        Taken::Yes(t) => t,
+        Taken::Dropped => return None,
+        Taken::No(r) if page => {
             return Some(router::io_map_not_saved(
                 page,
                 &view(boot),
@@ -417,7 +507,7 @@ fn save_io_map(sim: &Sim, boot: &Boot, text: &str, page: bool) -> Option<Respons
                 router::refusal(r).1,
             ));
         }
-        Err(r) => return Some(router::refused(r)),
+        Taken::No(r) => return Some(router::refused(r)),
     };
     Some(match answer(boot, t) {
         Some(Answer::Restarting) => router::io_map_saved(page, true),
@@ -440,7 +530,7 @@ fn save_io_map(sim: &Sim, boot: &Boot, text: &str, page: bool) -> Option<Respons
 }
 
 /// server.rs:384-416.
-fn deploy(boot: &Boot, name: &str, source: String) -> Response {
+fn deploy(boot: &Boot, name: &str, source: String, gate: &Gate) -> Option<Response> {
     let bytes = source.len();
     let (t, was_running, was_loaded) = match take_seen(
         boot,
@@ -449,15 +539,17 @@ fn deploy(boot: &Boot, name: &str, source: String) -> Response {
             name: name.to_string(),
             source,
         }),
+        gate,
     ) {
-        Ok(t) => t,
-        Err(r) => return router::refused(r),
+        Taken::Yes(t) => t,
+        Taken::No(r) => return Some(router::refused(r)),
+        Taken::Dropped => return None,
     };
     let got = answer(boot, t);
     if got.is_none() {
         let _ = take_errors(boot, t);
     }
-    match got {
+    Some(match got {
         Some(Answer::Running { kept: true }) => router::deployed(name, bytes),
         Some(Answer::Running { kept: false }) => router::deployed_not_kept(
             name,
@@ -470,11 +562,18 @@ fn deploy(boot: &Boot, name: &str, source: String) -> Response {
         }
         Some(Answer::Cancelled | Answer::Stopped { .. }) => router::cancelled("deploy"),
         _ => router::not_finished("deploy"),
-    }
+    })
 }
 
 /// server.rs:418-454.
-fn deploy_map(sim: &Sim, boot: &Boot, name: &str, source: &str, io_map: &str) -> Option<Response> {
+fn deploy_map(
+    sim: &Sim,
+    boot: &Boot,
+    name: &str,
+    source: &str,
+    io_map: &str,
+    gate: &Gate,
+) -> Option<Response> {
     let (t, was_running, was_loaded) = match take_seen(
         boot,
         Ask::DeployMap,
@@ -483,9 +582,11 @@ fn deploy_map(sim: &Sim, boot: &Boot, name: &str, source: &str, io_map: &str) ->
             source: source.to_string(),
             map: io_map.to_string(),
         }),
+        gate,
     ) {
-        Ok(t) => t,
-        Err(r) => return Some(router::refused(r)),
+        Taken::Yes(t) => t,
+        Taken::No(r) => return Some(router::refused(r)),
+        Taken::Dropped => return None,
     };
     let got = answer(boot, t);
     if got.is_none() {
@@ -554,34 +655,43 @@ fn take_errors(boot: &Boot, t: Ticket) -> Vec<String> {
 }
 
 /// server.rs:502-522.
-fn control(boot: &Boot, name: &str, action: Control) -> Response {
+fn control(boot: &Boot, name: &str, action: Control, gate: &Gate) -> Option<Response> {
     if action == Control::Stop {
-        return stop(boot);
+        return stop(boot, gate);
     }
     let ask = if action == Control::Run {
         Ask::Run
     } else {
         Ask::Restart
     };
-    let t = match take(boot, ask, None) {
-        Ok(t) => t,
-        Err(r) => return router::refused(r),
+    let t = match take(boot, ask, None, gate) {
+        Taken::Yes(t) => t,
+        Taken::No(r) => return Some(router::refused(r)),
+        Taken::Dropped => return None,
     };
-    match answer(boot, t) {
+    Some(match answer(boot, t) {
         Some(Answer::Running { .. }) => router::controlled(name, action, "running"),
         Some(Answer::Faulted) => router::faulted_at_start(name, action.name()),
         Some(Answer::NotSaved { stopped_saved }) => router::start_not_saved(name, action, stopped_saved),
         Some(Answer::Cancelled) => router::cancelled(action.name()),
         _ => router::not_finished(action.name()),
-    }
+    })
 }
 
 /// A Stop: taken always; the outputs zeroed in the same lock hold as the
 /// request is taken, and the program it stops named there
 /// (server.rs:524-563).
-fn stop(boot: &Boot) -> Response {
+fn stop(boot: &Boot, gate: &Gate) -> Option<Response> {
     let now = boot.node_ms();
     let t = boot.with(|live| {
+        // The fault is taken in the same hold, for a Stop the node takes.
+        let takes = live
+            .steps
+            .as_ref()
+            .is_some_and(|s| s.clone().ask(Ask::Stop, now).is_ok());
+        if takes && gate.take() == Some(Mode::Drop) {
+            return None;
+        }
         let name = live.module.state.as_ref().map(|_| live.module.name.clone());
         let t = live.steps.as_mut().and_then(|s| s.ask(Ask::Stop, now).ok());
         if t.is_some() && live.module.state == Some(api::State::Running) {
@@ -594,8 +704,11 @@ fn stop(boot: &Boot) -> Response {
         }
         t
     });
+    if gate.dropped() {
+        return None;
+    }
     let Some(t) = t else {
-        return Response::error(500, "the node is not ready to take requests yet");
+        return Some(Response::error(500, "the node is not ready to take requests yet"));
     };
     let got = answer(boot, t);
     let (name, devices) = boot.with(|live| {
@@ -606,11 +719,11 @@ fn stop(boot: &Boot) -> Response {
         (name, devices)
     });
     let Some(name) = name else {
-        return router::nothing_to_stop();
+        return Some(router::nothing_to_stop());
     };
     let outputs: Vec<(&str, Took)> = devices.iter().map(|(d, t)| (d.as_str(), *t)).collect();
-    match got {
+    Some(match got {
         Some(Answer::Stopped { saved }) => router::stopped(&name, saved, &outputs),
         _ => router::stop_pending(&name),
-    }
+    })
 }

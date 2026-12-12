@@ -296,7 +296,7 @@ fn state(sim: &Sim) -> Response {
     });
     Response::json(
         200,
-        &json!({"boots": sim.boots.load(Ordering::SeqCst), "module": module, "run": run, "scans": scans}),
+        &json!({"boots": boot.number, "module": module, "run": run, "scans": scans}),
     )
 }
 
@@ -315,7 +315,9 @@ fn hold(sim: &Sim, body: &[u8]) -> Response {
         Some(Value::String(s)) if s == "step" => Some(Hold::Step),
         _ => return bad("hold is \"store\", \"step\" or null"),
     };
-    sim.set_hold(hold);
+    if !sim.ask_hold(hold) {
+        return Response::error(409, "the node is restarting; ask for a hold once it is back");
+    }
     Response::json(200, &json!({"hold": hold.map(Hold::word)}))
 }
 

@@ -211,6 +211,12 @@ impl Runner {
         *lock(&boot.waiting) = None;
         let sim = Arc::clone(&self.sim);
         let mut flash = lock(&sim.flash);
+        // A boot that ended while this step waited for the store writes
+        // nothing: the next boot may already have read the flash, and the
+        // P4 runs no step of a boot that is gone.
+        if !boot.is_alive() {
+            return;
+        }
         let done = match step {
             Next::Compile(t) => Done::Compiled(self.compile(t)),
             Next::Restore => self.restore(&flash),

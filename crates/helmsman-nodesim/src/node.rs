@@ -398,6 +398,11 @@ pub struct Boot {
     pub advance_ms: AtomicU64,
     /// The slow step held by `POST /scan`, if one is.
     pub waiting: Mutex<Option<&'static str>>,
+    /// This boot's number, from 1 (`GET /state`'s `boots`): carried by
+    /// the boot so one reply never pairs a new count with the boot
+    /// before it, whose state is still the one served until the new boot
+    /// is installed.
+    pub number: u64,
 }
 
 impl Boot {
@@ -440,6 +445,7 @@ pub struct Sim {
     pub faults: Mutex<HashMap<Step, Fault>>,
     pub answers: Mutex<HashMap<String, Answer>>,
     pub log: Mutex<Vec<LogEntry>>,
+    /// Boots started so far: the last boot's `number`.
     pub boots: AtomicU64,
     pub boot: Mutex<Arc<Boot>>,
     pub rebooting: AtomicBool,
@@ -511,6 +517,21 @@ impl Sim {
     pub fn set_hold(&self, hold: Option<Hold>) {
         *lock(&self.hold) = hold;
         self.hold_cv.notify_all();
+    }
+
+    /// `POST /scan`'s hold: false, and nothing set, for a hold asked for
+    /// while the node restarts, which could otherwise stop the next boot
+    /// inside its boot-time steps. Read under the hold's lock, so a reset
+    /// that starts after the check still ends the hold (`reboot`).
+    pub fn ask_hold(&self, hold: Option<Hold>) -> bool {
+        let mut g = lock(&self.hold);
+        if hold.is_some() && self.rebooting.load(Ordering::SeqCst) {
+            return false;
+        }
+        *g = hold;
+        drop(g);
+        self.hold_cv.notify_all();
+        true
     }
 
     /// Waits while the hold is `step`; false when the boot ended first.
@@ -689,7 +710,7 @@ pub fn boot(sim: &Arc<Sim>, cause: Cause) -> Arc<Boot> {
         live.module.state = Some(State::Stopped);
         live.module.signals = signals_of(p, &map, &[0; IO_BYTES], &[0; IO_BYTES], &[]);
     }
-    sim.boots.fetch_add(1, Ordering::SeqCst);
+    let number = sim.boots.fetch_add(1, Ordering::SeqCst) + 1;
     let boot = Arc::new(Boot {
         started: Instant::now(),
         alive: AtomicBool::new(true),
@@ -701,6 +722,7 @@ pub fn boot(sim: &Arc<Sim>, cause: Cause) -> Arc<Boot> {
         conns: Mutex::new(HashMap::new()),
         advance_ms: AtomicU64::new(0),
         waiting: Mutex::new(None),
+        number,
     });
     links(sim, &boot);
     let mut runner = Runner::new(Arc::clone(sim), Arc::clone(&boot), saved_map);
@@ -1001,6 +1023,9 @@ pub fn run_check(sim: &Arc<Sim>, boot: &Arc<Boot>) {
     let text = boot.with(|live| live.check.text.clone());
     if let Ok(map) = iomap::parse(&text) {
         for (k, device) in map.devices.iter().enumerate() {
+            // The check is a task on the P4's one executor (node.rs:526-529):
+            // it waits its turn there, so a `step` hold stalls it too.
+            boot.turn();
             let verdict = if let Some(why) = off_subnet(&boot.settings.net, device.host) {
                 Verdict::Failed(why)
             } else {
@@ -1023,6 +1048,7 @@ pub fn run_check(sim: &Arc<Sim>, boot: &Arc<Boot>) {
             boot.with(|live| live.check.set(k, verdict));
         }
     }
+    boot.turn();
     let now = boot.uptime_ms();
     boot.with(|live| live.check.finish(now));
 }
