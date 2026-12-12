@@ -692,10 +692,12 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
     restarts with both loaded and stopped until Run. A Stop or a power
     cut on the way leaves the old program with the old list, or the new
     with the new, never one with the other's. 400 for anything but that
-    object. The checks come in that order, and a request that fails two
-    gets the first one's answer: the token (401, 403) before the body is
-    read, then 400, then 412 before the list or the program is looked
-    at, then the list's own refusal, then 413.
+    object, a body that names any key twice among them (however the key
+    is spelt with escapes). An empty program on a new list is a 400 too,
+    after the 412. The checks come in that order, and a request that
+    fails two gets the first one's answer: the token (401, 403) before
+    the body is read, then 400, then 412 before the list or the program
+    is looked at, then the list's own refusal, then 413.
   - A program that faults before the answer to its Run, Restart or
     deploy has gone is never answered as running, and its fault is
     recorded as a stop.
@@ -747,7 +749,9 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   - `GET /api/node` says whether a Skipper does all this (`keeps_stop`).
     The page takes a Skipper as one that does not when the field is
     missing or `false`, or when the answer is not a whole node info (no
-    `uptime_ms` count in it), whatever that answer says.
+    `uptime_ms` count in it), whatever that answer says. An answer that
+    is not a 200 changes nothing: the page goes by the last node info
+    it read, until it stops watching that Skipper.
   - Not covered:
     - A crash or a power cut after Stop and before the answer says
       `saved` leaves "running" on flash. No boot starts it now; autostart,
