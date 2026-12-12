@@ -84,7 +84,8 @@ took, or not answered, with the reason. Nothing is written to a device.
 **Download** appears only when every device answered a check of exactly the
 text in the window. Change a single character and it goes until you check
 again. Pressing it sends the map to the Skipper, which saves it and
-restarts; this page reads the new map when the Skipper is back. Checking
+restarts; this page reads the new map when the Skipper is back. The
+program comes back stopped: press Run when the machine is ready. Checking
 and downloading need the Skipper's token in the sign-in panel. A Skipper
 that does not ask its devices says so in the window and takes its map from
 its own page.
@@ -152,6 +153,9 @@ page, enter its token there instead. At least two
 seconds after the last Stop, once the program is confirmed stopped, the button reads
 **Run**: a new press starts it again where it left off. Restart starts it again from its initial values. A deploy
 leaves a stopped program stopped; a box that restarts starts everything.
+A Skipper is the other way round: whatever restarts it (a power cut, a
+saved map or setting, a crash), its program comes back stopped with its
+outputs off, and only Run, Restart or a deploy starts it.
 The box records each one in its audit log, and anyone not signed in as
 an engineer sees neither button. The Editor has the same two buttons
 over the diagram, for every program the box runs. On a box no key

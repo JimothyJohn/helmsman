@@ -1325,7 +1325,9 @@ publishing, or when it is told to (`POST /api/firmware/confirm`). An image
 that boots and then fails to confirm is taken out again by the node: at the
 fourth boot without a confirmation it selects the previous image and
 restarts into that. A bad image therefore costs a few restarts, and the old
-program comes back with the settings, the program and the I/O map it had.
+program comes back with the settings, the program and the I/O map it had,
+stopped (as after any restart: see the next section). An update is taken
+only while no program runs: Stop first, or the node answers 409.
 
 **Once per board, over USB.** The flash layout changes to two 2 MiB program
 slots, the boot selector and a small record of the trial (`partitions.csv`
@@ -1401,6 +1403,63 @@ trial record) runs on the host against simulated flash with
 the power cut at every write of a whole update, in each of the ways a write
 can be cut; the proptests cover hostile URLs, response heads, truncated,
 oversized and corrupted images.
+
+### A Stop survives any restart (2026-12-12)
+
+No boot starts the program. After a power cut, a save that restarts the
+node, an update, a crash or a watchdog, the stored program is loaded and
+shown stopped, with its outputs at zero, until someone presses Run or
+Restart or deploys. Both boards, the P4 and the ESP32; `GET /api/node` says
+`"keeps_stop": true` on a node that does this.
+
+**A Stop is written down before its reply.** The node zeroes its outputs at
+once, waits for the zeros to reach the devices (a Modbus TCP device's
+answer to the write, or an EtherNet/IP packet sent, for at most half a
+second), then writes "stopped" to flash and reads both copies back. The
+reply says whether it was written (`saved`) and, device by device, whether
+the zeros arrived. A Stop is never refused and never waits behind a start.
+
+**Why it is stopped.** `GET /api/node` has `stopped: {"why", "saved"}`, or
+null while the program runs. `why` is one of `asked` (Stop was pressed),
+`fault`, `unexpected_restart` (it was running when the node restarted),
+`recorded` (flash says stopped), `doubt` (flash could not say for certain),
+`map` (the saved list cannot run on this board), `not_loaded` (the stored
+program no longer compiles), `save_failed` (a start could not be written
+down, so it did not start) or `no_program`. `saved` is false when flash
+does not yet say stopped; the node tries again, and a planned restart
+waits until it does.
+
+**Starts are written down first.** Run, Restart and a deploy write
+"running" before the program starts, and a start that cannot be written
+does not happen (500, the program stays stopped). Starts that write are
+limited to a burst of 20, then one a minute, to spare the flash; a Stop is
+never limited. A start's reply comes after the program's first scan, so a
+program that faults at once is answered as faulted.
+
+**A program with a new list, in one go.** `POST /api/deploy` with
+`{"name", "source", "io_map", "base_io_map_sha256"}` (the SHA-256 of the
+list the sender read; 412 and nothing deployed when the node's list has
+changed since) compiles the program, writes program and list together in
+one record, stopped, and restarts the node into them. It comes back
+stopped; press Run. A program that does not compile changes nothing. With
+the list the node already has, it is a plain deploy.
+
+**A saved list this board cannot run** (one that does not read, or more
+than one block on the ESP32) is kept as it is and shown with its reason
+(`GET /api/io_map`, `"error"`). The node makes no devices from it and
+starts nothing until another list is saved. An empty list still means the
+factory list.
+
+**A panic restarts the ESP32 too** (`custom_halt` in its `lib.rs`, as on
+the P4), and it comes back stopped.
+
+Not covered: a hang that no watchdog sees, a CPU exception the panic
+handler does not see, and a drive or other device that keeps doing what it
+last did while the node restarts and its links come back. Not yet measured
+on the bench: how long the zeros take to reach each kind of device, the
+flash write's time, the reset reason each board reports after a power cut,
+the reset button and a panic, and how long one scan can run with a Stop
+waiting (it is bounded only by the program's instruction budget).
 
 ### PROFINET on the P4 (2026-11-11)
 
