@@ -37,14 +37,21 @@
 //!     `eds=` needs a file, `key=` an identity check, and `io_port=`,
 //!     `device_io_port=` and `sweep=` a socket of their own: a node has
 //!     none of those, and says so.
-//! - **Sim points**: `in|out NAME bool|int|real sim [unit=..]`: a
+//! - **Sim points**: `in|out NAME bool|int|real sim [unit=.. min=.. ..]`: a
 //!   placeholder with no device and no address (see "Sim points" below).
 //!   `sim` is a reserved device id, like `box`: `device sim ...` is
 //!   refused. A map may hold sim points and no device at all.
-//! - **Points**: `in|out NAME bool|int|real DEVICE ADDRESS [unit=.. wired=..]`;
+//! - **Points**: `in|out NAME bool|int|real DEVICE ADDRESS [unit=.. min=.. max=.. warn=.. alarm=.. decimals=.. wired=..]`;
 //!   names are ST identifiers, unique without regard to case. Further
 //!   `poll_ms=` and `safe=` options are read and ignored, as they always
-//!   were here. The address is the driver's, as on a box:
+//!   were here. `unit=U` (1 to 16 printable characters) is kept; any other unit
+//!   is ignored, as before. The display options are each at most once
+//!   and for `int` and `real` points only: `min=X max=Y` (the range, min below max), `warn=LO..HI` and
+//!   `alarm=LO..HI` (either side may be empty, not both; the set limits
+//!   rise from the low alarm through the low warning and the high warning
+//!   to the high alarm) and `decimals=N` (0 to 3). The node does nothing
+//!   with them; `GET /api/signals` serves them. The address is the
+//!   driver's, as on a box:
 //!   - Modbus: `in` takes `di:N`, `ir:N[:FMT]` and `hr:N[:FMT]`, `out`
 //!     takes `coil:N` and `hr:N[:FMT]`; `FMT` is `u16 i16 u32 u32sw i32
 //!     i32sw f32 f32sw` (`u16` unless given). `di` and `coil` are bool,
@@ -348,7 +355,29 @@ pub struct Point {
     pub device: usize,
     pub addr: Addr,
     pub at: At,
+    /// The engineering unit (`unit=`), if the line gives one.
+    pub unit: Option<String>,
+    /// How the point is shown (`min=`, `warn=`, ...).
+    pub show: Show,
 }
+
+/// How a point is shown, in its unit: the display range, the warning and
+/// alarm limits and the decimals, each optional.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Show {
+    pub min: Option<f64>,
+    pub max: Option<f64>,
+    pub lo_warn: Option<f64>,
+    pub hi_warn: Option<f64>,
+    pub lo_alarm: Option<f64>,
+    pub hi_alarm: Option<f64>,
+    /// How many decimals to show, 0 to 3.
+    pub decimals: Option<u8>,
+}
+
+// Every number in a `Show` is finite (the parser refuses the rest), so
+// equality is reflexive.
+impl Eq for Show {}
 
 /// An EtherNet/IP device's connection (what a node can ask for).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1028,6 +1057,131 @@ fn enip_point(dir: Dir, ty: Ty, token: &str, link: &EnipLink, n: usize) -> Resul
     })
 }
 
+/// The display options of a point line: `unit=` and the `min=`, `max=`,
+/// `warn=`, `alarm=` and `decimals=` of [`Show`], each at most once. Other
+/// words are not read here.
+/// A `LOW..HIGH` pair, either side optional.
+type Limits = (Option<f64>, Option<f64>);
+
+#[allow(clippy::too_many_lines)] // one check after another
+fn display_options(name: &str, ty: Ty, options: &[&str], n: usize) -> Result<(Option<String>, Show), Bad> {
+    let at = |why: String| bad(n, alloc::format!("{name}: {why}"));
+    let number = |k: &str, v: &str| {
+        v.parse::<f64>()
+            .ok()
+            .filter(|x| x.is_finite())
+            .ok_or_else(|| at(alloc::format!("{k}={v}: not a number")))
+    };
+    let mut unit: Option<String> = None;
+    let (mut min, mut max, mut decimals) = (None, None, None);
+    let (mut warn, mut alarm): (Option<Limits>, Option<Limits>) = (None, None);
+    for opt in options {
+        let Some((k, v)) = opt.split_once('=') else {
+            continue;
+        };
+        let twice = || at(alloc::format!("{k} given twice"));
+        if !matches!(k, "unit" | "min" | "max" | "warn" | "alarm" | "decimals") {
+            continue;
+        }
+        if k != "unit" && ty == Ty::Bool {
+            return Err(at(alloc::format!(
+                "{k}= does not apply: a bool point has no range or limits to show (min, max, warn, alarm and decimals are for int and real points)"
+            )));
+        }
+        match k {
+            "unit" => {
+                // Read as it always was: a unit the box would refuse, or a
+                // second one, is not an error here, the point has no unit.
+                let ok = (1..=16).contains(&v.len()) && v.bytes().all(|b| b.is_ascii_graphic() && b != b'#');
+                if ok && unit.is_none() {
+                    unit = Some(v.to_string());
+                }
+            }
+            "min" => {
+                if min.replace(number(k, v)?).is_some() {
+                    return Err(twice());
+                }
+            }
+            "max" => {
+                if max.replace(number(k, v)?).is_some() {
+                    return Err(twice());
+                }
+            }
+            "decimals" => {
+                let d = v
+                    .parse::<u8>()
+                    .ok()
+                    .filter(|d| *d <= 3 && v.bytes().all(|b| b.is_ascii_digit()))
+                    .ok_or_else(|| at(alloc::format!("decimals={v}: expected 0 to 3")))?;
+                if decimals.replace(d).is_some() {
+                    return Err(twice());
+                }
+            }
+            _ => {
+                let bad_pair = || {
+                    at(alloc::format!(
+                        "{k}={v}: expected LOW..HIGH in the signal's unit; either side may be empty ({k}=..80, {k}=5..) but not both"
+                    ))
+                };
+                let (lo, hi) = v.split_once("..").ok_or_else(bad_pair)?;
+                if lo.is_empty() && hi.is_empty() {
+                    return Err(bad_pair());
+                }
+                let side = |w: &str| {
+                    if w.is_empty() {
+                        Ok(None)
+                    } else {
+                        number(k, w).map(Some)
+                    }
+                };
+                let pair = (side(lo)?, side(hi)?);
+                let slot = if k == "warn" { &mut warn } else { &mut alarm };
+                if slot.replace(pair).is_some() {
+                    return Err(twice());
+                }
+            }
+        }
+    }
+    let (lo_warn, hi_warn) = warn.unwrap_or_default();
+    let (lo_alarm, hi_alarm) = alarm.unwrap_or_default();
+    if let (Some(a), Some(b)) = (min, max)
+        && a >= b
+    {
+        return Err(at(alloc::format!(
+            "min={a} is not below max={b}: the display range runs from min up to max"
+        )));
+    }
+    let mut last: Option<(&str, f64)> = None;
+    for (what, x) in [
+        ("the low alarm", lo_alarm),
+        ("the low warning", lo_warn),
+        ("the high warning", hi_warn),
+        ("the high alarm", hi_alarm),
+    ] {
+        let Some(x) = x else { continue };
+        if let Some((before, y)) = last
+            && y > x
+        {
+            return Err(at(alloc::format!(
+                "{before} ({y}) is above {what} ({x}): the limits go low alarm, low warning, high warning, high alarm, each at or above the one before"
+            )));
+        }
+        last = Some((what, x));
+    }
+    Ok((
+        unit,
+        Show {
+            min,
+            max,
+            lo_warn,
+            hi_warn,
+            lo_alarm,
+            hi_alarm,
+            decimals,
+        },
+    ))
+}
+
 /// A point's place on its device: `(direction, device, (space, from, to), name)`.
 type Claim = (usize, usize, (u8, u32, u32), String);
 
@@ -1071,7 +1225,7 @@ fn point_line(t: &[&str], n: usize, taken: &Taken) -> Result<Placed, Bad> {
         ));
     }
     let sim = device_word.eq_ignore_ascii_case(SIM_ID);
-    let (address, _options) = match rest {
+    let (address, options) = match rest {
         [address, options @ ..] if !sim => (*address, options),
         _ if sim => ("", rest),
         _ => return Err(bad(n, "want in|out NAME bool|int|real DEVICE ADDRESS")),
@@ -1083,6 +1237,8 @@ fn point_line(t: &[&str], n: usize, taken: &Taken) -> Result<Placed, Bad> {
                 alloc::format!("{name}: sim takes no address ({word:?}); only KEY=VALUE options"),
             ));
         }
+        // The display keys first, so a repeat of one names the point.
+        display_options(name, ty, rest, n)?;
         params(rest, n)?;
     } else if taken.devices.is_empty() {
         return Err(bad(n, "the device line comes before its points"));
@@ -1107,6 +1263,7 @@ fn point_line(t: &[&str], n: usize, taken: &Taken) -> Result<Placed, Bad> {
     if taken.points.iter().any(|p| p.name.eq_ignore_ascii_case(name)) {
         return Err(bad(n, alloc::format!("{name}: named twice")));
     }
+    let (unit, show) = display_options(name, ty, options, n)?;
     if dir == Dir::In && taken.shares.iter().any(|s| s.name.eq_ignore_ascii_case(name)) {
         return Err(bad(
             n,
@@ -1142,6 +1299,8 @@ fn point_line(t: &[&str], n: usize, taken: &Taken) -> Result<Placed, Bad> {
                 device,
                 addr: Addr::Sim,
                 at,
+                unit,
+                show,
             },
             None,
         ));
@@ -1201,6 +1360,8 @@ fn point_line(t: &[&str], n: usize, taken: &Taken) -> Result<Placed, Bad> {
             device,
             addr: parsed.addr,
             at,
+            unit,
+            show,
         },
         Some(parsed.claim),
     ))

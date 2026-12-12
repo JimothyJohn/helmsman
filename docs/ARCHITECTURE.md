@@ -427,8 +427,17 @@ scan; the scheduler bounds how often.
   show the word yet (the canvas is step 3's). Not yet: the canvas's
   add-by-click (step 3), profiles in the device library.
 - **`text`**: the map as a file, one `device` / `in` / `out` line each, with
-  optional `unit=`, `poll_ms=` (inputs), `safe=` (outputs) and
-  `wired=VENDOR/MODEL` in any order. `wired=` names the sensor or actuator
+  optional `unit=`, `poll_ms=` (inputs), `safe=` (outputs),
+  `wired=VENDOR/MODEL` and, on `int` and `real` signals, the display
+  options in any order: `min=X max=Y` (the range), `warn=LO..HI` and
+  `alarm=LO..HI` (either side may be empty, not both; low alarm <= low
+  warning <= high warning <= high alarm) and `decimals=0..3`. The runtime
+  does nothing with the display options: the map keeps them per signal
+  (`MapFile::show`, `text::Show`) and `GET /api/signals` serves them as
+  `min`, `max`, `lo_warn`, `hi_warn`, `lo_alarm`, `hi_alarm` and
+  `decimals` beside `unit`, each `null` when not set, on a box and on a
+  Skipper alike (a Skipper's list also gains `unit`); a display colours a
+  value past a limit and draws a gauge over min..max. `wired=` names the sensor or actuator
   on a point by its folder in the device library (`in part_present bool
   rio di:3 wired=ifm/if6123`): the runtime does nothing with it, the
   map keeps it per signal (`MapFile::wired`), the agent's `list_devices`

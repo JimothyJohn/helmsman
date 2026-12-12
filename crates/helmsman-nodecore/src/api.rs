@@ -233,12 +233,27 @@ fn value(v: Option<SignalValue>) -> Json {
 /// `GET /api/signals`, and the `signals` of a values event.
 #[must_use]
 pub fn signals(view: &NodeView) -> Json {
+    // The unit and the display options come from the map's text; a view
+    // with no readable map lists its signals without them.
+    let map = crate::iomap::parse(&view.io_map).ok();
     Json::Array(
         view.signals
             .iter()
             .map(|s| {
+                let point = map
+                    .as_ref()
+                    .and_then(|m| m.points.iter().find(|p| p.name.eq_ignore_ascii_case(&s.name)));
+                let show = point.map(|p| p.show).unwrap_or_default();
                 json!({
                     "name": s.name,
+                    "unit": point.and_then(|p| p.unit.as_deref()),
+                    "min": show.min,
+                    "max": show.max,
+                    "lo_warn": show.lo_warn,
+                    "hi_warn": show.hi_warn,
+                    "lo_alarm": show.lo_alarm,
+                    "hi_alarm": show.hi_alarm,
+                    "decimals": show.decimals,
                     "dir": s.dir,
                     "value": value(s.value),
                     "quality": s.quality,
