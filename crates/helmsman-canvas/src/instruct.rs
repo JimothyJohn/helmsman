@@ -911,13 +911,14 @@ impl Instruct {
     }
 
     /// `text`, a turn that goes on with a conversation already under way,
-    /// with the run's notes after it unless it names them all already.
+    /// with the run's notes after it unless their list is in it already.
     #[must_use]
     pub fn with_notes(&self, text: &str) -> String {
-        if self.notes.iter().all(|n| text.contains(n.as_str())) {
+        let notes = notes_envelope(&self.notes);
+        if text.contains(&notes) {
             return text.to_string();
         }
-        format!("{text}{}", notes_envelope(&self.notes))
+        format!("{text}{notes}")
     }
 
     /// The box is empty, or holds only the instruction put back: the green
@@ -1295,13 +1296,24 @@ impl Instruct {
 
     /// The change `run` ended on, which passed its checks, is held back:
     /// the Agent is asked again with its own answer and the notes that
-    /// came after the request went out.
+    /// came after the request went out. The notes themselves are listed
+    /// once, in the envelope every request of the run carries.
     fn asked_again(&mut self, mut run: Run, raw: &str, late: &[String], env: &Env<'_>) -> Step {
-        let mut text = String::from("The engineer added:\n");
-        for n in late {
-            let _ = writeln!(text, "- {n}");
-        }
-        text.push_str("Answer again so the change follows it.");
+        let text = match (late.len(), self.notes.len()) {
+            (1, 1) => "The engineer added the note below after this was asked. Answer again so the change follows it."
+                .to_string(),
+            (k, n) if k == n => {
+                "The engineer added the notes below after this was asked. Answer again so the change follows them."
+                    .to_string()
+            }
+            (1, _) => {
+                "The engineer added the last of the notes below after this was asked. Answer again so the change follows it."
+                    .to_string()
+            }
+            (k, _) => format!(
+                "The engineer added the last {k} of the notes below after this was asked. Answer again so the change follows them."
+            ),
+        };
         let mut context: Vec<Exchange> = run
             .attempts
             .iter()
@@ -5249,7 +5261,13 @@ fn answer_area(
     // Only while it shows: with other text typed the button is Send, and
     // the tick is the way to apply.
     let arrow = s.box_blank() && matches!(deploy_act(s, v), Ok(Act::ApplyDeploy));
-    if let Some(run) = &s.run {
+    // Between two steps the plan is still going: no step's outcome reads
+    // as the end of it, and the notes taken meanwhile show at once.
+    let going = s
+        .run
+        .as_ref()
+        .or_else(|| s.ahead.as_deref().filter(|_| s.between_steps()));
+    if let Some(run) = going {
         progress_ui(ui, chrome, run, v.progress.as_ref());
         for note in &s.notes {
             let r = ui
