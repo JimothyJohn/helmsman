@@ -3,10 +3,12 @@
 //!
 //! The partition table (`partitions.csv`) has two app slots, `otadata`
 //! and a two-sector `bootrec` partition for the trial record. A request
-//! (`POST /api/firmware {url, sha256}`) wakes [`fetch_task`], which reads
-//! the image over a plain TCP connection into the slot that is not
-//! running, checks it against the digest in the request, puts it on trial
-//! and resets. The new image counts its boots in `bootrec` ([`on_boot`]);
+//! (`POST /api/firmware {url, sha256}`) is taken by the node's step
+//! machine, whose `Fetch` step wakes [`fetch_task`]: it reads the image
+//! over a plain TCP connection into the slot that is not running and
+//! checks it against the digest in the request. The scan loop then zeroes
+//! the outputs, writes "stopped" down, puts the image on trial
+//! ([`select`]) and resets. The new image counts its boots in `bootrec` ([`on_boot`]);
 //! [`confirm_task`] ends the trial once the node has run healthily for
 //! [`CONFIRM_AFTER`], and `POST /api/firmware/confirm` ends it at once. An
 //! image that never confirms is replaced by the old one at its fourth boot.
@@ -236,9 +238,9 @@ pub async fn confirm_task(ctx: &'static Ctx) {
     }
 }
 
-/// The fetch: waits for a request, reads the image into the idle slot,
-/// puts it on trial and resets. On a failure the running image is
-/// untouched and the reason is in `GET /api/firmware`.
+/// The fetch: waits for a request and reads the image into the idle
+/// slot; the step machine hears how it went (`fetched`). On a failure the
+/// running image is untouched and the reason is in `GET /api/firmware`.
 #[embassy_executor::task]
 pub async fn fetch_task(stack: Stack<'static>, ctx: &'static Ctx) -> ! {
     let mut rx = vec![0u8; 8192];
@@ -251,31 +253,31 @@ pub async fn fetch_task(stack: Stack<'static>, ctx: &'static Ctx) -> ! {
         });
         let started = Instant::now();
         let outcome = with_timeout(FETCH_DEADLINE, run(stack, ctx, &request, &mut rx, &mut tx)).await;
-        match outcome {
+        let failed = match outcome {
             Ok(Ok(())) => {
                 println!(
-                    "ota: image written and verified in {} ms; on trial, restarting",
+                    "ota: image written and verified in {} ms; the node stops the program, then restarts into it",
                     started.elapsed().as_millis()
                 );
-                state::with(ctx.shared, |live| {
-                    live.fw.fetch = status::Fetch::Restarting {
-                        sha256: request.sha256,
-                    };
-                });
-                Timer::after(Duration::from_secs(2)).await;
-                esp_hal::system::software_reset();
+                None
             }
             Ok(Err(why)) => {
                 println!("ota: fetch failed: {why}");
-                state::with(ctx.shared, |live| live.fw.fetch = status::Fetch::Failed(why));
+                Some(why)
             }
             Err(_) => {
                 println!("ota: fetch took over {} s; given up", FETCH_DEADLINE.as_secs());
-                state::with(ctx.shared, |live| {
-                    live.fw.fetch = status::Fetch::Failed(String::from("the fetch took too long"));
-                });
+                Some(String::from("the fetch took too long; nothing was changed"))
             }
-        }
+        };
+        state::with(ctx.shared, |live| {
+            if let Some(why) = &failed {
+                live.fw.fetch = status::Fetch::Failed(why.clone());
+            }
+            if let Some(steps) = live.steps.as_mut() {
+                steps.fetched(failed.is_none());
+            }
+        });
     }
 }
 
@@ -341,6 +343,17 @@ async fn run(
         .content_length
         .ok_or_else(|| String::from("the server did not say how long the file is (no Content-Length)"))?;
 
+    // Nothing is written while a program scans (S2): one started since
+    // the request was taken ends the update here.
+    if state::with(ctx.shared, |live| {
+        live.steps
+            .as_ref()
+            .is_some_and(helmsman_nodecore::sequence::Sequence::scans)
+    }) {
+        return Err(String::from(
+            "the program was started before the image came; nothing was written. Stop it and send the update again",
+        ));
+    }
     let mut buf = Box::new([0u8; SECTOR]);
     let mut installer = Installer::new(
         Part { cell, span },
@@ -382,8 +395,25 @@ async fn run(
         verified.size
     );
 
+    Ok(())
+}
+
+/// Puts the image [`fetch_task`] wrote on trial: the next boot runs it.
+/// The scan loop's `Change` step, only with "stopped" on flash.
+///
+/// # Errors
+/// No A/B table, the running slot unknown, or the trial record failing.
+pub fn select(cell: &Cell, shared: &state::Shared) -> Result<(), String> {
+    let layout = with_store(cell, |s| Ok(s.layout()))
+        .ok()
+        .flatten()
+        .ok_or_else(|| String::from("no A/B partition table on this board"))?;
+    let running = state::with(shared, |live| live.fw.slot)
+        .ok_or_else(|| String::from("the running slot is unknown"))?;
     let mut trial = trial_of(cell, layout).map_err(|e| describe(&e))?;
-    trial.start_trial(running, idle).map_err(|e| describe(&e))?;
+    trial
+        .start_trial(running, 1 - running)
+        .map_err(|e| describe(&e))?;
     Ok(())
 }
 

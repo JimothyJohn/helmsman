@@ -15,12 +15,17 @@ use helmsman_iec::Program;
 use helmsman_nodecore::api::{self, SignalValue, SignalView, Spread, State, Timing};
 use helmsman_nodecore::iomap::{Dir, IoMap, Share};
 use helmsman_nodecore::ioplan;
-use helmsman_nodecore::modbus_server::ShareBank;
-use helmsman_nodecore::router::Control;
+use helmsman_nodecore::outputs::Outputs;
+use helmsman_nodecore::sequence::{Sequence, Ticket};
+use helmsman_nodecore::settings::Settings;
+use helmsman_nodecore::zeros::Zeros;
 
 /// Bytes of the process image the I/O tasks move each way: the map's bool
 /// windows and numeric area (`helmsman_nodecore::iomap::IMAGE_BYTES`).
 pub const IO_BYTES: usize = helmsman_nodecore::iomap::IMAGE_BYTES;
+/// A Stop on this board is written down before its reply, survives any
+/// restart, and no boot starts the program.
+pub const KEEPS_STOP: bool = true;
 /// Scans the timing numbers cover.
 pub const WINDOW: usize = 128;
 
@@ -124,27 +129,31 @@ impl Default for FwLive {
     }
 }
 
-/// What a request asked the scan loop to do; cleared once done.
-pub enum Pending {
-    /// Compile and run `source` as `name`. The scan loop compiles, not the
-    /// server: the running program is dropped first, so only one compiled
-    /// program and one compile peak are ever in the WROOM's heap at once
-    /// (compiling a second program beside the first ran it out of memory
-    /// on 2026-11-08).
-    Deploy {
+/// What a request taken by the [`Sequence`] carries, kept by its ticket
+/// until the step that needs it. The sequence runs one at a time.
+#[derive(Clone)]
+pub enum Job {
+    /// A program on the list the node has.
+    Deploy { name: String, source: String },
+    /// A program and a new list, written in one frame.
+    DeployMap {
         name: String,
         source: String,
+        map: String,
     },
-    Control(Control),
+    /// A new list.
+    Map(String),
+    /// New settings.
+    Settings(Settings),
+    /// A firmware update.
+    Update(helmsman_nodecore::ota::request::Fetch),
 }
-
-/// What became of a deploy: `Ok` runs, `Err` lists the checker's lines
-/// and the previous program runs again (or nothing, if that failed too).
-pub type DeployResult = Result<(), Vec<String>>;
 
 pub struct Live {
     pub inputs: [u8; IO_BYTES],
-    pub outputs: [u8; IO_BYTES],
+    /// What the links send, and the share bank (the values the Modbus TCP
+    /// server serves, and which another controller may write).
+    pub out: Outputs<IO_BYTES>,
     pub module: ModuleLive,
     /// One link a device of the map, in the map's order.
     pub devices: Vec<DeviceLive>,
@@ -152,20 +161,26 @@ pub struct Live {
     /// `/api/io_map` and the settings page show.
     pub io_map: String,
     /// The map's `share` lines (what the Modbus TCP server serves), set
-    /// at boot; `bank` holds their values.
+    /// at boot; `out.bank` holds their values.
     pub shares: Vec<Share>,
-    /// The shared values, and which another controller may write: the
-    /// scan loop and the Modbus TCP server meet here.
-    pub bank: ShareBank,
     /// Publication count and time, bumped by the scan loop when the
     /// signals were refreshed.
     pub seq: u64,
     pub at: Option<Instant>,
-    pub pending: Option<Pending>,
-    /// The last control's resulting state, for the request's reply.
-    pub controlled: Option<&'static str>,
-    /// The last deploy's outcome, for the request's reply.
-    pub deployed: Option<DeployResult>,
+    /// The order requests are carried out in; set at boot.
+    pub steps: Option<Sequence>,
+    /// What each taken request carries.
+    pub jobs: Vec<(Ticket, Job)>,
+    /// The program a Stop stopped, named when it was taken.
+    pub stop_names: Vec<(Ticket, Option<String>)>,
+    /// A deploy's checker lines, for its reply.
+    pub refused: Vec<(Ticket, Vec<String>)>,
+    /// The zeros' way to the devices.
+    pub zeros: Zeros,
+    /// The reply of the request being saved went out.
+    pub flushed: bool,
+    /// Why the stored list cannot run here.
+    pub map_error: Option<String>,
     pub link_up: bool,
     pub ip: Option<[u8; 4]>,
     pub fw: FwLive,
@@ -180,17 +195,20 @@ impl Default for Live {
     fn default() -> Self {
         Self {
             inputs: [0; IO_BYTES],
-            outputs: [0; IO_BYTES],
+            out: Outputs::new(Vec::new()),
             module: ModuleLive::default(),
             devices: Vec::new(),
             io_map: String::new(),
             shares: Vec::new(),
-            bank: ShareBank::default(),
             seq: 0,
             at: None,
-            pending: None,
-            controlled: None,
-            deployed: None,
+            steps: None,
+            jobs: Vec::new(),
+            stop_names: Vec::new(),
+            refused: Vec::new(),
+            zeros: Zeros::new(&[]),
+            flushed: false,
+            map_error: None,
             link_up: false,
             ip: None,
             fw: FwLive::default(),
@@ -280,9 +298,9 @@ pub fn view(
                 name: s.name.clone(),
                 ty: s.ty.word(),
                 address: s.token(),
-                writable: live.bank.writable >> k & 1 == 1,
-                bound: live.bank.bound >> k & 1 == 1,
-                value: ioplan::value_slot(&live.bank.image, s.fmt, s.at),
+                writable: live.out.bank.writable >> k & 1 == 1,
+                bound: live.out.bank.bound >> k & 1 == 1,
+                value: ioplan::value_slot(&live.out.bank.image, s.fmt, s.at),
             })
             .collect();
         api::NodeView {
@@ -317,6 +335,9 @@ pub fn view(
                     trial: live.fw.trial,
                     fetch: live.fw.fetch.clone(),
                 }),
+            keeps_stop: KEEPS_STOP,
+            stopped: live.steps.as_ref().and_then(Sequence::stopped),
+            map_error: live.map_error.clone(),
         }
     })
 }

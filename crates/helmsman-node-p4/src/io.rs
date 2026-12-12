@@ -43,6 +43,7 @@ use esp_println::println;
 use helmsman_modbus::{READ_HOLDING_REGISTERS, READ_INPUT_REGISTERS};
 use helmsman_nodecore::iomap::{IoMap, MAX_ASSEMBLY, MAX_DEVICES};
 use helmsman_nodecore::ioplan::{EnipPlan, ModbusPlan, Plan, ReadKind, WriteKind};
+use helmsman_nodecore::zeros::{Kind, Request, Round};
 use helmsman_proto::class1::{Consumer, IoConfig, Producer};
 use static_cell::{ConstStaticCell, StaticCell};
 
@@ -188,8 +189,23 @@ async fn device_task(
     }
 }
 
+/// How each device of the map takes its outputs, for [`helmsman_nodecore::zeros::Zeros`].
+#[must_use]
+pub fn kinds(plans: &[Plan]) -> Vec<Kind> {
+    plans
+        .iter()
+        .map(|p| match p {
+            Plan::Modbus(m) if m.writes.is_empty() => Kind::NoOutputs,
+            Plan::Modbus(_) => Kind::Answers,
+            Plan::Enip(e) if e.link.o_to_t_len == 0 => Kind::NoOutputs,
+            Plan::Enip(_) => Kind::Silent,
+        })
+        .collect()
+}
+
 fn set_up(shared: &Shared, k: usize, reconnects: u32) {
     state::with(shared, |live| {
+        live.zeros.link(k, true);
         let d = &mut live.devices[k];
         d.up = Some(true);
         d.error = None;
@@ -199,6 +215,7 @@ fn set_up(shared: &Shared, k: usize, reconnects: u32) {
 
 fn set_down(shared: &Shared, k: usize, error: String, reconnects: u32) {
     state::with(shared, |live| {
+        live.zeros.link(k, false);
         let d = &mut live.devices[k];
         d.up = Some(false);
         d.error = Some(error);
@@ -236,54 +253,78 @@ async fn modbus_loop(
         stack.wait_link_up().await;
         let round = Instant::now();
         let mut failed: Option<modbus::Error> = None;
-        for read in &plan.reads {
-            let got = match read.kind {
-                ReadKind::Discrete => client
-                    .read_discrete_inputs(read.start, read.qty)
-                    .await
-                    .map(Got::Bits),
-                ReadKind::Input => client
-                    .read_registers(READ_INPUT_REGISTERS, read.start, read.qty)
-                    .await
-                    .map(Got::Regs),
-                ReadKind::Holding => client
-                    .read_registers(READ_HOLDING_REGISTERS, read.start, read.qty)
-                    .await
-                    .map(Got::Regs),
-            };
-            match got {
-                Ok(Got::Bits(bits)) => state::with(shared, |live| read.store_bits(&bits, &mut live.inputs)),
-                Ok(Got::Regs(regs)) => state::with(shared, |live| read.store_regs(&regs, &mut live.inputs)),
-                Err(e) => {
-                    failed = Some(e);
-                    break;
+        // The requests in the order [`Round`] gives: once the outputs were
+        // zeroed, the writes go before the reads. Each write copies the
+        // outputs and their generation in one lock hold.
+        let mut order = Round::new(plan.writes.len(), plan.reads.len());
+        loop {
+            let (next, outputs) = state::with(shared, |live| {
+                let g = live.zeros.generation();
+                (order.next(g), live.out.get())
+            });
+            let Some(next) = next else { break };
+            let done = match next {
+                Request::Read(n) => {
+                    let read = &plan.reads[n];
+                    let got = match read.kind {
+                        ReadKind::Discrete => client
+                            .read_discrete_inputs(read.start, read.qty)
+                            .await
+                            .map(Got::Bits),
+                        ReadKind::Input => client
+                            .read_registers(READ_INPUT_REGISTERS, read.start, read.qty)
+                            .await
+                            .map(Got::Regs),
+                        ReadKind::Holding => client
+                            .read_registers(READ_HOLDING_REGISTERS, read.start, read.qty)
+                            .await
+                            .map(Got::Regs),
+                    };
+                    match got {
+                        Ok(Got::Bits(bits)) => {
+                            state::with(shared, |live| read.store_bits(&bits, &mut live.inputs));
+                            Ok(())
+                        }
+                        Ok(Got::Regs(regs)) => {
+                            state::with(shared, |live| read.store_regs(&regs, &mut live.inputs));
+                            Ok(())
+                        }
+                        Err(e) => Err(e),
+                    }
                 }
-            }
-        }
-        let outputs = state::with(shared, |live| live.outputs);
-        let mut write_failed: Option<modbus::Error> = None;
-        for write in &plan.writes {
-            let done = match write.kind {
-                WriteKind::Coils => client.write_coils(write.start, &write.coils(&outputs)).await,
-                WriteKind::Holding => {
-                    client
-                        .write_registers(write.start, &write.registers(&outputs))
-                        .await
+                Request::Write(n) => {
+                    let write = &plan.writes[n];
+                    match write.kind {
+                        WriteKind::Coils => client.write_coils(write.start, &write.coils(&outputs)).await,
+                        WriteKind::Holding => {
+                            client
+                                .write_registers(write.start, &write.registers(&outputs))
+                                .await
+                        }
+                    }
                 }
             };
             if let Err(e) = done {
-                write_failed = Some(e);
+                failed = Some(e);
                 break;
             }
         }
+        // Every write answered: those outputs reached the device.
+        if failed.is_none()
+            && let Some(g) = order.written()
+        {
+            state::with(shared, |live| live.zeros.went(k, g));
+        }
         let reconnects = client.connects.saturating_sub(1);
-        match failed.or(write_failed) {
+        match failed {
             // Backing off is the link being down, said once.
             Some(e) => set_down(shared, k, e.to_string(), reconnects),
             None => set_up(shared, k, reconnects),
         }
         let took = round.elapsed();
-        if took < MIN_ROUND {
+        // Zeroed outputs owed to this device go at once.
+        let due = state::with(shared, |live| live.zeros.due(k));
+        if took < MIN_ROUND && !due {
             Timer::after(MIN_ROUND - took).await;
         }
     }
@@ -361,7 +402,7 @@ async fn enip_loop(
             Duration::from_micros(u64::try_from(config.timeout().as_micros()).unwrap_or(u64::MAX)),
         );
         let mut output = alloc::vec![0u8; usize::from(plan.link.o_to_t_len)];
-        let image = state::with(shared, |live| live.outputs);
+        let image = state::with(shared, |live| live.out.get());
         plan.fill_outputs(&image, &mut output);
         match IoConnection::open(&mut session, config, serial, &output).await {
             Ok(connection) => {
@@ -417,8 +458,11 @@ async fn enip_io_task(stack: Stack<'static>, ctx: &'static Ctx) -> ! {
             Either::First(Err(_)) | Either::Second(()) => {}
         }
         let due = produce(ctx);
-        for (to, packet) in due {
-            let _ = socket.send_to(&packet, to).await;
+        for (k, generation, to, packet) in due {
+            // A packet counts as sent only once its send succeeded.
+            if socket.send_to(&packet, to).await.is_ok() {
+                state::with(ctx.shared, |live| live.zeros.went(k, generation));
+            }
         }
     }
 }
@@ -455,13 +499,14 @@ fn take_packet(ctx: &Ctx, from: IpAddress, datagram: &[u8]) {
 /// The O->T packets that are due now (each device's output assembly from
 /// the image), and the connections that have heard nothing for their
 /// timeout dropped and flagged for their tasks.
-fn produce(ctx: &Ctx) -> Vec<(IpEndpoint, Vec<u8>)> {
+fn produce(ctx: &Ctx) -> Vec<(usize, u32, IpEndpoint, Vec<u8>)> {
     let now = Instant::now();
-    let any_due = ctx
-        .links
-        .slots
-        .lock(|cell| cell.borrow().open.iter().flatten().any(|c| now >= c.next_produce));
-    let outputs = any_due.then(|| state::with(ctx.shared, |live| live.outputs));
+    // Zeroed outputs make every device due at once, whatever its RPI; the
+    // outputs and their generation are copied in one lock hold.
+    let (outputs, generation, owed) = state::with(ctx.shared, |live| {
+        let owed: Vec<bool> = (0..ctx.plans.len()).map(|k| live.zeros.due(k)).collect();
+        (live.out.get(), live.zeros.generation(), owed)
+    });
     ctx.links.slots.lock(|cell| {
         let mut slots = cell.borrow_mut();
         let mut packets = Vec::new();
@@ -469,15 +514,18 @@ fn produce(ctx: &Ctx) -> Vec<(IpEndpoint, Vec<u8>)> {
         for (k, slot) in slots.open.iter_mut().enumerate() {
             let Some(c) = slot else { continue };
             let Plan::Enip(plan) = &ctx.plans[k] else { continue };
-            if let (Some(image), true) = (&outputs, now >= c.next_produce) {
+            let due = now >= c.next_produce || owed.get(k).copied().unwrap_or(false);
+            if due {
                 let mut bytes = [0u8; MAX_ASSEMBLY as usize];
                 let len = usize::from(plan.link.o_to_t_len).min(bytes.len());
-                plan.fill_outputs(image, &mut bytes[..len]);
+                plan.fill_outputs(&outputs, &mut bytes[..len]);
                 let _ = c.producer.set_output(&bytes[..len]);
-                packets.push((c.target, c.producer.next_packet()));
-                c.next_produce += c.rpi;
-                if c.next_produce < now {
-                    c.next_produce = now + c.rpi;
+                packets.push((k, generation, c.target, c.producer.next_packet()));
+                if now >= c.next_produce {
+                    c.next_produce += c.rpi;
+                    if c.next_produce < now {
+                        c.next_produce = now + c.rpi;
+                    }
                 }
             }
             if now.saturating_duration_since(c.last_input) > c.timeout {
