@@ -281,6 +281,15 @@ pub async fn fetch_task(stack: Stack<'static>, ctx: &'static Ctx) -> ! {
     }
 }
 
+/// The program scans now.
+fn scans(ctx: &Ctx) -> bool {
+    state::with(ctx.shared, |live| {
+        live.steps
+            .as_ref()
+            .is_some_and(helmsman_nodecore::sequence::Sequence::scans)
+    })
+}
+
 async fn run(
     stack: Stack<'static>,
     ctx: &Ctx,
@@ -345,11 +354,7 @@ async fn run(
 
     // Nothing is written while a program scans (S2): one started since
     // the request was taken ends the update here.
-    if state::with(ctx.shared, |live| {
-        live.steps
-            .as_ref()
-            .is_some_and(helmsman_nodecore::sequence::Sequence::scans)
-    }) {
+    if scans(ctx) {
         return Err(String::from(
             "the program was started before the image came; nothing was written. Stop it and send the update again",
         ));

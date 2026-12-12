@@ -821,7 +821,8 @@ impl Runner {
             Some(Wait::Again(step)) => {
                 self.waiting = None;
                 self.slow(step);
-                return true;
+                // Still busy: nothing more to do this tick.
+                return self.waiting.is_none();
             }
             None => {}
         }

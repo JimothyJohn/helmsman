@@ -103,8 +103,10 @@ impl SkipperClock {
     }
 
     /// The Skipper said it keeps a Stop across any restart (no boot starts
-    /// its program); false until its node info was read.
+    /// its program); false until its node info was read. No panel reads
+    /// it yet.
     #[must_use]
+    #[allow(dead_code)] // what a test reads
     pub const fn keeps_stop(&self) -> bool {
         self.keeps_stop
     }
