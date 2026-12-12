@@ -456,6 +456,20 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   id: tag-limits-pr-745
   asked: 2026-12-12
   by: session 18eea7e8
+- [ ] **Skipper: one `unsafe` attribute in each firmware against the "unsafe only in helmsman-l2" rule** — both node firmwares mark their panic hook `#[unsafe(no_mangle)] custom_halt` (the library needs a symbol by that exact name; the P4's is older, the ESP32's came with #761 so it restarts after a panic). The project rule says every other crate forbids `unsafe`. Nothing calls the operating system there; it is a linker name.
+  options: name the exception — CLAUDE.md says the two firmwares may carry that one attribute and nothing else | move it — a tiny crate beside helmsman-l2 holds the hook, the firmwares stay free of the word
+  recommend: name the exception — it is one attribute the library requires, and a crate for it adds more than it removes
+  stakes: low
+  id: firmware-unsafe-attribute-exception
+  asked: 2026-12-12
+  by: session 18eea7e8
+- [ ] **Skipper: refuse a device-list save whenever the stored program is not the loaded one?** — after a storage write fails in a way that leaves stored and running different, #761 refuses a list save through a flag the firmware keeps. Its reviewer preferred a rule with no flag: refuse a list save unless the stored program is the loaded one on the list the node booted with. That is simpler and cannot be missed by a new path, but it also refuses a list save after a deploy that ran and was too big to keep; today that save stores the older program with the new list and restarts onto it.
+  options: keep the flag — existing behaviour holds, the guard stays as merged | the simple rule — a list save after a too-big deploy is refused with "deploy a program that fits, or restart, then save the list"
+  recommend: the simple rule — storing an older program beside a list edited for the one on screen is the same mix-up the guard exists for
+  stakes: low
+  id: skipper-list-save-stateless-rule
+  asked: 2026-12-12
+  by: session 18eea7e8
 
 ## Needs your hands
 
@@ -1480,7 +1494,7 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   status: blocked
 
 - [ ] **A stopped Skipper starts its program again after an I/O list save** — Found on 2026-11-29 reading #683, then confirmed in the firmware source (not yet on hardware). "Stopped" is a RAM variable (crates/helmsman-node-p4/src/bin/node.rs: `let mut stopped = false` before the scan loop), boot marks the stored program Running, nothing on flash records a stop, and a list save restarts the node (src/server.rs, `Effect::SaveIoMap`). So Stop, then a list save, starts the stored program on the NEW list with no question; a deploy that changes the list does the same until its program arrives about 8 s later, and for good if that program is refused. It also breaks the stop-first deploy Nick approved for #684: stop, check, save, program would run the old program on renamed points while the page said "stopped". A second stop after the restart leaves a window. Proposed: the list save also records that the program was stopped (the program record in nodecore program.rs has a reserved byte, zero in every frame written so far, so old frames still read as running); boot honours it; Run or an accepted deploy clears it, so a power cut does not leave a machine stopped for a reason nobody remembers. The node says over its API that it does this, and the page refuses a deploy that renames or removes a point the running program uses on a Skipper that does not say so. Check the ESP32 node too (crates/helmsman-node keeps the same variable). A firmware update of the bench Skipper asks Nick first: it restarts the unit and a motor is on it.
-  needs: Nick's go (parked 2026-11-30, token spend): the tests are written, local on fix/stop-survives-restart, and no firmware coder has started; then his go again to update the bench Skipper
+  needs: in the firmware source on dev since #761 (2026-12-12), never run on a board: the bench proof (card stop-fix-bench-proof), which needs Nick's go to flash the bench Skipper
   result: a stopped Skipper stays stopped across a list save, shown on the stand-in and on the bench, and #684's stop-first deploy is true
   depends: node-sim, skipper-start-rule, skipper-planned-restart
   est: 16h
@@ -1577,7 +1591,7 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   notes: 2026-11-30 being fixed on fix/stop-survives-restart with map-save-restart, because the stop fix is not safe without it. With the real compiler and the scan loop's image handling on the host (no firmware), Run after a fault sent the faulted program's output again.
   asked: 2026-11-29
   by: session 538cea33
-  needs: Nick's go (parked 2026-11-30, token spend): part of fix/stop-survives-restart
+  needs: in the firmware source on dev since #761 (2026-12-12), never run on a board: the bench proof (card stop-fix-bench-proof)
   status: blocked
 
 - [ ] **After a Stop or a fault the Skipper's page can show old values as live** — Read in the P4 firmware on 2026-11-29: signals are rebuilt only by a running scan, but `seq` and the time still move on, with quality good. After a Stop a lamp can read TRUE while its output is 0, and an input does not follow the machine. Someone could trust that screen to see whether it is safe. The ESP32 firmware does the same (read 2026-11-30). Seen in the browser against the stand-in on 2026-11-30: the page said "its outputs are at their safe values" while the diagram showed LAMP TRUE, and said the Skipper "is running a different program" when that program was stopped (scratch/verify/2026-11-30/node-sim/skipper-03-after-stop-page.png). Both texts need fixing too. Fix it on both nodes: keep reading inputs, and show the outputs really sent.
@@ -1628,7 +1642,7 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   by: session 538cea33
 
 - [ ] **A log server that does not answer can freeze the Skipper's scan loop** — Found in review on 2026-11-30 and confirmed in both firmwares' source, not tried on hardware. The scan loop waits for its report line to be sent (P4 src/bin/node.rs ~745, ESP32 ~526), and the send buffer is small. On the P4's network library, packets to a local address that does not answer stay queued, so after a few reports the send can wait for good. Devices then keep getting the last outputs, a Stop gets a 503, and whatever is still waiting can run if the log server comes back. The bench Skipper had no log server set on 2026-11-30. Leave it unset until this is fixed.
-  needs: Nick's go (parked 2026-11-30, token spend): part of fix/stop-survives-restart (U11 in its brief)
+  needs: in the firmware source on dev since #761 (2026-12-12; the log send is capped at 1 ms), never run on a board: the bench proof (card stop-fix-bench-proof)
   result: the scan loop never waits for the network on either board, shown with a log server that does not answer
   est: 2h
   difficulty: high
@@ -1638,7 +1652,7 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   status: blocked
 
 - [ ] **The page says "nothing changed" when a Skipper command timed out** — Found in review on 2026-11-30 and confirmed in the source. When the Skipper answers 503 "did not take ... in time", the request stays queued and can still be carried out: a Run can start the machine later, and a deploy can be running although its reply said it failed (a reboot then runs the old program). The page says "the old version keeps running" and "The Skipper still runs what it ran before". The Skipper side is U10 of the stop fix, and the page side is H6 of #684.
-  needs: Nick's go (parked 2026-11-30, token spend): the Skipper side is in fix/stop-survives-restart (U10), the page side in #684 (H6)
+  needs: the Skipper side is on dev since #761 (2026-12-12), never run on a board; the page side is in #684 (H6)
   result: no page or reply says nothing happened unless that is known, and a timed-out Run, Restart or Deploy cannot start later
   est: 6h
   difficulty: high
@@ -1970,6 +1984,35 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
       est: 3h
       difficulty: high
       id: webkit-null-reference-page-error
+      asked: 2026-12-12
+      by: session 18eea7e8
+- [ ] **Bench proof of the Skipper stop fix** — #761 changed both node firmwares so that no boot starts the program and a Stop is recorded before anything else; it is compiled and linted only and has never run on a board. The list to prove on the bench Skipper, no motor motion: (1) Stop, then power cut, reset button, USB reset and a planned restart (list save, settings save): the program comes back loaded and stopped each time, with its reason; (2) a program recorded as running, then a power cut: comes back stopped; (3) the zeros reach the Moxa (Modbus) and an EtherNet/IP device before the record is written, and the Stop reply's per-device words match; (4) the reset reason the P4 reports for each kind of reset (its codes were never checked against its HAL); (5) the ESP32 restarts after a panic; (6) a Stop flood from four connections during a slow pass: every reply says stopped; (7) a start's answer survives a burst of other requests; (8) the one-request deploy with a new list: comes back stopped with the new pair; (9) how long one scan can run with a Stop waiting; (10) with fault injection on the storage write if it can be had: a write that errors and reads back whole, one that leaves a single readable copy followed by a list save, a Run and a power cut, and two unreadable copies followed by a Stop and a settings save; (11) storage reads come from flash and not a cache on both boards.
+      needs: Nick's go to flash the bench Skipper (question flash-bench-skipper-for-stop-fix)
+      result: a round-trip log per item in docs/EDGE.md; `keeps_stop: true` is earned on a board, or the items that failed become cards
+      est: 1d
+      difficulty: high
+      id: stop-fix-bench-proof
+      asked: 2026-12-12
+      by: session 18eea7e8
+- [ ] **Skipper: on the P4 a Stop's record waits for a firmware download** — the update holds the storage lock while it downloads (up to 300 s), so a Stop pressed meanwhile zeroes the outputs at once but its record is written only after, and its reply says so (202, stop pending). The design asked for the lock not to be held across network reads (#761 review, judged a nit: nothing scans during an update).
+      result: the download does not hold the storage lock; a Stop during an update is recorded promptly
+      est: 3h
+      difficulty: high
+      id: skipper-update-holds-store-lock
+      asked: 2026-12-12
+      by: session 18eea7e8
+- [ ] **Skipper: the ESP32 can refuse a Stop's connection** — it serves two HTTP connections; with one page stream open and another request waiting up to 5 s for its answer, no socket listens and a Stop's connection is refused. Older than #761; read in the source by its reviewer (medium confidence), not tried on a board.
+      result: a Stop always finds a socket (one kept for it, or the waiting request gives way); a test or a bench step shows it
+      est: 4h
+      difficulty: high
+      id: esp32-stop-connection-refused
+      asked: 2026-12-12
+      by: session 18eea7e8
+- [ ] **Skipper: small leftovers from the #761 review** — (1) after a deploy too big to keep, a later failed storage write makes the node refuse device-list saves until a restart or a kept deploy; the reply's reason ("an earlier save could not be confirmed") is only loosely right. (2) When a plain deploy's write fails but leaves the new program in one stored copy, its "not saved" reply does not say that program may load at the next restart. (3) When a refused deploy's old program cannot be reloaded, the node info still shows that program's name and old state. (4) The start budget of 20 in a burst is a guess. (5) An unreadable record reports its reason as "no program". (6) The replies that only the firmware builds (a landed deploy, a landed list, a list save refused after a failed write, the unreadable-store refusals) have no test.
+      result: each reply says exactly what happened; the firmware-only replies move into the shared router where a host test can pin them
+      est: 4h
+      difficulty: med
+      id: skipper-761-leftovers
       asked: 2026-12-12
       by: session 18eea7e8
 
