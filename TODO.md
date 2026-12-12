@@ -580,6 +580,57 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
 
 ## Next to build
 
+- [ ] **Describe: Stop between a step's write and its save, and the save then fails** — on a box, #746 lets Stop end a plan in the gap between a step's write and the box's answer. If that save then fails, the outcome line keeps "applied and sent to the box to save", and on a 401 the project note says "nothing was changed" although the step is written in the page. Only the project note reports the failure. Found by the reviewer of #746 (round 2), not reproduced on a real box. Fix this one first of the Describe nits: it is the only one that says something untrue.
+      result: after a failed save the outcome says the step is in the page and was not saved to the box, and what to do next (Errors a user meets)
+      needs: a tester's red test first (canvas box_view tests)
+      est: 2h
+      difficulty: med
+      id: describe-stop-save-fails
+      asked: 2026-12-06
+      by: session 18eea7e8
+- [ ] **Describe: no Undo for the step just written after a mid-plan Stop** — with steps applying themselves (#746), Stop in the middle of a plan leaves the last written step without its Undo button. History still goes back to any version.
+      result: the step written before a Stop keeps Undo, or the outcome line points at History
+      est: 1h
+      difficulty: low
+      id: describe-stop-undo-lost
+      asked: 2026-12-06
+      by: session 18eea7e8
+- [ ] **Describe: Stop after the last step says steps after it were not asked for** — when Stop lands while the plan's last step is being saved, the outcome says the steps after it were not asked for, and there were none.
+      result: Stop on the last step says the plan is complete
+      est: 30m
+      difficulty: low
+      id: describe-stop-after-last-step
+      asked: 2026-12-06
+      by: session 18eea7e8
+- [ ] **Box page: forward Tab from the Describe box stops in the code editor** — Tab indents there, so the keyboard cannot go on to the buttons after it; Shift+Tab reaches them. Not from #746 (inferred from the code, not bisected), seen while testing its keyboard path.
+      result: a keyboard path forward out of the editor (Esc then Tab, as editors usually do), with a test
+      est: 2h
+      difficulty: med
+      id: box-page-tab-trapped
+      asked: 2026-12-06
+      by: session 18eea7e8
+- [ ] **Monitor toolbar shows two squares when a program is held** — two stop-shaped buttons side by side in the smoke screenshots; on dev too, so not from the Monitor redesign.
+      result: one control per meaning in the toolbar, held or not
+      est: 1h
+      difficulty: low
+      id: monitor-toolbar-two-squares
+      asked: 2026-12-06
+      by: session 18eea7e8
+- [ ] **Simulated device: a point's row and tooltip carry stray whitespace** — where a real device's point shows its address, a simulated one leaves the gap. Cosmetic, from the reviewer's second pass on #744, with its other nits there.
+      result: a simulated point's row and tooltip read cleanly
+      est: 30m
+      difficulty: low
+      id: sim-line-whitespace
+      asked: 2026-12-06
+      by: session 18eea7e8
+- [ ] **agent-relay deploy: the "verify accounts" wait is too short for a new custom domain** — scripts/deploy.sh in ../agent-relay waits about 5 minutes for the accounts URL to answer. A new API Gateway custom domain took longer to serve its certificate on 2026-12-06, so `make deploy-staging` exited 1 after a good deploy. Only the first deploy of a name is affected (production's first accounts deploy will be one).
+      result: the wait covers a new domain (15 min), and a timeout says the stack is deployed and only the name is not answering yet
+      est: 30m
+      difficulty: low
+      id: relay-deploy-verify-wait
+      asked: 2026-12-06
+      by: session 18eea7e8
+
 - [x] **Scan asks from every interface, and one address on request** — Why it matters: on 2026-11-24 the MDrive (192.168.33.1) was invisible to Scan because Wi-Fi was the Studio's default route and a broadcast leaves on that interface only. Measured from the Studio (en1 Wi-Fi 10.0.0.41 default; en0 192.168.3.10 with an alias 192.168.33.10): an unbound socket sending to 255.255.255.255 got the E1213 only; a socket bound to 192.168.3.10 or 192.168.33.10 got the E1213 and the MDrive; a directed broadcast to 192.168.33.255 got nobody; a ListIdentity straight to 192.168.33.1 was answered. The sweep now asks once from each local non-loopback IPv4 address (addresses read from `ip -o -4 addr`, else `ifconfig`; none readable falls back to the single send), and `POST /api/devices/discover?address=A` plus an Ask field beside Scan asks one device.
   result: a device on a wire that is not the default route is listed by Scan, or found and added by its address
   needs: a run on the bench from the try box to see the MDrive listed (cargo-built binaries cannot reach the LAN from a session; not run)

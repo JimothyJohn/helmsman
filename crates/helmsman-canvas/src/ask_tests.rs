@@ -660,7 +660,9 @@ mod page {
             let mut v = held_with_open_question();
             crate::instruct_tests::press_on_page(
                 &mut v,
-                if apply_it { "agent apply" } else { "agent discard" },
+                // The green arrow applies (and runs) the held change: no
+                // Apply tick beside it (docs/UI.md, Nick 2026-12-05).
+                if apply_it { "agent deploy" } else { "agent discard" },
             );
             assert!(v.instruct.pending.is_none(), "{what}");
             settle_frames(&mut v);
