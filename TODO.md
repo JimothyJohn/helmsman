@@ -1921,6 +1921,50 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
       id: drop-wip-sim-points-bench
       asked: 2026-12-12
       by: session 18eea7e8
+- [ ] **Steering notes: three wordings that can mislead** — from the #759 review. (1) "Your note was not sent: the run ended before Helmsman was asked anything with it" is false when Stop or a lost connection lands while an answer to a request carrying the note is still arriving; counting it as not sent is right, the sentence is not ("Helmsman had not answered with it when the run ended"). (2) "Send it again with the instruction" is wrong after a plan that finished ("All 3 steps applied"): sending the instruction again redoes the plan; say to send it as a new instruction there. During the last step's save, Send's tip still says the note is added to what Helmsman is doing, though nothing more will be asked. (3) Two tips and docs/help/agent.md call a request to the model a "question", beside the question card Helmsman shows the engineer: pick another word.
+      result: each sentence is true in every case it is shown, pinned by a test per case; help follows
+      est: 2h
+      difficulty: med
+      id: steer-note-wordings
+      asked: 2026-12-12
+      by: session 18eea7e8
+- [ ] **Steering notes: text typed while a question is fetched hides behind the card** — once the question card opens, the Describe box draws the instruction, not the draft, yet Send stays live and adds the hidden text as a note (#759 review, instruct.rs around `under_way() && !blank`). Nothing gets stuck: Send empties the box and Stop comes back.
+      result: the draft stays visible, or Send is off while the card is open; a test types during the fetch
+      est: 2h
+      difficulty: med
+      id: steer-draft-hidden-by-question
+      asked: 2026-12-12
+      by: session 18eea7e8
+- [ ] **Steering notes: applying a held change after a later run lists the later run's notes** — change A is held, run B begins (clearing A's notes) and ends with a question, then A is applied: A's outcome lists B's notes (`applied()` in instruct.rs, #759 review). Unlikely, but the outcome names notes the change never saw.
+      result: a held change keeps its own notes; a test walks that order
+      est: 2h
+      difficulty: med
+      id: steer-held-change-keeps-its-notes
+      asked: 2026-12-12
+      by: session 18eea7e8
+- [ ] **Steering notes: notes go after Result in the History record** — the record lists notes before Why and Result, and the record is cut at a byte limit: eight notes at the 2,000-character cap, a long instruction, or non-ASCII text (the cap counts characters, "°C" is two bytes) push Result and the scenarios past the cut, and later History reads lose them (#759 review). The existing test uses 1,968-character notes and ends about 200 bytes under the limit.
+      result: notes are written after Result; a test with eight notes at the cap and non-ASCII text keeps Result and the scenarios
+      est: 2h
+      difficulty: med
+      id: steer-notes-after-result
+      asked: 2026-12-12
+      by: session 18eea7e8
+- [ ] **Steering notes: a superseded question stays in the conversation** — an answer of words only that is asked again with a note is still kept in the conversation sent to the model, so the model sees its own dropped question (#759 review, instruct.rs `talk`). Also put back the "nothing is asked after apply" assertion a rewritten steering test dropped.
+      result: the dropped answer is not sent back, or a test shows it does no harm; the assertion is back
+      est: 2h
+      difficulty: med
+      id: steer-superseded-question
+      asked: 2026-12-12
+      by: session 18eea7e8
+- [ ] **Steering has not been driven against a live relay** — #759 is covered by the canvas unit suite with scripted answers only: the browser smoke build has no Describe. Nothing shows the deployed relay answering a request that carries notes, or a note shown on a real page.
+      needs: #759 on staging
+      result: one run on staging: an instruction that plans, a note sent mid-plan, the outcome listing it; screenshots kept
+      est: 1h
+      difficulty: low
+      model: fable
+      id: steer-live-run
+      asked: 2026-12-12
+      by: session 18eea7e8
 
 
 ## Accounts and organizations (interview 2026-12-05)
