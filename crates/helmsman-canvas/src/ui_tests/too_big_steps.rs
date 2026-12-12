@@ -3200,7 +3200,13 @@ fn a_new_projects_name_prompt_after_a_plan_ended_early_fits_the_right_panel_at_i
             screen_text(&h)
         );
     }
-    let panel = h.rect("right");
+    // The key "right" is the panel's toggle tab, a small control on its
+    // inner edge (the width checks above read its left edge); the panel
+    // runs from that edge to the window's right edge, full height.
+    let panel = eframe::egui::Rect::from_min_max(
+        eframe::egui::pos2(h.rect("right").left(), 0.0),
+        eframe::egui::pos2(h.size.x, h.size.y),
+    );
     let inside: Vec<_> = drawn_texts(&h)
         .into_iter()
         .filter(|(_, at, _, _)| panel.contains(at.center()))
