@@ -210,8 +210,10 @@ new press starts it again where it left off. Restart starts it again
 from its initial values. A deploy leaves a stopped program stopped; a
 box that restarts starts everything. A Skipper is the other way round:
 whatever restarts it (a power cut, a saved map or setting, a crash), its
-program comes back stopped with its outputs off, and only Run, Restart
-or a deploy starts it. The box records each one in its audit log, and
+program comes back stopped, and only Run, Restart or a deploy starts it.
+Its outputs are set to zero once its devices are reachable again; until
+then they keep what they last had, and a drive that is already moving
+needs its own stop. The box records each one in its audit log, and
 anyone not signed in as an engineer sees neither button. The Editor has
 the same two buttons over the diagram, for every program the box runs.
 On a box no key stops a program (Ctrl Enter stays the simulation's), so
