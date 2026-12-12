@@ -29,6 +29,9 @@ struct Harness {
     size: Vec2,
     /// What the last frame drew.
     shapes: Vec<egui::epaint::ClippedShape>,
+    /// The passes egui ran for the last frame, and why it threw any away.
+    passes: usize,
+    discards: Vec<String>,
 }
 
 impl Harness {
@@ -39,6 +42,8 @@ impl Harness {
             time: 0.0,
             size,
             shapes: Vec::new(),
+            passes: 0,
+            discards: Vec::new(),
         };
         h.frame(vec![]);
         h.frame(vec![]);
@@ -57,6 +62,13 @@ impl Harness {
         let mut out = ctx.run_ui(input, |ui| app.show(ui));
         out.textures_delta.clear();
         self.shapes = out.shapes;
+        self.passes = out.platform_output.num_completed_passes;
+        self.discards = out
+            .platform_output
+            .request_discard_reasons
+            .iter()
+            .map(ToString::to_string)
+            .collect();
     }
 
     /// Whether the last frame drew text containing `needle`.
@@ -201,16 +213,28 @@ impl Harness {
             let r = self.rect(key);
             let title = Rect::from_min_max(r.min, Pos2::new(r.right(), r.top() + 40.0));
             let verdict = self.app.chrome.rect("monitor health");
+            // The page's scrolling window; the clip of the tile's title or
+            // of the verdict where the page draws none of its own.
             let Some(clip) = self
-                .clip_of_text_in(title)
-                .or_else(|| verdict.and_then(|v| self.clip_of_text_in(v)))
+                .page_clip()
+                .or_else(|| self.clip_of_text_in(title))
+                .filter(Rect::is_positive)
+                .or_else(|| {
+                    verdict
+                        .and_then(|v| self.clip_of_text_in(v))
+                        .filter(Rect::is_positive)
+                })
             else {
                 return r.center();
             };
             if clip.contains(r.center()) {
                 return r.center();
             }
-            let at = Pos2::new(r.center().x, r.top().clamp(top, panel - 20.0));
+            // The wheel turns over the part of the page that scrolls, not
+            // over a line pinned above it.
+            let lo = top.max(clip.top() + 8.0);
+            let hi = (panel - 20.0).min(clip.bottom() - 8.0).max(lo);
+            let at = Pos2::new(r.center().x, r.top().clamp(lo, hi));
             self.scroll(
                 at,
                 if r.center().y > clip.bottom() {
@@ -231,6 +255,33 @@ impl Harness {
             }
         }
         panic!("could not scroll {key} into view: {:?}", self.rect(key));
+    }
+
+    /// The page's scrolling window as the last frame cut it: the biggest
+    /// clip below the breadcrumb (and any line pinned under it) and above
+    /// the bottom panel.
+    fn page_clip(&self) -> Option<Rect> {
+        let floor = self
+            .app
+            .chrome
+            .hits
+            .iter()
+            .filter(|(k, _)| k.starts_with("monitor crumb") || k == "monitor no data")
+            .map(|(_, r)| r.bottom())
+            .fold(f32::NEG_INFINITY, f32::max);
+        let panel = self
+            .app
+            .chrome
+            .hits
+            .iter()
+            .filter(|(k, _)| k.starts_with("trend ") || k.starts_with("bottom ") || k == "notice")
+            .map(|(_, r)| r.top())
+            .fold(self.size.y, f32::min);
+        self.shapes
+            .iter()
+            .map(|c| c.clip_rect)
+            .filter(|c| c.is_positive() && c.top() >= floor - 1.0 && c.bottom() <= panel + 1.0)
+            .max_by(|a, b| a.area().total_cmp(&b.area()))
     }
 
     fn groups(&mut self) -> Vec<Group> {
@@ -1304,7 +1355,15 @@ fn top_of(h: &Harness, needle: &str) -> f32 {
 /// Nothing is clipped sideways or off the screen, nothing overlaps, and
 /// every text is at least 16 pt (docs/UI.md: body 18, never under 16).
 fn misfits(h: &Harness, what: &str) -> Vec<String> {
-    let all = seen(h);
+    misfits_below(h, what, f32::NEG_INFINITY)
+}
+
+/// `misfits` of what is drawn below `top` alone.
+fn misfits_below(h: &Harness, what: &str, top: f32) -> Vec<String> {
+    let all: Vec<Seen> = seen(h)
+        .into_iter()
+        .filter(|s| s.clip.top() >= top - 1.0)
+        .collect();
     let w = h.size.x;
     let mut bad = Vec::new();
     // The Editor's own Log and Trend panel under the page is not the
@@ -2230,32 +2289,90 @@ fn an_operator_does_not_see_scan_detail_in_the_scan_cards_tooltip() {
     }
 }
 
-/// No-data text that stays on screen when the page is scrolled.
-fn pinned_no_data(h: &mut Harness) -> Result<(), String> {
-    let p = Pos2::new(h.size.x / 2.0, 300.0);
-    h.scroll(p, 5000.0);
-    let top = seen(h);
-    h.scroll(p, -5000.0);
-    let bottom = seen(h);
-    let moved = bottom
+/// Frames until the page stops moving: a long wheel turn scrolls on for
+/// a while after the event, as it does for a user.
+fn still(h: &mut Harness) {
+    let at = |h: &Harness| h.app.chrome.hits.clone();
+    let mut same = 0;
+    for _ in 0..600 {
+        let before = at(h);
+        h.frame(vec![]);
+        let wheel = h.ctx.input(egui::InputState::is_scrolling);
+        same = if at(h) == before && !wheel { same + 1 } else { 0 };
+        if same == 3 {
+            return;
+        }
+    }
+    panic!("the page never stopped moving");
+}
+
+/// The page-level word that there is no data (the verdict's, or the line
+/// pinned above the page), whole and readable in the last frame: not a
+/// device row's or a tile's, and not cut by its clip or the bottom panel.
+fn no_data_in_view(h: &Harness) -> bool {
+    let panel = h
+        .app
+        .chrome
+        .hits
         .iter()
-        .any(|b| !top.iter().any(|t| t.text == b.text && t.rect == b.rect));
-    let pinned = bottom.iter().any(|b| {
-        let low = b.text.to_lowercase();
-        (low.contains("no current data") || low.contains("no data"))
-            && b.rect.intersect(b.clip).is_positive()
-            && top.iter().any(|t| t.text == b.text && t.rect == b.rect)
-    });
-    if pinned {
+        .filter(|(k, _)| k.starts_with("trend ") || k.starts_with("bottom ") || k == "notice")
+        .map(|(_, r)| r.top())
+        .fold(h.size.y, f32::min);
+    let window = Rect::from_min_max(Pos2::ZERO, Pos2::new(h.size.x, panel));
+    let at: Vec<Rect> = ["monitor no data", "monitor health"]
+        .iter()
+        .filter_map(|k| h.app.chrome.rect(k))
+        .collect();
+    seen(h).iter().any(|s| {
+        let low = s.text.to_lowercase();
+        let whole = s.rect.shrink(1.0);
+        (low.contains("no data") || low.contains("no current data"))
+            && s.clip.intersect(window).contains_rect(whole)
+            && at.iter().any(|r| r.expand(1.0).contains_rect(whole))
+    })
+}
+
+/// Walks the page from its top to its bottom a wheel notch at a time and
+/// says where the page-level no-data word was not readable.
+fn no_data_at_every_scroll(h: &mut Harness) -> Result<(), String> {
+    let p = h
+        .page_clip()
+        .map_or(Pos2::new(h.size.x / 2.0, 300.0), |c| c.center());
+    h.scroll(p, 5000.0);
+    still(h);
+    let mut missing = Vec::new();
+    let mut positions = 0;
+    for _ in 0..200 {
+        positions += 1;
+        if !no_data_in_view(h) {
+            missing.push(format!(
+                "position {positions}:\n{}",
+                seen(h)
+                    .iter()
+                    .filter(|s| s.rect.intersect(s.clip).is_positive())
+                    .map(|s| format!("  {}", s.text))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            ));
+        }
+        let before = h.app.chrome.hits.clone();
+        let p = h.page_clip().map_or(p, |c| c.center());
+        h.scroll(p, -40.0);
+        still(h);
+        if h.app.chrome.hits == before {
+            break;
+        }
+    }
+    if positions < 3 {
+        return Err(format!("the page did not scroll ({positions} positions)"));
+    }
+    if missing.is_empty() {
         Ok(())
     } else {
         Err(format!(
-            "no line about missing data stays in view (page moved: {moved}):\n{}",
-            bottom
-                .iter()
-                .map(|s| s.text.clone())
-                .collect::<Vec<_>>()
-                .join("\n")
+            "no data is not said in view at {} of {positions} scroll positions; first:\n{}",
+            missing.len(),
+            missing[0]
         ))
     }
 }
@@ -2279,15 +2396,24 @@ fn no_data_stays_in_view_at_every_drill_level_and_scroll() {
         h.frame(vec![]);
     }
     let mut bad = Vec::new();
-    let path = [None, Some("tile line/S1."), Some("tile line/S1.INFEED.")];
+    let path = [
+        None,
+        Some(("tile line/S1.", "S1.")),
+        Some(("tile line/S1.INFEED.", "S1.INFEED.")),
+    ];
     for (level, next) in path.into_iter().enumerate() {
-        if let Some(next) = next {
-            h.press(next);
+        if let Some((tile, at)) = next {
+            h.press(tile);
             for _ in 0..3 {
                 h.frame(vec![]);
             }
+            assert_eq!(
+                h.app.monitor.at,
+                Some(("line".into(), at.into())),
+                "tapping {tile} did not open it"
+            );
         }
-        if let Err(e) = pinned_no_data(&mut h) {
+        if let Err(e) = no_data_at_every_scroll(&mut h) {
             bad.push(format!("level {level} ({:?}): {e}", h.app.monitor.at));
         }
     }
@@ -2528,6 +2654,376 @@ fn the_transport_and_scan_detail_never_overlap_the_crumbs_from_a_phone_to_a_tv()
             let Some(next) = next else { break };
             s.press(&next);
             s.frame(vec![]);
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+/// The controller drops off in the next frame (no frames drawn after).
+fn drop_link(h: &mut Harness, n: u32) {
+    let now = h.time;
+    let state = &mut h.app.boxv.as_mut().unwrap().state;
+    for _ in 0..=n {
+        state.apply(Msg::Failed(Stream::Values), now);
+    }
+}
+
+#[test]
+fn the_notice_is_drawn_from_the_first_frame_of_a_loss_on_either_page() {
+    for page in ["monitor", "editor"] {
+        let (_b, mut h, _) = box_line();
+        if page == "editor" {
+            h.press("editor");
+            h.frame(vec![]);
+            assert_eq!(h.app.screen, Screen::Editor, "the Editor did not open");
+        }
+        drop_link(&mut h, 2);
+        for i in 0..5 {
+            h.frame(vec![]);
+            assert_eq!(
+                notices(&h),
+                1,
+                "on the {page}, frame {i} of the loss: the notice is drawn {} times",
+                notices(&h)
+            );
+            if page == "monitor" {
+                assert_eq!(
+                    floating(&h),
+                    0,
+                    "on the Monitor, frame {i} of the loss: a window over the page"
+                );
+            } else {
+                assert!(
+                    floating(&h) >= 1,
+                    "on the Editor, frame {i} of the loss: no window"
+                );
+            }
+        }
+    }
+}
+
+/// A click on hit `key` whose button comes up in the frame `between`
+/// has changed the world, as it does when the controller answers again
+/// while the finger is on the button.
+fn click_as(h: &mut Harness, key: &str, between: impl FnOnce(&mut Harness)) {
+    let at = h.rect(key).center();
+    let button = |pressed| Event::PointerButton {
+        pos: at,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    h.frame(vec![Event::PointerMoved(at)]);
+    h.frame(vec![button(true)]);
+    between(h);
+    h.frame(vec![button(false)]);
+}
+
+#[test]
+fn a_press_on_the_notice_as_the_controller_returns_never_acts_on_a_later_loss() {
+    for key in ["popup simulate", "popup hide"] {
+        let (b, mut h, _) = box_line();
+        lose_link(&mut h, 4);
+        for _ in 0..10 {
+            h.frame(vec![]);
+        }
+        assert_eq!(notices(&h), 1, "{key}: no notice to press");
+        click_as(&mut h, key, |h| {
+            let now = h.time;
+            h.app
+                .boxv
+                .as_mut()
+                .unwrap()
+                .state
+                .apply(Msg::Opened(Stream::Values), now);
+            arrive(h, &b);
+            assert_eq!(
+                h.app.boxv.as_ref().unwrap().state.link(),
+                crate::remote::Link::Connected,
+                "the controller is not back for the release frame"
+            );
+        });
+        // Whatever that press did then, the controller is back: the user
+        // is on the controller's Monitor with no notice.
+        h.app.source = Source::Box;
+        h.app.screen = Screen::Monitor;
+        settle(&mut h, &b);
+        for _ in 0..30 {
+            h.frame(vec![]);
+        }
+        assert_eq!(
+            notices(&h),
+            0,
+            "{key}: the notice stayed up with the controller back"
+        );
+        // Lost again, and nobody touches anything.
+        lose_link(&mut h, 4);
+        for _ in 0..60 {
+            h.frame(vec![]);
+        }
+        assert_eq!(
+            h.app.source,
+            Source::Box,
+            "{key}: the old press switched to the simulation by itself"
+        );
+        assert_eq!(
+            h.app.screen,
+            Screen::Monitor,
+            "{key}: the old press changed the page"
+        );
+        assert_eq!(
+            notices(&h),
+            1,
+            "{key}: the second loss shows no notice (the old press hid it):\n{}",
+            visible(&h)
+        );
+    }
+}
+
+#[test]
+fn the_status_window_runs_one_pass_a_frame_once_it_is_up() {
+    let (_b, mut h, _) = box_line();
+    let mut bad = Vec::new();
+    let mut steady = |h: &mut Harness, what: &str| {
+        for i in 0..10 {
+            h.frame(vec![]);
+            if h.passes != 1 || !h.discards.is_empty() {
+                bad.push(format!(
+                    "{what}, frame {i}: {} passes, discarded for {:?}",
+                    h.passes, h.discards
+                ));
+            }
+        }
+    };
+    steady(&mut h, "connected, on the Monitor");
+    lose_link(&mut h, 2);
+    for _ in 0..10 {
+        h.frame(vec![]);
+    }
+    steady(&mut h, "lost, on the Monitor");
+    h.press("editor");
+    for _ in 0..10 {
+        h.frame(vec![]);
+    }
+    assert_eq!(h.app.screen, Screen::Editor);
+    assert!(floating(&h) >= 1, "no window on the Editor");
+    steady(&mut h, "lost, on the Editor");
+    h.press("monitor");
+    for _ in 0..10 {
+        h.frame(vec![]);
+    }
+    steady(&mut h, "lost, back on the Monitor");
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+#[test]
+fn a_device_restarting_as_the_controller_lists_it_is_attention_with_no_wiring_advice() {
+    // Every field the controller's /api/devices writes for a device it
+    // restarts for its configuration.
+    let restarting = r#"{"name":"mdrive","state":"down","error":"restarting to apply its configuration","configurator":"mdrive-config","address":"192.168.33.1:502","transport":"modbus","health":"lost","poll_ms":20,"measured_ms":21.5,"restarting":true}"#;
+    let up = r#"{"name":"e1213","state":"up","configurator":null,"address":"192.168.33.60:44818","transport":"enip","health":"ok","poll_ms":20,"measured_ms":19.8}"#;
+    let (b, mut h) = box_all_well();
+    post_devices(&mut h, &b, &format!("[{up},{restarting}]"));
+    let vis = visible(&h);
+    assert!(
+        verdict_says(&h, "Needs attention"),
+        "a restart for the configuration is not Needs attention:\n{vis}"
+    );
+    for worse in ["Problem", "No data", "All good"] {
+        assert!(!verdict_says(&h, worse), "the verdict says {worse}:\n{vis}");
+    }
+    let issues: Vec<String> = (0..3)
+        .filter_map(|i| h.app.chrome.rect(&format!("monitor issue {i}")).map(|_| i))
+        .map(|i| lower(&said_in(&h, &format!("monitor issue {i}"))))
+        .collect();
+    let issue = issues
+        .iter()
+        .find(|t| t.contains("mdrive"))
+        .unwrap_or_else(|| panic!("no issue names mdrive: {issues:?}\n{vis}"));
+    assert!(
+        issue.contains("restarting"),
+        "the issue does not say mdrive is restarting: {issue:?}"
+    );
+    assert!(
+        issues.iter().all(|t| !t.contains("e1213")),
+        "the connected device is an issue: {issues:?}"
+    );
+    let row = lower(&said_in(&h, "monitor device mdrive"));
+    assert!(
+        row.contains("restarting"),
+        "the Devices row does not say Restarting: {row:?}"
+    );
+    for (what, text) in [("the issue", issue), ("the Devices row", &row)] {
+        for advice in [
+            "wiring",
+            "power",
+            "cable",
+            "address",
+            "network",
+            "make sure",
+            "not answering",
+        ] {
+            assert!(
+                !text.contains(advice),
+                "{what} gives wiring advice ({advice:?}): {text:?}"
+            );
+        }
+    }
+    // The same row once the restart is over and it still does not
+    // answer: then it is a Problem with what to check.
+    let down = restarting.replace(r#","restarting":true"#, "").replace(
+        "restarting to apply its configuration",
+        "io: Connection refused (os error 61)",
+    );
+    post_devices(&mut h, &b, &format!("[{up},{down}]"));
+    let vis = visible(&h);
+    assert!(
+        verdict_says(&h, "Problem"),
+        "a device that does not answer, not restarting, is no Problem:\n{vis}"
+    );
+    let row = lower(&said_in(&h, "monitor device mdrive"));
+    assert!(
+        !row.contains("restarting"),
+        "a device no longer restarting still says so: {row:?}"
+    );
+}
+
+/// The texts drawn inside `r` that show at all, each with where it is
+/// and its clip (the page scrolled under a pinned line is not its).
+fn seen_in(h: &Harness, r: Rect) -> Vec<Seen> {
+    seen(h)
+        .into_iter()
+        .filter(|s| r.expand(2.0).contains(s.rect.left_top()) && s.rect.intersect(s.clip).is_positive())
+        .collect()
+}
+
+/// `misfits` of the page under the app's header, less the breadcrumb's
+/// "›": in a wrapped row egui lays it out from the row's start, so its box
+/// spans the crumb before it while the glyph sits clear of it.
+fn misfits_but_crumbs(h: &Harness, what: &str) -> Vec<String> {
+    let header = h.app.chrome.rect("header").map_or(0.0, |r| r.bottom());
+    misfits_below(h, what, header)
+        .into_iter()
+        .filter(|b| !(b.contains("overlap") && b.contains("\"\u{203A}\"")))
+        .collect()
+}
+
+/// Every text in `key`'s hit box lies whole inside the box and inside
+/// what its clip shows.
+fn whole_in(h: &Harness, key: &str, what: &str) -> Vec<String> {
+    let Some(r) = h.app.chrome.rect(key) else {
+        return vec![format!("{what}: no {key} on screen")];
+    };
+    let mut bad = Vec::new();
+    if r.left() < -1.0 || r.right() > h.size.x + 1.0 {
+        bad.push(format!("{what}: {key} {r:?} runs off a {} pt window", h.size.x));
+    }
+    // Text of the page scrolled under a pinned line is cut to the page's
+    // window, which does not reach into the line's box.
+    for s in seen_in(h, r)
+        .into_iter()
+        .filter(|s| s.clip.intersect(r).is_positive())
+    {
+        let inner = s.rect.shrink(1.0);
+        if !r.expand(1.0).contains_rect(inner) || !s.clip.contains_rect(inner) {
+            bad.push(format!(
+                "{what}: {:?} at {:?} is cut (box {r:?}, clip {:?})",
+                s.text, s.rect, s.clip
+            ));
+        }
+        if s.text.contains('\u{2026}') {
+            bad.push(format!("{what}: {:?} is shortened", s.text));
+        }
+    }
+    bad
+}
+
+#[test]
+fn the_no_data_line_and_a_tiles_program_line_fit_from_a_phone_to_the_default_width() {
+    let long = "east_wing_packaging_line_two";
+    let mut bad = Vec::new();
+    for (w, hh) in [
+        (390.0, 844.0),
+        (599.0, 900.0),
+        (601.0, 900.0),
+        (1400.0, 860.0),
+        (1920.0, 1080.0),
+    ] {
+        let size = Vec2::new(w, hh);
+        let (_b, mut h) = box_of(&[("cell", DEMO), (long, LINE)], &["cell", long], size);
+        h.frame(vec![]);
+        let tile = format!("tile {long}/S1.");
+        // The tile's second line names its type and its program, whole.
+        h.reveal(&tile);
+        for _ in 0..3 {
+            h.frame(vec![]);
+        }
+        let r = h.rect(&tile);
+        let said = seen_in(&h, r);
+        if !said
+            .iter()
+            .any(|s| s.text.contains(&format!("station in {long}")))
+        {
+            bad.push(format!(
+                "at {w} pt the tile does not say \"station in {long}\": {:?}",
+                said.iter().map(|s| s.text.clone()).collect::<Vec<_>>()
+            ));
+        }
+        bad.extend(whole_in(&h, &tile, &format!("the tile at {w} pt")));
+        bad.extend(misfits_but_crumbs(&h, "two programs, a long name"));
+        let page = h.page_clip().map(|c| c.width());
+        let bottom = h.app.chrome.rect("bottom trend").map(|r| r.width());
+        // The controller drops off; one level down, the no-data line.
+        lose_link(&mut h, 2);
+        h.press("popup hide");
+        for _ in 0..5 {
+            h.frame(vec![]);
+        }
+        h.press(&tile);
+        for _ in 0..5 {
+            h.frame(vec![]);
+        }
+        if h.app.monitor.at != Some((long.to_string(), "S1.".into())) {
+            bad.push(format!(
+                "at {w} pt the tap did not open S1: {:?}",
+                h.app.monitor.at
+            ));
+            continue;
+        }
+        bad.extend(whole_in(
+            &h,
+            "monitor no data",
+            &format!("the no-data line at {w} pt"),
+        ));
+        let line = h
+            .app
+            .chrome
+            .rect("monitor no data")
+            .map(|r| {
+                seen_in(&h, r)
+                    .into_iter()
+                    .map(|s| s.text)
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            })
+            .unwrap_or_default();
+        if !(line.contains("No data") && line.contains("connection to the controller")) {
+            bad.push(format!(
+                "at {w} pt the no-data line does not say No data and why: {line:?}"
+            ));
+        }
+        bad.extend(misfits_but_crumbs(&h, "one level down, no data"));
+        let page_after = h.page_clip().map(|c| c.width());
+        let bottom_after = h.app.chrome.rect("bottom trend").map(|r| r.width());
+        for (what, a, b) in [
+            ("the page", page, page_after),
+            ("the bottom panel", bottom, bottom_after),
+        ] {
+            if let (Some(a), Some(b)) = (a, b)
+                && ((a - b).abs() > 1.0 || b > w + 1.0)
+            {
+                bad.push(format!("at {w} pt {what} changed width {a} -> {b}"));
+            }
         }
     }
     assert!(bad.is_empty(), "{}", bad.join("\n"));
