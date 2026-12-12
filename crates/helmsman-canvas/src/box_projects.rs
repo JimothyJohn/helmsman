@@ -796,8 +796,7 @@ struct Recheck {
 const MAP_RESTART_S: f64 = 8.0;
 /// Said when Deploy is pressed before the Skipper's list is read: its own
 /// devices would be missing from what is sent.
-const NOT_READ: &str =
-    "Not deployed: the Skipper's I/O list has not been read yet, so nothing was sent. Wait a moment, then press Deploy again.";
+const NOT_READ: &str = "Not deployed: the Skipper's I/O list has not been read yet, so nothing was sent. Wait a moment, then press Deploy again.";
 /// Reads of a check's result before giving up (one a second).
 const MAP_POLLS: u32 = 60;
 /// Said when the Skipper's list is not the one the deploy's map was made
@@ -3579,7 +3578,9 @@ impl BoxProjects {
                     let skipper = self.run_to_node || self.to_node || self.stops.node;
                     let head = match j["status"]["state"].as_str() {
                         _ if !skipper => format!("{name} was not deployed (the old version keeps running)"),
-                        Some(state) => format!("{name} was not deployed (the Skipper says its program is {state})"),
+                        Some(state) => {
+                            format!("{name} was not deployed (the Skipper says its program is {state})")
+                        }
                         None if a.status == 422 => {
                             format!("{name} was not deployed (the Skipper's program stays stopped)")
                         }

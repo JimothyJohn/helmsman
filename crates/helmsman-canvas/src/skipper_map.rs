@@ -1030,11 +1030,13 @@ fn point(
             }
         }
         Some(Via::Foreign { why }) => {
-            // Its lines cannot go to the Skipper; they stay in the
-            // project's list. A program that uses the point is refused.
-            let words = q.map_or_else(|| format!("{name}: {why}"), |q| clash(s, None, q));
-            out.notes.push(format!("{name} is left out: {why}."));
-            out.held.push((lname, words));
+            if let Some(q) = q {
+                out.refused.push(clash(s, None, q));
+            } else {
+                // Its lines cannot go to the Skipper and must not be
+                // dropped from the project's list: no deploy.
+                out.refused.push(format!("{name}: {why}"));
+            }
         }
         Some(Via::New {
             driver,
@@ -1378,4 +1380,3 @@ pub fn located_refusal(program: &str, project: &str, sent: &str) -> Option<Strin
         )
     })
 }
-
