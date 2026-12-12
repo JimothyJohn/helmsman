@@ -351,6 +351,10 @@ struct Names {
     /// of the project's line for it (`unit=`, `min=`, ...), which go in
     /// place of the Skipper's.
     opts: BTreeMap<(String, String), Vec<String>>,
+    /// Skipper points (device, name; lower case) a project point of the
+    /// same name is not: out of the map, so it never binds the name to a
+    /// channel the project did not give it (the merge is refused anyway).
+    dropped: BTreeSet<(String, String)>,
 }
 
 /// `line` with its `n`th word (from 0) replaced.
@@ -612,6 +616,16 @@ pub fn for_skipper(
     // The Skipper's own lines, under the project's names for them.
     let mut map = node
         .lines()
+        .filter(|l| {
+            iomap::skim(l.split('#').next().unwrap_or(""))
+                .signals
+                .first()
+                .is_none_or(|p| {
+                    !names
+                        .dropped
+                        .contains(&(p.device.to_ascii_lowercase(), p.name.to_ascii_lowercase()))
+                })
+        })
         .map(|l| renamed(l, &names))
         .collect::<Vec<_>>()
         .join("\n")
@@ -1009,7 +1023,7 @@ fn point(
                 && let Some(ch) = s.point.strip_prefix("ch:")
             {
                 out.refused
-                    .push(format!("{name}: {} has no channel {ch}", s.device));
+                    .push(format!("{name}: {} has no channel {ch} on {driver}", s.device));
                 return;
             }
             // The Skipper's point this one is: its own, under its name, or
@@ -1020,6 +1034,9 @@ fn point(
                     && at.as_deref().map(|a| canon(driver, a)) == Some(canon(driver, &q.point));
                 if !same {
                     out.refused.push(clash(s, at.as_deref(), q));
+                    names
+                        .dropped
+                        .insert((q.device.to_ascii_lowercase(), q.name.to_ascii_lowercase()));
                     // The point on its own channel still takes the
                     // project's name, so the map shows where it is.
                     if let Some(p) = at.as_ref().and_then(|at| {
@@ -1068,7 +1085,7 @@ fn point(
                         let mut opts = Vec::new();
                         for t in &s.tail {
                             let k = t.split_once('=').map_or(t.as_str(), |(k, _)| k);
-                            if bool_point && SHOWN.contains(&k) && k != "unit" {
+                            if bool_point && !matches!(k, "unit" | "wired") && SHOWN.contains(&k) {
                                 out.notes.push(format!(
                                     "{name}: {k}= is left out of the list sent, because a Skipper shows a range and limits only on int and real points."
                                 ));
@@ -1112,6 +1129,9 @@ fn point(
             let at = at(channels, driver);
             if let Some(q) = q {
                 out.refused.push(clash(s, at.as_deref(), q));
+                names
+                    .dropped
+                    .insert((q.device.to_ascii_lowercase(), q.name.to_ascii_lowercase()));
                 return;
             }
             if name.len() > NAME_MAX {
@@ -1121,7 +1141,7 @@ fn point(
             let Some(at) = at else {
                 let c = s.point.strip_prefix("ch:").unwrap_or(&s.point);
                 out.refused
-                    .push(format!("{name}: {} has no channel {c}", s.device));
+                    .push(format!("{name}: {} has no channel {c} on {driver}", s.device));
                 return;
             };
             let dir = if s.dir == "in" { "in " } else { "out" };
@@ -1138,6 +1158,9 @@ fn point(
             // Skipper says which).
             if let Some(q) = q {
                 out.refused.push(clash(s, None, q));
+                names
+                    .dropped
+                    .insert((q.device.to_ascii_lowercase(), q.name.to_ascii_lowercase()));
             } else if name.len() > NAME_MAX {
                 too_long(name, out);
             } else {

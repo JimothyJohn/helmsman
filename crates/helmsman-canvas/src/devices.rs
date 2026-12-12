@@ -1376,7 +1376,6 @@ impl DevicesUi {
             // (the box, the screen and other modules are not devices to edit).
             let declared = self.map.devices.iter().any(|d| d.name == n.name);
             let editable = crate::devices::NewDevice::from_map(&self.map, &n.name, &self.program);
-            let editable_device = editable.is_some();
             let mut asked = (false, false);
             // Edit and Delete laid out from the right edge first, then the
             // name in exactly what is left, cut at its end: a guessed width
@@ -1523,7 +1522,8 @@ impl DevicesUi {
                 };
                 // The pencil as on the device's row: drawn when the device
                 // is declared and the point has its io.map line, enabled
-                // when the device's Edit is, laid out from the right edge
+                // when the project can be written (as the double-click and
+                // the menu's Rename are), laid out from the right edge
                 // first so the pane does not widen.
                 let (r, pencil) = ui
                     .horizontal(|ui| {
@@ -1552,13 +1552,12 @@ impl DevicesUi {
                                 ui,
                                 crate::glyphs::Icon::Edit,
                                 crate::glyphs::ROW,
-                                write.is_ok() && editable_device,
+                                write.is_ok(),
                                 false,
-                                match (&write, editable_device) {
-                                    (Err(why), _) => why.as_str(),
-                                    (Ok(()), false) => "The pencil renames inputs and outputs of Modbus TCP and EtherNet/IP devices. Rename this one with Rename… on its right-click menu.",
-                                    (Ok(()), true) => "Rename: opens the name of this input or output, in io.map and in the program.",
-                                },
+                                write.as_ref().err().map_or(
+                                    "Rename: opens the name of this input or output, in io.map and in the program.",
+                                    String::as_str,
+                                ),
                             );
                             chrome.hit(format!("rename point {}", p.signal), e.rect);
                             (row(ui), e.clicked())
@@ -1567,7 +1566,7 @@ impl DevicesUi {
                     })
                     .inner;
                 chrome.hit(format!("point {}", p.signal), r.rect);
-                if line && write.is_ok() && editable_device && (r.double_clicked() || pencil) {
+                if line && write.is_ok() && (r.double_clicked() || pencil) {
                     self.renaming = Some((p.signal.clone(), p.signal.clone()));
                 }
                 let (mut renamed, mut pick) = (false, false);
