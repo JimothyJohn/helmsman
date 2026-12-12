@@ -177,7 +177,7 @@ fn a_power_cut_during_a_check_leaves_no_record_of_it() {
 /// known (io.rs:227-231).
 #[test]
 fn a_device_that_is_down_makes_its_points_stale_and_the_program_runs_on() {
-    let sim = Start::with(MAP, ("press", PRESS)).start();
+    let sim = Start::with(MAP, ("press", PRESS)).start_running();
     let devices = wait("rio to be up", || {
         let d = sim.get("/api/devices");
         if find(&d, "rio")["state"] == "up" {
@@ -225,8 +225,10 @@ fn a_device_that_is_down_makes_its_points_stale_and_the_program_runs_on() {
     );
     sim.wait_scans(10);
 
-    // It is the plant that is down: a restart does not mend it.
+    // It is the plant that is down: a restart does not mend it. Round 3:
+    // the program comes back stopped, and a Run starts it with rio down.
     sim.power_cycle();
+    sim.run("press");
     wait("rio to be down after the restart", || {
         let d = find(&sim.get("/api/devices"), "rio");
         when(d["state"] == "down" && d["error"] == "link: no reply", d)
@@ -246,7 +248,9 @@ fn a_device_that_is_down_makes_its_points_stale_and_the_program_runs_on() {
 /// `DELETE /devices` is a change too.
 #[test]
 fn a_device_changed_while_the_node_restarts_is_as_changed_after_it() {
-    let sim = Start::with(MAP, ("press", PRESS)).reboot_ms(1500).start();
+    // Round 3: every boot is stopped, and the signals are a running
+    // program's, so each boot is followed by a Run.
+    let sim = Start::with(MAP, ("press", PRESS)).reboot_ms(1500).start_running();
     let down = |error: &str| json!({ "name": "rio", "answer": "down", "error": error });
     let is_down = |error: &str| {
         wait("rio to be down, as it was last set", || {
@@ -268,11 +272,13 @@ fn a_device_changed_while_the_node_restarts_is_as_changed_after_it() {
     sim.device(&down("link: first"));
     sim.device(&down("link: second"));
     sim.wait_boot(2);
+    sim.run("press");
     is_down("link: second");
 
     sim.cut_power();
     sim.device(&json!({ "name": "rio", "answer": "up" }));
     sim.wait_boot(3);
+    sim.run("press");
     is_up();
 
     sim.device(&down("link: third"));
@@ -281,6 +287,7 @@ fn a_device_changed_while_the_node_restarts_is_as_changed_after_it() {
     let r = sim.ctl("DELETE", "/devices", "");
     assert_eq!(r.status, 200, "{}", r.text());
     sim.wait_boot(4);
+    sim.run("press");
     is_up();
 }
 
@@ -422,7 +429,7 @@ fn it_contacts_no_device_and_opens_no_port_but_its_two() {
          in f bool far di:0\n\
          share passes int hr:0:i32\n"
     );
-    let sim = Start::with(&map, ("press", PRESS)).start();
+    let sim = Start::with(&map, ("press", PRESS)).start_running();
     if cfg!(any(target_os = "macos", target_os = "linux")) {
         assert!(
             sockets(sim.pid()).len() >= 2,

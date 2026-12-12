@@ -4,7 +4,7 @@
 use serde_json::{Value, json};
 
 use crate::fixtures::{MAP, PRESS};
-use crate::harness::{Start, TOKEN, find, wait};
+use crate::harness::{Start, TOKEN, find, sha256, wait};
 
 /// http.rs:216-252 and 280-289: a page on another origin reads it.
 #[test]
@@ -39,7 +39,7 @@ fn every_reply_is_one_a_page_on_another_origin_may_read() {
 /// nodecore's shape.
 #[test]
 fn the_nodes_reads_are_all_there() {
-    let sim = Start::with(MAP, ("press", PRESS)).start();
+    let sim = Start::with(MAP, ("press", PRESS)).start_running();
     let node = sim.get("/api/node");
     assert_eq!(node["version"], helmsman_nodecore::VERSION, "{node}");
     assert_eq!(node["program_bytes"], PRESS.len(), "{node}");
@@ -145,45 +145,107 @@ fn it_says_it_cannot_update_its_firmware() {
     }
 }
 
-/// server.rs:164-179 and router.rs:716-727: settings that cannot be
-/// written are 500 with the reason, change nothing and restart nothing.
-/// The settings are read without the token (api.rs:412-424).
+/// Round 3. server.rs:253-275: a settings save is a planned restart
+/// (`Ask::Save(Save::Other)`): the program is stopped and that is written
+/// down first, then the settings, then the node answers 200 "restarting"
+/// (router.rs `settings_saved`; the page's form a 303 to
+/// `/settings?saved`) and restarts. It comes back stopped, its reason
+/// `recorded`, with the new name, site and token in force: the old token
+/// is refused. The settings are read without the token (api.rs
+/// `GET /api/settings`). What it would not take is refused as ever, and
+/// nothing stops for it.
+///
+/// The stand-in keeps listening where `--listen` put it whatever `net` or
+/// `api_port` the settings hold (a listed difference from a board).
 #[test]
-fn it_says_it_cannot_save_settings_and_keeps_its_own() {
-    let sim = Start::with(MAP, ("press", PRESS)).start();
+fn a_settings_save_stops_the_program_restarts_and_comes_back_stopped_with_them() {
+    let sim = Start::with(MAP, ("press", PRESS)).start_running();
     let before = sim.get("/api/settings");
     assert_eq!(before["token_set"], true);
-    let put = |body: &str| {
+    assert_eq!(before["log_sink"], Value::Null, "it reports to no one");
+    let put = |token: &str, body: &str| {
         sim.ask(
             "PUT",
             "/api/settings",
-            Some(TOKEN),
+            Some(token),
             Some("application/json"),
             body,
         )
     };
-    let j = put(r#"{"name":"press-9","token":"other","site":"line-a"}"#).expect(500);
-    assert!(j["error"].as_str().is_some_and(|e| !e.is_empty()), "{j}");
-    // What it would not have taken anyway is refused as ever.
-    assert_eq!(put(r#"{"name":"has space"}"#).status, 422);
-    assert_eq!(put("{").status, 400);
+    assert_eq!(put(TOKEN, r#"{"name":"has space"}"#).status, 422);
+    assert_eq!(put(TOKEN, "{").status, 400);
+    assert_eq!(sim.state()["run"], "running", "a refused save stops nothing");
+    assert_eq!(sim.boots(), 1);
+
+    let j = put(TOKEN, r#"{"name":"press-9","token":"other","site":"line-a"}"#).expect(200);
+    assert_eq!(j, json!({ "saved": true, "restarting": true }));
+    sim.wait_boot(2);
+    let after = sim.get("/api/settings");
+    assert_eq!(
+        (&after["name"], &after["site"]),
+        (&json!("press-9"), &json!("line-a")),
+        "{after}"
+    );
+    assert_eq!(after["token_set"], true);
+    let s = sim.state();
+    assert_eq!(
+        (&s["module"], &s["run"]),
+        (&json!("press"), &json!("stopped")),
+        "{s}"
+    );
+    sim.wait_stopped("recorded", true);
+    assert_eq!(
+        sim.control("press", "run").status,
+        401,
+        "the old token is not taken"
+    );
+    let r = sim.ask("POST", "/api/modules/press/run", Some("other"), None, "");
+    assert_eq!(r.expect(200)["status"]["state"], "running");
+    sim.wait_run("running");
+
+    // The page's form: a 303 back to the page, and the same restart.
     let page = sim.ask(
         "POST",
         "/settings",
         None,
         Some("application/x-www-form-urlencoded"),
-        &format!("name=press-9&token=other&auth={TOKEN}"),
+        "name=press-10&token=third&auth=other",
     );
-    assert_eq!(page.status, 500);
-    assert!(page.text().contains("not saved"), "{}", page.text());
-    sim.events().take(15);
-    assert_eq!(sim.boots(), 1);
-    assert_eq!(sim.get("/api/settings"), before);
-    assert_eq!(
-        sim.control("press", "stop").status,
-        200,
-        "the token is still its own"
-    );
+    assert_eq!(page.status, 303, "{}", page.text());
+    assert_eq!(page.header("location"), Some("/settings?saved"));
+    sim.wait_boot(3);
+    assert_eq!(sim.get("/api/settings")["name"], "press-10");
+    assert_eq!(sim.state()["run"], "stopped");
     assert_eq!(Start::default().start().get("/api/settings")["token_set"], false);
-    assert_eq!(before["log_sink"], Value::Null, "it reports to no one");
+}
+
+/// Round 3. api.rs `GET /api/node` and `GET /api/io_map`, as P4's
+/// server.rs:157-170 fills them: `keeps_stop` is true on this firmware,
+/// `stopped` says why and whether that is saved while the program is not
+/// running and is null while it is, and the list comes with its `sha256`
+/// (the base a one-request deploy names) and a null `error` when it reads.
+#[test]
+fn the_node_says_whether_and_why_it_is_stopped_and_names_its_list() {
+    let sim = Start::with(MAP, ("press", PRESS)).start();
+    let n = sim.get("/api/node");
+    assert_eq!(n["keeps_stop"], true, "{n}");
+    assert_eq!(n["stopped"], json!({ "why": "recorded", "saved": true }), "{n}");
+    let m = sim.get("/api/io_map");
+    assert_eq!(m["text"], MAP);
+    assert_eq!(m["sha256"], sha256(MAP), "{m}");
+    assert_eq!(m["error"], Value::Null, "{m}");
+    sim.run("press");
+    let n = sim.get("/api/node");
+    assert_eq!(n["stopped"], Value::Null, "{n}");
+    assert_eq!(n["keeps_stop"], true, "{n}");
+    sim.control("press", "stop").expect(200);
+    assert_eq!(
+        sim.get("/api/node")["stopped"],
+        json!({ "why": "asked", "saved": true })
+    );
+    sim.power_cycle();
+    assert_eq!(
+        sim.get("/api/node")["stopped"],
+        json!({ "why": "recorded", "saved": true })
+    );
 }

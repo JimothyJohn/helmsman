@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 use crate::fixtures::{MAP, MAP_2, OTHER, PRESS, padded};
 use crate::harness::{
-    LIMIT, Sim, Start, TOKEN, escaped, find, read_reply, request, request_to, try_raw, wait, when,
+    LIMIT, Sim, Start, TOKEN, escaped, find, read_reply, request, request_to, sha256, try_raw, wait, when,
 };
 
 /// Connects, sends `raw` and leaves the connection open.
@@ -24,7 +24,7 @@ fn hold(addr: SocketAddr, raw: &[u8]) -> TcpStream {
 /// the node goes on. Both ports read requests by the same bounds.
 #[test]
 fn malformed_and_oversized_requests_are_refused_on_both_ports() {
-    let sim = Start::with(MAP, ("press", PRESS)).start();
+    let sim = Start::with(MAP, ("press", PRESS)).start_running();
     let long_head = {
         let mut v = b"GET /api/node HTTP/1.1\r\nX: ".to_vec();
         v.resize(MAX_HEAD, b'a');
@@ -66,7 +66,7 @@ fn malformed_and_oversized_requests_are_refused_on_both_ports() {
 /// pieces it comes.
 #[test]
 fn the_largest_body_is_read_in_pieces() {
-    let sim = Start::with(MAP, ("press", PRESS)).start();
+    let sim = Start::with(MAP, ("press", PRESS)).start_running();
     let source = padded(OTHER, MAX_BODY);
     let raw = request(
         "PUT",
@@ -89,7 +89,7 @@ fn the_largest_body_is_read_in_pieces() {
 /// the program runs.
 #[test]
 fn garbage_on_both_ports_does_not_disturb_the_program() {
-    let sim = Start::with(MAP, ("press", PRESS)).start();
+    let sim = Start::with(MAP, ("press", PRESS)).start_running();
     // A fixed sequence (xorshift), so a failure comes back.
     let mut x = 0x2545_F491_4F6C_DD1D_u64;
     let mut byte = move || {
@@ -131,7 +131,7 @@ fn garbage_on_both_ports_does_not_disturb_the_program() {
 /// byte it is closed with no reply.
 #[test]
 fn a_slow_client_blocks_no_one_and_is_closed_unanswered() {
-    let sim = Start::with(MAP, ("press", PRESS)).start();
+    let sim = Start::with(MAP, ("press", PRESS)).start_running();
     let whole = request(
         "PUT",
         "/api/modules/other",
@@ -162,7 +162,7 @@ fn a_slow_client_blocks_no_one_and_is_closed_unanswered() {
 
 #[test]
 fn slow_clients_on_the_control_port_block_no_one() {
-    let sim = Start::with(MAP, ("press", PRESS)).start();
+    let sim = Start::with(MAP, ("press", PRESS)).start_running();
     let _held: Vec<TcpStream> = (0..16)
         .map(|k| {
             let raw: &[u8] = match k % 3 {
@@ -186,7 +186,7 @@ fn slow_clients_on_the_control_port_block_no_one() {
 /// stop included, until one closes.
 #[test]
 fn a_fifth_connection_gets_no_reply_until_one_closes() {
-    let sim = Start::with(MAP, ("press", PRESS)).start();
+    let sim = Start::with(MAP, ("press", PRESS)).start_running();
     let mut open: Vec<_> = (0..4)
         .map(|_| {
             let mut e = sim.events();
@@ -217,6 +217,16 @@ fn writes() -> Vec<(&'static str, &'static str, String)> {
     vec![
         ("PUT", "/api/modules/press", OTHER.to_string()),
         ("PUT", "/api/modules/new", OTHER.to_string()),
+        (
+            "POST",
+            "/api/deploy",
+            put(json!({
+                "name": "new",
+                "source": OTHER,
+                "io_map": MAP_2,
+                "base_io_map_sha256": sha256(MAP),
+            })),
+        ),
         ("POST", "/api/modules/press/stop", String::new()),
         ("POST", "/api/modules/press/run", String::new()),
         ("POST", "/api/modules/press/restart", String::new()),
@@ -234,13 +244,16 @@ fn writes() -> Vec<(&'static str, &'static str, String)> {
     ]
 }
 
+/// Nothing any write would do was done; the program is still `run`.
 #[track_caller]
-fn nothing_changed(sim: &Sim) {
-    sim.wait_scans(20);
+fn nothing_changed(sim: &Sim, run: &str) {
+    if run == "running" {
+        sim.wait_scans(20);
+    }
     let s = sim.state();
     assert_eq!(
         (&s["boots"], &s["module"], &s["run"]),
-        (&json!(1), &json!("press"), &json!("running")),
+        (&json!(1), &json!("press"), &json!(run)),
         "{s}"
     );
     assert_eq!(sim.source("press"), PRESS);
@@ -253,7 +266,7 @@ fn nothing_changed(sim: &Sim) {
 /// router.rs:109-133: every write needs the token, whole, as a bearer.
 #[test]
 fn every_write_needs_the_token() {
-    let sim = Start::with(MAP, ("press", PRESS)).start();
+    let sim = Start::with(MAP, ("press", PRESS)).start_running();
     let wrong = [
         String::new(),
         "Authorization: Bearer \r\n".into(),
@@ -283,11 +296,12 @@ fn every_write_needs_the_token() {
             assert_eq!(r.status, 401, "{path} {body}");
         }
     }
-    nothing_changed(&sim);
+    nothing_changed(&sim, "running");
 }
 
 /// router.rs:121-127: a node with no token takes no write on its API, not
-/// even with an empty one.
+/// even with an empty one. Round 3: it boots stopped, and with no token
+/// nothing on the API can start it.
 ///
 /// UNSAFE, as the firmware: its page's forms are let through
 /// (router.rs:377-380), the map's as well as the settings'. Anyone who can
@@ -306,7 +320,7 @@ fn a_node_with_no_token_refuses_the_api_but_its_forms_save_a_map() {
             assert_eq!(r.status, 403, "{method} {path} with {token:?}: {}", r.text());
         }
     }
-    nothing_changed(&sim);
+    nothing_changed(&sim, "stopped");
 
     let form = format!("map={}", escaped(MAP_2));
     let post = || sim.ask("POST", "/io_map", None, None, &form);
@@ -322,7 +336,7 @@ fn a_node_with_no_token_refuses_the_api_but_its_forms_save_a_map() {
 /// web page to read: it has no token.
 #[test]
 fn neither_port_serves_the_others_routes() {
-    let sim = Start::with(MAP, ("press", PRESS)).start();
+    let sim = Start::with(MAP, ("press", PRESS)).start_running();
     let fault = r#"{"step":"deploy","mode":"drop","times":9}"#;
     for (method, path, body) in [
         ("GET", "/state", ""),
@@ -415,7 +429,7 @@ fn a_deploy_while_the_node_restarts_is_not_answered_and_not_done() {
 /// boot, and the request that was half there is not done there either.
 #[test]
 fn a_restart_ends_every_open_connection() {
-    let sim = Start::with(MAP, ("press", PRESS)).reboot_ms(1000).start();
+    let sim = Start::with(MAP, ("press", PRESS)).reboot_ms(1000).start_running();
     let mut stream = sim.events();
     let before = stream.take(3).pop().unwrap();
     sim.fault(&json!({ "step": "control", "mode": "delay", "ms": 600_000 }));
@@ -445,7 +459,8 @@ fn a_restart_ends_every_open_connection() {
     let r = waiting.join().unwrap();
     assert!(r.is_none(), "{r:?}");
     sim.wait_boot(2);
-    assert_eq!(sim.wait_run("running")["module"], "press");
+    // Round 3: it comes back stopped.
+    assert_eq!(sim.wait_run("stopped")["module"], "press");
     assert_eq!(sim.logged("POST /api/modules/press/stop null"), 1);
     assert!(
         sim.log()
@@ -460,12 +475,14 @@ fn a_restart_ends_every_open_connection() {
         after["seq"].as_u64().is_some() && after["at_ms"].as_u64().is_some(),
         "{before} then {after}"
     );
+    sim.run("press");
     sim.wait_scans(10);
 }
 
 /// Power cuts on top of each other, and in the middle of deploys: the node
 /// comes back each time, and with one whole program (the two flash slots
-/// of nodecore program.rs:1-6 are there for this).
+/// of nodecore program.rs:1-6 are there for this). Round 3: it comes back
+/// stopped, until the next deploy runs one.
 #[test]
 fn power_cuts_in_the_middle_of_deploys_leave_a_whole_program() {
     let a = padded(PRESS, 3000);
@@ -494,7 +511,10 @@ fn power_cuts_in_the_middle_of_deploys_leave_a_whole_program() {
             assert!(matches!(again.status, 200 | 409), "{}", again.text());
             let name = wait("a program after the cut", || {
                 let s = sim.state();
-                when(s["boots"].as_u64() > Some(n) && s["run"] == "running", &s)?;
+                when(
+                    s["boots"].as_u64() > Some(n) && (s["run"] == "running" || s["run"] == "stopped"),
+                    &s,
+                )?;
                 Ok(s["module"].as_str().unwrap_or_default().to_string())
             });
             assert!(name == "a" || name == "b", "{name:?}");

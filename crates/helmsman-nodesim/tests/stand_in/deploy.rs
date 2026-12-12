@@ -5,12 +5,15 @@ use std::time::Instant;
 use helmsman_nodecore::{iomap, program as slot};
 use serde_json::{Value, json};
 
-use crate::fixtures::{BROKEN, MAP, MAP_SIM, OTHER, PRESS, padded, padded_map, with_memory, with_output};
-use crate::harness::{Start, TOKEN, find, request, try_raw, wait, when};
+use crate::fixtures::{
+    BROKEN, LIT, MAP, MAP_SIM, OTHER, PRESS, padded, padded_map, with_memory, with_output,
+};
+use crate::harness::{Start, TOKEN, find, request, try_raw};
 
-/// server.rs:260-290 and node.rs:541-569: the program replaces the one
-/// before, under its own name, runs, and is written to flash as it was
-/// sent. Either body is taken (router.rs:630-646).
+/// Round 3. server.rs:384-416 and node.rs:910-998: the program replaces
+/// the one before, under its own name, runs, and is written to flash as it
+/// was sent. Either body is taken (router.rs `PUT /api/modules/{name}`).
+/// The next boot loads it, stopped (node.rs:14-16); Run starts it.
 #[test]
 fn an_accepted_deploy_replaces_the_program_and_is_kept_byte_for_byte() {
     for as_json in [false, true] {
@@ -33,11 +36,16 @@ fn an_accepted_deploy_replaces_the_program_and_is_kept_byte_for_byte() {
         for boot in 1..=2 {
             let modules = sim.get("/api/modules");
             assert_eq!(modules.as_array().map(Vec::len), Some(1), "{modules}");
-            assert_eq!(find(&modules, "other-2")["status"]["state"], "running");
+            let want = if boot == 1 { "running" } else { "stopped" };
+            assert_eq!(find(&modules, "other-2")["status"]["state"], want, "boot {boot}");
             assert_eq!(sim.source("other-2"), OTHER, "boot {boot}");
             assert_eq!(sim.ask("GET", "/api/modules/press", None, None, "").status, 404);
             assert_eq!(sim.state()["module"], "other-2");
-            assert_eq!(sim.map_text(), MAP, "the map rides along (flash.rs:217-221)");
+            assert_eq!(sim.map_text(), MAP, "the map rides along in the record");
+            if boot == 2 {
+                sim.wait_stopped("recorded", true);
+                sim.run("other-2");
+            }
             sim.wait_signal("mark", true);
             if boot == 1 {
                 assert_eq!(sim.boots(), 1, "a deploy does not restart the node");
@@ -47,13 +55,12 @@ fn an_accepted_deploy_replaces_the_program_and_is_kept_byte_for_byte() {
     }
 }
 
-/// node.rs:552 and 557-562: an accepted deploy clears `stopped` and the
-/// counts.
-///
-/// UNSAFE, as the firmware: a deploy to a stopped program starts it.
+/// A deploy is a start (sequence.rs `Ask::Deploy`, docs/EDGE.md "A Stop
+/// survives any restart"): to a stopped program it runs the new one, its
+/// counts from zero, and spends a start. The next boot has it, stopped.
 #[test]
 fn a_deploy_to_a_stopped_program_starts_the_new_one_from_scan_zero() {
-    let sim = Start::with(MAP, ("press", PRESS)).start();
+    let sim = Start::with(MAP, ("press", PRESS)).start_running();
     sim.wait_scans(300);
     sim.control("press", "stop").expect(200);
     let before = sim.scans();
@@ -70,19 +77,19 @@ fn a_deploy_to_a_stopped_program_starts_the_new_one_from_scan_zero() {
     sim.wait_signal("mark", true);
     sim.power_cycle();
     assert_eq!(sim.source("press"), OTHER);
+    assert_eq!(sim.state()["run"], "stopped");
 }
 
-/// node.rs:570-597: a source that does not compile is refused with the
-/// checker's lines (router.rs:678-683), the program before runs on and
-/// flash is not written (server.rs:272-277).
-///
-/// UNSAFE, as the firmware: the program before was dropped to make room
-/// (node.rs:545) and is compiled again, so it starts from its initial
-/// values. A typo in a deploy restarts the running machine's program in
-/// the middle of its cycle.
+/// Round 3. node.rs:943-998 drops the program before to make room and,
+/// when the new one does not compile, loads it again (sequence.rs
+/// `job_done`, `Compiled::Refused`: "the program before it goes on as it
+/// was"). On a running node that is a start from its beginning, so the
+/// refusal says what changed: 422 with the module, its state "running" and
+/// the checker's lines (router.rs `deploy_refused_after`; server.rs:458-477).
+/// Flash is not written: the next boot has the program before, stopped.
 #[test]
-fn a_refused_deploy_keeps_the_program_but_starts_it_again() {
-    let sim = Start::with(MAP, ("press", PRESS)).start();
+fn a_refused_deploy_on_a_running_node_restarts_the_program_and_says_so() {
+    let sim = Start::with(MAP, ("press", PRESS)).start_running();
     sim.set("go", true);
     sim.wait_signal("latched", true);
     sim.set("go", false);
@@ -91,7 +98,15 @@ fn a_refused_deploy_keeps_the_program_but_starts_it_again() {
     let scans = sim.scans();
 
     let j = sim.deploy("newer", BROKEN).expect(422);
-    assert_eq!(j["error"], "the program does not compile");
+    assert_eq!(
+        (&j["module"], &j["status"]),
+        (&json!("press"), &json!({ "state": "running" })),
+        "{j}"
+    );
+    assert_eq!(
+        j["error"],
+        "the program does not compile, so it was not deployed. The program that was running was started again from its beginning and is running now"
+    );
     let errors = j["errors"]
         .as_array()
         .unwrap_or_else(|| panic!("no list of errors: {j}"));
@@ -119,20 +134,25 @@ fn a_refused_deploy_keeps_the_program_but_starts_it_again() {
 
     sim.power_cycle();
     assert_eq!(sim.source("press"), PRESS, "nothing of it reached flash");
-    assert_eq!(sim.state()["run"], "running");
+    assert_eq!(sim.state()["run"], "stopped");
 }
 
-/// node.rs:570-592 does not touch `stopped` or the state: a program that
-/// was stopped stays stopped through a refused deploy, its outputs at
-/// zero, and a run then starts it from its initial values.
+/// Round 3. server.rs:473-474: on a node that was not running, a refusal
+/// changed nothing the engineer sees: 422 with the error and the lines
+/// only (router.rs `deploy_refused`). The program stays stopped, its
+/// outputs at zero, loaded again for the check, so a Run starts it from
+/// its initial values.
 #[test]
 fn a_refused_deploy_to_a_stopped_program_leaves_it_stopped() {
-    let sim = Start::with(MAP, ("press", PRESS)).start();
+    let sim = Start::with(MAP, ("press", PRESS)).start_running();
     sim.set("go", true);
     sim.wait_signal("latched", true);
     sim.control("press", "stop").expect(200);
     let scans = sim.scans();
-    sim.deploy("press", BROKEN).expect(422);
+    let j = sim.deploy("press", BROKEN).expect(422);
+    assert_eq!(j["error"], "the program does not compile", "{j}");
+    assert!(j["errors"].is_array(), "{j}");
+    assert_eq!(j.get("module"), None, "{j}");
     for e in sim.events().take(5) {
         let m = find(&e["modules"], "press");
         assert_eq!(m["status"]["state"], "stopped");
@@ -141,13 +161,14 @@ fn a_refused_deploy_to_a_stopped_program_leaves_it_stopped() {
     assert_eq!(sim.state()["run"], "stopped");
     assert_eq!(sim.output("lamp"), false);
     assert_eq!(sim.source("press"), PRESS);
+    sim.wait_stopped("asked", true);
 
     sim.set("go", false);
     sim.control("press", "run").expect(200);
     sim.wait_signal("latched", false);
 }
 
-/// node.rs:576-592: nothing ran before, so nothing is put back.
+/// node.rs:1006-1018: nothing ran before, so nothing is put back.
 #[test]
 fn a_refused_deploy_to_a_node_with_no_program_leaves_it_with_none() {
     let sim = Start {
@@ -156,65 +177,59 @@ fn a_refused_deploy_to_a_node_with_no_program_leaves_it_with_none() {
         ..Start::default()
     }
     .start();
-    sim.deploy("press", BROKEN).expect(422);
+    let j = sim.deploy("press", BROKEN).expect(422);
+    assert_eq!(j["error"], "the program does not compile", "{j}");
     assert_eq!(sim.get("/api/modules"), json!([]));
     assert_eq!(sim.state()["run"], "none");
     sim.power_cycle();
     assert_eq!(sim.state()["run"], "none");
 }
 
-/// node.rs:570-597 and 697-700: a refused deploy leaves a fault standing,
-/// and the program does not run.
+/// Round 3. A fault is a stop (sequence.rs `fault`: `stop_now(Fault)`),
+/// so a refused deploy to a faulted program is the stopped case: 422
+/// with the lines only, nothing runs, and what is on flash stays.
 #[test]
-fn a_refused_deploy_to_a_faulted_program_leaves_the_fault() {
-    let sim = Start::with(MAP, ("press", PRESS)).start();
+fn a_refused_deploy_to_a_faulted_program_runs_nothing() {
+    let sim = Start::with(MAP, ("press", PRESS)).start_running();
     sim.set("trip", true);
     sim.wait_run("faulted");
     sim.set("trip", false);
     let scans = sim.scans();
-    sim.deploy("press", BROKEN).expect(422);
+    let j = sim.deploy("press", BROKEN).expect(422);
+    assert_eq!(j.get("module"), None, "{j}");
     for e in sim.events().take(3) {
         let m = find(&e["modules"], "press");
-        assert_eq!(m["status"]["state"], "faulted", "{m}");
+        assert_ne!(m["status"]["state"], "running", "{m}");
         assert_eq!(m["stats"]["scans"], scans);
     }
+    assert_ne!(sim.state()["run"], "running");
+    assert_eq!(sim.stopped()["saved"], true);
+    assert_eq!(sim.source("press"), PRESS);
 }
 
-/// node.rs:541-569 never clears the output image (only a stop and a
-/// restart do, node.rs:603 and 612), and every scan sends the whole image
-/// (node.rs:654 and 679).
-///
-/// UNSAFE, as the firmware: an output the old program had on and the new
-/// one does not have stays on, with nothing to turn it off but a stop.
+/// Round 3. outputs.rs `load`: a program loaded by a deploy starts from a
+/// cleared output image, so an output the old program had on and the new
+/// one does not have is off from the new program's first scan, and stays
+/// off.
 #[test]
-fn an_output_the_new_program_does_not_have_stays_on_until_a_stop() {
-    let sim = Start::with(MAP, ("press", PRESS)).start();
+fn an_output_the_new_program_does_not_have_is_off_after_a_deploy() {
+    let sim = Start::with(MAP, ("press", PRESS)).start_running();
     sim.set("go", true);
     sim.wait_output("lamp", true);
     sim.deploy("other", OTHER).expect(201);
+    assert_eq!(sim.output("lamp"), false, "at the reply");
     sim.wait_signal("mark", true);
     sim.wait_scans(30);
-    assert_eq!(sim.output("lamp"), true, "driven by no program");
-    assert_eq!(sim.signal("lamp")["value"], true);
-    // Through an explicit off and back: still the old program's value.
-    sim.set("go", false);
-    sim.wait_scans(30);
-    assert_eq!(sim.output("lamp"), true);
+    assert_eq!(sim.output("lamp"), false, "driven by no program");
     sim.control("other", "stop").expect(200);
-    assert_eq!(sim.output("lamp"), false);
-    sim.control("other", "run").expect(200);
-    sim.wait_scans(30);
     assert_eq!(sim.output("lamp"), false);
 }
 
-/// node.rs:673-677 zeroes what is sent on a fault, and not the output
-/// image it is made from.
-///
-/// UNSAFE, as the firmware: after a fault has turned an output off, a
-/// deploy of a program that does not have that output turns it back on.
+/// Round 3. The same clear on a deploy after a fault: an output the fault
+/// zeroed stays off under a program that does not drive it.
 #[test]
-fn a_deploy_after_a_fault_turns_an_output_back_on_that_no_program_drives() {
-    let sim = Start::with(MAP, ("press", PRESS)).start();
+fn a_deploy_after_a_fault_leaves_off_an_output_that_no_program_drives() {
+    let sim = Start::with(MAP, ("press", PRESS)).start_running();
     sim.set("go", true);
     sim.wait_output("lamp", true);
     sim.set("trip", true);
@@ -222,14 +237,18 @@ fn a_deploy_after_a_fault_turns_an_output_back_on_that_no_program_drives() {
     assert_eq!(sim.output("lamp"), false);
     sim.set("go", false);
     sim.deploy("other", OTHER).expect(201);
-    sim.wait_output("lamp", true);
+    sim.wait_signal("mark", true);
     sim.wait_scans(30);
+    assert_eq!(sim.output("lamp"), false);
+    // And the one that does drive it does.
+    sim.deploy("lit", LIT).expect(201);
     assert_eq!(sim.output("lamp"), true);
 }
 
-/// flash.rs:238-241 and server.rs:286-289: a program that does not fit its
-/// slot beside the map runs, is answered 202 with `kept: false`, and is
-/// gone at the next boot.
+/// Round 3. node.rs:943-948 and server.rs:403-406: a program that does
+/// not fit its slot beside the list runs, is answered 202 with
+/// `kept: false` and the node's reason, and the next boot loads the
+/// program before it, stopped (sequence.rs `Phase::Unkept`).
 #[test]
 fn a_program_too_big_for_its_slot_runs_until_the_next_boot() {
     let sim = Start::with(MAP, ("press", PRESS)).start();
@@ -246,14 +265,19 @@ fn a_program_too_big_for_its_slot_runs_until_the_next_boot() {
             "module": "big",
             "status": { "state": "running" },
             "kept": false,
-            "why": "the program does not fit its flash slot",
+            "why": "too big to keep on flash: it runs until the node restarts, then the program before it is loaded, stopped",
         })
     );
     assert_eq!(sim.source("big"), big);
     sim.wait_scans(10);
     sim.power_cycle();
     assert_eq!(sim.source("fits"), fits);
-    assert_eq!(sim.state()["module"], "fits");
+    let s = sim.state();
+    assert_eq!(
+        (&s["module"], &s["run"]),
+        (&json!("fits"), &json!("stopped")),
+        "{s}"
+    );
 }
 
 /// node.rs:77-81: 192 bytes each way and 64 of memory.
@@ -274,7 +298,7 @@ fn a_program_is_compiled_for_the_nodes_image() {
 /// router.rs:626-664: refused before anything happens to the program.
 #[test]
 fn a_deploy_that_is_not_a_program_at_all_changes_nothing() {
-    let sim = Start::with(MAP, ("press", PRESS)).start();
+    let sim = Start::with(MAP, ("press", PRESS)).start_running();
     sim.set("go", true);
     sim.wait_signal("latched", true);
     sim.set("go", false);
@@ -309,7 +333,7 @@ fn a_deploy_that_is_not_a_program_at_all_changes_nothing() {
 /// deploy leaves them.
 #[test]
 fn a_deploy_leaves_the_sim_values_and_the_clock() {
-    let sim = Start::with(MAP, ("press", PRESS)).start();
+    let sim = Start::with(MAP, ("press", PRESS)).start_running();
     sim.set("setpt", 41);
     let r = sim.ask(
         "PUT",
@@ -325,21 +349,20 @@ fn a_deploy_leaves_the_sim_values_and_the_clock() {
     assert!(now.is_some_and(|ms| ms >= 1_800_000_000_000), "{now:?}");
 }
 
-/// server.rs:260-276: one slot holds what a request asks of the scan loop
-/// and one holds its outcome, so of two deploys at once one may be told
-/// "the scan loop reported nothing" (500). Whatever each is told, one of
-/// them is accepted, a program is never a mix of the two, and flash holds
-/// one of them whole.
-///
-/// What the firmware does not promise, and this does not ask: that the
-/// deploy that was told 201 is the one that runs, or that the one that
-/// runs is the one on flash.
+/// Round 3. server.rs:198-215: a request is taken or refused in one lock
+/// hold, and a deploy under way refuses another start 503 Busy
+/// (sequence.rs `ask`, router.rs `refusal`). Of two deploys at once one is
+/// answered 201 and the other 201 (it came after) or 503 with the node's
+/// words; the one running is whole, and the next boot loads that same
+/// one, stopped.
 #[test]
 fn two_deploys_at_once_never_make_a_mix_of_the_two() {
     let a = padded(PRESS, 4000);
     let b = padded(OTHER, 4000);
     let sim = Start::with(MAP_SIM, ("first", PRESS)).start();
-    for round in 0..8 {
+    // Up to two starts a round, under the 20 a boot (sequence.rs
+    // `START_BURST`).
+    for round in 0..6 {
         let start = std::sync::Barrier::new(2);
         let replies = std::thread::scope(|s| {
             let go = |name: &'static str, source: &str| {
@@ -362,40 +385,41 @@ fn two_deploys_at_once_never_make_a_mix_of_the_two() {
         for r in replies.iter().flatten() {
             match r.status {
                 201 => {}
-                500 => assert_eq!(r.json()["error"], "the scan loop reported nothing"),
                 503 => assert_eq!(
                     r.json()["error"],
-                    "the scan loop did not take the program in time"
+                    "the node is busy with another start, deploy or save; nothing was changed. Try again in a moment"
                 ),
                 _ => panic!("round {round}: {} {}", r.status, r.text()),
             }
         }
         assert!(
-            replies.iter().flatten().any(|r| r.status == 201),
-            "round {round}: neither was accepted: {replies:?}"
-        );
-        assert!(
             replies.iter().all(Option::is_some),
             "round {round}: two requests are within the node's four connections: {replies:?}"
         );
-        let whole = |sim: &crate::harness::Sim, when: &str| {
-            let s = sim.wait_run("running");
+        assert!(
+            replies.iter().flatten().any(|r| r.status == 201),
+            "round {round}: neither was accepted: {replies:?}"
+        );
+        let whole = |sim: &crate::harness::Sim, run: &str, when: &str| {
+            let s = sim.wait_run(run);
             match s["module"].as_str() {
                 Some("a") => assert_eq!(sim.source("a"), a, "round {round}, {when}"),
                 Some("b") => assert_eq!(sim.source("b"), b, "round {round}, {when}"),
                 _ => panic!("round {round}, {when}: {s}"),
             }
+            s["module"].clone()
         };
-        whole(&sim, "running");
-        if round == 7 {
+        let running = whole(&sim, "running", "running");
+        if round == 5 {
             sim.power_cycle();
-            whole(&sim, "from flash");
+            assert_eq!(whole(&sim, "stopped", "from flash"), running, "round {round}");
         }
     }
 }
 
-/// The map beside the program counts against its slot (flash.rs:217-221),
-/// and a deploy that no longer fits leaves both as they were there.
+/// The map beside the program counts against its slot (record.rs `fits`),
+/// and a deploy that no longer fits leaves both as they were there; the
+/// next boot has the program before, stopped.
 #[test]
 fn a_deploy_that_does_not_fit_beside_a_long_map_leaves_both_on_flash() {
     let map = padded_map(MAP, 3500);
@@ -404,8 +428,7 @@ fn a_deploy_that_does_not_fit_beside_a_long_map_leaves_both_on_flash() {
     sim.power_cycle();
     assert_eq!(sim.map_text(), map);
     assert_eq!(sim.source("press"), PRESS);
-    wait("the program to run", || {
-        let s: Value = sim.state();
-        when(s["run"] == "running", s)
-    });
+    let s: Value = sim.state();
+    assert_eq!(s["run"], "stopped", "{s}");
+    sim.run("press");
 }

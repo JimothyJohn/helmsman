@@ -10,16 +10,22 @@
 //! `node.rs` is crates/helmsman-node-p4/src/bin/node.rs; `server.rs`,
 //! `state.rs`, `bind.rs`, `flash.rs`, `io.rs` and `check.rs` are beside it
 //! in src; `router.rs`, `http.rs`, `api.rs` and `nodecore check.rs` are
-//! crates/helmsman-nodecore/src. Line numbers are as of 3dad3ebc.
+//! crates/helmsman-nodecore/src. Line numbers are as of 3dad3ebc, except
+//! in tests marked "Round 3", which follow the firmware after #761
+//! (`Sequence`, a Stop that survives any restart) and cite lines as of
+//! 9ed8eabf.
 
 mod api;
 mod cli;
 mod comms;
 mod control_port;
 mod deploy;
+mod deploy_with_list;
+mod differential;
 mod fixtures;
 mod harness;
 mod holds;
 mod hostile;
 mod program;
 mod save;
+mod starts;

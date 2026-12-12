@@ -1,34 +1,32 @@
-//! The scan loop held where the firmware's can be, and what becomes of the
-//! requests it has not seen, or has done and not said.
+//! Round 3: the holds of `POST /scan`, and what the firmware of #761 does
+//! with requests that meet a slow step.
 //!
-//! The firmware runs every task on one executor, so a task goes on until it
-//! waits. The scan loop waits in two places:
+//! The firmware takes every request through nodecore's `Sequence` in one
+//! lock hold (server.rs:179-215): a Stop is always taken and zeroes the
+//! outputs before that returns, a start, deploy or save is a job, one at a
+//! time. The Runner carries out one `Step` a poll inside the scan loop
+//! (node.rs:614-620, 813-907). Two real orderings make a step wait, and
+//! the two holds stretch them:
 //!
-//! - for its ticker (node.rs:527), which does not wait while it is behind
-//!   (embassy-time 0.5.1 timer.rs:271-282: ready at once, with no yield);
-//! - to send its report line, if there is a log sink (node.rs:744-746),
-//!   with no limit on the wait: until the socket's buffer has room
-//!   (embassy-net 0.9.1 udp.rs:260-266). It has room for two lines
-//!   (node.rs:216-219 and 495), and a line whose sink answers no ARP keeps
-//!   its place (smoltcp 0.13.1: `dispatch_ip` fails, so
-//!   `PacketBuffer::dequeue_with` takes nothing out).
+//! - `store`: a step that needs the flash store or the heap (`compile`,
+//!   `restore`, `write`, `change`) finds it held and is tried again on the
+//!   next tick (node.rs:887, 894-898, `Wait::Again`), as it does while
+//!   another task holds the store: a firmware download (ota.rs:332), its
+//!   confirm (ota.rs:201), a read of the store (server.rs:326, 347, 441).
+//!   The scans, the API, the reads and the streams go on.
+//! - `step`: the next slow step begins and does not end until the hold
+//!   is let go, as a long compile does. It runs in the scan loop's task,
+//!   on the one executor the HTTP tasks share (node.rs:238, 536-541), so
+//!   while it lasts nothing else happens: no scan, no reply, no event.
 //!
-//! **`take`** is the loop waiting there. It takes nothing and scans
-//! nothing, the outputs stay as they were, and every other task runs.
+//! A request waits for its answer up to `APPLY_TIMEOUT` (server.rs:38,
+//! 216-246) and reads the clock before it reads the answer, so one whose
+//! answer comes after five seconds is told 504 (a Stop, 202), even when
+//! it was done in the end.
 //!
-//! **`apply`** is the loop catching up after that. Its first scan takes the
-//! request; then it runs each missed scan without a wait (2000 of them
-//! after 20 s, at the 1 ms a scan of docs/EDGE.md's batch mixer), and until
-//! it waits again **nothing else on the node runs**. So the firmware cannot
-//! answer 503 at two seconds, or answer another read, while a request that
-//! is done goes unseen: they are all answered when the loop waits. The
-//! waiting request then looks at the time before it looks at the slot
-//! (server.rs:307-308), and says 503 for what was done. A slow compile alone
-//! is no way there: the longest measured is under 80 ms.
-//!
-//! UNSAFE TODAY marks what an operator is told or not told. Cards
-//! `map-save-restart` and `skipper-stop-gets-through` change the firmware;
-//! these tests change with it, and not before.
+//! The holds of rounds 1 and 2 (`take`, `apply`, one pending slot, a 503
+//! after two seconds) modelled a firmware #761 replaced; their tests are
+//! gone with it.
 
 use std::net::SocketAddr;
 use std::thread::JoinHandle;
@@ -36,17 +34,17 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use crate::fixtures::{BROKEN, MAP, MAP_2, OTHER, PRESS};
-use crate::harness::{Reply, Sim, Start, TOKEN, find, request, try_raw, wait, when};
+use crate::fixtures::{LIT, MAP, MAP_2, PRESS};
+use crate::harness::{Reply, Sim, Start, TOKEN, request, try_raw, wait, when};
 
-/// server.rs:35.
-const APPLY_TIMEOUT: Duration = Duration::from_secs(2);
+/// server.rs:38.
+const APPLY_TIMEOUT: Duration = Duration::from_secs(5);
 /// Longer than that by enough for a busy machine to have started the
-/// request's two seconds.
-const WELL_OVER: Duration = Duration::from_secs(4);
+/// request's five seconds.
+const WELL_OVER: Duration = Duration::from_secs(7);
 
-const NOT_TAKEN: &str = "the scan loop did not take the control in time";
-const NOT_TAKEN_PROGRAM: &str = "the scan loop did not take the program in time";
+const BUSY: &str =
+    "the node is busy with another start, deploy or save; nothing was changed. Try again in a moment";
 
 fn act(action: &str) -> Vec<u8> {
     let path = format!("/api/modules/press/{action}");
@@ -56,11 +54,6 @@ fn act(action: &str) -> Vec<u8> {
 fn put(name: &str, source: &str) -> Vec<u8> {
     let path = format!("/api/modules/{name}");
     request("PUT", &path, Some(TOKEN), Some("text/plain"), source.as_bytes())
-}
-
-/// What a control that was seen is answered (router.rs:697-703).
-fn answered(action: &str, state: &str) -> Value {
-    json!({ "module": "press", "action": action, "status": { "state": state } })
 }
 
 /// A request in a thread of its own: its reply, and how long that took
@@ -75,619 +68,384 @@ fn ask(api: SocketAddr, raw: Vec<u8>) -> Asked {
     })
 }
 
-/// The press running with its lamp on and `latched` set.
+#[track_caller]
+fn reply(asked: Asked, what: &str) -> (Reply, Duration) {
+    let (r, took) = asked.join().unwrap();
+    (r.unwrap_or_else(|| panic!("{what}: no reply")), took)
+}
+
+/// The press running with its lamp on.
 fn lit() -> Sim {
-    let sim = Start::with(MAP, ("press", PRESS)).start();
+    let sim = Start::with(MAP, ("press", PRESS)).start_running();
     sim.set("go", true);
     sim.wait_signal("latched", true);
     sim.wait_output("lamp", true);
     sim
 }
 
-/// [`lit`] with `go` off again: the lamp is off, and only `latched` says
-/// that the program has not started again.
-fn latched() -> Sim {
-    let sim = lit();
-    sim.set("go", false);
-    sim.wait_signal("lamp", false);
-    sim.wait_output("lamp", false);
-    sim
+/// The stop reply when every device took the zeros and it is saved.
+fn stopped_saved() -> Value {
+    json!({
+        "module": "press",
+        "action": "stop",
+        "status": { "state": "stopped" },
+        "saved": true,
+        "outputs": [
+            { "device": "rio", "zeros": "answered" },
+            { "device": "spare", "zeros": "no_outputs" },
+        ],
+        "note": null,
+    })
 }
 
-/// Sends a request to a loop held at `take`, and checks that it is
-/// answered 503 after the node's two seconds, that it is still in the slot
-/// and that nothing has been done.
-#[track_caller]
-fn left_in_the_slot(sim: &Sim, raw: Vec<u8>, pending: &str, error: &str) {
-    sim.hold(Some("take"));
-    let before = (sim.state(), sim.ctl("GET", "/outputs", "").expect(200));
-    let (r, took) = ask(sim.api, raw).join().unwrap();
-    let r = r.unwrap_or_else(|| panic!("{pending}: no reply"));
-    assert_eq!(r.expect(503), json!({ "error": error }), "{pending}");
-    assert!(took >= APPLY_TIMEOUT, "{pending}: 503 after only {took:?}");
-    assert_eq!(sim.slot(), json!({ "hold": "take", "pending": pending }));
-    let after = (sim.state(), sim.ctl("GET", "/outputs", "").expect(200));
-    assert_eq!(before, after, "{pending}: something was done");
-}
-
-/// Lets the loop go and waits until it has taken what was in the slot.
-#[track_caller]
-fn let_go(sim: &Sim) {
-    sim.hold(None);
-    wait("the slot to be empty", || {
-        let s = sim.slot();
-        when(s == json!({ "hold": null, "pending": null }), s)
-    });
-}
-
-/// The program has not been stopped since it started: a stop would have
-/// cleared the located counter and left the other (node.rs:603).
-#[track_caller]
-fn never_stopped(sim: &Sim) {
-    sim.wait_scans(20);
-    let s = sim.get("/api/signals");
-    assert_eq!(
-        find(&s, "passes")["value"],
-        find(&s, "tally")["value"],
-        "a stop was done: {s}"
-    );
-}
-
-/// Exactly `hold`, and exactly its three values: a typo must not look like
-/// a hold, or like a release.
+/// `POST /scan` takes exactly `{"hold": "store" | "step" | null}`; anything
+/// else is 400 with the reason and leaves the hold as it was.
 #[test]
 fn a_body_that_is_not_a_hold_is_refused_and_holds_nothing() {
-    let sim = lit();
+    let sim = Start::with(MAP, ("press", PRESS)).start();
+    assert_eq!(sim.scan(), json!({ "hold": null, "waiting": null }));
+    sim.hold(Some("store"));
+    assert_eq!(sim.scan(), json!({ "hold": "store", "waiting": null }));
     for body in [
         "",
+        "garbage",
         "null",
-        "{}",
         "[]",
-        "\"take\"",
-        r#"{"hold":"Take"}"#,
-        r#"{"hold":""}"#,
-        r#"{"hold":"none"}"#,
-        r#"{"hold":true}"#,
+        "{}",
+        r#"{"hold":"take"}"#,
+        r#"{"hold":"apply"}"#,
+        r#"{"hold":"Store"}"#,
+        r#"{"hold":"store "}"#,
         r#"{"hold":1}"#,
-        r#"{"hold":["take"]}"#,
-        r#"{"hold":"take","for":5}"#,
-        r#"{"hodl":"take"}"#,
+        r#"{"hold":["step"]}"#,
+        r#"{"hold":"step","for_ms":5}"#,
+        r#"{"hlod":"step"}"#,
     ] {
         let r = sim.ctl("POST", "/scan", body);
         assert_eq!(r.status, 400, "{body}: {}", r.text());
-        assert!(r.json()["error"].is_string(), "{body}: {}", r.text());
-        assert_eq!(
-            sim.slot(),
-            json!({ "hold": null, "pending": null }),
-            "{body} held it"
+        assert!(
+            r.json()["error"].as_str().is_some_and(|e| !e.is_empty()),
+            "{body}: {}",
+            r.text()
         );
+        assert_eq!(sim.scan()["hold"], "store", "{body}");
     }
-    never_stopped(&sim);
-    // And one of them does not let a held loop go.
-    sim.hold(Some("take"));
-    assert_eq!(sim.ctl("POST", "/scan", "{}").status, 400);
-    assert_eq!(sim.slot()["hold"], "take");
+    sim.hold(Some("step"));
+    assert_eq!(sim.scan()["hold"], "step");
     sim.hold(None);
-    sim.hold(None);
-    sim.wait_scans(10);
+    assert_eq!(sim.scan(), json!({ "hold": null, "waiting": null }));
 }
 
-/// At `take` no scan runs and nothing is published, while reads, streams,
-/// sim values and the check go on, as they are other tasks.
-///
-/// UNSAFE TODAY: the outputs stay as the last scan had them, and the
-/// program still says it is running.
+/// With nothing asked, `store` holds nothing up: the program scans, the
+/// API answers, the stream goes on, and nothing is waiting.
 #[test]
-fn at_take_the_scan_stands_still_and_the_rest_goes_on() {
+fn at_store_the_scans_and_the_api_go_on() {
     let sim = lit();
-    let mut open = sim.events();
-    open.next();
-    sim.hold(Some("take"));
-    let (scans, seq) = (sim.scans(), sim.events().next()["seq"].clone());
-    sim.set("go", false);
-    sim.set("setpt", 77);
-    sim.pass_check(MAP_2);
-    let from = sim.get("/api/node")["uptime_ms"].as_u64().unwrap();
-    wait("half a second more of uptime", || {
-        let n = sim.get("/api/node");
-        when(n["uptime_ms"].as_u64() >= Some(from + 500), n)
-    });
-    assert_eq!(sim.scans(), scans);
-    assert_eq!(sim.events().next()["seq"], seq, "nothing was published");
-    assert_eq!(sim.output("lamp"), true, "held on");
-    assert_eq!(sim.signal("echo")["value"], 0);
-    let m = find(&sim.get("/api/modules"), "press");
-    assert_eq!(m["status"]["state"], "running");
+    sim.hold(Some("store"));
+    sim.wait_scans(30);
+    assert_eq!(sim.events().take(3).len(), 3);
     assert_eq!(sim.source("press"), PRESS);
-
-    let_go(&sim);
+    assert_eq!(sim.scan(), json!({ "hold": "store", "waiting": null }));
+    sim.set("go", false);
     sim.wait_output("lamp", false);
-    sim.wait_signal("echo", 77);
-    wait("the stream that was open to go on", || {
-        let e = open.next();
-        when(e["seq"].as_u64() > seq.as_u64(), &e["seq"])
-    });
-    never_stopped(&sim);
 }
 
-/// server.rs:292-314. UNSAFE TODAY (`skipper-stop-gets-through`): the
-/// operator is told that the stop was not taken, and the machine stops
-/// later, whenever the loop looks again. Until then its outputs stay on.
+/// A Stop zeroes the outputs and ends the scans in the lock hold that
+/// takes it (sequence.rs `ask`, server.rs:526-563), before its write; the
+/// reply waits for "stopped" to be on flash. Let go in time, it is 200 and
+/// saved.
 #[test]
-fn a_stop_answered_503_is_done_later() {
+fn a_stop_at_store_stops_at_once_and_is_answered_once_it_is_written() {
     let sim = lit();
-    left_in_the_slot(&sim, act("stop"), "stop", NOT_TAKEN);
-    assert_eq!(sim.output("lamp"), true);
-    let_go(&sim);
-    sim.wait_run("stopped");
-    assert_eq!(sim.output("lamp"), false);
-    sim.power_cycle();
-    sim.wait_run("running");
+    sim.hold(Some("store"));
+    let stop = ask(sim.api, act("stop"));
+    sim.wait_waiting("write");
+    assert_eq!(sim.output("lamp"), false, "zeroed before it is written");
+    assert_eq!(sim.state()["run"], "stopped");
+    let scans = sim.scans();
+    assert!(!stop.is_finished(), "answered before it was written");
+    sim.hold(None);
+    let (r, took) = reply(stop, "stop");
+    assert!(took < APPLY_TIMEOUT, "{took:?}: let go too late to test this");
+    assert_eq!(r.expect(200), stopped_saved());
+    assert_eq!(sim.scans(), scans);
+    sim.wait_stopped("asked", true);
 }
 
-/// UNSAFE TODAY (`skipper-stop-gets-through`): the machine starts after
-/// its operator was told that it had not.
+/// Router.rs `stop_pending`: a Stop not written in five seconds is 202,
+/// "stopped" and not saved, and the stop holds. Once the store is free it
+/// is written down.
 #[test]
-fn a_run_answered_503_is_done_later() {
+fn a_stop_not_written_in_time_is_202_and_holds() {
+    let sim = lit();
+    sim.hold(Some("store"));
+    let stop = ask(sim.api, act("stop"));
+    sim.wait_waiting("write");
+    let (r, took) = reply(stop, "stop");
+    assert!(took >= APPLY_TIMEOUT, "{took:?}");
+    assert_eq!(
+        r.expect(202),
+        json!({
+            "module": "press",
+            "action": "stop",
+            "status": { "state": "stopped" },
+            "saved": false,
+            "error": "the program is stopped and its outputs are being set to zero, but the node has not confirmed yet that it wrote this down; if it restarts now it still comes back stopped",
+        })
+    );
+    assert_eq!(sim.state()["run"], "stopped");
+    assert_eq!(sim.output("lamp"), false);
+    sim.hold(None);
+    sim.wait_stopped("asked", true);
+    assert_eq!(sim.scan(), json!({ "hold": null, "waiting": null }));
+}
+
+/// A Run waits on its write of "running"; a Stop that comes while it
+/// waits cancels it (sequence.rs `stop_now`): the Run is answered 409
+/// (router.rs `cancelled`), the Stop 200, and the program never ran.
+#[test]
+fn a_run_overtaken_by_a_stop_is_never_done() {
     let sim = lit();
     sim.control("press", "stop").expect(200);
-    left_in_the_slot(&sim, act("run"), "run", NOT_TAKEN);
+    sim.hold(Some("store"));
+    let scans = sim.scans();
+    let run = ask(sim.api, act("run"));
+    sim.wait_waiting("write");
+    let stop = ask(sim.api, act("stop"));
+    // The Stop is taken in its lock hold: wait for its request to be in.
+    wait("the stop to be logged", || {
+        when(sim.logged("POST /api/modules/press/stop null") == 1, sim.log())
+    });
+    sim.hold(None);
+    let (r, took) = reply(run, "run");
+    assert!(took < APPLY_TIMEOUT, "{took:?}: let go too late to test this");
+    assert_eq!(
+        r.expect(409),
+        json!({ "error": "a Stop came first: the run was not done and will not be; the program is stopped" })
+    );
+    let (r, _) = reply(stop, "stop");
+    let j = r.expect(200);
+    assert_eq!(
+        (&j["saved"], &j["status"]["state"]),
+        (&json!(true), &json!("stopped")),
+        "{j}"
+    );
+    sim.events().take(5);
+    assert_eq!(sim.scans(), scans, "it never ran");
     assert_eq!(sim.output("lamp"), false);
-    let_go(&sim);
+    assert_eq!(sim.state()["run"], "stopped");
+    sim.wait_stopped("asked", true);
+}
+
+/// A Stop is not a job, so a Run after it is taken (sequence.rs `ask`):
+/// once both are written the program runs, and both are answered 200.
+#[test]
+fn a_run_after_a_stop_that_waits_runs_once_both_are_written() {
+    let sim = lit();
+    sim.hold(Some("store"));
+    let stop = ask(sim.api, act("stop"));
+    sim.wait_waiting("write");
+    assert_eq!(sim.output("lamp"), false);
+    let run = ask(sim.api, act("run"));
+    wait("the run to be logged", || {
+        when(sim.logged("POST /api/modules/press/run null") == 1, sim.log())
+    });
+    sim.hold(None);
+    let (r, took) = reply(stop, "stop");
+    assert!(took < APPLY_TIMEOUT, "{took:?}: let go too late to test this");
+    assert_eq!(r.expect(200)["saved"], true);
+    let (r, _) = reply(run, "run");
+    assert_eq!(r.expect(200)["status"]["state"], "running");
     sim.wait_run("running");
     sim.wait_output("lamp", true);
-    sim.wait_signal("latched", true);
-    sim.power_cycle();
-    sim.wait_run("running");
+    assert_eq!(sim.stopped(), Value::Null);
 }
 
-/// UNSAFE TODAY (`skipper-stop-gets-through`), for a stopped program as
-/// for a running one: it starts again from its first values.
+/// A Stop while a deploy waits to compile cancels it: the deploy is 409,
+/// the program before stays loaded and stopped, the new one never ran
+/// (LIT would light the lamp) and flash keeps the old one.
 #[test]
-fn a_restart_answered_503_is_done_later() {
-    for stopped in [false, true] {
-        let sim = latched();
-        if stopped {
-            sim.control("press", "stop").expect(200);
-        }
-        left_in_the_slot(&sim, act("restart"), "restart", NOT_TAKEN);
-        assert_eq!(sim.signal("latched")["value"], true);
-        let_go(&sim);
-        sim.wait_signal("latched", false);
-        assert_eq!(sim.state()["run"], "running", "stopped: {stopped}");
-        sim.power_cycle();
-        sim.wait_run("running");
-    }
-}
-
-/// server.rs:269-271 gives up before the flash is written (277-285).
-///
-/// UNSAFE TODAY: a deploy that was "not taken" runs later, also where the
-/// program was stopped, and the next boot runs the program before it.
-#[test]
-fn a_deploy_answered_503_runs_later_and_is_not_kept() {
-    for stopped in [false, true] {
-        let sim = lit();
-        if stopped {
-            sim.control("press", "stop").expect(200);
-        }
-        left_in_the_slot(&sim, put("other", OTHER), "deploy other", NOT_TAKEN_PROGRAM);
-        assert_eq!(sim.source("press"), PRESS);
-        let_go(&sim);
-        let s = sim.wait_run("running");
-        assert_eq!(s["module"], "other", "stopped: {stopped}");
-        assert_eq!(sim.source("other"), OTHER);
-        sim.wait_signal("mark", true);
-        // The lamp is on no program's account unless a stop turned it off.
-        assert_eq!(sim.output("lamp"), !stopped);
-
-        sim.power_cycle();
-        assert_eq!(sim.wait_run("running")["module"], "press");
-        assert_eq!(sim.source("press"), PRESS);
-    }
-}
-
-/// node.rs:570-597. UNSAFE TODAY: a deploy that does not compile is
-/// answered 503 too, and later starts the running program again from its
-/// first values. The compiler's errors are told to no one, and the next
-/// deploy is not answered with them (server.rs:263).
-#[test]
-fn a_bad_deploy_answered_503_restarts_the_program_later() {
-    let sim = latched();
-    left_in_the_slot(&sim, put("press", BROKEN), "deploy press", NOT_TAKEN_PROGRAM);
-    assert_eq!(sim.signal("latched")["value"], true);
-    let_go(&sim);
-    sim.wait_signal("latched", false);
-    assert_eq!(sim.source("press"), PRESS);
-    assert_eq!(sim.state()["run"], "running");
-    sim.deploy("other", OTHER).expect(201);
-    sim.power_cycle();
-    assert_eq!(sim.source("other"), OTHER);
-}
-
-/// The slot and the hold are RAM (state.rs:164), so a restart loses both.
-/// UNSAFE TODAY (`skipper-stop-gets-through`, `map-save-restart`): so a
-/// stop that was answered 503 may never be done.
-#[test]
-fn a_restart_of_the_node_clears_the_hold_and_what_was_in_the_slot() {
-    for by_save in [false, true] {
-        let sim = lit();
-        left_in_the_slot(&sim, act("stop"), "stop", NOT_TAKEN);
-        if by_save {
-            sim.save(MAP_2);
-        } else {
-            sim.power_cycle();
-        }
-        assert_eq!(
-            sim.slot(),
-            json!({ "hold": null, "pending": null }),
-            "by_save: {by_save}"
-        );
-        sim.wait_run("running");
-        never_stopped(&sim);
-    }
-    // At `apply` too, with nothing taken yet.
-    let sim = lit();
-    sim.hold(Some("apply"));
-    sim.power_cycle();
-    assert_eq!(sim.slot()["hold"], Value::Null);
-    assert_eq!(sim.control("press", "stop").status, 200);
-}
-
-/// Sends `first`, then `second` once `first` is in the slot, and lets the
-/// loop go once `second` is. Their replies; `None` if this machine was so
-/// slow that one of them had its two seconds (which the reply proves),
-/// and so shows nothing.
-#[track_caller]
-fn overlap(sim: &Sim, first: (Vec<u8>, &str), second: (Vec<u8>, &str)) -> Option<[Reply; 2]> {
-    sim.hold(Some("take"));
-    let waiting = || sim.log().iter().filter(|l| l.ends_with(" null")).count();
-    let a = ask(sim.api, first.0);
-    sim.wait_pending(first.1);
-    let b = ask(sim.api, second.0);
-    wait("both requests to be waiting, or to have timed out", || {
-        let (slot, n) = (sim.slot(), waiting());
-        when(
-            slot["pending"] == second.1 && (n == 2 || a.is_finished() || b.is_finished()),
-            (slot, n),
-        )
+fn a_deploy_overtaken_by_a_stop_is_never_done() {
+    let sim = Start::with(MAP, ("press", PRESS)).start_running();
+    sim.hold(Some("store"));
+    let deploy = ask(sim.api, put("lit", LIT));
+    sim.wait_waiting("compile");
+    let stop = ask(sim.api, act("stop"));
+    wait("the stop to be logged", || {
+        when(sim.logged("POST /api/modules/press/stop null") == 1, sim.log())
     });
-    let_go(sim);
-    let mut slow = false;
-    let replies = [a, b].map(|asked| {
-        let (r, took) = asked.join().unwrap();
-        let r = r.expect("a reply to each of two requests");
-        if r.status == 503 {
-            assert!(took >= APPLY_TIMEOUT, "503 after only {took:?}: {}", r.text());
-            slow = true;
-        }
-        r
-    });
-    (!slow).then_some(replies)
-}
-
-/// Runs `f` on a fresh node until [`overlap`] was quick enough to show
-/// something. What it shows is checked every time; only a machine too slow
-/// to pose the question is asked again.
-#[track_caller]
-fn overlapping(f: impl Fn() -> Option<()>) {
-    assert!(
-        (0..5).any(|_| f().is_some()),
-        "five times in a row two requests took over {APPLY_TIMEOUT:?} to meet"
+    sim.hold(None);
+    let (r, took) = reply(deploy, "deploy");
+    assert!(took < APPLY_TIMEOUT, "{took:?}: let go too late to test this");
+    assert_eq!(
+        r.expect(409),
+        json!({ "error": "a Stop came first: the deploy was not done and will not be; the program is stopped" })
     );
+    assert_eq!(reply(stop, "stop").0.expect(200)["saved"], true);
+    let s = sim.state();
+    assert_eq!(
+        (&s["module"], &s["run"]),
+        (&json!("press"), &json!("stopped")),
+        "{s}"
+    );
+    assert_eq!(sim.output("lamp"), false, "the new program never ran");
+    assert_eq!(sim.source("press"), PRESS);
+    sim.power_cycle();
+    assert_eq!(sim.source("press"), PRESS, "flash keeps the old one");
+    assert_eq!(sim.state()["run"], "stopped");
 }
 
-/// One slot, so the second request replaces the first (server.rs:293-296).
-/// One outcome, which each of them reads without taking it
-/// (server.rs:300), so each is told what the loop did for the other.
-///
-/// UNSAFE TODAY (`skipper-stop-gets-through`): the stop is never done. It
-/// is answered 200, with the state "running".
-#[test]
-fn a_stop_replaced_by_a_run_is_answered_200_running_and_never_done() {
-    overlapping(|| {
-        let sim = lit();
-        let [stop, run] = overlap(&sim, (act("stop"), "stop"), (act("run"), "run"))?;
-        assert_eq!(stop.expect(200), answered("stop", "running"));
-        assert_eq!(run.expect(200), answered("run", "running"));
-        assert_eq!(sim.state()["run"], "running");
-        assert_eq!(sim.output("lamp"), true);
-        never_stopped(&sim);
-        Some(())
-    });
-}
-
-/// UNSAFE TODAY (`skipper-stop-gets-through`): the same for a stop that
-/// had been answered 503 and would have been done: a later run takes its
-/// place.
-#[test]
-fn a_run_after_a_stop_answered_503_means_it_is_never_done() {
-    let sim = lit();
-    left_in_the_slot(&sim, act("stop"), "stop", NOT_TAKEN);
-    let run = ask(sim.api, act("run"));
-    sim.wait_pending("run");
-    let_go(&sim);
-    let (r, took) = run.join().unwrap();
-    let r = r.expect("a reply to the run");
-    if r.status == 503 {
-        assert!(took >= APPLY_TIMEOUT, "503 after only {took:?}");
-    } else {
-        assert_eq!(r.expect(200), answered("run", "running"));
-    }
-    assert_eq!(sim.state()["run"], "running");
-    assert_eq!(sim.output("lamp"), true);
-    never_stopped(&sim);
-}
-
-/// A deploy and a control each read their own outcome: the stop cleared
-/// its own (server.rs:294), the loop did a deploy and left it so
-/// (node.rs:541-597), and it is read as "unknown" (server.rs:300).
-///
-/// UNSAFE TODAY (`skipper-stop-gets-through`): the stop is never done and
-/// is answered 200, with the state "unknown". The new program runs. It is
-/// the same for a deploy that is refused: the program before it starts
-/// again from its first values, not stopped.
-#[test]
-fn a_stop_replaced_by_a_deploy_is_answered_200_unknown_and_never_done() {
-    overlapping(|| {
-        let sim = lit();
-        // An outcome of before, which must not be the stop's.
-        sim.control("press", "run").expect(200);
-        let deploy = (put("other", OTHER), "deploy other");
-        let [stop, deployed] = overlap(&sim, (act("stop"), "stop"), deploy)?;
-        assert_eq!(stop.expect(200), answered("stop", "unknown"));
-        assert_eq!(deployed.expect(201)["module"], "other");
-        let s = sim.state();
-        assert_eq!((&s["module"], &s["run"]), (&json!("other"), &json!("running")));
-        assert_eq!(sim.output("lamp"), true, "no stop cleared it");
-        sim.power_cycle();
-        assert_eq!(sim.source("other"), OTHER);
-        Some(())
-    });
-    overlapping(|| {
-        let sim = latched();
-        let deploy = (put("press", BROKEN), "deploy press");
-        let [stop, refused] = overlap(&sim, (act("stop"), "stop"), deploy)?;
-        assert_eq!(stop.expect(200), answered("stop", "unknown"));
-        assert_eq!(refused.status, 422, "{}", refused.text());
-        assert_eq!(sim.state()["run"], "running");
-        sim.wait_signal("latched", false);
-        Some(())
-    });
-}
-
-/// UNSAFE TODAY only in what it says: the stop wins, and the run is
-/// answered 200 with the state "stopped".
-#[test]
-fn a_run_replaced_by_a_stop_is_answered_200_stopped() {
-    overlapping(|| {
-        let sim = lit();
-        let [run, stop] = overlap(&sim, (act("run"), "run"), (act("stop"), "stop"))?;
-        assert_eq!(run.expect(200), answered("run", "stopped"));
-        assert_eq!(stop.expect(200), answered("stop", "stopped"));
-        stays_stopped(&sim);
-        Some(())
-    });
-}
-
+/// Two Stops from two connections are both taken and both answered
+/// stopped and saved.
 #[test]
 fn two_stops_at_once_are_both_answered_stopped() {
-    overlapping(|| {
-        let sim = lit();
-        for r in overlap(&sim, (act("stop"), "stop"), (act("stop"), "stop"))? {
-            assert_eq!(r.expect(200), answered("stop", "stopped"));
-        }
-        stays_stopped(&sim);
-        Some(())
+    let sim = lit();
+    sim.hold(Some("store"));
+    let first = ask(sim.api, act("stop"));
+    sim.wait_waiting("write");
+    let second = ask(sim.api, act("stop"));
+    wait("both stops to be logged", || {
+        when(sim.logged("POST /api/modules/press/stop null") == 2, sim.log())
     });
-}
-
-#[track_caller]
-fn stays_stopped(sim: &Sim) {
-    let s = sim.state();
-    assert_eq!((&s["module"], &s["run"]), (&json!("press"), &json!("stopped")));
-    assert_eq!(sim.output("lamp"), false);
-    assert_eq!(sim.output("tally"), 0);
-    for e in sim.events().take(3) {
-        assert_eq!(find(&e["modules"], "press")["stats"]["scans"], s["scans"]);
-    }
-    assert_eq!(sim.output("lamp"), false);
-}
-
-/// server.rs:272-276: a deploy whose outcome is not there says so, and
-/// writes nothing.
-#[test]
-fn a_deploy_replaced_by_a_stop_is_answered_500_and_never_done() {
-    overlapping(|| {
-        let sim = lit();
-        let deploy = (put("other", OTHER), "deploy other");
-        let [deployed, stop] = overlap(&sim, deploy, (act("stop"), "stop"))?;
-        assert_eq!(
-            deployed.expect(500),
-            json!({ "error": "the scan loop reported nothing" })
-        );
-        assert_eq!(stop.expect(200), answered("stop", "stopped"));
-        stays_stopped(&sim);
-        sim.power_cycle();
-        assert_eq!(sim.source("press"), PRESS);
-        Some(())
-    });
-}
-
-/// server.rs:272-285: a deploy's outcome goes to the first that looks, and
-/// that one writes its own program to flash. The second sent is the one
-/// that runs; which of the two looks first is not said.
-///
-/// UNSAFE TODAY: so the first may be told 201 and be the one on flash,
-/// while the second, told 500, runs until the next boot.
-#[test]
-fn of_two_deploys_the_second_runs_and_the_one_told_201_is_kept() {
-    overlapping(|| {
-        let sim = lit();
-        let a = padded_press("a");
-        let replies = overlap(&sim, (put("a", &a), "deploy a"), (put("b", OTHER), "deploy b"))?;
-        let s = sim.state();
-        assert_eq!((&s["module"], &s["run"]), (&json!("b"), &json!("running")));
-        assert_eq!(sim.source("b"), OTHER);
-        let kept = match [replies[0].status, replies[1].status] {
-            [201, 500] => "a",
-            [500, 201] => "b",
-            other => panic!("one is accepted and one is told nothing: {other:?}"),
-        };
-        sim.power_cycle();
-        assert_eq!(sim.state()["module"], kept, "{replies:?}");
-        assert_eq!(sim.source(kept), if kept == "a" { a.as_str() } else { OTHER });
-        Some(())
-    });
-}
-
-fn padded_press(note: &str) -> String {
-    format!("(* {note} *)\n{PRESS}")
-}
-
-/// A request done and not seen: it is sent to a loop held at `apply`, and
-/// `done` waits until the control port shows that it was done. Until the
-/// loop is let go the node answers no one, this request among them, for
-/// longer than its two seconds. Then everyone is answered, and it is told
-/// 503.
-#[track_caller]
-fn done_and_told_503(sim: &Sim, raw: Vec<u8>, error: &str, done: impl Fn(&Sim)) {
-    sim.hold(Some("apply"));
-    assert_eq!(
-        sim.ask("GET", "/api/node", None, None, "").status,
-        200,
-        "until it takes one, the loop goes on"
-    );
-    let asked = ask(sim.api, raw);
-    done(sim);
-    let since = Instant::now();
-    assert_eq!(sim.slot(), json!({ "hold": "apply", "pending": null }));
-    let read = ask(sim.api, request("GET", "/api/modules", None, None, b""));
-    wait("longer than the node's limit", || {
-        when(since.elapsed() >= WELL_OVER, since.elapsed())
-    });
-    assert!(!read.is_finished(), "a read was answered while the loop ran on");
-    assert!(
-        !asked.is_finished(),
-        "the request was answered while the loop ran on"
-    );
-    let log = sim.log();
-    assert!(
-        log.iter().any(|l| l.ends_with(" null")),
-        "the log goes on, and it is in it: {log:?}"
-    );
-
     sim.hold(None);
-    let (r, _) = asked.join().unwrap();
-    let r = r.expect("a reply to the request");
-    assert_eq!(r.expect(503), json!({ "error": error }));
-    let (r, _) = read.join().unwrap();
-    assert_eq!(r.expect("a reply to the read").status, 200);
+    for (n, asked) in [first, second].into_iter().enumerate() {
+        let (r, took) = reply(asked, "stop");
+        assert!(took < APPLY_TIMEOUT, "{took:?}: let go too late to test this");
+        assert_eq!(r.expect(200), stopped_saved(), "stop {n}");
+    }
+    assert_eq!(sim.state()["run"], "stopped");
 }
 
-/// node.rs:541-569 and server.rs:269-285.
-///
-/// UNSAFE TODAY: a deploy is answered 503 while its program is running, and
-/// flash still has the one before, which the next boot runs.
+/// One job at a time: while a Run waits, a deploy, a restart, a list
+/// save and a settings save are refused 503 Busy, change nothing and stop
+/// nothing (router.rs `refused`). A Stop is still taken.
 #[test]
-fn a_deploy_done_too_late_to_be_seen_is_told_503_and_runs_unkept() {
+fn while_a_start_waits_other_starts_and_saves_are_busy() {
     let sim = lit();
-    done_and_told_503(&sim, put("other", OTHER), NOT_TAKEN_PROGRAM, |sim| {
-        wait("the new program to have scanned", || {
-            let s = sim.state();
-            when(
-                s["module"] == "other" && s["run"] == "running" && s["scans"].as_u64() >= Some(1),
-                s,
-            )
-        });
-    });
-    assert_eq!(sim.source("other"), OTHER);
-    sim.wait_signal("mark", true);
-    sim.power_cycle();
-    assert_eq!(sim.wait_run("running")["module"], "press");
+    sim.control("press", "stop").expect(200);
+    sim.pass_check(MAP_2);
+    let name = sim.get("/api/settings")["name"].clone();
+    sim.hold(Some("store"));
+    let run = ask(sim.api, act("run"));
+    sim.wait_waiting("write");
+    let busy = |r: Reply, what: &str| {
+        assert_eq!(r.status, 503, "{what}: {}", r.text());
+        assert_eq!(r.json(), json!({ "error": BUSY }), "{what}");
+    };
+    busy(sim.deploy("press", LIT), "deploy");
+    busy(sim.control("press", "restart"), "restart");
+    busy(sim.control("press", "run"), "a second run");
+    busy(sim.put_map(MAP_2), "list save");
+    busy(
+        sim.ask(
+            "PUT",
+            "/api/settings",
+            Some(TOKEN),
+            Some("application/json"),
+            r#"{"name":"press-9"}"#,
+        ),
+        "settings save",
+    );
+    sim.hold(None);
+    let (r, took) = reply(run, "run");
+    assert!(took < APPLY_TIMEOUT, "{took:?}: let go too late to test this");
+    assert_eq!(r.expect(200)["status"]["state"], "running");
+    assert_eq!(sim.boots(), 1);
+    assert_eq!(sim.map_text(), MAP);
     assert_eq!(sim.source("press"), PRESS);
+    assert_eq!(sim.get("/api/settings")["name"], name);
 }
 
-/// UNSAFE TODAY (`skipper-stop-gets-through`): told 503, and stopped.
+/// A Run whose write waits past five seconds is told 504: not done, may
+/// still be (router.rs `not_finished`). Once the store is free it runs.
 #[test]
-fn a_stop_done_too_late_to_be_seen_is_told_503() {
+fn a_run_that_waits_past_its_time_is_504_and_runs_later() {
     let sim = lit();
-    done_and_told_503(&sim, act("stop"), NOT_TAKEN, |sim| {
-        sim.wait_run("stopped");
-        assert_eq!(sim.output("lamp"), false);
-    });
-    stays_stopped(&sim);
-    sim.power_cycle();
+    sim.control("press", "stop").expect(200);
+    sim.hold(Some("store"));
+    let run = ask(sim.api, act("run"));
+    sim.wait_waiting("write");
+    let (r, took) = reply(run, "run");
+    assert!(took >= APPLY_TIMEOUT, "{took:?}");
+    assert_eq!(
+        r.expect(504),
+        json!({ "error": "the node did not finish the run in time; it may still happen, so read GET /api/modules before trying again" })
+    );
+    assert_eq!(sim.state()["run"], "stopped");
+    sim.hold(None);
     sim.wait_run("running");
 }
 
-/// UNSAFE TODAY (`skipper-stop-gets-through`): told 503, and running, with
-/// the outputs of its first scan already sent (node.rs:634-689).
+/// `step`: a deploy's compile begins and does not end, and nothing else
+/// happens on the node meanwhile: no scan, and no reply to anyone.
+/// Let go within its five seconds, the deploy is 201 and the reads come.
 #[test]
-fn a_run_or_a_restart_done_too_late_to_be_seen_is_told_503() {
-    std::thread::scope(|s| {
-        for action in ["run", "restart"] {
-            s.spawn(move || {
-                let sim = lit();
-                sim.control("press", "stop").expect(200);
-                done_and_told_503(&sim, act(action), NOT_TAKEN, |sim| {
-                    sim.wait_run("running");
-                    sim.wait_output("lamp", true);
-                });
-                assert_eq!(sim.state()["run"], "running", "{action}");
-                sim.power_cycle();
-                sim.wait_run("running");
-            });
-        }
+fn at_step_the_node_is_silent_until_it_is_let_go() {
+    let sim = Start::with(MAP, ("press", PRESS)).start_running();
+    sim.hold(Some("step"));
+    let deploy = ask(sim.api, put("lit", LIT));
+    sim.wait_waiting("compile");
+    let scans = sim.scans();
+    let read = ask(sim.api, request("GET", "/api/node", None, None, b""));
+    // The control port is the stand-in's: it answers throughout.
+    let held = Instant::now();
+    wait("half a second of the hold", || {
+        when(held.elapsed() >= Duration::from_millis(500), held.elapsed())
     });
+    assert_eq!(sim.scans(), scans, "a scan ran during the step");
+    assert!(!read.is_finished(), "a read was answered during the step");
+    sim.hold(None);
+    let (r, took) = reply(deploy, "deploy");
+    assert!(took < APPLY_TIMEOUT, "{took:?}: let go too late to test this");
+    assert_eq!(r.expect(201)["module"], "lit");
+    assert_eq!(reply(read, "read").0.status, 200);
+    assert_eq!(sim.output("lamp"), true);
 }
 
-/// The same catch-up, over before the two seconds are: the request looks in
-/// time, so the deploy is told 201 and kept. A machine too slow for that
-/// must say 503 and keep nothing: never one without the other.
+/// `step` past five seconds: the deploy is done once let go (LIT runs and
+/// is kept), but its answer is read after its time is up, so it is 504.
 #[test]
-fn a_deploy_seen_in_time_is_told_201_and_kept() {
-    overlapping(|| {
-        let sim = lit();
-        sim.hold(Some("apply"));
-        let asked = ask(sim.api, put("other", OTHER));
-        wait("the new program to run", || {
-            let s = sim.state();
-            when(s["module"] == "other", s)
-        });
-        sim.hold(None);
-        let (r, took) = asked.join().unwrap();
-        let r = r.expect("a reply to the deploy");
-        let kept = match r.status {
-            201 => "other",
-            503 => {
-                assert!(took >= APPLY_TIMEOUT, "503 after only {took:?}");
-                "press"
-            }
-            other => panic!("{other}: {}", r.text()),
-        };
-        sim.power_cycle();
-        assert_eq!(sim.state()["module"], kept);
-        (r.status == 201).then_some(())
+fn a_deploy_held_at_step_past_its_time_is_done_and_told_504() {
+    let sim = Start::with(MAP, ("press", PRESS)).start_running();
+    sim.hold(Some("step"));
+    let deploy = ask(sim.api, put("lit", LIT));
+    sim.wait_waiting("compile");
+    let held = Instant::now();
+    wait("well over the request's time", || {
+        when(held.elapsed() >= WELL_OVER, held.elapsed())
     });
+    sim.hold(None);
+    let (r, _) = reply(deploy, "deploy");
+    assert_eq!(
+        r.expect(504),
+        json!({ "error": "the node did not finish the deploy in time; it may still happen, so read GET /api/modules before trying again" })
+    );
+    let s = sim.wait_run("running");
+    assert_eq!(s["module"], "lit");
+    assert_eq!(sim.output("lamp"), true);
+    sim.power_cycle();
+    assert_eq!(sim.source("lit"), LIT);
 }
 
-/// UNSAFE TODAY: the power goes while the new program runs and before its
-/// request is seen: the client hears nothing, and the old program is back.
+/// A cut of the power ends the hold and what waited on it: the next boot
+/// has no hold, the program stopped, and what was on flash.
 #[test]
-fn a_power_cut_before_a_done_deploy_is_seen_brings_the_old_program_back() {
+fn a_power_cut_clears_the_hold_and_what_waited() {
     let sim = lit();
-    sim.hold(Some("apply"));
-    let asked = ask(sim.api, put("other", OTHER));
-    wait("the new program to run", || {
-        let s = sim.state();
-        when(s["module"] == "other", s)
-    });
+    sim.control("press", "stop").expect(200);
+    sim.hold(Some("store"));
+    let deploy = ask(sim.api, put("lit", LIT));
+    sim.wait_waiting("compile");
     sim.cut_power();
-    let (r, _) = asked.join().unwrap();
-    assert!(r.is_none(), "{r:?}");
+    assert!(deploy.join().unwrap().0.is_none(), "a reply from before the cut");
     sim.wait_boot(2);
-    assert_eq!(sim.wait_run("running")["module"], "press");
+    assert_eq!(sim.scan(), json!({ "hold": null, "waiting": null }));
+    let s = sim.state();
+    assert_eq!(
+        (&s["module"], &s["run"]),
+        (&json!("press"), &json!("stopped")),
+        "{s}"
+    );
     assert_eq!(sim.source("press"), PRESS);
-    assert_eq!(sim.slot(), json!({ "hold": null, "pending": null }));
+    sim.wait_stopped("recorded", true);
 }

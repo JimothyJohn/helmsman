@@ -7,14 +7,18 @@ use serde_json::{Value, json};
 use crate::fixtures::{MAP, MAP_2, MAP_BAD, MAP_SIM, PRESS, padded, padded_map};
 use crate::harness::{Reply, Sim, Start, TOKEN, escaped, find, wait, when};
 
-/// server.rs:219-237 writes the map and replies, then 115-122 restarts the
-/// node: the API goes away, and comes back at the same address with the
-/// new map (node.rs:294-316) and the stored program running, its ports
-/// bound to the new map's points (node.rs:509-512).
+/// Round 3. server.rs:322-367: a list save stops the program and writes
+/// that down, writes the list and replies, then restarts the node
+/// (node.rs:818-831): the API goes away, and comes back at the same
+/// address with the new list and the stored program loaded and stopped
+/// (`recorded`), its ports bound to the new list's points once Run starts
+/// it.
 #[test]
 fn a_save_replies_then_restarts_into_the_new_map_at_the_same_address() {
     const REBOOT_MS: u32 = 3000;
-    let sim = Start::with(MAP, ("press", PRESS)).reboot_ms(REBOOT_MS).start();
+    let sim = Start::with(MAP, ("press", PRESS))
+        .reboot_ms(REBOOT_MS)
+        .start_running();
     let mut stream = sim.events();
     stream.next();
     sim.pass_check(MAP_2);
@@ -39,7 +43,9 @@ fn a_save_replies_then_restarts_into_the_new_map_at_the_same_address() {
 
     assert_eq!(sim.map_text(), MAP_2);
     assert_eq!(sim.source("press"), PRESS);
-    assert_eq!(sim.wait_run("running")["module"], "press");
+    assert_eq!(sim.wait_run("stopped")["module"], "press");
+    sim.wait_stopped("recorded", true);
+    sim.run("press");
     assert_eq!(
         sim.get("/api/devices").as_array().map(Vec::len),
         Some(1),
@@ -73,47 +79,86 @@ fn a_save_replies_then_restarts_into_the_new_map_at_the_same_address() {
     assert_eq!(sim.map_text(), MAP_2);
 }
 
-/// UNSAFE, as the firmware today. "Stopped" is a variable of the scan loop
-/// (node.rs:519), so the restart after a save loses it, and the stored
-/// program runs: saving an I/O list starts a program that an operator had
-/// stopped. Card `map-save-restart` will change this (a stop kept across a
-/// save); this test changes with the firmware, and not before.
+/// Round 3. A list save is a planned restart (`Ask::Save(Save::Map)`):
+/// only with "stopped" on flash (runstate.rs `may_restart`), so the node
+/// comes back stopped whether the program was running or stopped before
+/// it (docs/EDGE.md "A Stop survives any restart"), its reason `recorded`.
+/// A check stops nothing.
 #[test]
-fn a_save_starts_a_program_that_was_stopped() {
-    let sim = Start::with(MAP, ("press", PRESS)).start();
-    sim.control("press", "stop").expect(200);
-    assert_eq!(sim.state()["run"], "stopped");
-    sim.pass_check(MAP_2);
-    assert_eq!(sim.state()["run"], "stopped", "a check does not start it");
-    assert_eq!(sim.put_map(MAP_2).status, 200);
-    sim.wait_boot(2);
-    assert_eq!(sim.wait_run("running")["module"], "press");
-    sim.wait_scans(10);
+fn a_save_comes_back_stopped_from_running_and_from_stopped() {
+    for was_running in [true, false] {
+        let sim = Start::with(MAP, ("press", PRESS)).start_running();
+        if !was_running {
+            sim.control("press", "stop").expect(200);
+        }
+        sim.pass_check(MAP_2);
+        let want = if was_running { "running" } else { "stopped" };
+        assert_eq!(sim.state()["run"], want, "a check does not stop or start it");
+        assert_eq!(sim.put_map(MAP_2).status, 200);
+        sim.wait_boot(2);
+        let s = sim.state();
+        assert_eq!(
+            (&s["module"], &s["run"]),
+            (&json!("press"), &json!("stopped")),
+            "was running {was_running}: {s}"
+        );
+        sim.wait_stopped("recorded", true);
+        for e in sim.events().take(3) {
+            assert_eq!(find(&e["modules"], "press")["stats"]["scans"], 0, "{e}");
+        }
+        assert_eq!(sim.state()["run"], "stopped");
+    }
+}
+
+/// Round 3. "Stopped" is on flash (node.rs:272-303 reads it at boot), so a
+/// cut of the power leaves a stopped program stopped, and a faulted one
+/// stopped too (a fault is written down as a stop, node.rs:672-679), each
+/// with the reason `recorded`.
+#[test]
+fn a_power_cycle_leaves_a_stopped_or_faulted_program_stopped() {
+    for fault in [false, true] {
+        let sim = Start::with(MAP, ("press", PRESS)).start_running();
+        if fault {
+            sim.set("trip", true);
+            sim.wait_run("faulted");
+            sim.wait_stopped("fault", true);
+        } else {
+            sim.control("press", "stop").expect(200);
+        }
+        sim.power_cycle();
+        let s = sim.state();
+        assert_eq!(
+            (&s["module"], &s["run"]),
+            (&json!("press"), &json!("stopped")),
+            "fault {fault}: {s}"
+        );
+        sim.wait_stopped("recorded", true);
+        assert_eq!(sim.signal("trip")["value"], false, "the sim inputs are at zero");
+        sim.run("press");
+    }
+}
+
+/// Round 3. node.rs:280-290 and runstate.rs `why_at_boot`: a cut of the
+/// power while the program runs does not start it again. It comes back
+/// stopped and says it was an `unexpected_restart`, saved (that boot
+/// writes "stopped" before anything else); the boot after that one finds
+/// a stop on record.
+#[test]
+fn a_power_cycle_of_a_running_program_comes_back_stopped_and_says_so() {
+    let sim = Start::with(MAP, ("press", PRESS)).start_running();
+    sim.set("go", true);
+    sim.wait_output("lamp", true);
+    sim.power_cycle();
+    let s = sim.state();
     assert_eq!(
-        find(&sim.get("/api/modules"), "press")["status"]["state"],
-        "running"
+        (&s["module"], &s["run"]),
+        (&json!("press"), &json!("stopped")),
+        "{s}"
     );
-}
-
-/// UNSAFE, as the firmware: the same for a cut of the power (node.rs:519).
-#[test]
-fn a_power_cycle_starts_a_program_that_was_stopped() {
-    let sim = Start::with(MAP, ("press", PRESS)).start();
-    sim.control("press", "stop").expect(200);
+    sim.wait_stopped("unexpected_restart", true);
+    assert_eq!(sim.output("lamp"), false);
     sim.power_cycle();
-    sim.wait_run("running");
-    sim.wait_scans(10);
-}
-
-/// A fault is RAM too: the program runs again after a restart.
-#[test]
-fn a_power_cycle_starts_a_program_that_had_faulted() {
-    let sim = Start::with(MAP, ("press", PRESS)).start();
-    sim.set("trip", true);
-    sim.wait_run("faulted");
-    sim.power_cycle();
-    sim.wait_run("running");
-    assert_eq!(sim.signal("trip")["value"], false, "the sim inputs are at zero");
+    sim.wait_stopped("recorded", true);
 }
 
 fn set_clock(sim: &Sim) {
@@ -136,7 +181,7 @@ fn set_clock(sim: &Sim) {
 #[test]
 fn a_restart_loses_the_clock_the_sim_values_the_check_and_the_variables() {
     for by_save in [false, true] {
-        let sim = Start::with(MAP, ("press", PRESS)).start();
+        let sim = Start::with(MAP, ("press", PRESS)).start_running();
         set_clock(&sim);
         sim.set("setpt", 1234);
         sim.set("gain", 2.5);
@@ -174,6 +219,8 @@ fn a_restart_loses_the_clock_the_sim_values_the_check_and_the_variables() {
             "{check}"
         );
         assert_eq!(sim.put_map(MAP_SIM).status, 409, "the check went with it");
+        // Round 3: it comes back stopped; the values are read from a run.
+        sim.run("press");
         sim.wait_scans(20);
         for (name, value) in [
             ("setpt", json!(0)),
@@ -214,7 +261,7 @@ fn neither_stored_nor_restarted(sim: &Sim, map: &str, refused: impl FnOnce() -> 
 /// has passed. Each is refused before the firmware does anything.
 #[test]
 fn a_refused_save_neither_stores_nor_restarts() {
-    let sim = Start::with(MAP, ("press", PRESS)).start();
+    let sim = Start::with(MAP, ("press", PRESS)).start_running();
     neither_stored_nor_restarted(&sim, MAP, || {
         let mut got = vec![(409, sim.put_map(MAP_2)), (422, sim.put_map(MAP_BAD))];
         assert!(
@@ -237,8 +284,10 @@ fn a_refused_save_neither_stores_nor_restarts() {
     });
 }
 
-/// flash.rs:229-241 and server.rs:230-236: a checked map that does not fit
-/// beside the program is 500 and neither stored nor followed by a restart.
+/// Round 3. sequence.rs `job_done` (`Compiled::TooBig` for a list): a
+/// checked list that does not fit beside the program stops the program
+/// (a list save stops first), loads it again, stopped, and is answered
+/// 500 with server.rs:361's words; nothing is stored and nothing restarts.
 #[test]
 fn a_map_that_does_not_fit_beside_the_program_is_not_saved() {
     let sim = Start::with(MAP, ("press", PRESS)).start();
@@ -246,16 +295,27 @@ fn a_map_that_does_not_fit_beside_the_program_is_not_saved() {
     let long = padded_map(MAP_2, 3500);
     sim.pass_check(&long);
     let j = sim.put_map(&long).expect(500);
-    assert_eq!(j["error"], "the program does not fit its flash slot");
+    assert_eq!(
+        j["error"],
+        "the list could not be written to flash; nothing was changed and the program is stopped"
+    );
+    let s = sim.state();
+    assert_eq!(
+        (&s["module"], &s["run"]),
+        (&json!("press"), &json!("stopped")),
+        "{s}"
+    );
+    assert_eq!(sim.stopped()["saved"], true);
     sim.events().take(15);
     assert_eq!(sim.boots(), 1);
+    assert_eq!(sim.map_text(), MAP);
     sim.power_cycle();
     assert_eq!(sim.map_text(), MAP);
     assert_eq!(sim.source("press"), padded(PRESS, 5000));
 }
 
-/// flash.rs:229-236: with no program the map is stored beside an empty one,
-/// which does not compile at boot (node.rs:267): still no program.
+/// With no program the list is stored beside an empty one, which is no
+/// program at boot (runstate.rs `why_at_boot`: `no_program`).
 #[test]
 fn a_save_on_a_node_with_no_program_comes_back_with_the_map_and_none() {
     let sim = Start {
@@ -268,9 +328,11 @@ fn a_save_on_a_node_with_no_program_comes_back_with_the_map_and_none() {
     assert_eq!(sim.get("/api/modules"), json!([]));
     let s = sim.state();
     assert_eq!((&s["module"], &s["run"]), (&Value::Null, &json!("none")), "{s}");
+    assert_eq!(sim.stopped()["why"], "no_program");
     // And a program deployed now is kept beside that map.
     sim.deploy("press", PRESS).expect(201);
     sim.power_cycle();
+    assert_eq!(sim.state()["run"], "stopped");
     assert_eq!(sim.map_text(), MAP_2);
     assert_eq!(sim.source("press"), PRESS);
 }

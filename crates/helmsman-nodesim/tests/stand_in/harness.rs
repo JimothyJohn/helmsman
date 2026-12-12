@@ -298,9 +298,20 @@ impl<'a> Start<'a> {
         self
     }
 
+    /// Started: its program loaded and stopped, as every boot leaves it.
     #[track_caller]
     pub fn start(&self) -> Sim {
         Sim::start(self)
+    }
+
+    /// Started, and its program then started with Run: no boot starts it
+    /// (node.rs:14-16, docs/EDGE.md "A Stop survives any restart").
+    #[track_caller]
+    pub fn start_running(&self) -> Sim {
+        let sim = Sim::start(self);
+        let (name, _) = self.program.expect("a program to run");
+        sim.run(name);
+        sim
     }
 }
 
@@ -536,28 +547,99 @@ impl Sim {
         })
     }
 
-    /// Holds the scan loop (`"take"` or `"apply"`), or lets it go. The
-    /// reply comes once the hold is in force.
+    /// Sets the hold (`"store"` or `"step"`), or lets it go (`None`). The
+    /// reply comes once it is in force.
     #[track_caller]
     pub fn hold(&self, hold: Option<&str>) {
         let r = self.ctl("POST", "/scan", &json!({ "hold": hold }).to_string());
         assert_eq!(r.status, 200, "POST /scan {hold:?}: {}", r.text());
     }
 
-    /// The hold, and what the one slot for requests has in it: `run`,
-    /// `stop`, `restart`, `deploy NAME` or null.
+    /// The hold, and the step it keeps from ending: `compile`, `restore`,
+    /// `write`, `change` or null.
     #[track_caller]
-    pub fn slot(&self) -> Value {
+    pub fn scan(&self) -> Value {
         self.ctl("GET", "/scan", "").expect(200)
     }
 
+    /// Waits until the hold keeps `step` from ending.
     #[track_caller]
-    pub fn wait_pending(&self, pending: impl Into<Value>) {
-        let pending = pending.into();
-        wait(&format!("the slot to hold {pending}"), || {
-            let s = self.slot();
-            when(s["pending"] == pending, s)
+    pub fn wait_waiting(&self, step: &str) {
+        wait(&format!("the hold to keep a {step} waiting"), || {
+            let s = self.scan();
+            when(s["waiting"] == step, s)
         });
+    }
+
+    /// Moves the node's clock on by `ms` (the one requests are taken by).
+    #[track_caller]
+    pub fn advance(&self, ms: u64) {
+        let r = self.ctl("POST", "/clock", &json!({ "advance_ms": ms }).to_string());
+        assert_eq!(r.status, 200, "POST /clock {ms}: {}", r.text());
+    }
+
+    /// `GET /api/node`.
+    #[track_caller]
+    pub fn node(&self) -> Value {
+        self.get("/api/node")
+    }
+
+    /// `GET /api/node`'s `stopped`: `{"why", "saved"}`, or null.
+    #[track_caller]
+    pub fn stopped(&self) -> Value {
+        let n = self.node();
+        n.get("stopped")
+            .unwrap_or_else(|| panic!("no stopped in {n}"))
+            .clone()
+    }
+
+    /// Waits until `GET /api/node` says stopped, for `why`, and `saved`.
+    #[track_caller]
+    pub fn wait_stopped(&self, why: &str, saved: bool) {
+        let want = json!({ "why": why, "saved": saved });
+        wait(&format!("the node to say stopped {want}"), || {
+            let s = self.stopped();
+            when(s == want, s)
+        });
+    }
+
+    /// Run, which must start the program.
+    #[track_caller]
+    pub fn run(&self, name: &str) {
+        let j = self.control(name, "run").expect(200);
+        assert_eq!(j["status"]["state"], "running", "{j}");
+        self.wait_run("running");
+    }
+
+    /// `POST /api/deploy`: a program with its list, against `base`, the
+    /// list the sender read.
+    #[track_caller]
+    pub fn deploy_with(&self, name: &str, source: &str, io_map: &str, base: &str) -> Reply {
+        let body = json!({
+            "name": name,
+            "source": source,
+            "io_map": io_map,
+            "base_io_map_sha256": sha256(base),
+        });
+        self.ask(
+            "POST",
+            "/api/deploy",
+            Some(TOKEN),
+            Some("application/json"),
+            &body.to_string(),
+        )
+    }
+
+    /// `PUT /api/settings` with `body`.
+    #[track_caller]
+    pub fn put_settings(&self, token: &str, body: &Value) -> Reply {
+        self.ask(
+            "PUT",
+            "/api/settings",
+            Some(token),
+            Some("application/json"),
+            &body.to_string(),
+        )
     }
 
     #[track_caller]
@@ -741,6 +823,11 @@ impl Sim {
             .unwrap_or_else(|| panic!("no source in {j}"))
             .to_string()
     }
+}
+
+/// The SHA-256 a node gives a list's text (`GET /api/io_map`'s `sha256`).
+pub fn sha256(text: &str) -> String {
+    helmsman_nodecore::api::text_sha256(text)
 }
 
 /// The entry named `name` in a list of named things (ST names have no

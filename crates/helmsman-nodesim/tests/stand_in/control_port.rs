@@ -43,7 +43,7 @@ fn line(step: &str, status: &str) -> String {
 /// program would show) and a passed check of [`MAP_2`] (so a save would be
 /// carried out).
 fn ready() -> Sim {
-    let sim = Start::with(MAP, ("press", PRESS)).start();
+    let sim = Start::with(MAP, ("press", PRESS)).start_running();
     sim.set("go", true);
     sim.wait_signal("latched", true);
     sim.set("go", false);
@@ -97,18 +97,23 @@ fn carried_out(sim: &Sim, step: &str, r: &Reply) {
     }
 }
 
-/// What the node itself says when it has not done the step: server.rs:203
-/// (a check), flash.rs:38 through server.rs:232-235 (a save of which
-/// nothing was written), router.rs:176-179 (a module's source).
+/// The node's words for a list save that did not land (server.rs:361).
+const NOT_WRITTEN: &str =
+    "the list could not be written to flash; nothing was changed and the program is stopped";
+/// server.rs:489 and 490, 9ed8eabf.
+const LIST_LANDED: &str = "the node could not confirm that the list was written to flash, but it is there now; it did not restart onto it. The program is stopped, on the list it had until the node restarts, and the new list loads at the next restart. A program deployed before then is stored with the list the node runs on now, which replaces the new one";
+const DIVERGED_LIST: &str = "the list was not saved and nothing was changed: what is stored on this node differs from what it runs, since an earlier save could not be confirmed. Restart the node to load what is stored, then save the list again";
+
+/// What the node itself says when it has not done the step: server.rs's
+/// check (a check under way), router.rs's module read (no such module).
 ///
-/// A deploy or a control has no such refusal. Its 503 says only that it
-/// was not seen in time, and the slot is never cleared (server.rs:305-314),
-/// so it may still be done: `POST /scan` makes a real one (`holds.rs`).
+/// A deploy or a control has no refusal of its own to arm: theirs come
+/// from the sequence (`POST /scan` and the start budget make real ones,
+/// `holds.rs` and `starts.rs`), and a save's is below.
 #[test]
 fn a_refusal_is_the_nodes_own_and_nothing_is_carried_out() {
     for (step, status, error) in [
         ("check", 409, "a check is already running"),
-        ("save", 500, "the flash driver failed"),
         ("module", 404, "no such module on this node"),
     ] {
         let sim = ready();
@@ -127,42 +132,99 @@ fn a_refusal_is_the_nodes_own_and_nothing_is_carried_out() {
     }
 }
 
-/// flash.rs:238-261 answers the same error for a write that failed and for
-/// one that landed and did not read back, so "not saved" may be wrong. In
-/// both the node goes on with the map it has and does not restart
-/// (server.rs:230-236). The next boot tells them apart: it reads whatever
-/// record is on flash.
-#[test]
-fn a_failed_save_may_have_been_written_and_only_the_next_boot_shows_it() {
-    for (mode, next) in [("refuse", MAP), ("refuse_written", MAP_2)] {
-        let sim = ready();
-        sim.fault(&json!({ "step": "save", "mode": mode }));
-        let j = sim.put_map(MAP_2).expect(500);
-        assert_eq!(j, json!({ "error": "the flash driver failed" }), "{mode}");
-        // Longer than a restart takes to begin.
-        sim.events().take(15);
-        untouched(&sim, mode);
-        sim.power_cycle();
-        assert_eq!(sim.map_text(), next, "{mode}");
-        assert_eq!(sim.source("press"), PRESS, "{mode}");
-    }
-}
-
-/// flash.rs:251-260: a write that did not read back leaves the store's own
-/// copy at the record before, so the next write takes the same slot and
-/// the same number, with the old map (flash.rs:217-221).
+/// Round 3. A list save stops the program and writes that down before it
+/// writes the list (sequence.rs, `Ask::Save(Save::Map)`), and #761 judges
+/// the list's write by what the slots read back (flash.rs:304-327):
 ///
-/// UNSAFE, as the firmware: a deploy between the failed save and the next
-/// boot puts the old map back, and nobody is told.
+/// - `refuse`: the write failed and flash holds what it held. 500 with
+///   the node's words, no restart, the program stopped (saved), the old
+///   list in force, and the next boot has the old list too.
+/// - `refuse_written`: the driver said it failed but the record reads
+///   back whole: it counts as written, so the save goes on to its reply
+///   and its restart, onto the new list, stopped.
 #[test]
-fn a_deploy_after_a_save_that_was_written_puts_the_old_map_back() {
+fn a_save_is_judged_by_what_flash_reads_back() {
+    let sim = ready();
+    sim.fault(&json!({ "step": "save", "mode": "refuse" }));
+    let r = try_raw(sim.api, &sent("save")).expect("a reply");
+    assert_eq!(r.status, 500, "{}", r.text());
+    assert_eq!(r.json(), json!({ "error": NOT_WRITTEN }));
+    assert_eq!(r.header("access-control-allow-origin"), Some("*"));
+    assert_eq!(sim.logged(&line("save", "500")), 1);
+    // Longer than a restart takes to begin.
+    sim.events().take(15);
+    let s = sim.state();
+    assert_eq!(
+        (&s["boots"], &s["module"], &s["run"]),
+        (&json!(1), &json!("press"), &json!("stopped")),
+        "{s}"
+    );
+    assert_eq!(sim.stopped()["saved"], true);
+    assert_eq!(sim.output("lamp"), false);
+    assert_eq!(sim.map_text(), MAP);
+    sim.power_cycle();
+    assert_eq!(sim.map_text(), MAP);
+    assert_eq!(sim.source("press"), PRESS);
+    sim.wait_stopped("recorded", true);
+
     let sim = ready();
     sim.fault(&json!({ "step": "save", "mode": "refuse_written" }));
+    let j = sim.put_map(MAP_2).expect(200);
+    assert_eq!(j, json!({ "saved": true, "restarting": true }));
+    sim.wait_boot(2);
+    assert_eq!(sim.map_text(), MAP_2);
+    assert_eq!(sim.state()["run"], "stopped");
+    sim.wait_stopped("recorded", true);
+}
+
+/// Round 3. `half`: the list's frame lands in its slot, the other slot no
+/// longer reads, and the driver reports an error. server.rs:342-363 reads
+/// the store and finds the new list there: 500 with LIST_LANDED, no
+/// restart, the program stopped on the list it had. From then on what is
+/// stored differs from what runs, and a list save is refused before
+/// anything stops (server.rs:184-196, 322-333: DIVERGED_LIST), a running
+/// program left running. A cut of the power loads what is stored: the
+/// new list, stopped.
+#[test]
+fn a_save_that_landed_but_was_not_confirmed_is_said_and_holds_off_the_next_save() {
+    let sim = ready();
+    sim.fault(&json!({ "step": "save", "mode": "half" }));
+    let j = sim.put_map(MAP_2).expect(500);
+    assert_eq!(j, json!({ "error": LIST_LANDED }));
+    sim.events().take(15);
+    assert_eq!(sim.boots(), 1);
+    assert_eq!(sim.map_text(), MAP, "it runs on the list it had");
+    assert_eq!(sim.state()["run"], "stopped");
+    sim.run("press");
+    sim.pass_check(MAP_2);
+    let j = sim.put_map(MAP_2).expect(500);
+    assert_eq!(j, json!({ "error": DIVERGED_LIST }));
+    assert_eq!(sim.state()["run"], "running", "refused before anything stops");
+    assert_eq!(sim.boots(), 1);
+    sim.power_cycle();
+    assert_eq!(sim.map_text(), MAP_2);
+    assert_eq!(sim.source("press"), PRESS);
+    assert_eq!(sim.state()["run"], "stopped");
+    assert_eq!(sim.stopped()["saved"], true);
+    // And the list is saved as ever once what runs is what is stored.
+    sim.save(MAP);
+    assert_eq!(sim.map_text(), MAP);
+}
+
+/// Round 3. After a `half` save a plain deploy is stored with the list
+/// the node runs on (node.rs:1001-1005 and 1086-1091; LIST_LANDED says
+/// so): the new list on flash is replaced, and the next boot has the old
+/// list with the new program.
+#[test]
+fn a_deploy_after_a_save_that_landed_stores_the_list_that_runs() {
+    let sim = ready();
+    sim.fault(&json!({ "step": "save", "mode": "half" }));
     assert_eq!(sim.put_map(MAP_2).status, 500);
     sim.deploy("other", OTHER).expect(201);
     sim.power_cycle();
     assert_eq!(sim.map_text(), MAP);
     assert_eq!(sim.source("other"), OTHER);
+    assert_eq!(sim.state()["run"], "stopped");
 }
 
 /// A page on any site can send a simple POST to a loopback address, and
@@ -213,7 +275,9 @@ fn the_control_port_takes_nothing_from_a_web_page() {
             r#"{"step":"module","mode":"drop","times":1000}"#,
         ),
         ("POST", "/devices", r#"{"name":"rio","answer":"down"}"#),
-        ("POST", "/scan", r#"{"hold":"take"}"#),
+        ("POST", "/scan", r#"{"hold":"store"}"#),
+        ("POST", "/clock", r#"{"advance_ms":60000}"#),
+        ("POST", "/flash", r#"{"program":"unreadable"}"#),
         ("DELETE", "/faults", ""),
         ("DELETE", "/devices", ""),
         ("OPTIONS", "/faults", ""),
@@ -249,7 +313,7 @@ fn the_control_port_takes_nothing_from_a_web_page() {
         }
     }
     // None of it did anything, and the fault that was armed still is.
-    assert_eq!(sim.slot(), json!({ "hold": null, "pending": null }));
+    assert_eq!(sim.scan(), json!({ "hold": null, "waiting": null }));
     assert_eq!(find(&sim.get("/api/devices"), "rio")["state"], "up");
     assert_eq!(sim.source("press"), PRESS);
     untouched(&sim, "a web page");
@@ -281,8 +345,13 @@ fn a_drop_closes_without_a_reply_and_nothing_is_carried_out() {
 
 /// A delayed request is carried out first and answered late: what it did
 /// is there for others to see while its reply is not. The reply goes when
-/// `ms` are up, or at once when the faults are cleared. A save restarts
-/// the node after its reply, as it always does (server.rs:115-122).
+/// `ms` are up, or at once when the faults are cleared.
+///
+/// Round 3: a save is the exception. The node waits for its reply to
+/// leave for at most a second (node.rs:77-78 `FLUSH_WAIT`, 818-831) and
+/// then restarts all the same, so a save's delayed reply never comes: the
+/// connection ends with the restart, and the node is back on the new
+/// list, stopped.
 #[test]
 fn a_delay_carries_the_request_out_and_answers_late() {
     for step in STEPS {
@@ -310,7 +379,15 @@ fn a_delay_carries_the_request_out_and_answers_late() {
             "control" => {
                 sim.wait_run("stopped");
             }
-            "save" | "module" => untouched(&sim, step),
+            "save" => {
+                sim.wait_boot(2);
+                assert_eq!(sim.map_text(), MAP_2);
+                assert_eq!(sim.state()["run"], "stopped");
+                let r = asked.join().unwrap();
+                assert!(r.is_none(), "a reply from before the restart: {r:?}");
+                continue;
+            }
+            "module" => untouched(&sim, step),
             other => panic!("no step {other}"),
         }
         assert!(!asked.is_finished(), "{step}: answered already");
@@ -372,7 +449,8 @@ fn a_request_the_node_turns_away_itself_meets_no_fault() {
         }
     }
     assert_eq!(sim.deploy("other", " ").status, 400);
-    assert_eq!(sim.control("nobody", "stop").status, 404);
+    // A Stop by any name is the program's (router.rs); a Run is not.
+    assert_eq!(sim.control("nobody", "run").status, 404);
     assert_eq!(sim.put_map("nonsense\n").status, 422);
     assert_eq!(sim.start_check("nonsense\n").status, 422);
     assert_eq!(sim.put_map(MAP).status, 409, "that text was not checked");
@@ -433,14 +511,18 @@ fn a_garbage_body_is_refused_and_arms_nothing() {
         r#"{"step":"deploy","mode":"drop","times":-1}"#,
         r#"{"step":"deploy","mode":"drop","times":"2"}"#,
         r#"{"step":"deploy","mode":"drop","tims":2}"#,
-        // A 503 of theirs is not a refusal (see above).
+        // Their refusals are the sequence's (see above).
         r#"{"step":"deploy","mode":"refuse"}"#,
         r#"{"step":"control","mode":"refuse"}"#,
-        // Only a save writes anything before it is refused.
+        // Only a save's write is judged by what flash reads back.
         r#"{"step":"deploy","mode":"refuse_written"}"#,
         r#"{"step":"control","mode":"refuse_written"}"#,
         r#"{"step":"check","mode":"refuse_written"}"#,
         r#"{"step":"module","mode":"refuse_written"}"#,
+        r#"{"step":"deploy","mode":"half"}"#,
+        r#"{"step":"control","mode":"half"}"#,
+        r#"{"step":"check","mode":"half"}"#,
+        r#"{"step":"module","mode":"half"}"#,
     ] {
         let shown = &body[..body.len().min(60)];
         let r = sim.ctl("POST", "/faults", body);
@@ -547,7 +629,7 @@ fn the_log_has_each_request_in_order_and_no_secret() {
 /// points by name, numbers as numbers.
 #[test]
 fn the_state_and_the_outputs_have_their_shape() {
-    let sim = Start::with(MAP, ("press", PRESS)).start();
+    let sim = Start::with(MAP, ("press", PRESS)).start_running();
     let s = sim.state();
     let mut keys: Vec<&String> = s.as_object().unwrap().keys().collect();
     keys.sort();
