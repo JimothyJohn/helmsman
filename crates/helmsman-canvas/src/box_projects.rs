@@ -3575,9 +3575,21 @@ impl BoxProjects {
                     };
                     // A Skipper stops its program for a deploy and says in a
                     // refusal what it is now (a box keeps the old one running).
-                    let skipper = self.run_to_node || self.to_node || self.stops.node;
+                    // A reply with the program's state or the compiler's
+                    // lines is a Skipper's, whatever the page took it for
+                    // (a Skipper's own page sends there directly).
+                    let skipper = self.run_to_node
+                        || self.to_node
+                        || self.stops.node
+                        || j["status"]["state"].is_string()
+                        || j["errors"].is_array();
                     let head = match j["status"]["state"].as_str() {
                         _ if !skipper => format!("{name} was not deployed (the old version keeps running)"),
+                        // The program loaded before could not be loaded
+                        // again (the reply names no module).
+                        Some(_) if j["module"].is_null() => format!(
+                            "{name} was not deployed (no program is loaded on the Skipper now: deploy one)"
+                        ),
                         Some(state) => {
                             format!("{name} was not deployed (the Skipper says its program is {state})")
                         }

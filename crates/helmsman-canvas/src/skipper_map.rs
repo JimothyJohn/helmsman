@@ -959,6 +959,16 @@ fn point(
             channels,
         }) => {
             let at = at(channels, driver);
+            // A channel the unit does not have: no list can give it a
+            // point, so it is refused, used or not.
+            if channels.is_some()
+                && at.is_none()
+                && let Some(ch) = s.point.strip_prefix("ch:")
+            {
+                out.refused
+                    .push(format!("{name}: {} has no channel {ch} on {driver}", s.device));
+                return;
+            }
             // The Skipper's point this one is: its own, under its name, or
             // the one on its channel, which takes the project's name.
             let theirs = if let Some(q) = q {
