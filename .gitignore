@@ -3,3 +3,9 @@ scratch/
 target/
 helmsman-state/
 *.eds
+
+# Eval run output that is derived or bulky (evals/playground-build/README.md)
+.claude/hillclimb/**/traces/
+.claude/hillclimb/**/report.html
+.claude/hillclimb/**/state.json
+.claude/hillclimb/**/trajectory/

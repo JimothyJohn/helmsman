@@ -4,9 +4,10 @@ Measures the playground's instruction-to-program route: `claude::SYSTEM`
 on `claude-sonnet-5-5` (crates/helmsman-canvas/src/claude.rs), checked by
 `verify::check`. It exists to judge edits to that prompt.
 
-**State (2026-12-12): cases written and checked offline. Not yet signed
-off, no runner, nothing has been sent to a model.** The three decisions
-that are Nick's are at the end.
+**State (2026-12-12): cases, runner and a first baseline exist.** Nick
+approved the cases and the grading on 2026-12-12 ("I trust you, just go").
+The cases are still all synthesized; real instructions are owed (board
+card `playground-eval-real-instructions`).
 
 ## What is here
 
@@ -64,7 +65,7 @@ latches, an e-stop that restarts by itself, a blinker at half speed) each
 turned a hidden test red, and two right answers written differently from
 the reference stayed green.
 
-## Proposed grading (not approved)
+## Grading
 
 The page's own verdict is not enough alone: it scores an answer on
 scenarios the model wrote, so a weak scenario passes a wrong program.
@@ -90,16 +91,52 @@ Left out, with the reason:
 - The 8-block / 30-line size hold and the unnamed-output warning: they
   are warnings to the engineer, not right or wrong.
 
-## Proposed runner (not built)
+## The runner
 
-In Rust, inside the canvas crate's test build, the way the agent ladder
-is: it calls `scope`, `claude::user_message`, `claude::request_turn`,
-`verify::check` and `verify::next` as the page does, and sends the
-request with helmsman-agent's HTTPS client, which the canvas already has
-as a native dev-dependency. No new dependency and no copy of the request.
-It is a `*_tests.rs` file, so it is the tester's to write. Results go to
-`.claude/hillclimb/playground-build/baseline/` in the shape
-`/claude-api hillclimb` reads.
+crates/helmsman-canvas/src/playground_eval_tests.rs, a test module inside
+the canvas crate (which has no library to call from outside). It drives
+the page's own instruction loop, so the prompt, the model and the request
+come from `claude.rs` and an edit to `claude::SYSTEM` is what it measures.
+Its header documents the environment variables.
+
+```
+ANTHROPIC_API_KEY=... HELMSMAN_EVAL_REPS=3 \
+  cargo test -p helmsman-canvas --locked playground_eval -- --ignored --nocapture
+node <claude-api skill>/shared/evals/report/build-report-lite.mjs .claude/hillclimb/playground-build/
+```
+
+The live test is ignored because it spends tokens (about $1.60 for 49
+cases three times on 2026-12-12, 14 minutes of model time). The same
+module's offline tests run in the suite: every reference answer must
+score 1 on every measure, every empty answer 0. A rerun skips the
+(case, repetition) pairs already in `results.jsonl`; a prompt edit goes
+to its own variant with `HELMSMAN_EVAL_VARIANT=v1`.
+
+Rows are in `.claude/hillclimb/playground-build/<variant>/results.jsonl`
+(committed). Transcripts (`traces/`) and `report.html` are ignored by
+git: rebuild the report with the command above.
+
+## Baseline (2026-12-12, claude-sonnet-5-5, 49 cases x 3)
+
+| Metric | Score |
+|---|---|
+| `correct` (first answer) | 127 / 147 (86%) |
+| `correct_after_retries` | 147 / 147 |
+| `page_green` | 127 / 147 |
+| `hidden_pass` | 141 / 147 |
+| `kind_right` | 146 / 147 |
+
+No error rows, no truncated answer. The page never accepted a program
+the hidden tests refuse (`page_green` 1 with `hidden_pass` 0: none).
+Every first-answer miss is the page refusing the answer and the retry
+fixing it: its linter (a timer inside a CASE or IF, an output written in
+two places), a scenario of the model's own that fails or does not
+distinguish the change, or two code blocks. Four cases miss all three
+times (edit-sequence-dwell, followup-horn-on-trip, followup-undo-jog,
+new-star-delta) and 39 never miss, so the headline moves on about ten
+cases. Whether new-star-delta and followup-undo-jog are model misses or
+artefacts of the case and the runner is not yet known (board card
+`playground-eval-references-lint`).
 
 ## How big a difference it can see
 
@@ -109,11 +146,12 @@ times +/- 6. An edit like "drop one sentence from the prompt" is unlikely
 to move the headline by 8 points, so plan on three repetitions and expect
 to add cases.
 
-## Nick's decisions
+## Open
 
-1. **The inputs.** Read `CASES.md`. Are these what the page sees? What is
-   missing, what does not matter?
-2. **The grading.** The table above: would you score an answer differently?
-3. **The first paid run.** After the runner exists: a pilot of 5 cases
-   once, to read real token counts, then the size and cost of a full
-   pass from those numbers. Nothing is sent before that yes.
+- Real instructions from use, above all ones the page got wrong.
+- Five reference answers are refused by the page's linter as written;
+  the offline oracle adds the page's own lint pragma to them (board card
+  `playground-eval-references-lint`).
+- The runner has no harness-integrity gate (a hash of the runner that
+  must be re-approved when it changes); add one before an unattended
+  hillclimb loop uses it.

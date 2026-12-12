@@ -415,14 +415,6 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   by: session 18df2551
   decided: 2026-12-01 Nick: land the branch first, then project ids, designed first
 
-- [ ] **Playground eval: are these 49 cases and this grading right?** — evals/playground-build holds an eval (a fixed set of instructions with a pass/fail score) for the playground's instruction-to-program prompt, built to judge prompt edits such as the two the prompt audit proposed. You said "do your own, skip mine and we'll do it later", so all 49 instructions are written by the session, none from real use: expect them tidier than what people type. Read evals/playground-build/CASES.md (one section per case) and the "Proposed grading" table in its README.md: an answer counts as correct when the page accepts it and hidden requirement tests the model never saw pass on it. Nothing has been sent to a model and no runner exists; both wait for this answer.
-  options: yes to both — a tester writes the runner, then a 5-case paid pilot is put to you with its measured cost | yes, with my own instructions — the same, with your instructions added as cases first | change the cases — say which; the runner waits | change the grading — say how; the runner waits
-  recommend: yes to both — the cases can be extended later without redoing the runner, and real instructions are asked for in the next card
-  stakes: high
-  result: a runnable eval and a baseline score for the current prompt, after one more yes on the cost of the paid run
-  id: playground-eval-signoff
-  asked: 2026-12-12
-  by: session 88fb31a1
 - [ ] **Playground eval: five to ten instructions you have really typed, and what made the hard ones hard?** — The weakest part of the eval above is that no case comes from real use. Paste instructions as you typed them (typos and vagueness included), and mark any the page got wrong: those are worth more than the rest together.
   result: they replace or join the synthesized cases, each with a hidden test
   stakes: low
@@ -2197,6 +2189,14 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
       asked: 2026-12-12
       by: session 18eea7e8
 
+
+- [ ] **Playground eval: make the five lint-refused reference answers lint-clean, and check how a planned ask is graded** — The page's linter refuses the references of edit-feedback-fault, edit-fill-timeout, new-debounce, followup-horn-on-trip (PLCOPEN-CP12, an output written in two places) and edit-sequence-dwell (HELMSMAN-L1, a timer called inside a CASE); the runner's oracle test adds the page's own `{lint: off ...}` pragma to get them through. Rewrite those five `reference/main.st` so the page takes them as written, then the tester removes the pragma step from `reference_answer` in crates/helmsman-canvas/src/playground_eval_tests.rs. Also read the three new-star-delta transcripts of the 2026-12-12 baseline (the page plans that ask in steps and all three scored "the page did not take it"): decide whether that is the model or the runner's handling of the plan flow, and whether followup-undo-jog (0 of 3 first answers, "the scenario does not distinguish the change") is a fair case.
+  result: the oracle passes on unmodified references, and the baseline's three always-failing cases are each known to be a model miss or a harness artefact
+  est: 2h
+  difficulty: med
+  id: playground-eval-references-lint
+  asked: 2026-12-12
+  by: session 88fb31a1
 
 ## Accounts and organizations (interview 2026-12-05)
 

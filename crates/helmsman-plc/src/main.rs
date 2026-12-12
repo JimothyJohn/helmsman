@@ -876,7 +876,10 @@ fn load_io(
     let mut points = helmsman_plc::drivers::Points::new(drivers);
     let table = SignalTable::with_points(&parsed.map, &parsed.safe, &mut |d, a| points.parse(d, a));
     let table = match table {
-        Ok(t) if unknown.is_empty() => t,
+        Ok(mut t) if unknown.is_empty() => {
+            t.set_show(&parsed.show);
+            t
+        }
         r => {
             let mut lines: Vec<String> = unknown.iter().map(|e| format!("\n  {file}: {e}")).collect();
             lines.extend(r.err().into_iter().flatten().map(|e| format!("\n  {file}: {e}")));
