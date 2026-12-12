@@ -170,6 +170,10 @@ pub struct Turn {
     pub end: Option<End>,
     #[serde(skip)]
     cut: bool,
+    /// The box answered the message at all (a status, an event or the
+    /// stream's end); one that broke on the way there has not.
+    #[serde(skip)]
+    pub(crate) heard: bool,
 }
 
 impl Turn {
@@ -180,6 +184,7 @@ impl Turn {
             items: Vec::new(),
             end: None,
             cut: false,
+            heard: false,
         }
     }
 
@@ -409,6 +414,11 @@ impl BoxAgent {
     pub fn apply(&mut self, inc: Incoming) {
         if inc.seq() != self.seq || self.sse.is_none() {
             return;
+        }
+        if !matches!(inc, Incoming::Failed { .. })
+            && let Some(t) = self.turns.last_mut()
+        {
+            t.heard = true;
         }
         match inc {
             Incoming::Status { status, body, .. } => {

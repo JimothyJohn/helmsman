@@ -3059,6 +3059,10 @@ impl PlaygroundView {
             return;
         }
         self.answered_seq = self.chat.seq();
+        // The notes the request carried were sent only if it got there.
+        if a.heard {
+            self.instruct.heard();
+        }
         let ran_out = a.ran_out();
         let text = match &a.phase {
             Phase::Done => Ok(a.text.clone()),

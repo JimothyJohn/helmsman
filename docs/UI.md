@@ -642,8 +642,9 @@ staged and slowly implemented specs.
   step, a fix of what failed, a split), and an answer that would end the
   run and arrived after the note is held and asked again with it, a
   reply of words only (a question) and the answer to the request for a
-  plan included; a plan's last step whose save was on its way when the
-  note came is asked once more. A plan is under way until it ends, the
+  plan included. A note sent while a box plan's last step is being saved
+  is not asked again (Nick, 2026-12-12): the plan ends as it would have,
+  and its outcome lists the note as not sent. A plan is under way until it ends, the
   moment a step is being saved included: text typed then is a note too,
   which the next step carries, and a new instruction is Stop, then Send;
   the instruction put back unedited (Up) is no note, and Stop stays.
@@ -652,10 +653,15 @@ staged and slowly implemented specs.
   box's conversation. While the question card waits for its answer the
   box takes no note and its tip says to answer first; while the
   question is being asked, and once it is answered, it takes notes. A
-  note is one line (`Instruct::unsent` counts those no request carried
-  yet). The tab lists each note as "You added: ..."; the change's History
-  entry keeps the ones a request carried; a run that ends by any path
-  lists every note with its outcome and says which were not sent. Up to
+  note is one line. A note is sent once a request carrying it got an
+  answer from the service, an error status of its own included; a
+  request that never reached it sent nothing (`Instruct::carried` at
+  send, `Instruct::heard` on the answer). The tab lists each note as
+  "You added: ..."; the change's History entry keeps the sent ones; a
+  run that ends by any path, a plan on a copy that ends early included
+  (held, named or applied), lists every note with its outcome and says
+  which were not sent; those lines always show and are never counted as
+  checks that did not pass. Up to
   8 a run. The green arrow
   (the Code header's black arrow on a solid green button at Send's
   height, `glyphs::deploy_wide`, "agent deploy") when the box is empty or

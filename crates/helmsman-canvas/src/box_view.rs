@@ -1091,6 +1091,10 @@ impl BoxView {
             return;
         };
         self.answered_seq = self.agent.seq();
+        // The notes the message carried were sent only if it got there.
+        if turn.heard {
+            self.instruct.heard();
+        }
         if self.end_stale_run(true) {
             return;
         }

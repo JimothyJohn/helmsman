@@ -793,11 +793,13 @@ pub struct Instruct {
     /// answer is held and asked again with them
     /// ([`Self::asked_again`]) when it would end the run.
     pub(crate) late: Vec<String>,
-    /// How many of the last notes no request has carried yet: they go
-    /// with the next one ([`Self::carried`]); a run that ends first says
-    /// they were not sent ([`Self::keep_notes`]), and a change's record
-    /// lists only the others.
-    pub(crate) unsent: usize,
+    /// How many of the notes the request out carries ([`Self::carried`]).
+    pub(crate) notes_out: usize,
+    /// How many of the notes a request that got an answer carried
+    /// ([`Self::heard`]): only these were sent. A run that ends first
+    /// says the others were not ([`Self::keep_notes`]), and a change's
+    /// record lists only these.
+    pub(crate) notes_sent: usize,
     /// The plan just ended after a step failed twice, with steps it
     /// applied one at a time already in the project: on a box they wait
     /// for a deploy, as a written answer does ([`Self::end_plan`]). Read
@@ -1186,7 +1188,8 @@ impl Instruct {
         // first request's, and leaves what was collected since for the next.
         self.notes.clear();
         self.late.clear();
-        self.unsent = 0;
+        self.notes_out = 0;
+        self.notes_sent = 0;
         self.about = about.unwrap_or_else(|| self.take_about());
         self.last.clone_from(&instruction);
         self.design_named.clear();
@@ -1299,33 +1302,41 @@ impl Instruct {
             self.late.push(note.clone());
         }
         self.notes.push(note);
-        self.unsent += 1;
         self.about.push_str(&notes_envelope(&self.notes));
         true
     }
 
     /// A request of the run went out: it carries every note so far, so
-    /// none is late for the answer it brings.
+    /// none is late for the answer it brings. They count as sent once it
+    /// is answered ([`Self::heard`]).
     pub fn carried(&mut self) {
-        self.unsent = 0;
+        self.notes_out = self.notes.len();
         self.late.clear();
     }
 
-    /// The run ended: its outcome lists every note, and says so of the
-    /// last ones no request carried.
-    fn keep_notes(&mut self) {
-        let (n, k) = (self.notes.len(), self.unsent);
-        let Some(o) = self.outcome.as_mut().filter(|_| n > 0) else {
-            return;
-        };
-        for note in &self.notes {
-            let line = format!("You added: {note}");
-            if !o.problems.contains(&line) {
-                o.problems.push(line);
-            }
-        }
+    /// The service answered the request out (with an answer or an error
+    /// of its own): the notes it carried were sent. A request that never
+    /// reached it sent nothing.
+    pub fn heard(&mut self) {
+        self.notes_sent = self.notes_sent.max(self.notes_out);
+    }
+
+    /// How many of the last notes no answered request carried.
+    fn unsent(&self) -> usize {
+        self.notes.len().saturating_sub(self.notes_sent)
+    }
+
+    /// What a run's notes leave beside its outcome: each note, then a
+    /// line for the last ones that were not sent.
+    fn note_lines(&self) -> Vec<String> {
+        let (n, k) = (self.notes.len(), self.unsent());
+        let mut lines: Vec<String> = self
+            .notes
+            .iter()
+            .map(|note| format!("{NOTE_ADDED}{note}"))
+            .collect();
         let line = match (k, n) {
-            (0, _) => return,
+            (0, _) => return lines,
             (1, 1) => {
                 "Your note was not sent: the run ended before Helmsman was asked anything with it. Send it again with the instruction."
                     .to_string()
@@ -1342,8 +1353,43 @@ impl Instruct {
                 "Your last {k} notes were not sent: the run ended before Helmsman was asked anything with them. Send them again with the instruction."
             ),
         };
-        if !o.problems.contains(&line) {
-            o.problems.push(line);
+        lines.push(line);
+        lines
+    }
+
+    /// The notes that were sent, into the History `record` of a change,
+    /// each once.
+    fn record_notes(&self, record: &mut String) {
+        let mut lines = String::new();
+        for n in &self.notes[..self.notes_sent.min(self.notes.len())] {
+            let line = format!("{NOTE_ADDED}{n}\n");
+            if !record.contains(&line) {
+                lines.push_str(&line);
+            }
+        }
+        let at = record
+            .match_indices('\n')
+            .nth(1)
+            .map_or(record.len(), |(i, _)| i + 1);
+        record.insert_str(at, &lines);
+        if record.len() > MAX_RECORD {
+            let mut k = MAX_RECORD;
+            while !record.is_char_boundary(k) {
+                k -= 1;
+            }
+            record.truncate(k);
+        }
+    }
+
+    /// The run ended: its outcome lists every note, and says so of the
+    /// last ones no request carried.
+    fn keep_notes(&mut self) {
+        let lines = self.note_lines();
+        let Some(o) = self.outcome.as_mut() else { return };
+        for line in lines {
+            if !o.problems.contains(&line) {
+                o.problems.push(line);
+            }
         }
     }
 
@@ -1417,24 +1463,7 @@ impl Instruct {
         match step {
             Step::Apply(mut apply) => {
                 // Only what a request of the change carried.
-                let mut lines = String::new();
-                let carried = self.notes.len().saturating_sub(self.unsent);
-                for n in &self.notes[..carried] {
-                    let _ = writeln!(lines, "You added: {n}");
-                }
-                let at = apply
-                    .record
-                    .match_indices('\n')
-                    .nth(1)
-                    .map_or(apply.record.len(), |(i, _)| i + 1);
-                apply.record.insert_str(at, &lines);
-                if apply.record.len() > MAX_RECORD {
-                    let mut k = MAX_RECORD;
-                    while !apply.record.is_char_boundary(k) {
-                        k -= 1;
-                    }
-                    apply.record.truncate(k);
-                }
+                self.record_notes(&mut apply.record);
                 Step::Apply(apply)
             }
             step => {
@@ -1584,7 +1613,8 @@ impl Instruct {
         // steps, as it does with an instruction.
         self.notes.clear();
         self.late.clear();
-        self.unsent = 0;
+        self.notes_out = 0;
+        self.notes_sent = 0;
         self.about = self.take_about();
         self.run_era = self.gens.now(env.project);
         let mut run = Run {
@@ -1857,6 +1887,10 @@ impl Instruct {
             before + k + 1
         )];
         lines.extend(not_done.iter().cloned());
+        // The notes stay beside it, the ones not sent said so; History
+        // keeps only the sent ones.
+        let notes = self.note_lines();
+        lines.extend(notes.iter().cloned());
         self.ended_early = Some((k, lines));
         let why_last = plan.whys.last().filter(|w| !w.is_empty()).cloned();
         let mut record = record(
@@ -1870,9 +1904,11 @@ impl Instruct {
         for l in &not_done {
             let _ = writeln!(record, "{l}");
         }
+        self.record_notes(&mut record);
         let placeholders = plan.placeholders();
         let mut warnings = plan.warnings.clone();
         warnings.extend(not_done);
+        warnings.extend(notes);
         let apply = Apply {
             project: run.project.clone(),
             scope: plan.scope.clone(),
@@ -2494,12 +2530,13 @@ impl Instruct {
         plan.state = PlanState::Running;
         plan.files.clone_from(env.files);
         plan.written = Some(written.clone());
-        // The last step was written before a note came: it is not the
-        // end until the note is used, so it is asked for once more.
-        let again = plan.done >= plan.steps.len() && self.unsent > 0;
-        if again {
-            plan.done -= 1;
-        } else if plan.done >= plan.steps.len() {
+        if plan.done >= plan.steps.len() {
+            // A note sent while the last step was saved came too late
+            // for the plan: its outcome lists it as not sent (Nick,
+            // 2026-12-12), and the step stands.
+            if self.unsent() > 0 {
+                self.keep_notes();
+            }
             return None;
         }
         self.sent = crate::change::hash(env.files.get(&written).map_or("", String::as_str));
@@ -2509,16 +2546,7 @@ impl Instruct {
         run.retries = 0;
         run.asked_scenarios = false;
         run.attempts.clear();
-        let ask = if again {
-            let text = if self.unsent == 1 {
-                "The engineer added the last note below after this step was written. Change the program so it follows it as well."
-            } else {
-                "The engineer added the last notes below after this step was written. Change the program so it follows them as well."
-            };
-            Self::plan_ask(&mut run, env, text.to_string(), self.edits, &self.about)
-        } else {
-            Self::step_ask(&mut run, env, self.edits, &self.about)
-        };
+        let ask = Self::step_ask(&mut run, env, self.edits, &self.about);
         self.run = Some(run);
         Some(ask)
     }
@@ -2980,6 +3008,22 @@ pub fn limit_reached(why: &str) -> Option<String> {
 /// How each step a plan that ended early did not do is listed, before
 /// its number ([`Instruct::end_plan`]).
 const NOT_DONE: &str = "Not done: step ";
+
+/// How each of the engineer's notes is listed beside what a run left
+/// ([`Instruct::note_lines`]).
+const NOTE_ADDED: &str = "You added: ";
+
+/// A line of the engineer's notes beside an outcome, a note or the
+/// line on those not sent: no check that failed.
+fn note_line(p: &str) -> bool {
+    p.starts_with(NOTE_ADDED) || (p.starts_with("Your ") && p.contains(" not sent: "))
+}
+
+/// A line beside an outcome that is no check that failed: a step not
+/// done, or the engineer's notes.
+fn not_a_check(p: &str) -> bool {
+    p.starts_with(NOT_DONE) || note_line(p)
+}
 
 /// Why a split request failed, when its answer ran out of room.
 pub const SPLIT_CUT_OFF: &str = "the answer ran out of room before it was finished";
@@ -4210,7 +4254,7 @@ pub fn answer(o: &Outcome) -> Answer {
         None => (o.status.as_str(), None),
     };
     let (tone, head) = match o.kind {
-        Kind::Applied if o.problems.is_empty() => (
+        Kind::Applied if o.problems.iter().all(|p| note_line(p)) => (
             Tone::Done,
             o.why.as_deref().map_or_else(
                 || "Done.".to_string(),
@@ -4221,7 +4265,7 @@ pub fn answer(o: &Outcome) -> Answer {
             // A plan that ended early, with the steps it finished written:
             // its status says which step was not done and what to do
             // next, and only the checks that failed count as such.
-            let checks = o.problems.iter().filter(|p| !p.starts_with(NOT_DONE)).count();
+            let checks = o.problems.iter().filter(|p| !not_a_check(p)).count();
             let mut head = clean(body, MAX_SAID);
             match checks {
                 0 => {}
@@ -4234,7 +4278,7 @@ pub fn answer(o: &Outcome) -> Answer {
         }
         Kind::Applied => (
             Tone::Warn,
-            match o.problems.len() {
+            match o.problems.iter().filter(|p| !note_line(p)).count() {
                 1 => "Warning: the change is in the program and can be deployed, but 1 check did not pass:"
                     .to_string(),
                 n => format!(
@@ -4249,20 +4293,19 @@ pub fn answer(o: &Outcome) -> Answer {
         Kind::Refused => (Tone::Error, "Not changed:".to_string()),
         Kind::Failed => (Tone::Error, clean(body, MAX_REASON)),
     };
+    // The engineer's notes all show, whatever else is cut short: each is
+    // what they asked for, and whether it was sent.
+    let (notes, rest): (Vec<&String>, Vec<&String>) = o.problems.iter().partition(|p| note_line(p));
     let lines = closed
         .into_iter()
-        .chain(
-            o.problems
-                .iter()
-                .take(ANSWER_LINES)
-                .map(|p| clean(p, ANSWER_CHARS)),
-        )
+        .chain(rest.iter().take(ANSWER_LINES).map(|p| clean(p, ANSWER_CHARS)))
+        .chain(notes.iter().map(|p| clean(p, ANSWER_CHARS)))
         .collect();
     Answer {
         tone,
         head,
         lines,
-        more: o.problems.len().saturating_sub(ANSWER_LINES),
+        more: rest.len().saturating_sub(ANSWER_LINES),
     }
 }
 
@@ -5519,7 +5562,9 @@ fn pending_ui(
             .tip("Apply stays off until this is put right.");
         chrome.hit("agent pending refusal", r.rect);
     }
-    let checks = refusal.is_none() && !p.apply.warnings.is_empty();
+    // The engineer's notes beside the change are no checks.
+    let (notes, failed): (Vec<&String>, Vec<&String>) = p.apply.warnings.iter().partition(|w| note_line(w));
+    let checks = refusal.is_none() && !failed.is_empty();
     if checks {
         // Checks that did not pass refuse nothing (Nick, 2026-12-03: it
         // must look like a warning and say the program can be deployed).
@@ -5532,7 +5577,7 @@ fn pending_ui(
         } else {
             "You can still apply and deploy this change."
         };
-        let text = match p.apply.warnings.len() {
+        let text = match failed.len() {
             1 => format!("Warning: 1 check did not pass. {can}"),
             n => format!("Warning: {n} checks did not pass. {can}"),
         };
@@ -5599,15 +5644,28 @@ fn pending_ui(
             .tip("Apply stays on: look at the change with Show Changes first.");
         chrome.hit("agent pending whole", r.rect);
     }
+    // The engineer's notes, and whether they were sent, before the
+    // checks: they are what the engineer asked for.
+    if !notes.is_empty() {
+        let text = notes
+            .iter()
+            .map(|n| clean(n, ANSWER_CHARS))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let r = ui
+            .add(egui::Label::new(RichText::new(text).color(t.muted)).wrap())
+            .tip("Your notes to this instruction, and whether Helmsman got them.");
+        chrome.hit("agent note", r.rect);
+    }
     // Which checks, under the buttons: the list never pushes Apply out
     // of sight.
     if checks {
         let mut text = String::new();
-        for w in p.apply.warnings.iter().take(ANSWER_LINES) {
+        for w in failed.iter().take(ANSWER_LINES) {
             let _ = writeln!(text, "{}", clean(w, ANSWER_CHARS));
         }
-        if p.apply.warnings.len() > ANSWER_LINES {
-            let _ = write!(text, "and {} more.", p.apply.warnings.len() - ANSWER_LINES);
+        if failed.len() > ANSWER_LINES {
+            let _ = write!(text, "and {} more.", failed.len() - ANSWER_LINES);
         }
         let r = ui
             .add(

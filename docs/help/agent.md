@@ -68,14 +68,18 @@ to steer it. <kbd>Enter</kbd> sends the note, and nothing Helmsman is
 doing is thrown away. The next thing it asks for carries your note. An
 answer or a question that arrives after your note, and would finish the
 work, is not taken as the last word: Helmsman is asked again with your
-note, the plan's last step too. While a plan goes step by step, what you
+note. A note typed while a plan's last step is being saved comes too
+late for it: the plan ends as it would have, and the message says the
+note was not sent. While a plan goes step by step, what you
 type is a note until the plan ends, even while a step is being saved; to
 give a new instruction instead, Stop, then Send. While a question from
 Helmsman waits for your answer, answer it first; after that, notes work
 again. A note is one line, and a run takes up to 8. The notes show as
 "You added", and History keeps the ones Helmsman was given with the
-change. However the work ends, its message lists your notes and says
-which were not sent, so you can send them again. Clear the box and Stop
+change. A note counts as sent once Helmsman has answered a question
+that carried it; if the connection broke on the way, it was not sent.
+However the work ends, its message lists your notes and says which were
+not sent, so you can send them again. Clear the box and Stop
 is back. When a change is ready and nothing is typed in the box (or only
 the instruction that was put back), it is the green arrow; otherwise it
 is **Send**. The arrow applies a held change as a version in History and
