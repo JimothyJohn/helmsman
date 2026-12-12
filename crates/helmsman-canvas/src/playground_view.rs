@@ -2661,7 +2661,10 @@ impl PlaygroundView {
             quick: false,
         };
         match self.chat.send_turn(&ask.message, &ask.context, turn) {
-            Ok((seq, req)) => self.link.send(seq, req, ctx),
+            Ok((seq, req)) => {
+                self.instruct.carried();
+                self.link.send(seq, req, ctx);
+            }
             Err(why) => match self.instruct.spared(&why) {
                 Some(apply) => self.landed(apply, ctx),
                 None => self.instruct.failed(&why),
@@ -3056,6 +3059,10 @@ impl PlaygroundView {
             return;
         }
         self.answered_seq = self.chat.seq();
+        // The notes the request carried were sent only if it got there.
+        if a.heard {
+            self.instruct.heard();
+        }
         let ran_out = a.ran_out();
         let text = match &a.phase {
             Phase::Done => Ok(a.text.clone()),

@@ -21,7 +21,7 @@ const LAMP_DESIGN: &str = include_str!("fixtures/design/lamp.md");
 /// [`LAMP_DESIGN`] with the horn the scripted builds add listed among its
 /// outputs: a build may only change the outputs its design names
 /// (docs/UI.md "Show Changes", Nick 2026-11-27).
-fn lamp_and_horn_design() -> String {
+pub(crate) fn lamp_and_horn_design() -> String {
     let row = "| lamp_on | Out | BOOL | TRUE lights the lamp |\n";
     assert!(LAMP_DESIGN.contains(row));
     LAMP_DESIGN.replace(
@@ -104,7 +104,7 @@ fn file(b: &Bench, project: &str, f: &str) -> String {
         .to_string()
 }
 
-fn horn() -> String {
+pub(crate) fn horn() -> String {
     LAMP.replace("  lamp : BOOL;\n", "  lamp : BOOL;\n  horn : BOOL;\n")
         .replace("lamp := start;\n", "lamp := start;\nhorn := start;\n")
 }
@@ -113,7 +113,7 @@ fn horn_latched() -> String {
     horn().replace("lamp := start;\n", "lamp := start OR lamp;\n")
 }
 
-fn answer(code: &str, scenario: &str) -> String {
+pub(crate) fn answer(code: &str, scenario: &str) -> String {
     format!("Why: step done.\n\n```st\n{code}```\n\n{scenario}")
 }
 

@@ -966,11 +966,20 @@ impl BoxView {
     /// One message of the instruction under way to the box; `fresh` opens
     /// a new conversation there.
     fn agent_send(&mut self, message: &str, fresh: bool, ctx: &egui::Context) {
-        if let Err(why) = self.agent_send_with(message, &[], fresh, ctx) {
-            match self.instruct.spared(&why) {
+        // A turn that goes on with the conversation the box keeps: the
+        // notes typed since its first request go with it, as they do with
+        // every request the page sends.
+        let message = if fresh {
+            message.to_string()
+        } else {
+            self.instruct.with_notes(message)
+        };
+        match self.agent_send_with(&message, &[], fresh, ctx) {
+            Ok(_) => self.instruct.carried(),
+            Err(why) => match self.instruct.spared(&why) {
                 Some(apply) => self.agent_hold(apply, ctx),
                 None => self.instruct.failed(&why),
-            }
+            },
         }
     }
 
@@ -1082,6 +1091,10 @@ impl BoxView {
             return;
         };
         self.answered_seq = self.agent.seq();
+        // The notes the message carried were sent only if it got there.
+        if turn.heard {
+            self.instruct.heard();
+        }
         if self.end_stale_run(true) {
             return;
         }
