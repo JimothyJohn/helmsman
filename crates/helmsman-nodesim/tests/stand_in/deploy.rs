@@ -43,7 +43,9 @@ fn an_accepted_deploy_replaces_the_program_and_is_kept_byte_for_byte() {
             assert_eq!(sim.state()["module"], "other-2");
             assert_eq!(sim.map_text(), MAP, "the map rides along in the record");
             if boot == 2 {
-                sim.wait_stopped("recorded", true);
+                // Its record says running (sequence.rs `Phase::Frame`):
+                // a cut while it runs is not a stop on record.
+                sim.wait_stopped("unexpected_restart", true);
                 sim.run("other-2");
             }
             sim.wait_signal("mark", true);

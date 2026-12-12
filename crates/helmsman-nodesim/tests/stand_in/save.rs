@@ -288,6 +288,9 @@ fn a_refused_save_neither_stores_nor_restarts() {
 /// checked list that does not fit beside the program stops the program
 /// (a list save stops first), loads it again, stopped, and is answered
 /// 500 with server.rs:361's words; nothing is stored and nothing restarts.
+/// The stop is not written either (`NotSaved { stopped_saved }` from a
+/// record the deploy left saying running), so a cut after it is
+/// `unexpected_restart`.
 #[test]
 fn a_map_that_does_not_fit_beside_the_program_is_not_saved() {
     let sim = Start::with(MAP, ("press", PRESS)).start();
@@ -305,13 +308,14 @@ fn a_map_that_does_not_fit_beside_the_program_is_not_saved() {
         (&json!("press"), &json!("stopped")),
         "{s}"
     );
-    assert_eq!(sim.stopped()["saved"], true);
+    assert_eq!(sim.stopped()["saved"], false);
     sim.events().take(15);
     assert_eq!(sim.boots(), 1);
     assert_eq!(sim.map_text(), MAP);
     sim.power_cycle();
     assert_eq!(sim.map_text(), MAP);
     assert_eq!(sim.source("press"), padded(PRESS, 5000));
+    sim.wait_stopped("unexpected_restart", true);
 }
 
 /// With no program the list is stored beside an empty one, which is no

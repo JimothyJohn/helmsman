@@ -175,7 +175,8 @@ fn slow_clients_on_the_control_port_block_no_one() {
         .collect();
     assert_eq!(sim.boots(), 1);
     sim.power_cycle();
-    assert_eq!(sim.state()["run"], "running");
+    // Round 3: no boot starts the program (node.rs:14-16).
+    assert_eq!(sim.state()["run"], "stopped");
 }
 
 /// server.rs:39-45 and node.rs:449-454: four connections at a time, and a

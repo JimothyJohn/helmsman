@@ -137,8 +137,11 @@ fn a_refusal_is_the_nodes_own_and_nothing_is_carried_out() {
 /// the list's write by what the slots read back (flash.rs:304-327):
 ///
 /// - `refuse`: the write failed and flash holds what it held. 500 with
-///   the node's words, no restart, the program stopped (saved), the old
-///   list in force, and the next boot has the old list too.
+///   the node's words, no restart, the program stopped, the old list in
+///   force. The stop is not on flash: a list save writes "stopped" only in
+///   its own frame (sequence.rs: the zeros, then `Phase::Frame`, and a
+///   frame that failed ends the job), so the record still says running
+///   and the next boot, on the old list, says `unexpected_restart`.
 /// - `refuse_written`: the driver said it failed but the record reads
 ///   back whole: it counts as written, so the save goes on to its reply
 ///   and its restart, onto the new list, stopped.
@@ -159,13 +162,13 @@ fn a_save_is_judged_by_what_flash_reads_back() {
         (&json!(1), &json!("press"), &json!("stopped")),
         "{s}"
     );
-    assert_eq!(sim.stopped()["saved"], true);
+    assert_eq!(sim.stopped()["saved"], false);
     assert_eq!(sim.output("lamp"), false);
     assert_eq!(sim.map_text(), MAP);
     sim.power_cycle();
     assert_eq!(sim.map_text(), MAP);
     assert_eq!(sim.source("press"), PRESS);
-    sim.wait_stopped("recorded", true);
+    sim.wait_stopped("unexpected_restart", true);
 
     let sim = ready();
     sim.fault(&json!({ "step": "save", "mode": "refuse_written" }));
@@ -398,7 +401,7 @@ fn a_delay_carries_the_request_out_and_answers_late() {
         assert_eq!(r.status, 200, "{}", r.text());
         let r = asked
             .join()
-            .unwrap()
+            .unwrap_or_else(|_| panic!("{step}: the request's client gave up (see its panic above)"))
             .unwrap_or_else(|| panic!("{step}: no reply after the delay"));
         carried_out(&sim, step, &r);
         wait("the log to have its status", || {

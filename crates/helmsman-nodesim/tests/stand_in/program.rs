@@ -411,6 +411,9 @@ fn a_program_that_faults_at_once_is_answered_faulted_and_comes_back_stopped() {
         json!({ "module": "faulty", "action": "run", "status": { "state": "faulted" }, "error": error })
     );
     assert_eq!(sim.state()["run"], "faulted");
+    // The fault's "stopped" is written at the step after the fault: a cut
+    // before it is a running record's (`unexpected_restart`).
+    sim.wait_stopped("fault", true);
     sim.power_cycle();
     assert_eq!(sim.source("faulty"), FAULTY);
     let s = sim.state();
@@ -551,6 +554,9 @@ fn a_run_after_a_fault_goes_on_and_a_restart_starts_clean() {
         when(s["run"] == "faulted" && s["scans"].as_u64() > Some(scans), s)
     });
 
+    // A start taken before the fault's stop has begun to be written is
+    // cancelled by it (sequence.rs `cancel`: `fault_due`), so wait for it.
+    sim.wait_stopped("fault", true);
     sim.set("trip", false);
     sim.set("go", false);
     sim.control("press", "run").expect(200);

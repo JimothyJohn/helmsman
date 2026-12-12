@@ -18,9 +18,10 @@ const UNREADABLE_LIST: &str = "the program stored on this node cannot be read, s
 /// A list change is a planned restart: the program is stopped and written
 /// down, the pair is written, the node answers 202 (router.rs
 /// `deployed_on_map`) and restarts with the new program on the new list,
-/// loaded and stopped (`recorded`) until Run. No check is needed first:
-/// the deploy checks the list itself (router.rs `save_or_check`, which
-/// the stand-in's devices all answer).
+/// loaded and stopped (`recorded`) until Run. As for a list save, the new
+/// list must have passed a check first (router.rs `save_or_check`; the
+/// P4 always has a check in its view, state.rs:337): unchecked, it is 409
+/// with the check as it stands, and nothing stops.
 #[test]
 fn a_deploy_on_a_new_list_restarts_onto_the_pair_stopped() {
     for was_running in [true, false] {
@@ -30,6 +31,12 @@ fn a_deploy_on_a_new_list_restarts_onto_the_pair_stopped() {
             sim.set("go", true);
             sim.wait_output("lamp", true);
         }
+        let j = sim.deploy_with("other", OTHER, MAP_2, MAP).expect(409);
+        assert_eq!(j["check"]["state"], "none", "{j}");
+        assert!(j["error"].as_str().is_some_and(|e| e.contains("not been checked")), "{j}");
+        let want = if was_running { "running" } else { "stopped" };
+        assert_eq!(sim.state()["run"], want, "an unchecked list stops nothing");
+        sim.pass_check(MAP_2);
         let j = sim.deploy_with("other", OTHER, MAP_2, MAP).expect(202);
         assert_eq!(
             j,
@@ -171,7 +178,9 @@ fn a_bad_or_too_big_list_is_refused_and_nothing_stops() {
     let sim = Start::with(MAP, ("press", PRESS)).start_running();
     let j = sim.deploy_with("other", OTHER, MAP_BAD, MAP).expect(422);
     assert!(j["error"].as_str().is_some_and(|e| e.contains("line 3")), "{j}");
-    let r = sim.deploy_with("other", &padded(OTHER, 5000), &padded_map(MAP_2, 3500), MAP);
+    let long = padded_map(MAP_2, 3500);
+    sim.pass_check(&long);
+    let r = sim.deploy_with("other", &padded(OTHER, 5000), &long, MAP);
     let j = r.expect(413);
     assert!(
         j["error"].as_str().is_some_and(
@@ -190,6 +199,7 @@ fn a_bad_or_too_big_list_is_refused_and_nothing_stops() {
 #[test]
 fn a_program_that_does_not_compile_on_a_new_list_is_refused() {
     let sim = Start::with(MAP, ("press", PRESS)).start_running();
+    sim.pass_check(MAP_2);
     let j = sim.deploy_with("press", BROKEN, MAP_2, MAP).expect(422);
     assert_eq!(
         (&j["module"], &j["status"]),
