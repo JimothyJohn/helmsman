@@ -1485,11 +1485,21 @@ def skipper(browser, dist, out):
         waiting = stand.ctl("/scan")
         stop_t = threading.Thread(target=call_into, args=("stop", "POST", "/api/modules/mine/stop"))
         stop_t.start()
-        # Released inside the replies' 5 s wait, once the Stop is taken
-        # (the boot said `recorded`; a taken Stop says `asked`): the Run's
+        # Released inside the replies' 5 s wait, once the Stop is taken:
+        # a taken Stop whose write is held says `asked` and not saved
+        # (the Stop before this step left `asked`, saved). The Run's
         # write lands, the Stop cancels the Run before it starts, then
         # writes "stopped".
-        until(4, lambda: (stand.stopped() or {}).get("why") == "asked")
+        def stop_taken():
+            # The Skipper serves four connections and two are held here:
+            # a read that finds none free is asked again.
+            try:
+                st = stand.stopped() or {}
+            except OSError:
+                return False
+            return st.get("why") == "asked" and st.get("saved") is False
+
+        until(4, stop_taken)
         stand.ctl("/scan", "POST", {"hold": None})
         stop_t.join(10)
         run_t.join(10)
