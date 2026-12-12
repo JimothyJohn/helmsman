@@ -29,7 +29,10 @@ end. An answer that changes more than one step may (8 blocks or 30
 lines) is planned the same way, with nothing to type again. A step that
 fails its checks is tried again by itself. If it fails a second time the
 plan stops there and keeps what is applied so far, and the answer says
-which step was not done, why, and which steps came after it. The arrows and History
+which step was not done, why, and which steps came after it. On a box,
+a step whose answer reaches the box's time limit or its limit of turns
+is not tried again: the plan stops there in the same way, and says which
+limit it reached. The arrows and History
 take you back to the version before any step. A
 new project is built in steps on a copy and written once, at the end:
 when every step has passed, or, if a step fails twice, with the steps

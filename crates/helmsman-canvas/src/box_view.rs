@@ -1094,38 +1094,55 @@ impl BoxView {
             Some(End::Done { why, stop }) => {
                 // Any other stop ended the turn early: whatever text there
                 // is may be half an answer, and half a file is never written.
-                let cut = matches!(stop.as_str(), "budget" | "max_tokens");
-                let said = if cut {
-                    format!("the answer was cut off ({stop})")
+                // Only the output cap means it ran out of room; the box's
+                // other limits (time, turns) say nothing of its size.
+                let limit = if stop == "budget" {
+                    why.as_deref().and_then(crate::instruct::limit_reached)
                 } else {
-                    format!("the answer stopped ({stop})")
+                    None
                 };
-                let why = why.unwrap_or(said);
-                // A plan's step that ran out of room goes as it does on the
-                // page: split, or tried again by itself, or the plan ends.
-                if cut
-                    && self
-                        .instruct
-                        .run
-                        .as_ref()
-                        .is_some_and(|r| matches!(r.mode, crate::instruct::Mode::Steps(_)))
-                {
-                    self.with_env(scope, |i, env| i.cut_off(env, &why))
-                } else {
-                    // A split that did not come back: the step it was for had
-                    // passed its checks, and is held whole. One that ran out
-                    // of room says so as the page does, not by its stop code.
-                    let split_why = if cut {
-                        crate::instruct::SPLIT_CUT_OFF
-                    } else {
-                        why.as_str()
-                    };
-                    if let Some(apply) = self.instruct.spared(split_why) {
+                let steps = self
+                    .instruct
+                    .run
+                    .as_ref()
+                    .is_some_and(|r| matches!(r.mode, crate::instruct::Mode::Steps(_)));
+                if let Some(limit) = limit.as_ref().filter(|_| steps) {
+                    // A plan's step that stopped at a limit is not split
+                    // or tried again: the plan ends there, keeping the
+                    // steps applied. A checked step whose split stopped
+                    // is held whole.
+                    if let Some(apply) = self.instruct.spared(limit) {
                         return self.agent_hold(apply, ctx);
                     }
-                    self.instruct.failed(&why);
-                    self.instruct.proposed(&proposals);
-                    return;
+                    Some(self.instruct.stopped_at_limit(limit))
+                } else {
+                    let cut = matches!(stop.as_str(), "budget" | "max_tokens") && limit.is_none();
+                    let said = if cut {
+                        format!("the answer was cut off ({stop})")
+                    } else {
+                        format!("the answer stopped ({stop})")
+                    };
+                    let why = why.unwrap_or(said);
+                    // A plan's step that ran out of room goes as it does on the
+                    // page: split, or tried again by itself, or the plan ends.
+                    if cut && steps {
+                        self.with_env(scope, |i, env| i.cut_off(env, &why))
+                    } else {
+                        // A split that did not come back: the step it was for had
+                        // passed its checks, and is held whole. One that ran out
+                        // of room says so as the page does, not by its stop code.
+                        let split_why = if cut {
+                            crate::instruct::SPLIT_CUT_OFF
+                        } else {
+                            why.as_str()
+                        };
+                        if let Some(apply) = self.instruct.spared(split_why) {
+                            return self.agent_hold(apply, ctx);
+                        }
+                        self.instruct.failed(&why);
+                        self.instruct.proposed(&proposals);
+                        return;
+                    }
                 }
             }
             Some(End::Failed(why)) => {
@@ -1821,6 +1838,14 @@ impl BoxView {
 
     /// A batch that ended counts its steps when it was written.
     fn design_settle(&mut self, ctx: &egui::Context) {
+        // A batch that ended early counts only the steps it finished: read
+        // as it ends, while its change is still held, since an instruction
+        // sent before it is applied clears what the run knew of it.
+        if let Some(k) = self.instruct.batch_built()
+            && let Some((_, n)) = &mut self.design_building
+        {
+            *n = (*n).min(k);
+        }
         if self.design_building.is_some() && !self.instruct.busy() && self.instruct.pending.is_none() {
             let applied = self
                 .instruct

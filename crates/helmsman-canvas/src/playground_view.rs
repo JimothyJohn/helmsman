@@ -2562,6 +2562,14 @@ impl PlaygroundView {
     /// A batch of the design that was written counts its steps; one that
     /// was stopped or refused counts none.
     fn design_count(&mut self) {
+        // A batch that ended early counts only the steps it finished: read
+        // as it ends, while its change is still held, since an instruction
+        // sent before it is applied clears what the run knew of it.
+        if let Some(k) = self.instruct.batch_built()
+            && let Some((_, n)) = &mut self.design_building
+        {
+            *n = (*n).min(k);
+        }
         if self.design_building.is_none() || self.instruct.busy() || self.instruct.pending.is_some() {
             return;
         }

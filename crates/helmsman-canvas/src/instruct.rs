@@ -900,6 +900,14 @@ impl Instruct {
         self.ended_early = None;
     }
 
+    /// The steps a design's batch finished before it ended early, while
+    /// that is known (a later instruction clears it); `None` when the last
+    /// batch was not ended early.
+    #[must_use]
+    pub fn batch_built(&self) -> Option<usize> {
+        self.ended_early.as_ref().map(|(k, _)| *k)
+    }
+
     /// The steps a design's batch finished before it ended early, once;
     /// `None` when the last batch was not ended early.
     pub fn take_batch_built(&mut self) -> Option<usize> {
@@ -1478,11 +1486,23 @@ impl Instruct {
         }
         self.auto_retried = None;
         let why = problems.join(" ");
-        self.end_plan(&why)
+        self.end_plan(&why, true)
     }
 
-    /// Ends the paused plan after its step failed twice ([`Self::retry_or_end`]).
-    fn end_plan(&mut self, why: &str) -> Step {
+    /// A plan's step stopped at one of the box's limits on an answer (its
+    /// time, or how many turns it may take) before it was finished,
+    /// `limit` saying which in plain words. It did not run out of room,
+    /// so it is neither split nor tried again: the plan ends there, as
+    /// after a step that failed twice ([`Self::end_plan`]).
+    pub fn stopped_at_limit(&mut self, limit: &str) -> Step {
+        self.auto_retried = None;
+        self.end_plan(limit, false)
+    }
+
+    /// Ends the plan at its step that was not done: `twice`, after it
+    /// failed twice ([`Self::retry_or_end`]); else after it stopped at a
+    /// limit ([`Self::stopped_at_limit`]).
+    fn end_plan(&mut self, why: &str, twice: bool) -> Step {
         let Some(mut run) = self.run.take() else {
             return Step::Done;
         };
@@ -1498,7 +1518,12 @@ impl Instruct {
             .enumerate()
             .map(|(i, s)| format!("Not done: step {}: {}", before + k + i + 1, clean(s, MAX_REASON)))
             .collect();
-        let tried = format!("tried twice: {}", why.trim_end_matches('.'));
+        let tried = if twice {
+            format!("tried twice: {}", why.trim_end_matches('.'))
+        } else {
+            why.trim_end_matches('.').to_string()
+        };
+        let after = if twice { ", after two tries" } else { "" };
         // Why the step was not done, said once: the status says already
         // that it changed nothing.
         let reason = why
@@ -1524,7 +1549,7 @@ impl Instruct {
             self.failed(&tried);
             if let Some(o) = &mut self.outcome {
                 o.status = format!(
-                    "{done} of {n} applied; step {} was not done and changed nothing, after two tries.{reason} {STEPS_KEPT} Send the instruction again for the rest.",
+                    "{done} of {n} applied; step {} was not done and changed nothing{after}.{reason} {STEPS_KEPT} Send the instruction again for the rest.",
                     k + 1
                 );
                 o.problems = notes.into_iter().chain(not_done).collect();
@@ -1551,13 +1576,19 @@ impl Instruct {
             self.failed(&tried);
             return Step::Done;
         };
+        // A design's batch is built again from the step that was not
+        // done; a new project's plan is the instruction sent again.
+        let next = if plan.briefs.is_empty() {
+            "Send the instruction again for the rest."
+        } else {
+            "Build again for the rest."
+        };
         let status = format!(
-            "{done} of {total} written to {written}; step {} was not done: {}.",
+            "{done} of {total} written to {written}; step {} was not done{after}.{reason} {next}",
             before + k + 1,
-            sentence(&tried).trim_end_matches('.')
         );
         let mut lines = vec![format!(
-            "The plan stopped at step {} of {total}, after two tries.{reason}",
+            "The plan stopped at step {} of {total}{after}.{reason}",
             before + k + 1
         )];
         lines.extend(not_done.iter().cloned());
@@ -1709,7 +1740,10 @@ impl Instruct {
                     || plan.splits >= crate::steps::MAX_SPLITS
                     || !plan.briefs.is_empty()
                 {
-                    plan.state = PlanState::Paused(vec![too_big(plan.done, applied_by_step(plan))]);
+                    plan.state = PlanState::Paused(vec![too_big(
+                        plan.of.map_or(0, |(b, _)| b) + plan.done,
+                        applied_by_step(plan),
+                    )]);
                     return Step::Wait;
                 }
                 plan.state = PlanState::Splitting;
@@ -1746,7 +1780,10 @@ impl Instruct {
         }
         plan.spare = None;
         if parts.len() < 2 {
-            plan.state = PlanState::Paused(vec![too_big(plan.done, applied_by_step(plan))]);
+            plan.state = PlanState::Paused(vec![too_big(
+                plan.of.map_or(0, |(b, _)| b) + plan.done,
+                applied_by_step(plan),
+            )]);
             self.run = Some(run);
             return Step::Wait;
         }
@@ -2630,11 +2667,30 @@ const NO_PLAN_SIZED: &str = "the change is bigger than one step, and no plan of 
 /// The same, for an answer that ran out of room.
 const NO_PLAN_CUT_OFF: &str = "the change did not fit in one step, and no plan of smaller steps came back. Send it again, or describe one part of it first";
 
+/// The limit an answer on a box stopped at, in plain words, from the
+/// box's reason for a `budget` stop ("stopped at the time budget; ...").
+/// `None` for the output cap, which means the answer ran out of room, and
+/// for a reason that names no limit known here.
+#[must_use]
+pub fn limit_reached(why: &str) -> Option<String> {
+    let what = why.strip_prefix("stopped at the ")?.split(" budget").next()?;
+    if what == "time" {
+        return Some("It timed out: the answer reached the time limit before it was finished.".into());
+    }
+    match what.split_once(' ')? {
+        (_, "model turns" | "relay steps") => Some(format!(
+            "It reached the limit of {what} for one answer before it was finished."
+        )),
+        _ => None,
+    }
+}
+
 /// Why a split request failed, when its answer ran out of room.
 pub const SPLIT_CUT_OFF: &str = "the answer ran out of room before it was finished";
 
-/// What a plan says when step `k` (from 0) ran out of room and could not
-/// be split: what happened and the two ways on. `applied`: its steps are
+/// What a plan says when step `k` (from 0, by the design's numbers in a
+/// batch) ran out of room and could not be split: what happened and the
+/// two ways on. `applied`: its steps are
 /// applied one at a time, so the ones before this are in the file; else
 /// the file is written once at the end and nothing is in it yet.
 fn too_big(k: usize, applied: bool) -> String {
@@ -3931,7 +3987,6 @@ fn stop_tip(run: Option<&Run>) -> &'static str {
     }
 }
 
-/// Whether `p`'s steps are applied one at a time ([`per_step`]).
 /// What an ended plan says of the steps it applied. A box, which has
 /// somewhere to deploy them, says how in its place ([`STEPS_KEPT_BOX`]).
 pub(crate) const STEPS_KEPT: &str = "The steps applied are kept.";
@@ -3939,6 +3994,7 @@ pub(crate) const STEPS_KEPT: &str = "The steps applied are kept.";
 /// [`STEPS_KEPT`] on a box: the arrow at the end of the row deploys them.
 pub(crate) const STEPS_KEPT_BOX: &str = "The steps applied are kept: the green arrow deploys them.";
 
+/// Whether `p`'s steps are applied one at a time ([`per_step`]).
 fn applied_by_step(p: &Plan) -> bool {
     p.briefs.is_empty() && p.scope != Scope::NewProject
 }
