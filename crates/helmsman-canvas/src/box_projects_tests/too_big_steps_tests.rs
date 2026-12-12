@@ -2067,6 +2067,130 @@ fn on_a_box_a_step_stopped_at_the_output_token_budget_is_split_like_any_answer_o
     assert_eq!(saves(&sent), 1, "nothing of step 2 saved");
 }
 
+/// A, what has not changed (the coordinator, 2026-12-12): a `budget` stop
+/// whose `why` names no limit the page knows (an unknown limit, words that
+/// are no limit at all, an empty `why`, none) is read as before: an answer
+/// out of room, so step 2 is asked to be split.
+#[test]
+fn on_a_box_a_budget_stop_whose_why_cannot_be_read_still_splits_the_step() {
+    for why in [
+        Some("stopped at the 3 widgets budget; send another message to continue"),
+        Some("the box gave up on this one"),
+        Some(""),
+        None,
+    ] {
+        let b = Bench::new();
+        let jar = Jar::default();
+        let mut h = box_page(&b, &jar);
+        let mut sent = Vec::new();
+        box_step_two_asked(&b, &jar, &mut h, &mut sent);
+        let more = match why {
+            Some(why) => box_stopped(&b, &jar, &mut h, &mut sent, "budget", why),
+            None => {
+                use crate::box_agent::Incoming;
+                let n = asked(&mut h);
+                let seq = h.bv().chat_sent.last().expect("a message").seq;
+                let ev = |name: &str, d: Json| format!("event: {name}\ndata: {d}\n\n");
+                let body = [
+                    ev("session", serde_json::json!({"id": "s1"})),
+                    ev(
+                        "text",
+                        serde_json::json!({ "delta": "Why: x.\n\n```st\nPROGRAM lamp\n" }),
+                    ),
+                    ev("done", serde_json::json!({"stop": "budget"})),
+                ]
+                .concat();
+                h.bv().agent.apply(Incoming::Chunk { seq, text: body });
+                h.bv().agent.apply(Incoming::End { seq });
+                sent.extend(settle_box(&b, &jar, &mut h));
+                h.wait(0.2);
+                sent.extend(settle_box(&b, &jar, &mut h));
+                asked(&mut h) - n
+            }
+        };
+        assert_eq!(
+            more,
+            1,
+            "{why:?}: a request to split step 2 goes out: {:?}",
+            status(&mut h)
+        );
+        let msg = asked_last(&mut h);
+        assert!(
+            msg.contains(NAMES[1]) && msg.contains("Do not write any code"),
+            "{why:?}: the request splits step 2: {msg}"
+        );
+        assert_eq!(saves(&sent), 1, "{why:?}: nothing of step 2 saved");
+    }
+}
+
+/// A, outside a plan (the coordinator, 2026-12-12): one instruction, not
+/// over the cap, whose answer stops at the box's time budget halfway
+/// through the code. The page says the answer timed out, in plain words;
+/// it is not called too big and nothing is split; and since nothing was
+/// changed, nothing claims a change: the box keeps its file, nothing is
+/// saved or deployed, and the status does not say the file was updated,
+/// written to or saved to.
+#[test]
+fn on_a_box_one_instruction_stopped_at_the_time_budget_says_it_timed_out_and_claims_no_change() {
+    let b = Bench::new();
+    let jar = Jar::default();
+    let mut h = box_page(&b, &jar);
+    let mut sent = Vec::new();
+    h.bv().instruct.draft = "latch the lamp".into();
+    h.frame(vec![]);
+    h.press("agent send");
+    sent.extend(settle_box(&b, &jar, &mut h));
+    assert_eq!(asked(&mut h), 1, "Send asked the box's Agent once");
+    let more = box_stopped(
+        &b,
+        &jar,
+        &mut h,
+        &mut sent,
+        "budget",
+        "stopped at the time budget; send another message to continue",
+    );
+    sent.extend(settle_box(&b, &jar, &mut h));
+    h.wait(1.0);
+    sent.extend(settle_box(&b, &jar, &mut h));
+    let page = screen_text(&h);
+    assert_eq!(more, 0, "nothing more is asked, no split: {page}");
+    assert!(!h.bv().instruct.busy(), "the instruction ended: {page}");
+    assert_eq!(on_box(&b, "line", "main.st"), LAMP, "the box keeps its file");
+    assert_eq!(saves(&sent), 0, "nothing saved");
+    assert_eq!(deploys(&sent), 0, "nothing deployed");
+    let o = h.bv().instruct.outcome.clone();
+    let said = format!(
+        "{} {} {page}",
+        o.as_ref().map(|o| o.status.clone()).unwrap_or_default(),
+        o.as_ref().map(|o| o.problems.join(" ")).unwrap_or_default()
+    );
+    let low = said.to_lowercase();
+    assert!(
+        ["timed out", "time budget", "time limit"]
+            .iter()
+            .any(|w| low.contains(w)),
+        "says it timed out: {o:?} {page}"
+    );
+    for wrong in ["too big", "could not be split", "out of room", "cut off"] {
+        assert!(
+            !low.contains(wrong),
+            "not a step too big ({wrong:?}): {o:?} {page}"
+        );
+    }
+    let status = o.map(|o| o.status).unwrap_or_default();
+    let st = status.to_lowercase();
+    for claim in ["updated ", "written to", "saved to"] {
+        assert!(
+            !st.contains(claim),
+            "nothing was changed, so no {claim:?}: {status:?}"
+        );
+    }
+    assert!(
+        !has(&h, "agent deploy") && !has(&h, "agent apply"),
+        "nothing to deploy or apply: {page}"
+    );
+}
+
 /// The page's control keys under the focused widget.
 fn focused_keys(h: &Harness) -> Vec<String> {
     let Some(id) = h.ctx.memory(egui::Memory::focused) else {

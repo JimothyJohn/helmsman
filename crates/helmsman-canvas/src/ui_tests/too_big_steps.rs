@@ -906,31 +906,57 @@ fn new_project_step_two_fails_twice(how: &str, cancel: bool) {
         "{how}: the plan ended ({tries} answers)"
     );
     let o = sim(&mut h).instruct.outcome.clone().expect("an outcome");
+    // The coordinator's contract of 2026-12-12: the end status reads like
+    // the design batch's and the per-step one. It says what was written,
+    // which step was not done, why, and what to do next; no "tried twice:"
+    // chain and no "was not done:" colon form; and, step 1 being written,
+    // never that nothing was changed.
     // "Steps 1 to k of n written to <file>"; with k = 1, "Step 1 of 2".
     assert!(
-        (o.status.starts_with("Steps 1 to 1 of 2 written to ")
-            || o.status.starts_with("Step 1 of 2 written to "))
-            && o.status.contains("; step 2 was not done: "),
-        "{how}: what was written and what was not: {:?}",
+        o.status.starts_with("Steps 1 to 1 of 2 written to ")
+            || o.status.starts_with("Step 1 of 2 written to "),
+        "{how}: what was written: {:?}",
         o.status
     );
-    let why = o
+    let low = o.status.to_lowercase();
+    assert!(
+        low.contains("step 2 was not done"),
+        "{how}: which step was not done: {:?}",
+        o.status
+    );
+    assert!(
+        low.contains("step 2 is too big for one answer"),
+        "{how}: why step 2 was not done: {:?}",
+        o.status
+    );
+    for wrong in ["tried twice:", "was not done:"] {
+        assert!(!low.contains(wrong), "{how}: no {wrong:?} chain: {:?}", o.status);
+    }
+    for wrong in ["nothing was changed", "changed nothing"] {
+        assert!(
+            !low.contains(wrong),
+            "{how}: step 1 was written, so not {wrong:?}: {:?}",
+            o.status
+        );
+    }
+    let last = o
         .status
-        .split("; step 2 was not done: ")
-        .nth(1)
+        .trim_end()
+        .trim_end_matches('.')
+        .rsplit(". ")
+        .next()
         .unwrap_or_default()
         .to_string();
-    let says_why = if how == "checks" {
-        why.contains("stays on")
-            || why.contains("test_lamp_latches")
-            || why.contains("did not pass")
-            || why.contains("failed")
-    } else {
-        why.contains("too big for one answer")
-    };
     assert!(
-        says_why,
-        "{how}: and why step 2 was not done (its failed check, or that it was too big): {why:?}"
+        last.contains("again") && last.contains("Send"),
+        "{how}: it ends with what to do next, naming Send: {:?}",
+        o.status
+    );
+    // Send shows once something is typed; the box it sends from is there.
+    assert!(
+        h.has("agent instruction"),
+        "{how}: the instruction box it sends from is on the page: {}",
+        screen_text(&h)
     );
     assert!(
         o.problems.iter().any(|p| p.starts_with("Not done: step 2: ")),
