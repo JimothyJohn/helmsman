@@ -1,0 +1,14 @@
+{
+  "id": "edit-anti-short-cycle",
+  "tags": [
+    "edit",
+    "timer"
+  ],
+  "instruction": "anti short cycle: the motor may only be started again 5 s after it last stopped",
+  "expect": "code",
+  "scope": {
+    "kind": "file",
+    "file": "main.st"
+  },
+  "note": "The first start is 6 s after power-up, so an answer that also locks out at power-up still passes."
+}

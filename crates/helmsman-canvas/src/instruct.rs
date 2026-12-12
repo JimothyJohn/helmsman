@@ -245,8 +245,9 @@ pub enum PlanState {
     /// Agent for it as smaller steps.
     Splitting,
     /// A step failed its checks, or ran out of room and could not be
-    /// split: what went wrong and what to do. The engineer tries it again
-    /// or stops.
+    /// split: what went wrong. It lasts only until the answer is settled:
+    /// the step is asked for again by itself, or the plan ends
+    /// ([`Instruct::retry_or_end`]).
     Paused(Vec<String>),
 }
 
@@ -792,6 +793,17 @@ pub struct Instruct {
     /// answer is held and asked again with them
     /// ([`Self::asked_again`]) when it would end the run.
     pub(crate) late: Vec<String>,
+    /// The plan just ended after a step failed twice, with steps it
+    /// applied one at a time already in the project: on a box they wait
+    /// for a deploy, as a written answer does ([`Self::end_plan`]). Read
+    /// once, when the outcome is logged ([`Self::take_steps_kept`]).
+    pub(crate) steps_kept: bool,
+    /// A plan worked on a copy (a design's batch, a new project) that
+    /// ended after a step failed twice: the steps it finished, and what
+    /// the page says while the change waits (where it stopped, why, and
+    /// each step not done). [`Self::end_plan`] sets it; the next
+    /// instruction or batch clears it.
+    pub(crate) ended_early: Option<(usize, Vec<String>)>,
 }
 
 /// How many notes one run takes.
@@ -871,6 +883,97 @@ impl Instruct {
     #[must_use]
     pub const fn busy(&self) -> bool {
         self.run.is_some()
+    }
+
+    /// A plan's step was written and its save has not been answered, so
+    /// the next step is not yet asked for: nothing runs, nothing is held,
+    /// and the plan is still going.
+    #[must_use]
+    pub fn between_steps(&self) -> bool {
+        self.run.is_none() && self.pending.is_none() && self.ahead.as_deref().is_some_and(per_step)
+    }
+
+    /// The row's one button is Stop: from the first step until the plan
+    /// ends, pauses or is stopped, saves included. Between two steps a
+    /// new instruction typed in the box makes it Send (it takes the
+    /// plan's place).
+    #[must_use]
+    pub fn stoppable(&self) -> bool {
+        self.busy() || (self.between_steps() && self.box_blank())
+    }
+
+    /// The box is empty, or holds only the instruction put back: the green
+    /// arrow may take the button.
+    #[must_use]
+    pub fn box_blank(&self) -> bool {
+        self.draft.trim().is_empty() || (!self.last.is_empty() && self.draft == self.last)
+    }
+
+    /// Stop between two steps: the steps after the written one are not
+    /// asked for. Says so, and that the step is in the file.
+    pub fn stop_between_steps(&mut self) {
+        let Some(run) = self.ahead.take() else { return };
+        let Mode::Steps(plan) = &run.mode else { return };
+        let mut o = Outcome::new(
+            Kind::Failed,
+            format!(
+                "Stopped after step {} of {}: it was applied and sent to the box to save, and the steps after it were not asked for.",
+                plan.done + 1,
+                plan.steps.len()
+            ),
+        );
+        o.problems.clone_from(&self.step_notes);
+        self.outcome = Some(o);
+        self.recall_held(&run.instruction, &run.project);
+    }
+
+    /// A run begins: what the last one left of its end is cleared, and its
+    /// steps each get their own automatic retry ([`Self::retry_or_end`]).
+    fn new_run_flags(&mut self) {
+        self.auto_retried = None;
+        self.steps_kept = false;
+        self.ended_early = None;
+    }
+
+    /// The steps a design's batch finished before it ended early, while
+    /// that is known (a later instruction clears it); `None` when the last
+    /// batch was not ended early.
+    #[must_use]
+    pub fn batch_built(&self) -> Option<usize> {
+        self.ended_early.as_ref().map(|(k, _)| *k)
+    }
+
+    /// The steps a design's batch finished before it ended early, once;
+    /// `None` when the last batch was not ended early.
+    pub fn take_batch_built(&mut self) -> Option<usize> {
+        self.ended_early.take().map(|(k, _)| k)
+    }
+
+    /// What the page says while the program that ended early waits for
+    /// its name: where the plan stopped, why, and each step not done.
+    #[must_use]
+    pub fn ended_early_lines(&self) -> Vec<String> {
+        self.ended_early
+            .as_ref()
+            .map(|(_, l)| l.clone())
+            .unwrap_or_default()
+    }
+
+    /// No name was given for a new program: no project is made. One whose
+    /// plan ended early keeps where it stopped, why and the steps not done.
+    pub fn unnamed(&mut self, file: &str) {
+        let lines = self.ended_early.take().map(|(_, l)| l).unwrap_or_default();
+        self.answer_not_written(file, "No name was given, so no project was made.");
+        if let Some(o) = &mut self.outcome {
+            o.problems.extend(lines);
+        }
+    }
+
+    /// Whether the outcome just set ended a plan with steps it applied
+    /// one at a time, which wait for a deploy ([`Self::end_plan`]). Reads
+    /// it once.
+    pub fn take_steps_kept(&mut self) -> bool {
+        std::mem::take(&mut self.steps_kept)
     }
 
     /// Puts the instruction last sent back in the box, to change and send
@@ -1078,6 +1181,7 @@ impl Instruct {
         let message = env.message(text, &earlier, self.edits, &self.about);
         self.outcome = None;
         self.sized = false;
+        self.new_run_flags();
         // A step applied and still on its way to the box: this
         // instruction takes the place of the steps after it.
         if self.pending.is_none() {
@@ -1362,6 +1466,7 @@ impl Instruct {
         self.pending = None;
         self.ahead = None;
         self.sized = false;
+        self.new_run_flags();
         self.run_sent = None;
         self.batch_label = label.to_string();
         self.design_named.clear();
@@ -1539,11 +1644,23 @@ impl Instruct {
         }
         self.auto_retried = None;
         let why = problems.join(" ");
-        self.end_plan(&why)
+        self.end_plan(&why, true)
     }
 
-    /// Ends the paused plan after its step failed twice ([`Self::retry_or_end`]).
-    fn end_plan(&mut self, why: &str) -> Step {
+    /// A plan's step stopped at one of the box's limits on an answer (its
+    /// time, or how many turns it may take) before it was finished,
+    /// `limit` saying which in plain words. It did not run out of room,
+    /// so it is neither split nor tried again: the plan ends there, as
+    /// after a step that failed twice ([`Self::end_plan`]).
+    pub fn stopped_at_limit(&mut self, limit: &str) -> Step {
+        self.auto_retried = None;
+        self.end_plan(limit, false)
+    }
+
+    /// Ends the plan at its step that was not done: `twice`, after it
+    /// failed twice ([`Self::retry_or_end`]); else after it stopped at a
+    /// limit ([`Self::stopped_at_limit`]).
+    fn end_plan(&mut self, why: &str, twice: bool) -> Step {
         let Some(mut run) = self.run.take() else {
             return Step::Done;
         };
@@ -1553,13 +1670,50 @@ impl Instruct {
             return Step::Done;
         };
         let (k, n) = (plan.done, plan.steps.len());
-        let before = plan.of.map_or(0, |(offset, _)| offset);
+        let (before, total) = plan.of.unwrap_or((0, n));
         let not_done: Vec<String> = plan.steps[k..]
             .iter()
             .enumerate()
-            .map(|(i, s)| format!("Not done: step {}: {}", before + k + i + 1, clean(s, MAX_REASON)))
+            .map(|(i, s)| format!("{NOT_DONE}{}: {}", before + k + i + 1, clean(s, MAX_REASON)))
             .collect();
-        let tried = format!("tried twice: {}", why.trim_end_matches('.'));
+        let tried = if twice {
+            format!("tried twice: {}", why.trim_end_matches('.'))
+        } else {
+            why.trim_end_matches('.').to_string()
+        };
+        let after = if twice { ", after two tries" } else { "" };
+        // Why the step was not done, said once: the status says already
+        // that it changed nothing.
+        let reason = why
+            .replace("Nothing was changed by this step.", "")
+            .trim()
+            .trim_end_matches('.')
+            .to_string();
+        let reason = if reason.is_empty() {
+            String::new()
+        } else {
+            format!(" {reason}.")
+        };
+        // The steps that were done, by the design's numbers in a batch.
+        let done = if k == 1 {
+            format!("Step {}", before + 1)
+        } else {
+            format!("Steps {} to {}", before + 1, before + k)
+        };
+        if applied_by_step(plan) && k > 0 {
+            self.steps_kept = true;
+            let notes = std::mem::take(&mut self.step_notes);
+            self.run = Some(run);
+            self.failed(&tried);
+            if let Some(o) = &mut self.outcome {
+                o.status = format!(
+                    "{done} of {n} applied; step {} was not done and changed nothing{after}.{reason} {STEPS_KEPT} Send the instruction again for the rest.",
+                    k + 1
+                );
+                o.problems = notes.into_iter().chain(not_done).collect();
+            }
+            return Step::Done;
+        }
         if applied_by_step(plan) || k == 0 {
             let notes = std::mem::take(&mut self.step_notes);
             self.run = Some(run);
@@ -1580,16 +1734,23 @@ impl Instruct {
             self.failed(&tried);
             return Step::Done;
         };
-        let done = if k == 1 {
-            "Step 1".to_string()
+        // A design's batch is built again from the step that was not
+        // done; a new project's plan is the instruction sent again.
+        let next = if plan.briefs.is_empty() {
+            "Send the instruction again for the rest."
         } else {
-            format!("Steps 1 to {k}")
+            "Build again for the rest."
         };
         let status = format!(
-            "{done} of {n} written to {written}; step {} was not done: {}.",
-            k + 1,
-            sentence(&tried).trim_end_matches('.')
+            "{done} of {total} written to {written}; step {} was not done{after}.{reason} {next}",
+            before + k + 1,
         );
+        let mut lines = vec![format!(
+            "The plan stopped at step {} of {total}{after}.{reason}",
+            before + k + 1
+        )];
+        lines.extend(not_done.iter().cloned());
+        self.ended_early = Some((k, lines));
         let why_last = plan.whys.last().filter(|w| !w.is_empty()).cloned();
         let mut record = record(
             &run,
@@ -1617,16 +1778,18 @@ impl Instruct {
             why: why_last,
             instruction: run.instruction.clone(),
         };
-        // Every step after this one is dropped: the plan ends with this write.
+        // Every step after this one is dropped: the plan ends with this
+        // write, and no longer waits on the step that failed.
         if let Mode::Steps(plan) = &mut run.mode {
             plan.steps.truncate(k);
+            plan.state = PlanState::Running;
         }
         self.run = Some(run);
         Step::Apply(apply)
     }
 
-    /// The paused plan: try its step again. `None` when no plan is
-    /// paused.
+    /// The paused plan: its step asked for again ([`Self::retry_or_end`]).
+    /// `None` when no plan is paused.
     pub fn approve(&mut self, env: &Env<'_>) -> Option<Ask> {
         let run = self.run.as_mut()?;
         let Mode::Steps(plan) = &mut run.mode else {
@@ -1737,7 +1900,10 @@ impl Instruct {
                     || plan.splits >= crate::steps::MAX_SPLITS
                     || !plan.briefs.is_empty()
                 {
-                    plan.state = PlanState::Paused(vec![too_big(plan.done, applied_by_step(plan))]);
+                    plan.state = PlanState::Paused(vec![too_big(
+                        plan.of.map_or(0, |(b, _)| b) + plan.done,
+                        applied_by_step(plan),
+                    )]);
                     return Step::Wait;
                 }
                 plan.state = PlanState::Splitting;
@@ -1774,7 +1940,10 @@ impl Instruct {
         }
         plan.spare = None;
         if parts.len() < 2 {
-            plan.state = PlanState::Paused(vec![too_big(plan.done, applied_by_step(plan))]);
+            plan.state = PlanState::Paused(vec![too_big(
+                plan.of.map_or(0, |(b, _)| b) + plan.done,
+                applied_by_step(plan),
+            )]);
             self.run = Some(run);
             return Step::Wait;
         }
@@ -2367,6 +2536,12 @@ impl Instruct {
     pub fn answer_applied(&mut self, apply: &Apply, undo: Option<Undo>) {
         self.run = None;
         self.applied(apply, undo);
+        // A plan that ended early wrote only the steps it finished: its
+        // instruction is back in the box, to send again for the rest, and
+        // Send takes the button for it (the box is not blank: Enter sends).
+        if self.ended_early.is_some() && self.recall_text(&apply.instruction) {
+            self.last.clear();
+        }
     }
 
     /// [`Self::not_written`] for the answer of the request in flight: that
@@ -2435,6 +2610,7 @@ impl Instruct {
     /// the instruction ends with nothing written.
     pub fn failed(&mut self, why: &str) {
         let run = self.run.take();
+        self.auto_retried = None;
         let back = run.is_some();
         // The steps it wrote are in the file, unreviewed: their notes stay
         // on the outcome however the plan ends.
@@ -2657,11 +2833,34 @@ const NO_PLAN_SIZED: &str = "the change is bigger than one step, and no plan of 
 /// The same, for an answer that ran out of room.
 const NO_PLAN_CUT_OFF: &str = "the change did not fit in one step, and no plan of smaller steps came back. Send it again, or describe one part of it first";
 
+/// The limit an answer on a box stopped at, in plain words, from the
+/// box's reason for a `budget` stop ("stopped at the time budget; ...").
+/// `None` for the output cap, which means the answer ran out of room, and
+/// for a reason that names no limit known here.
+#[must_use]
+pub fn limit_reached(why: &str) -> Option<String> {
+    let what = why.strip_prefix("stopped at the ")?.split(" budget").next()?;
+    if what == "time" {
+        return Some("It timed out: the answer reached the time limit before it was finished.".into());
+    }
+    match what.split_once(' ')? {
+        (_, "model turns" | "relay steps") => Some(format!(
+            "It reached the limit of {what} for one answer before it was finished."
+        )),
+        _ => None,
+    }
+}
+
+/// How each step a plan that ended early did not do is listed, before
+/// its number ([`Instruct::end_plan`]).
+const NOT_DONE: &str = "Not done: step ";
+
 /// Why a split request failed, when its answer ran out of room.
 pub const SPLIT_CUT_OFF: &str = "the answer ran out of room before it was finished";
 
-/// What a plan says when step `k` (from 0) ran out of room and could not
-/// be split: what happened and the two ways on. `applied`: its steps are
+/// What a plan says when step `k` (from 0, by the design's numbers in a
+/// batch) ran out of room and could not be split: what happened and the
+/// two ways on. `applied`: its steps are
 /// applied one at a time, so the ones before this are in the file; else
 /// the file is written once at the end and nothing is in it yet.
 fn too_big(k: usize, applied: bool) -> String {
@@ -3162,8 +3361,6 @@ pub enum Act {
     OneGo,
     Stop,
     Undo,
-    /// Run the plan waiting for approval, or try its paused step again.
-    RunSteps,
     /// Run this revision of the open project (the arrows).
     Revision(u32),
     /// This revision's details in the middle of the screen: its
@@ -3341,6 +3538,9 @@ pub struct Progress {
     /// The answer is in and checked; the program waits for its name (a
     /// change to a built-in example becomes a project of its own).
     pub naming: bool,
+    /// While it waits for its name: the plan ended early, where it
+    /// stopped, why and each step not done ([`Instruct::ended_early_lines`]).
+    pub stopped: Vec<String>,
     /// The least one request takes and the most this whole wait should,
     /// s ([`estimate_secs`], [`wait_most`]).
     pub estimate: Option<(u64, u64)>,
@@ -3444,6 +3644,7 @@ pub fn progress_of(
         estimate: Some((least, before + wait_most(one, left))),
         secs: now - from,
         naming: false,
+        stopped: Vec::new(),
     }
 }
 
@@ -3668,6 +3869,21 @@ fn progress_ui(ui: &mut egui::Ui, chrome: &mut crate::editor::Chrome, run: &Run,
     let t = crate::theme::theme(ui);
     if let Some(p) = p
         && p.naming
+        && !p.stopped.is_empty()
+    {
+        // Ended early: what was not done, said before the name is asked.
+        for line in &p.stopped {
+            let r = ui.add(egui::Label::new(RichText::new(line).color(t.fg)).wrap());
+            chrome.hit("agent stopped", r.rect);
+        }
+        let r = ui
+            .label(RichText::new("Name the program to keep the steps that were done, or Cancel to drop them.").color(t.muted))
+            .tip("A change to a built-in example becomes a program of its own. Nothing is written until it has a name.");
+        chrome.hit("agent naming", r.rect);
+        return;
+    }
+    if let Some(p) = p
+        && p.naming
     {
         let r = ui
             .label(RichText::new("Checked. Name the program to keep it.").color(t.muted))
@@ -3683,6 +3899,7 @@ fn progress_ui(ui: &mut egui::Ui, chrome: &mut crate::editor::Chrome, run: &Run,
         let secs = p.secs.max(0.0) as u64;
         clock(secs, p.estimate)
     });
+    let secs = p.map_or(0.0, |p| p.secs);
     let tip = if run.retries == 0 {
         match &run.mode {
             Mode::Steps(p) => plan_tip(p),
@@ -3698,16 +3915,66 @@ fn progress_ui(ui: &mut egui::Ui, chrome: &mut crate::editor::Chrome, run: &Run,
     ui.horizontal_wrapped(|ui| {
         ui.spinner();
         let r = ui
-            .label(RichText::new(waiting(run, clock.as_deref())).color(t.muted))
+            .label(RichText::new(waiting_at(run, clock.as_deref(), secs)).color(t.muted))
             .tip(tip);
         chrome.hit("agent working", r.rect);
     });
 }
 
+/// What the waiting line says while the machine's program is being
+/// written (Nick, 2026-12-05: "The 'Working on it' text is boring. Give
+/// the user divine inspiration and make it seem like you're moving heaven
+/// and earth bringing machines to life"). One at a time, a new one every
+/// [`INSPIRED_SECS`] s, from a place the instruction picks.
+pub const INSPIRED: [&str; 16] = [
+    "Moving heaven and earth",
+    "Breathing life into the machine",
+    "Dreaming up the motion to come",
+    "Forging the logic in fire",
+    "Teaching steel to think",
+    "Bending the current to your will",
+    "Calling the logic to order",
+    "Lighting the lamps of creation",
+    "Setting the gears of fate turning",
+    "Giving the line its heartbeat",
+    "Raising the machine from the dust",
+    "Turning your word into logic",
+    "Striking the first spark",
+    "Filling each line with purpose",
+    "Aligning the sensors and the stars",
+    "Summoning order from the wiring",
+];
+
+/// How long each line of [`INSPIRED`] stands, in seconds.
+pub const INSPIRED_SECS: f64 = 4.0;
+
+/// The line of [`INSPIRED`] for `instruction` after `secs` of waiting.
+#[must_use]
+pub fn inspired(instruction: &str, secs: f64) -> &'static str {
+    // FNV-1a: the same instruction starts on the same line on every
+    // build and every machine.
+    let seed = instruction.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    });
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let tick = (secs.max(0.0) / INSPIRED_SECS) as u64;
+    #[allow(clippy::cast_possible_truncation)]
+    let k = (seed.wrapping_add(tick) % INSPIRED.len() as u64) as usize;
+    INSPIRED[k]
+}
+
 /// The waiting line's words: what is under way, then the clock when the
-/// owner keeps one.
+/// owner keeps one. [`waiting_at`] at the start of the wait; the tests'
+/// way in, the panel passes the time.
+#[cfg(test)]
 #[must_use]
 pub fn waiting(run: &Run, clock: Option<&str>) -> String {
+    waiting_at(run, clock, 0.0)
+}
+
+/// [`waiting`] after `secs` of waiting: the inspired words move on.
+#[must_use]
+pub fn waiting_at(run: &Run, clock: Option<&str>, secs: f64) -> String {
     let words = if run.retries > 0 {
         let step = match &run.mode {
             Mode::Steps(p) => {
@@ -3732,10 +3999,10 @@ pub fn waiting(run: &Run, clock: Option<&str>) -> String {
                     (_, Some((before, total))) => {
                         format!("Building step {} of {total} of the design", before + k)
                     }
-                    (_, None) => format!("Working on step {k} of {n}"),
+                    (_, None) => format!("{}, step {k} of {n}", inspired(&run.instruction, secs)),
                 }
             }
-            Mode::Direct => "Working on it".to_string(),
+            Mode::Direct => inspired(&run.instruction, secs).to_string(),
         }
     };
     clock.map_or_else(|| format!("{words}…"), |c| format!("{words} · {c}"))
@@ -3824,6 +4091,21 @@ pub fn answer(o: &Outcome) -> Answer {
                 |w| format!("Done: {}", sentence(&clean(w, MAX_REASON))),
             ),
         ),
+        Kind::Applied if o.problems.iter().any(|p| p.starts_with(NOT_DONE)) => {
+            // A plan that ended early, with the steps it finished written:
+            // its status says which step was not done and what to do
+            // next, and only the checks that failed count as such.
+            let checks = o.problems.iter().filter(|p| !p.starts_with(NOT_DONE)).count();
+            let mut head = clean(body, MAX_SAID);
+            match checks {
+                0 => {}
+                1 => head.push_str(" 1 check did not pass:"),
+                n => {
+                    let _ = write!(head, " {n} checks did not pass:");
+                }
+            }
+            (Tone::Warn, head)
+        }
         Kind::Applied => (
             Tone::Warn,
             match o.problems.len() {
@@ -3870,50 +4152,6 @@ pub fn big_notice(least: u64, most: u64) -> String {
 pub const SPLIT: &str = "Split into steps";
 pub const ONE_GO: &str = "Send in one go";
 
-/// A plan that waits for the engineer: where it paused, what went wrong
-/// with the button that tries the step again, and its steps (done, this
-/// one, later). `true` when the button was clicked. Nothing while the
-/// plan runs ([`waiting`] says which step and how long).
-fn plan_ui(ui: &mut egui::Ui, chrome: &mut crate::editor::Chrome, p: &Plan) -> bool {
-    use egui::RichText;
-
-    use crate::st_view::brand::GREEN;
-    // Under way: the waiting line says which step and how long.
-    if matches!(p.state, PlanState::Running | PlanState::Splitting) {
-        return false;
-    }
-    let t = crate::theme::theme(ui);
-    let n = p.steps.len();
-    // A design's batch: the numbers are the design's own.
-    let (before, total) = p.of.unwrap_or((0, n));
-    let head = match p.of {
-        Some(_) => format!("Paused at step {} of {total} of the design", before + p.done + 1),
-        None => format!("Paused at step {} of {n}", p.done + 1),
-    };
-    let r = ui
-        .add(egui::Label::new(RichText::new(head).color(t.fg)).wrap())
-        .tip(plan_tip(p));
-    chrome.hit("agent plan steps", r.rect);
-    // A paused plan says why and offers the way on above its steps, so a
-    // long list never pushes them out of sight.
-    let clicked = plan_paused_ui(ui, chrome, p);
-    for (k, step) in p.steps.iter().enumerate() {
-        let num = before + k + 1;
-        let (text, ink) = match k.cmp(&p.done) {
-            std::cmp::Ordering::Less => (format!("{num}. {step} (passed)"), t.ink(GREEN)),
-            std::cmp::Ordering::Equal => (format!("{num}. {step}"), t.fg),
-            std::cmp::Ordering::Greater => (format!("{num}. {step}"), t.muted),
-        };
-        let mut rt = RichText::new(text).color(ink);
-        if k == p.done {
-            rt = rt.strong();
-        }
-        let r = ui.add(egui::Label::new(rt).wrap());
-        chrome.hit(format!("agent step {}", k + 1), r.rect);
-    }
-    clicked
-}
-
 /// What the plan's head says on hover: a plan written once at the end,
 /// or one whose steps the engineer applies.
 fn plan_tip(p: &Plan) -> &'static str {
@@ -3933,6 +4171,13 @@ fn stop_tip(run: Option<&Run>) -> &'static str {
         _ => "Stop: stops waiting. The file stays as it is.",
     }
 }
+
+/// What an ended plan says of the steps it applied. A box, which has
+/// somewhere to deploy them, says how in its place ([`STEPS_KEPT_BOX`]).
+pub(crate) const STEPS_KEPT: &str = "The steps applied are kept.";
+
+/// [`STEPS_KEPT`] on a box: the arrow at the end of the row deploys them.
+pub(crate) const STEPS_KEPT_BOX: &str = "The steps applied are kept: the green arrow deploys them.";
 
 /// Whether `p`'s steps are applied one at a time ([`per_step`]).
 fn applied_by_step(p: &Plan) -> bool {
@@ -3959,41 +4204,6 @@ pub fn plan_step(i: &Instruct) -> Option<usize> {
         },
         _ => None,
     }
-}
-
-/// What "Try this step again" says on hover, with what Stop does.
-fn paused_tip(p: &Plan) -> &'static str {
-    if applied_by_step(p) {
-        "Asks for this step again. Stop keeps the steps already applied and drops the rest."
-    } else {
-        "Asks for this step again, from the steps that passed. Stop drops the plan and leaves the file as it is."
-    }
-}
-
-/// Why a paused plan waits, and the button that tries its step again:
-/// whether it was clicked. Nothing while the plan runs.
-fn plan_paused_ui(ui: &mut egui::Ui, chrome: &mut crate::editor::Chrome, p: &Plan) -> bool {
-    use egui::RichText;
-
-    use crate::st_view::brand::RED;
-
-    let t = crate::theme::theme(ui);
-    let (label, tip) = match &p.state {
-        PlanState::Running | PlanState::Splitting => return false,
-        PlanState::Paused(problems) => {
-            for line in problems {
-                crate::messages::error_link(ui, chrome, "agent step problem", line, t.ink(RED));
-            }
-            ("Try this step again", paused_tip(p))
-        }
-    };
-    let r = ui
-        .add(egui::Button::new(RichText::new(label).size(18.0)))
-        .tip(tip);
-    chrome.hit("agent run steps", r.rect);
-    let clicked = r.clicked();
-    ui.add_space(4.0);
-    clicked
 }
 
 /// The things collected with "Chat about this", one chip each in a
@@ -4345,7 +4555,7 @@ fn enter_pick(ui: &egui::Ui, s: &Instruct, v: &View) -> Option<usize> {
     // The box holds nothing, or only the instruction put back after a run
     // that ended, untouched: that Enter is the answer's. Any other text is
     // the engineer's, and Enter in the box sends it.
-    let text_ok = s.draft.trim().is_empty() || (!s.last.is_empty() && s.draft == s.last);
+    let text_ok = s.box_blank();
     let ours = match watch.focus {
         None => text_ok,
         Some(f) => Some(f) == field && text_ok,
@@ -4395,7 +4605,7 @@ fn enter_deploy(ui: &egui::Ui, s: &Instruct, v: &View) -> Option<Act> {
         .as_ref()
         .is_some_and(|c| c.state == crate::ask::State::Open && c.picked.is_none() && c.shown().is_some());
     let act = deploy_act(s, v).ok().filter(|a| {
-        !asked && !s.busy() && (*a == Act::ApplyDeploy || v.deploy.as_ref().is_some_and(|d| d.waiting))
+        !asked && !s.stoppable() && (*a == Act::ApplyDeploy || v.deploy.as_ref().is_some_and(|d| d.waiting))
     });
     let button = ctx.data(|d| d.get_temp::<egui::Id>(deploy_id_key()));
     let on_button = watch.focus.is_some() && watch.focus == button && !watch.covered && !v.menu_open;
@@ -4405,7 +4615,7 @@ fn enter_deploy(ui: &egui::Ui, s: &Instruct, v: &View) -> Option<Act> {
         // the button is on (a box's always is): a new press is its click.
         return deploy_act(s, v)
             .ok()
-            .filter(|_| on_button && !asked && !s.busy() && (watch.press || watch.space));
+            .filter(|_| on_button && !asked && !s.stoppable() && (watch.press || watch.space));
     };
     let time = ui.input(|i| i.time);
     if watch.ready.is_none_or(|at| at > time) {
@@ -4430,7 +4640,7 @@ fn enter_deploy(ui: &egui::Ui, s: &Instruct, v: &View) -> Option<Act> {
         return None;
     }
     let field = ctx.data(|d| d.get_temp::<egui::Id>(egui::Id::unique("agent-field-id")));
-    let text_ok = s.draft.trim().is_empty() || (!s.last.is_empty() && s.draft == s.last);
+    let text_ok = s.box_blank();
     let ours = match watch.focus {
         None => text_ok,
         Some(f) => Some(f) == field && text_ok,
@@ -4752,14 +4962,14 @@ fn buttons_ui(
         // while an answer is under way; with nothing typed and a change
         // held or a version not yet running, the green arrow, which does
         // what Enter would; otherwise Send.
-        let blank = empty || (!s.last.is_empty() && s.draft == s.last);
+        let blank = s.box_blank();
         let ready = go
             .as_ref()
             .ok()
             .filter(|a| **a == Act::ApplyDeploy || v.deploy.as_ref().is_some_and(|d| d.waiting))
             .copied();
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if s.busy() && !empty {
+            if s.stoppable() && !empty {
                 // Something typed while it works is a note: this button
                 // sends it, as Enter does, and Stop is back once the box
                 // is empty (Nick, 2026-12-05). Never both.
@@ -4775,7 +4985,7 @@ fn buttons_ui(
                 if !full && (r.clicked() || enter) {
                     s.add_note();
                 }
-            } else if s.busy() {
+            } else if s.stoppable() {
                 ui.data_mut(|m| m.remove::<egui::Id>(deploy_id_key()));
                 let r = crate::glyphs::action_wide(ui, crate::glyphs::Icon::Stop, true, false, wide)
                     .tip(stop_tip(s.run.as_ref()));
@@ -4979,22 +5189,11 @@ fn answer_area(
 
     let t = crate::theme::theme(ui);
     let mut act = None;
-    let plan = s.run.as_ref().and_then(|r| match &r.mode {
-        Mode::Steps(p) => Some(p),
-        _ => None,
-    });
-    if let Some(p) = plan
-        && plan_ui(ui, chrome, p)
-    {
-        act = Some(Act::RunSteps);
-    }
-    if plan.is_some_and(|p| !matches!(p.state, PlanState::Running | PlanState::Splitting)) {
-        // Waiting for the engineer: the plan says what to do.
-        return act;
-    }
     // The green arrow beside the box applies the held change: no Apply
     // of its own under it (Nick, 2026-12-05).
-    let arrow = matches!(deploy_act(s, v), Ok(Act::ApplyDeploy));
+    // Only while it shows: with other text typed the button is Send, and
+    // the tick is the way to apply.
+    let arrow = s.box_blank() && matches!(deploy_act(s, v), Ok(Act::ApplyDeploy));
     if let Some(run) = &s.run {
         progress_ui(ui, chrome, run, v.progress.as_ref());
         for note in &s.notes {

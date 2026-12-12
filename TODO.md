@@ -4,6 +4,28 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
 
 ## Open questions for Nick
 
+- [ ] **Relay PR #80 (accounts on AWS) is a draft: mark it ready?** — JimothyJohn/agent-relay#80 holds the whole accounts service with its template and IAM, so it is a draft by the global rule and the session was refused when it tried `gh pr ready`. Production is unchanged with the accounts parameters empty (two empty env vars on the demo functions). Reviewer: five rounds, ready for dev and for a staging deploy at 50/20/20 mails an hour. Staging cannot get accounts until it is in the relay's dev: `make staging` deploys the staging relay from its `staging` branch.
+  options: gh pr ready 80 --repo JimothyJohn/agent-relay | read it first | hold
+  result: accounts merge into the relay's dev, then `make staging` puts them on staging.helmsman.advin.io
+  id: accounts-relay-pr-ready
+  asked: 2026-12-06
+  by: session 18eea7e8
+- [ ] **After sign-out, what stays in the browser?** — Built as: sign-out empties the cache (programs in step with the account leave the browser); one with a change that could not be saved stays as a local project "kept for" its person, never uploaded for anyone else, and goes back to that account at the person's next sign-in. A signed-out reader on the same PC sees a kept project as a plain project, and their edit to it would reach the first person's account at that sign-in (one programmer per browser).
+  options: keep as built | also offer "remove everything of mine from this browser" at sign-out | never keep unsaved work
+  result: the shared-PC rule is yours, not the session's
+  id: accounts-signout-cache
+  asked: 2026-12-06
+  by: session 18eea7e8
+- [ ] **Can an admin remove an owner?** — Built as no: only an owner removes or demotes an owner (accounts-protocol.md, "Organizations").
+  options: no, as built | yes
+  id: accounts-admin-removes-owner
+  asked: 2026-12-06
+  by: session 18eea7e8
+- [ ] **`it@` as a role mailbox for a domain claim?** — Left out: the five names certificate authorities accept are in (admin, administrator, webmaster, hostmaster, postmaster); `it@` was in your interview answer but is on no such list.
+  options: leave out | add it
+  id: accounts-it-mailbox
+  asked: 2026-12-06
+  by: session 18eea7e8
 - [x] **Add a "no video in git" line to the global CLAUDE.md?** — You said 2026-11-26 "I don't want to commit videos of any kind anywhere, they'll be stored on a file server somewhere". Today that rule lives only in Claude's memory and storyboard's CLAUDE.md (generated media), so a session in another repo can miss it. Proposed line under Code and tests: "Media (video especially) never goes in git; it lives on the file server, ~/Movies/<project> until that exists." Related: helmsman render.sh depends on untracked assets (assets/product/plug.mp4, assets/bench/tune.wav, assets/app/*.mp4) whose sources are only in .claude/handoff.md; say if you want them listed in marketing/helmsman-benefits/README.md too.
   options: add the line | memory is enough | add it and list the assets
   result: the rule holds in every repo and session
@@ -393,6 +415,21 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   by: session 18df2551
   decided: 2026-12-01 Nick: land the branch first, then project ids, designed first
 
+- [ ] **Playground eval: are these 49 cases and this grading right?** — evals/playground-build holds an eval (a fixed set of instructions with a pass/fail score) for the playground's instruction-to-program prompt, built to judge prompt edits such as the two the prompt audit proposed. You said "do your own, skip mine and we'll do it later", so all 49 instructions are written by the session, none from real use: expect them tidier than what people type. Read evals/playground-build/CASES.md (one section per case) and the "Proposed grading" table in its README.md: an answer counts as correct when the page accepts it and hidden requirement tests the model never saw pass on it. Nothing has been sent to a model and no runner exists; both wait for this answer.
+  options: yes to both — a tester writes the runner, then a 5-case paid pilot is put to you with its measured cost | yes, with my own instructions — the same, with your instructions added as cases first | change the cases — say which; the runner waits | change the grading — say how; the runner waits
+  recommend: yes to both — the cases can be extended later without redoing the runner, and real instructions are asked for in the next card
+  stakes: high
+  result: a runnable eval and a baseline score for the current prompt, after one more yes on the cost of the paid run
+  id: playground-eval-signoff
+  asked: 2026-12-12
+  by: session 88fb31a1
+- [ ] **Playground eval: five to ten instructions you have really typed, and what made the hard ones hard?** — The weakest part of the eval above is that no case comes from real use. Paste instructions as you typed them (typos and vagueness included), and mark any the page got wrong: those are worth more than the rest together.
+  result: they replace or join the synthesized cases, each with a hidden test
+  stakes: low
+  id: playground-eval-real-instructions
+  asked: 2026-12-12
+  by: session 88fb31a1
+
 ## Needs your hands
 
 - [ ] **Film the Skipper and the motor it controls for the benefits reel** — Why: reel v5 (~/Movies/helmsman-benefits-reel-v5.mp4, 34.5 s, PR #646, you said "Way better") shows one device at a time, so a viewer can't tell what controls what. Shots, landscape 1080p or higher, into ~/Movies/helmsman-benefits/footage/: (1) Skipper and motor in one frame, the cable going in, the LED turning green (replaces the H3 plug-in shot); (2) the motor playing the song with the Skipper in view, with sound (step 3, Control devices); (3) optional: an idle shot of both for step 2, Scan (otherwise the current scan take stays, per your answer). Files only, never committed.
@@ -557,6 +594,57 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   audit: 2026-11-25 waits for Nick: the web console and the two firmware files.
 
 ## Next to build
+
+- [ ] **Describe: Stop between a step's write and its save, and the save then fails** — on a box, #746 lets Stop end a plan in the gap between a step's write and the box's answer. If that save then fails, the outcome line keeps "applied and sent to the box to save", and on a 401 the project note says "nothing was changed" although the step is written in the page. Only the project note reports the failure. Found by the reviewer of #746 (round 2), not reproduced on a real box. Fix this one first of the Describe nits: it is the only one that says something untrue.
+      result: after a failed save the outcome says the step is in the page and was not saved to the box, and what to do next (Errors a user meets)
+      needs: a tester's red test first (canvas box_view tests)
+      est: 2h
+      difficulty: med
+      id: describe-stop-save-fails
+      asked: 2026-12-06
+      by: session 18eea7e8
+- [ ] **Describe: no Undo for the step just written after a mid-plan Stop** — with steps applying themselves (#746), Stop in the middle of a plan leaves the last written step without its Undo button. History still goes back to any version.
+      result: the step written before a Stop keeps Undo, or the outcome line points at History
+      est: 1h
+      difficulty: low
+      id: describe-stop-undo-lost
+      asked: 2026-12-06
+      by: session 18eea7e8
+- [ ] **Describe: Stop after the last step says steps after it were not asked for** — when Stop lands while the plan's last step is being saved, the outcome says the steps after it were not asked for, and there were none.
+      result: Stop on the last step says the plan is complete
+      est: 30m
+      difficulty: low
+      id: describe-stop-after-last-step
+      asked: 2026-12-06
+      by: session 18eea7e8
+- [ ] **Box page: forward Tab from the Describe box stops in the code editor** — Tab indents there, so the keyboard cannot go on to the buttons after it; Shift+Tab reaches them. Not from #746 (inferred from the code, not bisected), seen while testing its keyboard path.
+      result: a keyboard path forward out of the editor (Esc then Tab, as editors usually do), with a test
+      est: 2h
+      difficulty: med
+      id: box-page-tab-trapped
+      asked: 2026-12-06
+      by: session 18eea7e8
+- [ ] **Monitor toolbar shows two squares when a program is held** — two stop-shaped buttons side by side in the smoke screenshots; on dev too, so not from the Monitor redesign.
+      result: one control per meaning in the toolbar, held or not
+      est: 1h
+      difficulty: low
+      id: monitor-toolbar-two-squares
+      asked: 2026-12-06
+      by: session 18eea7e8
+- [ ] **Simulated device: a point's row and tooltip carry stray whitespace** — where a real device's point shows its address, a simulated one leaves the gap. Cosmetic, from the reviewer's second pass on #744, with its other nits there.
+      result: a simulated point's row and tooltip read cleanly
+      est: 30m
+      difficulty: low
+      id: sim-line-whitespace
+      asked: 2026-12-06
+      by: session 18eea7e8
+- [ ] **agent-relay deploy: the "verify accounts" wait is too short for a new custom domain** — scripts/deploy.sh in ../agent-relay waits about 5 minutes for the accounts URL to answer. A new API Gateway custom domain took longer to serve its certificate on 2026-12-06, so `make deploy-staging` exited 1 after a good deploy. Only the first deploy of a name is affected (production's first accounts deploy will be one).
+      result: the wait covers a new domain (15 min), and a timeout says the stack is deployed and only the name is not answering yet
+      est: 30m
+      difficulty: low
+      id: relay-deploy-verify-wait
+      asked: 2026-12-06
+      by: session 18eea7e8
 
 - [x] **Scan asks from every interface, and one address on request** — Why it matters: on 2026-11-24 the MDrive (192.168.33.1) was invisible to Scan because Wi-Fi was the Studio's default route and a broadcast leaves on that interface only. Measured from the Studio (en1 Wi-Fi 10.0.0.41 default; en0 192.168.3.10 with an alias 192.168.33.10): an unbound socket sending to 255.255.255.255 got the E1213 only; a socket bound to 192.168.3.10 or 192.168.33.10 got the E1213 and the MDrive; a directed broadcast to 192.168.33.255 got nobody; a ListIdentity straight to 192.168.33.1 was answered. The sweep now asks once from each local non-loopback IPv4 address (addresses read from `ip -o -4 addr`, else `ifconfig`; none readable falls back to the single send), and `POST /api/devices/discover?address=A` plus an Ask field beside Scan asks one device.
   result: a device on a wire that is not the default route is listed by Scan, or found and added by its address
@@ -1723,6 +1811,95 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   by: session 18df2551
 
 
+## Accounts and organizations (interview 2026-12-05)
+
+The decisions and the shape: docs/decisions/accounts-and-orgs.md. The service lives in ../agent-relay (its own function, tables and role); the pages and the canvas side live here. Every phase lands on staging first; IAM, table or DNS changes are draft PRs.
+
+- [ ] **Accounts 1: sign in with a code sent to your email** — agent-relay: codes over SES (advin.io identity, production access), sessions in an HttpOnly cookie on api.helmsman.advin.io, people, disposable domains refused (a vendored list). Here: /account/ sign-in page on the site, and the canvas's badge showing who is signed in.
+  result: a playground visitor signs in with their email and stays signed in for 30 days on that browser
+  est: 1.5w
+  difficulty: high
+  id: accounts-identity
+  asked: 2026-12-05
+  by: session 18eea7e8
+  decided: 2026-12-05 Nick, interview: hosted service in agent-relay, own Rust on AWS, email code only, HTML pages plus a canvas badge
+- [ ] **Accounts 2: organizations by email domain** — team orgs and invitations, guests (see only what is shared with them), owner / admin / member, removing a member ends their sessions, domain claims (DNS TXT, the five CA role mailboxes, by hand by advin), auto-join on a claimed domain, "require org sign-in", personal spaces moved into the org at a claim with an email to each person. Security review before it merges.
+  result: everyone who signs in as @acme.com lands in Acme once Acme has claimed acme.com
+  depends: accounts-identity
+  est: 2w
+  difficulty: high
+  id: accounts-orgs
+  asked: 2026-12-05
+  by: session 18eea7e8
+  decided: 2026-12-05 Nick, interview: claimed domain with auto-join, guests by invite, invite-only team orgs for public domains, admin v1 = members, roles, require org sign-in
+- [ ] **Accounts 3: programs kept in the account** — the project .zip (helmsman-project, byte for byte) in S3 with a version; the canvas syncs, keeps offline edits, and keeps a diverged copy beside the newer one; anonymous projects offered for import at first sign-in; org-visible by default, "only me" per program; the org owns what is made under its domain.
+  result: a program saved on one computer opens on another, and the org keeps it when its author leaves
+  depends: accounts-identity
+  est: 2w
+  difficulty: high
+  id: accounts-programs
+  asked: 2026-12-05
+  by: session 18eea7e8
+  decided: 2026-12-05 Nick, interview: the account is the true copy, org-visible by default, the org owns them
+- [ ] **Accounts 4: Claude for signed-in people, and the free route closes** — the relay meters per person per day, capped per email domain, smaller on public domains; Describe and the Agent need a sign-in or the visitor's own key; the anonymous demo route is retired. Changes what a visitor meets on the live site, so it ships last, with Nick's `make ship`.
+  result: signed-in visitors get Claude on an allowance; nobody gets it anonymously
+  depends: accounts-identity
+  est: 1w
+  difficulty: med
+  id: accounts-claude
+  asked: 2026-12-05
+  by: session 18eea7e8
+  decided: 2026-12-05 Nick, interview: personal allowance, org plans later; open sign-up with guards; Claude needs sign-in
+- [ ] **Accounts 5: settings and the Agent's habits follow the person** — the same typed Settings record as settings-on-device, kept on the account; habits stored per person, listed in Settings, cleared one at a time or all; never visible to org admins, never moved with org programs. Unblocks agent-patterns on the web.
+  result: a person's preferences and what the Agent learned about them come back on any browser
+  depends: accounts-identity, settings-on-device
+  est: 1w
+  difficulty: med
+  id: accounts-settings-habits
+  asked: 2026-12-05
+  by: session 18eea7e8
+  decided: 2026-12-05 Nick, interview: progress = the Agent's habits; only the person sees them
+- [ ] **Accounts before production: a per-client limit in front of the accounts API** — the API stage throttle (10 requests a second, burst 20) is shared by every caller, so one client can crowd out everyone's sign-in (relay reviewer, round 4 I3). A WAF rate-based rule, or stage limits raised with reserved concurrency behind them. Also before production: the production relay deployed with its accounts parameters, then `window.HELMSMAN_ACCOUNTS = true` in docs/site.js.
+  result: production accounts cannot be switched off by one noisy client
+  depends: accounts-identity
+  est: 4h
+  difficulty: med
+  id: accounts-per-client-limit
+  asked: 2026-12-06
+  by: session 18eea7e8
+- [ ] **Accounts: the relay follow-ups the last review left** — in ../agent-relay: an organization delete answers an error after it completed when the member sweep fails (store.rs remove_org/dissolve: log and answer deleted, the Org due entry finishes it); a removed address's kept mark (with the address) outlives a deleted organization; the sweep's schedule has no `MaximumRetryAttempts: 0`, so one bad entry runs it three times a day; a person removed from about 24 or more organizations never purges (too many writes in the last transaction); a session begun while a domain claim was released survives the next claim (documented, unpinned on DynamoDB).
+  result: no personal data outlives its 30 days by accident, and the sweep alarm means one thing
+  depends: accounts-identity
+  est: 1d
+  difficulty: med
+  id: accounts-relay-followups
+  asked: 2026-12-06
+  by: session 18eea7e8
+- [ ] **Accounts: the browser journeys in CI** — `make account-smoke` and scripts/playground-accounts-smoke.py need the private agent-relay-local binary and Playwright, so CI runs neither; the canvas's `ui_tests::accounts` (real service) skips there too. CI does run `tests/account_page.rs` and `ui_tests::accounts_offline`. Build the relay binary in a job with a deploy key, or publish it as an artifact from agent-relay's CI.
+  result: a change that breaks sign-in or sync against the real service fails its PR
+  depends: accounts-identity
+  est: 4h
+  difficulty: med
+  id: accounts-smoke-in-ci
+  asked: 2026-12-06
+  by: session 18eea7e8
+- [ ] **Accounts: what no test reaches yet** — pushing habits from the playground; a guest's shared list, rename and delete from the playground against the real service; a domain claim's move of personal programs driven end to end from the canvas; old deleted programs blocking an organization delete; two people accepting one invitation at once; IPv6 clients once the API is dual-stack (grouped by /48 in code, the API is IPv4-only today); six copies of `ui_tests::accounts_offline` at once.
+  result: each is pinned or struck
+  depends: accounts-identity
+  est: 1d
+  difficulty: med
+  id: accounts-test-gaps
+  asked: 2026-12-06
+  by: session 18eea7e8
+- [ ] **Later: an org claims a Skipper, and its people sign in there offline** — not in v1 (Nick, 2026-12-05). Pairing gains an org; org people sign in on the box with a credential it keeps for when it has no internet, mapped to operator / engineer / integrator. Also later: the admin's audit log download, SSO and SCIM (WorkOS for those alone, Nick's OK first), org billing.
+  depends: accounts-orgs, first-run-and-accounts
+  est: 3w
+  difficulty: high
+  id: accounts-skipper-link
+  status: blocked
+  asked: 2026-12-05
+  by: session 18eea7e8
+
 ## Canvas overhaul (interview 2026-11-21)
 
 Nick's notes, 2026-11-21: turn the node map into 3D with height as abstraction, dive into blocks, bloom, fast snap navigation, device-library graphics on connections, and convert technical drawings (panel layouts, CAD, DXF, schematics) into matched components, "starting now". Decided in the interview that day: (1) one 3D stack for every level: plant and devices on top, programs and POUs in the middle, the ST diagram's blocks at the bottom; a dive goes down a level; (2) rendered by egui on glow with our own GL pass through a paint callback (camera, picking, two-pass bloom), no engine crate and no backend change; (3) for engineers and demos first: 3D on a desktop GPU, the 2D view kept reachable and tested; (4) two tracks at once: drawings now, and the 3D canvas, then navigation, then device graphics; (5) dive: a fly-through by default and a free orbit over the whole stack as a second mode, both offered; (6) drawings start with ASCII DXF panel layouts, read by a small reader of our own (no new crate, wasm-safe), built against DXFs vendors publish for parts already in the library; (7) a drawing gives devices matched to the library with a draft io.map, their placement in the 3D map and its wiring as connections; (8) a part not in the library or matching more than one record is shown and the engineer decides: never a guessed model; (9) device graphics are line art per device family in the canvas's own style (the library has no images, and vendor photos are not ours to publish); (10) first milestone: the playground's example in 3D behind a toggle, 2D still the default.
@@ -2263,4 +2440,33 @@ Demo: on the bench, "flash the light when CompactLogix tag X is high for 5 s". T
   difficulty: med
   id: machinery-reg-evidence
   asked: 2026-12-01
+  by: wayfinder
+
+## From Wayfinder research (2026-12-07)
+
+- [ ] **A downloaded release carries no Apache-2.0 licence text or NOTICE: add both, and a third-party licence list, before the first `v*` tag** — The Linux archive built by `scripts/package-release.sh` holds only `helmsman-plc`, the systemd unit and `ui/`, and its post-pack member check deletes the archive if anything else appears. Apache-2.0 section 4(a) asks that a recipient of the Work get a copy of the licence, and the dependency licences (MIT, Apache, the like) ask the same of a binary that includes them. No `v*` tag exists yet, so nothing has shipped without it. Not legal advice; confidence: medium, read from the script, the release workflow and `Cargo.lock`, not from a built archive. Findings: `2026-12-03-helmsman-release-tarball-ships-no-licence-notice`, `2026-11-25-licence-coherence-stack-apache-mit-mpl-test-only`. Source: https://www.apache.org/licenses/LICENSE-2.0.txt
+  result: the archive holds LICENSE, NOTICE and a generated third-party licence file, the member check allows exactly those, and a licence check (cargo-deny or equal) runs in ci.yml; async-opcua (MPL-2.0) stays dev-only
+  needs: Nick's mark (release script and CI)
+  est: 3h
+  difficulty: med
+  id: release-licence-notice
+  asked: 2026-12-07
+  by: wayfinder
+
+- [ ] **Tell a visitor how to run Helmsman on their own machine, or say plainly that there is no download yet** — The browser playground works in one click, but the README gives no run command, nothing a visitor reads links to `docs/INSTALL.md`, and that file's command asks for a `v0.1.0` release whose download URLs return 404 (no tag exists). The charter's milestone 2 is someone outside getting it running, and the first stranger to try the installer sees "download failed". Confidence: medium; walked in a headless browser and from the repo, the installer itself not run. Findings: `2026-12-07-helmsman-readme-walk-no-run-path-install-needs-missing-release`. Source: https://github.com/JimothyJohn/helmsman/blob/master/docs/INSTALL.md
+  result: README says "Download: not yet; the playground is the way to try it" with a link to the playground and a "Tell us how it went" link to this repo's issues; docs/INSTALL.md opens with a line that no release is published yet; the help page's "On a box" says the same; `make help-site` run and the generated pages committed. Reverse it in the same way once the tag exists.
+  model: sonnet
+  est: 1h
+  difficulty: low
+  id: install-no-release-wording
+  asked: 2026-12-07
+  by: wayfinder
+
+- [ ] **Keep the EtherNet/IP line "compatible, not ODVA conformance tested", and use no ODVA logo** — ODVA's 2026 terms of usage (PUB00357R1, a watermarked review copy, not the signed agreement) tie the patent licence and the logo to a Declaration of Conformity per product and a Vendor ID; the cheapest entry is the non-member Licensed Vendor column, $0 dues as of 1 January 2026, plus a Vendor ID at $1,000 and an unpriced per-product test. Nothing needs signing to say "speaks EtherNet/IP"; claiming conformance would. Why it matters: the home page and README say the word and a collaborator may ask. What it changes: check the public copy says "compatible" and never "certified" or "conformant", and keep the entry cost to hand for a collaborator who asks. Confidence: medium. Findings: `2026-12-01-odva-tou-text-licence-needs-compliant-products-no-fee-for-nonmember`. Source: https://www.odva.org/wp-content/uploads/2026/01/PUB00357R1_WATERMARKED_ODVA_Application_and_Agreement_for_Membership_and_Terms_of_Usage.pdf
+  result: a grep of the site, README and datasheet for "certified", "conformant", "ODVA" and the logo finds nothing that claims conformance, or the claim is reworded
+  needs: Nick's mark (public landing copy under the Voice rules)
+  est: 30m
+  difficulty: low
+  id: enip-compat-wording-check
+  asked: 2026-12-07
   by: wayfinder

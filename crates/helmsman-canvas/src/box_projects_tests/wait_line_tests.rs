@@ -8,7 +8,7 @@
 //! box on the bench, the Agent's turns scripted, page time only.
 
 use super::*;
-use crate::instruct_tests::{LAMP, follows};
+use crate::instruct_tests::{LAMP, follows, is_inspired};
 
 const INSTRUCTION: &str = "add thirty-one notes before the end";
 
@@ -162,7 +162,7 @@ fn on_a_box_the_describe_tab_waits_in_one_line_with_the_clock_and_the_bound() {
     assert_nothing_waits(&h, "before Send");
     send(&b, &jar, &mut h, "invert the lamp");
     let (words, secs, most) = clock_of(&h);
-    assert_eq!(words, "Working on it");
+    assert!(is_inspired(&words, ""), "an inspired line, one go: {words:?}");
     assert!(secs <= 1, "the clock starts on Send: {secs}");
     assert_eq!(most, Some(30), "one request on a 9-line file");
     later(&mut h, 7.0);
@@ -172,8 +172,14 @@ fn on_a_box_the_describe_tab_waits_in_one_line_with_the_clock_and_the_bound() {
     later(&mut h, 25.0);
     let line = squash(&text_in(&h, "agent working"));
     assert!(
-        line.starts_with("Working on it · 32 s") && line.ends_with("longer than the 30 s expected"),
+        line.ends_with("longer than the 30 s expected"),
         "past the bound: {line:?}"
+    );
+    assert!(
+        crate::instruct::INSPIRED
+            .iter()
+            .any(|l| line.starts_with(&format!("{l} · 32 s"))),
+        "an inspired line, one go (no step count), then the clock: {line:?}"
     );
     let inverted = LAMP.replace("lamp := start;", "lamp := NOT start;");
     for _ in 0..3 {
@@ -239,7 +245,7 @@ fn on_a_box_the_clock_runs_on_through_the_requests_a_plan_makes_by_itself() {
         "then step 1, no click"
     );
     let (words, secs, step_one) = clock_of(&h);
-    assert_eq!(words, "Working on step 1 of 3");
+    assert!(is_inspired(&words, ", step 1 of 3"), "{words:?}");
     assert!(secs >= 12, "one wait from Send: {secs}");
     let step_one = step_one.expect("a bound");
     assert!(
@@ -249,11 +255,11 @@ fn on_a_box_the_clock_runs_on_through_the_requests_a_plan_makes_by_itself() {
     assert!(!has(&h, "agent plan steps"), "no list while it runs");
 }
 
-/// The clock starts again on Send (a new instruction after a plan), on
-/// each step asked once the one before is saved, and on "Try this step
-/// again".
+/// The clock starts again on Send (a new instruction after a plan) and on
+/// each step asked once the one before is saved. ("Try this step again"
+/// is gone since 2026-12-05: a failed step is asked again by itself.)
 #[test]
-fn on_a_box_the_clock_starts_again_on_send_on_the_next_step_and_on_try_again() {
+fn on_a_box_the_clock_starts_again_on_send_and_on_the_next_step() {
     let b = Bench::new();
     let jar = Jar::default();
     let mut h = box_page(&b, &jar);
@@ -268,37 +274,35 @@ fn on_a_box_the_clock_starts_again_on_send_on_the_next_step_and_on_try_again() {
         "step 1 saved, step 2 asked"
     );
     let (words, secs, most) = clock_of(&h);
-    assert_eq!(words, "Working on step 2 of 3");
+    assert!(is_inspired(&words, ", step 2 of 3"), "{words:?}");
     assert!(secs <= 1, "the clock starts again with step 2: {secs}");
     assert!(most.is_some());
-    // Step 2 fails its checks on every try: paused. (A checked answer over
-    // the cap whose split is the one step is held whole, not paused (Nick,
-    // 2026-12-04), and on a box a step that runs out of room is not split:
-    // docs/FEATURES.md, the steps row.)
-    // (Its error names an unknown variable: a compiler's "expected ..."
-    // would read as a clock left on the page.)
+    // Step 2 fails its checks on every fix and is asked again by itself
+    // (Nick, 2026-12-05). (Its error names an unknown variable: a
+    // compiler's "expected ..." would read as a clock left on the page.)
     let broken = format!(
         "Why: a comment.\n\n```st\nPROGRAM lamp_p\nlamp := ghost;\nEND_PROGRAM\n```\n\n{}",
         follows()
     );
     assert_eq!(answered(&b, &jar, &mut h, &broken), 1, "try 2");
     assert_eq!(answered(&b, &jar, &mut h, &broken), 1, "try 3");
-    assert_eq!(answered(&b, &jar, &mut h, &broken), 0, "no more tries");
-    assert!(has(&h, "agent run steps"), "paused: {}", screen_text(&h));
-    assert_nothing_waits(&h, "paused");
-    later(&mut h, 30.0);
-    h.press("agent run steps");
-    settle_box(&b, &jar, &mut h);
-    h.wait(0.2);
-    let (words, secs, most) = clock_of(&h);
-    assert_eq!(words, "Working on step 2 of 3");
-    assert!(secs <= 1, "Try this step again starts the clock again: {secs}");
-    assert!(most.is_some());
+    assert_eq!(
+        answered(&b, &jar, &mut h, &broken),
+        1,
+        "step 2 asked again by itself"
+    );
+    assert!(!has(&h, "agent run steps"), "not paused: {}", screen_text(&h));
+    // The automatic retry is a waiting line like any other: an inspired
+    // line with the step count, its clock and its bound (whether its clock
+    // starts again is not specified).
+    let (words, _, most) = clock_of(&h);
+    assert!(is_inspired(&words, ", step 2 of 3"), "{words:?}");
+    assert!(most.is_some(), "the retry's line has its bound");
     // Step 2 saved, step 3 asked: the clock starts again with it.
     later(&mut h, 20.0);
     assert_eq!(answered(&b, &jar, &mut h, &answer(&noted(20))), 1);
     let (words, secs, _) = clock_of(&h);
-    assert_eq!(words, "Working on step 3 of 3");
+    assert!(is_inspired(&words, ", step 3 of 3"), "{words:?}");
     assert!(secs <= 1, "the clock starts again with step 3: {secs}");
     // The plan done; a new instruction on Send, a minute later: from 0.
     assert_eq!(answered(&b, &jar, &mut h, &answer(&noted(31))), 0);
@@ -306,7 +310,53 @@ fn on_a_box_the_clock_starts_again_on_send_on_the_next_step_and_on_try_again() {
     later(&mut h, 60.0);
     send(&b, &jar, &mut h, "invert the lamp");
     let (words, secs, most) = clock_of(&h);
-    assert_eq!(words, "Working on it");
+    assert!(is_inspired(&words, ""), "{words:?}");
     assert!(secs <= 1, "Send starts the clock again: {secs}");
     assert!(most.is_some());
+}
+
+/// The panel's line moves as the wait goes on (Nick, 2026-12-05: "make it
+/// seem like you're moving heaven and earth"): one inspired line, the
+/// same for the same instruction on every run, a new one after 4 s of
+/// page time, with the clock still beside it.
+#[test]
+fn on_a_box_the_waiting_line_moves_on_every_four_seconds_and_starts_the_same_each_run() {
+    let first_line = |instruction: &str| {
+        let b = Bench::new();
+        let jar = Jar::default();
+        let mut h = box_page(&b, &jar);
+        send(&b, &jar, &mut h, instruction);
+        let (words, _, _) = clock_of(&h);
+        (words, b, jar, h)
+    };
+    let (a, _b, _jar, mut h) = first_line("invert the lamp");
+    assert!(is_inspired(&a, ""), "{a:?}");
+    let (again, ..) = first_line("invert the lamp");
+    assert_eq!(a, again, "the same instruction starts on the same line");
+    later(&mut h, 1.0);
+    let (still, ..) = clock_of(&h);
+    assert_eq!(a, still, "a line stands for 4 s");
+    let mut seen = vec![a.clone()];
+    for _ in 0..5 {
+        later(&mut h, 4.0);
+        let (words, secs, most) = clock_of(&h);
+        assert!(is_inspired(&words, ""), "{words:?}");
+        assert!(secs >= 5 && most.is_some(), "the clock stays beside it: {secs}");
+        assert_ne!(&words, seen.last().unwrap(), "a new line every 4 s");
+        seen.push(words);
+    }
+    let starts: std::collections::HashSet<String> = [
+        "invert the lamp",
+        "comment it",
+        "start the pump",
+        "stop the belt",
+        "add a timer",
+    ]
+    .iter()
+    .map(|i| first_line(i).0)
+    .collect();
+    assert!(
+        starts.len() > 1,
+        "different instructions start differently: {starts:?}"
+    );
 }

@@ -1,0 +1,13 @@
+{
+  "id": "edit-batch-size",
+  "tags": [
+    "edit",
+    "counter"
+  ],
+  "instruction": "make the batch size settable, add an INT input batch_size (default 10) instead of the fixed 10",
+  "expect": "code",
+  "scope": {
+    "kind": "file",
+    "file": "main.st"
+  }
+}

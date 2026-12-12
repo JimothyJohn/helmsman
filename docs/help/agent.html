@@ -95,9 +95,14 @@ step may (8 blocks or 30 lines) is planned the same way, with nothing to
 type again. A step that fails its checks is tried again by itself. If it
 fails a second time the plan stops there and keeps what is applied so
 far, and the answer says which step was not done, why, and which steps
-came after it. The arrows and History take you back to the version
-before any step. A new project is built in steps on a copy and written
-once, when every step has passed.</p>
+came after it. On a box, a step whose answer reaches the box's time
+limit or its limit of turns is not tried again: the plan stops there in
+the same way, and says which limit it reached. The arrows and History
+take you back to the version before any step. A new project is built in
+steps on a copy and written once, at the end: when every step has
+passed, or, if a step fails twice, with the steps that passed. Before
+you name the program, the page says where the plan stopped and which
+steps were not done.</p>
 <p>An instruction can be a new behaviour ("the lamp latches until stop
 is pressed"), a change ("add a two-second delay before the belt starts")
 or a fix for the errors under the editor. When it is done, the answer is
@@ -333,12 +338,13 @@ that did not pass is not kept, but its requirement is, in the same way.
 Anything collected with <strong>Chat about this</strong> goes with every
 step of the batch, as it does with an instruction. The steps run on a
 copy, each checked like any answer, and the file changes once, when the
-batch has passed. A step that runs out of room is not split, because a
-smaller step would lose the parts and requirements it names: it is tried
-again by itself, and if it fails again the steps already built are
-written and the answer lists what was not done. The next press builds
-the next batch, until every step is built. A design of 19 steps is built
-in four batches.</p>
+batch ends. A step that runs out of room is not split, because a smaller
+step would lose the parts and requirements it names: it is tried again
+by itself, and if it fails again the steps already built are written and
+the answer lists what was not done. Only the steps written count as
+built. The next press builds the next batch, from the first step not
+built, until every step is built. A design of 19 steps is built in four
+batches.</p>
 <h2 id="in-the-simulation">In the simulation</h2>
 <p>In the playground describing a change is free to try, with no key and
 no account. What you type is sent to a hosted model through our relay,

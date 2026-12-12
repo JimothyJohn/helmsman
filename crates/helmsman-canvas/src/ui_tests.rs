@@ -27,6 +27,8 @@ struct Harness {
     cursor: egui::CursorIcon,
     /// Text the app put on the clipboard, newest last.
     copied: Vec<String>,
+    /// Addresses the app asked the browser to open, newest last.
+    opened: Vec<String>,
 }
 
 impl Harness {
@@ -40,6 +42,7 @@ impl Harness {
             repaint_in: std::time::Duration::MAX,
             cursor: egui::CursorIcon::Default,
             copied: Vec::new(),
+            opened: Vec::new(),
         };
         // The bottom panel opens on the Trend (Nick, 2026-11-26); the tests
         // of the Messages bring them up (`h.messages()`).
@@ -97,8 +100,10 @@ impl Harness {
             .map_or(std::time::Duration::MAX, |v| v.repaint_delay);
         self.cursor = out.platform_output.cursor_icon;
         for c in out.platform_output.commands {
-            if let egui::OutputCommand::CopyText(t) = c {
-                self.copied.push(t);
+            match c {
+                egui::OutputCommand::CopyText(t) => self.copied.push(t),
+                egui::OutputCommand::OpenUrl(u) => self.opened.push(u.url),
+                _ => {}
             }
         }
     }
@@ -245,6 +250,14 @@ impl Harness {
             walk(&c.shape, x, above, &mut out);
         }
         out
+    }
+
+    /// Whether the last frame drew one of the inspired waiting lines
+    /// followed by `tail` and `after` (Nick, 2026-12-05).
+    fn drew_inspired(&self, tail: &str, after: &str) -> bool {
+        crate::instruct::INSPIRED
+            .iter()
+            .any(|l| self.drew(&format!("{l}{tail}{after}")))
     }
 
     /// Whether the last frame drew a piece of text containing `needle`.
@@ -1731,7 +1744,7 @@ END_PROGRAM",
                 .push(Incoming::Chunk { seq, text });
             h.wait(0.3);
         };
-        assert!(h.drew("Working on it · "), "the clock from the start");
+        assert!(h.drew_inspired("", " · "), "the clock from the start");
         // Nick, 2026-12-04: only the most it should take is shown.
         assert!(
             h.drew("up to 30 s") && !h.drew("takes 5 to 30 s"),
@@ -1747,7 +1760,7 @@ END_PROGRAM",
             ]
             .concat(),
         );
-        assert!(h.drew("Working on it · "), "thinking: the same line");
+        assert!(h.drew_inspired("", " · "), "thinking: an inspired line");
         assert!(
             !h.drew("A comment after the assignment says why"),
             "the thinking itself is never shown"
@@ -1767,7 +1780,7 @@ END_PROGRAM",
         );
         let lines = head.lines().count();
         assert!(lines > 0);
-        assert!(h.drew("Working on it · "), "writing: the same line");
+        assert!(h.drew_inspired("", " · "), "writing: an inspired line");
         assert!(
             !h.has("agent draft") && !h.has("agent plan"),
             "no code or reason in the tab"
@@ -1862,7 +1875,7 @@ END_PROGRAM",
         // during the question as its currently posed": while it runs, one
         // line names the step; no head, no list.
         assert!(!h.drew("Doing this in 2 steps"), "no head while it runs");
-        assert!(h.drew("Working on step 1 of 2 · "), "the line names the step");
+        assert!(h.drew_inspired(", step 1 of 2", " · "), "the line names the step");
         assert!(!h.drew("planned"), "what it will do, not how it got there");
         for key in ["agent plan steps", "agent step 1", "agent step 2"] {
             assert!(!h.has(key), "{key} is not shown while the plan runs");
@@ -1908,7 +1921,7 @@ END_PROGRAM",
         h.press("agent send");
         h.wait(4.0);
         // Nick, 2026-12-04: the most it should take, not a range.
-        assert!(h.drew("Working on it · 4 s · up to 30 s"));
+        assert!(h.drew_inspired("", " · 4 s · up to 30 s"));
         // Code that does not compile: the Agent is asked again.
         let v = h.app.sim.as_mut().unwrap();
         let (seq, _) = v.link.sent.last().cloned().unwrap();
@@ -3464,7 +3477,8 @@ mod chrome {
         h.wait(0.3);
         assert!(h.app.chrome.devices_open());
         assert!(h.has("devices blank"), "the blank space is there to right-click");
-        // The blink example has no map: nothing listed, and read-only.
+        // The blink example has no map: no device, its ports under
+        // Simulated alone, and read-only.
         assert!(!h.has("device box"));
         h.app.chrome.advanced = true;
         h.right_click(h.rect("devices blank").center());
@@ -3492,8 +3506,16 @@ mod chrome {
         h.wait(0.3);
         assert!(h.has("device e1213"), "the declared device");
         assert!(h.has("point di0") && h.has("point do0"), "its points under it");
-        assert!(h.has("device box"), "the box's own channels, implied by a signal");
+        // The box's own channels are simulated: under Simulated, last
+        // (Nick, 2026-12-05), not an entry of their own.
+        assert!(!h.has("device box"), "no box entry");
+        assert!(h.has("device sim"), "the Simulated entry");
         assert!(h.has("point lamp"));
+        assert!(
+            h.rect("point lamp").top() > h.rect("device sim").top()
+                && h.rect("device sim").top() > h.rect("point do0").top(),
+            "lamp is under Simulated, after the device's points"
+        );
         // Folding a device hides its points.
         h.press("device e1213");
         h.wait(0.2);
@@ -6664,8 +6686,24 @@ mod boxed {
         h.press("pane devices");
         h.wait(0.3);
         assert!(h.app.chrome.devices_open());
-        assert!(h.has("device rio") && h.has("device box"), "both devices");
+        // The box's own channel is simulated: under Simulated, after rio
+        // (Nick, 2026-12-05), not an entry of its own.
+        assert!(
+            h.has("device rio") && h.has("device sim") && !h.has("device box"),
+            "rio, and Simulated in place of box"
+        );
         assert!(h.has("point part") && h.has("point ready"), "their points");
+        let top = |k: &str| h.rect(k).top();
+        assert!(
+            top("device rio") < top("point part")
+                && top("point part") < top("device sim")
+                && top("device sim") < top("point ready"),
+            "part under rio, ready under Simulated, last"
+        );
+        assert!(
+            !h.has("edit device sim") && !h.has("delete device sim") && !h.has("add io sim"),
+            "Simulated has no Edit, Delete or + Add I/O"
+        );
         h.app.chrome.advanced = true;
         h.right_click(h.rect("devices blank").center());
         assert!(h.has("menu new device"));
@@ -8267,6 +8305,8 @@ mod devconf {
     }
 }
 
+mod accounts;
+mod accounts_offline;
 mod ask_enter;
 mod assign;
 mod box_trend;
@@ -8304,6 +8344,7 @@ mod shell;
 mod show_changes;
 mod sim_points;
 mod sim_popup;
+mod simulated_device;
 mod skipper_clock;
 mod space_snap;
 mod start_state;

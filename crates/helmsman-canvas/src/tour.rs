@@ -331,7 +331,12 @@ pub fn words(step: Step, seen: &Seen, deploy: &str) -> (&'static str, String) {
         ),
         Step::Agent => (
             "Describe a change",
-            agent_step(crate::claude::FREE_CHAT_URL.is_some()).into(),
+            if crate::accounts::ACCOUNTS_URL.is_some() {
+                agent_step_with(crate::claude::FREE_CHAT_URL.is_some(), true)
+            } else {
+                agent_step(crate::claude::FREE_CHAT_URL.is_some())
+            }
+            .into(),
         ),
         Step::Done => (
             "That is the whole loop",
@@ -347,7 +352,19 @@ pub fn words(step: Step, seen: &Seen, deploy: &str) -> (&'static str, String) {
 /// it is free to try; no page asks for a key.
 #[must_use]
 pub fn agent_step(free: bool) -> &'static str {
-    if free {
+    agent_step_with(free, false)
+}
+
+/// [`agent_step`] for a page whose free chat needs someone signed in
+/// (`accounts`, `crate::accounts`).
+#[must_use]
+pub fn agent_step_with(free: bool, accounts: bool) -> &'static str {
+    if free && accounts {
+        "The Describe tab (press A) changes the program from an instruction in plain words. The answer is \
+         compiled and tested before it is written into the file. In the playground it is free \
+         to use once you sign in with your email address (Sign in, top right). Ask for a change, \
+         for example \"keep the lamp on for 1 s and off for 2 s\", or skip this step."
+    } else if free {
         "The Describe tab (press A) changes the program from an instruction in plain words. The answer is \
          compiled and tested before it is written into the file. In the playground it is free \
          to try. Ask for a change, for example \"keep the lamp on for \

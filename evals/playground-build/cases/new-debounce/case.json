@@ -1,0 +1,12 @@
+{
+  "id": "new-debounce",
+  "tags": [
+    "new",
+    "timer"
+  ],
+  "instruction": "Debounce input raw into output clean: clean follows raw only after raw has been steady for 50 ms, both directions.",
+  "expect": "code",
+  "scope": {
+    "kind": "new"
+  }
+}

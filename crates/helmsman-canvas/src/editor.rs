@@ -296,6 +296,9 @@ pub struct Chrome {
     pub files_fold_mine: bool,
     /// The Files tab's Examples section is folded away. Remembered.
     pub files_fold_examples: bool,
+    /// The Files tab's Shared with you section is folded away (this page
+    /// only).
+    pub files_fold_shared: bool,
     /// Help › Show hotkeys: every control with a shortcut wears it as a
     /// superscript, to teach it. Remembered.
     pub hotkeys: bool,
@@ -372,6 +375,7 @@ impl Default for Chrome {
             io_fold_out: false,
             files_fold_mine: false,
             files_fold_examples: false,
+            files_fold_shared: false,
             hotkeys: false,
             help_ask: None,
             help_on: false,
@@ -391,6 +395,7 @@ impl Chrome {
         match g {
             crate::projects::Group::Mine => self.files_fold_mine,
             crate::projects::Group::FirstSteps => self.files_fold_examples,
+            crate::projects::Group::Shared => self.files_fold_shared,
         }
     }
 
@@ -398,6 +403,7 @@ impl Chrome {
         match g {
             crate::projects::Group::Mine => self.files_fold_mine = folded,
             crate::projects::Group::FirstSteps => self.files_fold_examples = folded,
+            crate::projects::Group::Shared => self.files_fold_shared = folded,
         }
     }
 
@@ -2195,6 +2201,7 @@ pub(crate) fn hang(ui: &egui::Ui, job: LayoutJob, digit: f32) -> std::sync::Arc<
                     } else {
                         0.0
                     },
+                    wrap_indent: section.wrap_indent,
                     byte_range: r.start.saturating_sub(start)
                         ..r.end.min(ByteIndex(end)).saturating_sub(start),
                     format: section.format.clone(),
@@ -2210,7 +2217,7 @@ pub(crate) fn hang(ui: &egui::Ui, job: LayoutJob, digit: f32) -> std::sync::Arc<
             text: line.to_owned(),
             wrap: TextWrapping {
                 max_width: wrap - indent,
-                ..job.wrap.clone()
+                ..job.wrap
             },
             sections,
             break_on_newline: job.break_on_newline,
