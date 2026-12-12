@@ -2562,6 +2562,14 @@ impl PlaygroundView {
     /// A batch of the design that was written counts its steps; one that
     /// was stopped or refused counts none.
     fn design_count(&mut self) {
+        // A batch that ended early counts only the steps it finished: read
+        // as it ends, while its change is still held, since an instruction
+        // sent before it is applied clears what the run knew of it.
+        if let Some(k) = self.instruct.batch_built()
+            && let Some((_, n)) = &mut self.design_building
+        {
+            *n = (*n).min(k);
+        }
         if self.design_building.is_none() || self.instruct.busy() || self.instruct.pending.is_some() {
             return;
         }
@@ -2570,10 +2578,12 @@ impl PlaygroundView {
             .outcome
             .as_ref()
             .is_some_and(|o| o.kind == crate::instruct::Kind::Applied);
+        // A batch that ended early counts only the steps it finished.
+        let built = self.instruct.take_batch_built();
         if let Some((project, n)) = self.design_building.take()
             && applied
         {
-            *self.design_built.entry(project).or_default() += n;
+            *self.design_built.entry(project).or_default() += built.map_or(n, |k| k.min(n));
         }
     }
 
@@ -2638,27 +2648,6 @@ impl PlaygroundView {
         ));
         for a in acts {
             self.design_act(a, ctx);
-        }
-    }
-
-    /// Runs the plan waiting for approval, or tries its paused step again.
-    pub fn run_steps(&mut self, ctx: &egui::Context) {
-        let Some(scope) = self.instruct.run.as_ref().map(|r| r.scope.clone()) else {
-            return;
-        };
-        let (diags, devices, settings) = self.agent_env();
-        let env = crate::instruct::Env {
-            project: &self.proj.open,
-            scope,
-            files: &self.proj.files,
-            source: &self.session.src,
-            diagnostics: &diags,
-            devices: &devices,
-            settings,
-        };
-        if let Some(ask) = self.instruct.approve(&env) {
-            self.wait_starts(ctx.input(|i| i.time));
-            self.send_ask(&ask, ctx);
         }
     }
 
@@ -3018,6 +3007,7 @@ impl PlaygroundView {
         if self.to_name.is_some() {
             return Some(crate::instruct::Progress {
                 naming: true,
+                stopped: self.instruct.ended_early_lines(),
                 ..Default::default()
             });
         }
@@ -3686,8 +3676,7 @@ impl PlaygroundView {
         } else if done {
             self.program_name = None;
             if let Some(a) = self.to_name.take() {
-                self.instruct
-                    .answer_not_written(&a.file, "No name was given, so no project was made.");
+                self.instruct.unnamed(&a.file);
             }
         } else {
             self.program_name = Some(p);
@@ -5758,7 +5747,6 @@ impl PlaygroundView {
                 }
                 Some(crate::instruct::Act::Stop) => self.stop_answer(),
                 Some(crate::instruct::Act::Undo) => self.undo_change(),
-                Some(crate::instruct::Act::RunSteps) => self.run_steps(&ctx),
                 Some(crate::instruct::Act::Revision(n)) => self.show_revision(n),
                 Some(crate::instruct::Act::Details(n)) => self.act(Act::ShowRevision(n)),
                 Some(crate::instruct::Act::Answer(k)) => self.answer_question(k, &ctx),

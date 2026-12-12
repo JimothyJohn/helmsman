@@ -255,11 +255,11 @@ fn on_a_box_the_clock_runs_on_through_the_requests_a_plan_makes_by_itself() {
     assert!(!has(&h, "agent plan steps"), "no list while it runs");
 }
 
-/// The clock starts again on Send (a new instruction after a plan), on
-/// each step asked once the one before is saved, and on "Try this step
-/// again".
+/// The clock starts again on Send (a new instruction after a plan) and on
+/// each step asked once the one before is saved. ("Try this step again"
+/// is gone since 2026-12-05: a failed step is asked again by itself.)
 #[test]
-fn on_a_box_the_clock_starts_again_on_send_on_the_next_step_and_on_try_again() {
+fn on_a_box_the_clock_starts_again_on_send_and_on_the_next_step() {
     let b = Bench::new();
     let jar = Jar::default();
     let mut h = box_page(&b, &jar);
@@ -277,29 +277,27 @@ fn on_a_box_the_clock_starts_again_on_send_on_the_next_step_and_on_try_again() {
     assert!(is_inspired(&words, ", step 2 of 3"), "{words:?}");
     assert!(secs <= 1, "the clock starts again with step 2: {secs}");
     assert!(most.is_some());
-    // Step 2 fails its checks on every try: paused. (A checked answer over
-    // the cap whose split is the one step is held whole, not paused (Nick,
-    // 2026-12-04), and on a box a step that runs out of room is not split:
-    // docs/FEATURES.md, the steps row.)
-    // (Its error names an unknown variable: a compiler's "expected ..."
-    // would read as a clock left on the page.)
+    // Step 2 fails its checks on every fix and is asked again by itself
+    // (Nick, 2026-12-05). (Its error names an unknown variable: a
+    // compiler's "expected ..." would read as a clock left on the page.)
     let broken = format!(
         "Why: a comment.\n\n```st\nPROGRAM lamp_p\nlamp := ghost;\nEND_PROGRAM\n```\n\n{}",
         follows()
     );
     assert_eq!(answered(&b, &jar, &mut h, &broken), 1, "try 2");
     assert_eq!(answered(&b, &jar, &mut h, &broken), 1, "try 3");
-    assert_eq!(answered(&b, &jar, &mut h, &broken), 0, "no more tries");
-    assert!(has(&h, "agent run steps"), "paused: {}", screen_text(&h));
-    assert_nothing_waits(&h, "paused");
-    later(&mut h, 30.0);
-    h.press("agent run steps");
-    settle_box(&b, &jar, &mut h);
-    h.wait(0.2);
-    let (words, secs, most) = clock_of(&h);
+    assert_eq!(
+        answered(&b, &jar, &mut h, &broken),
+        1,
+        "step 2 asked again by itself"
+    );
+    assert!(!has(&h, "agent run steps"), "not paused: {}", screen_text(&h));
+    // The automatic retry is a waiting line like any other: an inspired
+    // line with the step count, its clock and its bound (whether its clock
+    // starts again is not specified).
+    let (words, _, most) = clock_of(&h);
     assert!(is_inspired(&words, ", step 2 of 3"), "{words:?}");
-    assert!(secs <= 1, "Try this step again starts the clock again: {secs}");
-    assert!(most.is_some());
+    assert!(most.is_some(), "the retry's line has its bound");
     // Step 2 saved, step 3 asked: the clock starts again with it.
     later(&mut h, 20.0);
     assert_eq!(answered(&b, &jar, &mut h, &answer(&noted(20))), 1);

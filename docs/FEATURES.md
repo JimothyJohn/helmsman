@@ -239,21 +239,49 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   ordinary change over the size that is not such a step is still
   refused, and a change that cannot be worked out is refused either
   way. A step that runs out of room (no checked answer) whose split
-  fails, or a step
-  that fails its checks after its retries, pauses the plan: nothing of
-  that step is written, the reason says nothing was changed by it and
-  never asks the engineer for a part, and "Try this step again" (`agent
-  run steps`) asks for the same step; Stop keeps the steps applied and
-  drops the rest, and the pause text and Stop's tooltip say the same. A
+  fails, or a step that fails its checks after its retries, is asked for
+  again by itself at once, once per step of each run (the same
+  instruction sent again, after a Stop, an error, an Undo or in another
+  project, gets its own retry), with nothing pressed and no pause (Nick, 2026-12-05: "you should automatically try this step again
+  and if it fails find a way to deploy what's been done with notes");
+  nothing of the failed answer is written. Failing again, the plan ends
+  there: the steps already written stay applied (on a box the green
+  arrow offers their deploy; nothing deploys by itself), nothing is held,
+  and the outcome names the step not done and why (never asking the
+  engineer for a part), says "changed nothing" once, says the steps
+  applied are kept (on a box, that the green arrow deploys them; the
+  playground, with no box and no arrow, never mentions either) and what
+  to do next ("Send the instruction again for the rest"), e.g. "Step 1
+  of 3 applied; step 2 was not done and changed nothing, after two
+  tries. Step 2 is too big for one answer and could not be split. The
+  steps applied are kept: the green arrow deploys them. Send the
+  instruction again for the rest." on a box, keeps the notes of the steps written, and adds
+  "Not done: step {k}: {the step}" for it and each step after it. No
+  "Try this step again" or other way to retry is left on the page, by
+  pointer or keyboard. Stop while the retry is out keeps the steps
+  applied and drops the rest, as Stop's tooltip says, and its late
+  answer changes nothing. On a box a step whose answer runs out of room
+  (the box says `budget` or `max_tokens`) goes the page's way: it is
+  asked to be split first, its parts saved as they come when it splits,
+  and when it cannot be split it is retried the same way. A
   plan request answered with code, with prose that has no numbered
   steps, or with a one-step plan ends there: nothing more is asked, and
   the engineer reads that the change is bigger than one step, no plan of
   smaller steps came back and nothing was changed, never that it "did
   not fit". A design's batch and a new project still run every step on
   a copy and write once: their plan's tooltip does not say to apply each
-  step, and a design batch or a new project's plan that pauses says
-  nothing has been written and promises no steps already applied, as its
-  Stop tooltip says. On a box, a step whose save is
+  step. One whose step fails twice writes the steps it finished, with the
+  same notes, in one version whose record in History keeps them. A
+  design batch's end is held for Apply like any built batch (decided
+  2026-12-06), and only the steps it finished count as built: the next
+  Build starts at the step not done, and its notes use the design's own
+  step numbers ("Not done: step 5: ..." in a batch of steps 4 to 6). A new
+  project's step that fails its checks is written with the failed check
+  flagged, as before, and is not retried; while its name is asked, the
+  page says the plan stopped at step k and which steps were not done, and
+  a Cancel keeps that in the outcome with the fact that no project was
+  made. With no step finished nothing is written
+  and nothing promises steps already applied, as its Stop tooltip says. On a box, a step whose save is
   refused (a version conflict) says the step was not saved and the plan
   stopped; a project switched while a step saves ends the plan with an
   outcome saying it stopped, that the project is no longer open, that it
@@ -298,19 +326,18 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   project. An answer over the size cap asked for again in steps keeps
   the wait's clock, and step 1 follows the plan in the same wait. The
   clock starts again on Send, on Apply's next step of a plan applied a
-  step at a time, on "Try this step again" and when a design's batch
-  starts. The same holds on a box's Describe tab (Nick, 2026-12-04):
+  step at a time, and when a design's batch starts (the automatic retry
+  of a failed step may keep it or start it again). The same holds on a box's Describe tab (Nick, 2026-12-04):
   open a project on a box, Send, and the one line carries the clock and
   the bound as above; a retry and the requests a plan makes by itself
-  keep its clock, Send, Apply's next step and "Try this step again" start
-  it again, and nothing of it shows once no instruction runs. Tests:
+  keep its clock, Send and Apply's next step start it again, and nothing of it shows once no instruction runs. Tests:
   `instruct_tests::the_clock_*`,
   `instruct_tests::the_bound_of_a_wait_*`,
   `instruct_tests::a_bound_beyond_reason_*`,
   `instruct_tests::the_waiting_line_*`,
   `instruct_tests::the_requests_still_to_come_*`,
   `ui_tests::too_big_steps::a_running_plan_*`,
-  `ui_tests::too_big_steps::a_paused_plan_*`,
+  `ui_tests::too_big_steps::the_automatic_retry_*`,
   `ui_tests::too_big_steps::a_plan_written_by_step_*`,
   `ui_tests::too_big_steps::an_answer_over_the_cap_asked_again_*`,
   `ui_tests::too_big_steps::a_new_projects_bound_never_rises_*`,

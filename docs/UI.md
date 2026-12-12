@@ -683,10 +683,16 @@ staged and slowly implemented specs.
   back (Stop aside) it is written as it is, and the outcome keeps "Step
   k: This step is bigger than usual: ... applied as it came. Look it
   over." to the end, as it keeps a step's warning for an output the
-  instruction does not name. A step whose answer ran
-  out of room and cannot be split pauses the plan with why and "Try
-  this step again". Only a design's batch and a new project still run
-  every step on a copy and write once.
+  instruction does not name. A step that fails its checks, or whose
+  answer ran out of room and cannot be split, is tried again by itself
+  once (Nick, 2026-12-05: "you should automatically try this step again
+  and if it fails find a way to deploy what's been done with notes";
+  `Instruct::retry_or_end`). Failing again, the plan ends there: the
+  steps written are kept and run (on a box the arrow deploys them), and
+  the outcome says which step was not done and why, with a "Not done:
+  step k: ..." line for it and each step after it. Only a design's batch
+  and a new project still run every step on a copy and write once; one
+  that ends this way writes the steps it finished, with the same notes.
   A change of the logic
   of an output the instruction does not name is shown with a warning that
   names the output, and Apply stays on (Nick, 2026-11-29). The
