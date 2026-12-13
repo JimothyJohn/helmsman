@@ -1363,7 +1363,6 @@ fn an_answer_over_the_cap_asked_again_in_steps_keeps_the_waits_clock() {
 /// project's figure (55 s) and half of it (30 s).
 #[test]
 fn a_new_projects_bound_never_rises_while_its_requests_come_back_fast() {
-    use crate::instruct::Way;
     use crate::instruct_tests::{horn_follows, latches};
     use crate::steps_tests::PLAN;
     let mut h = page();
@@ -1373,7 +1372,8 @@ fn a_new_projects_bound_never_rises_while_its_requests_come_back_fast() {
     sim(&mut h).instruct.draft =
         "Latch the lamp.\n- Start sets it\n- Stop resets it\n- A power cut resets it\n".into();
     let ctx = h.ctx.clone();
-    sim(&mut h).send_instruction_as(&ctx, Way::Steps);
+    // A big ask (four parts): Send once plans it.
+    sim(&mut h).send_instruction(&ctx);
     h.wait(0.2);
     let mut shown: Vec<(String, u64, u64)> = Vec::new();
     let look = |h: &Harness, shown: &mut Vec<(String, u64, u64)>| {
@@ -3591,4 +3591,197 @@ fn a_design_batch_ended_early_and_applied_heads_with_the_step_not_done_not_a_fai
     assert!(sim(&mut h).instruct.pending.is_none(), "applied");
     let head = drawn_in(&h, "agent result");
     assert_head_ended_early(&head, 6, "Build again for the rest.", 0, "design batch applied");
+}
+
+// ---- a big ask goes in steps with nothing to pick (Nick, 2026-12-13:
+// "Whenever the prompt creates a long enough workflow that it gives the
+// option to do it at once or in steps it should always do it in steps
+// rather than giving the user an option. Doing it at once doesn't seem to
+// be able to pass all of the tests.") ----
+
+/// Nothing on the page offers a way to send a big ask: no big-change
+/// notice, no "Split into steps", no "Send in one go".
+fn assert_nothing_to_pick(h: &Harness, when: &str) {
+    for key in ["agent big ask", "agent split", "agent one go"] {
+        assert!(!h.has(key), "{when}: no {key:?}: {}", screen_text(h));
+    }
+    let page = screen_text(h);
+    for words in [
+        "Split into steps",
+        "Send in one go",
+        "This is a big change",
+        "faster to get right",
+    ] {
+        assert!(!page.contains(words), "{when}: no {words:?} on the page: {page}");
+    }
+}
+
+/// One sentence over 280 characters: big by its length alone.
+const LONG_ASK: &str = "Latch the lamp when start is pressed and keep it lit through every scan until stop is pressed or the power is cut, and make sure that a start held down at the moment stop is released does not light the lamp again until start has been let go and pressed once more by the operator at the panel";
+
+/// Four parts of three words or more, on one line: big by its parts.
+const PARTS_ASK: &str = "Latch the lamp. Start sets it. Stop resets it. A power cut resets it.";
+
+/// [`page`] with `main.st` padded to `n` lines by comment lines.
+fn page_of(n: usize) -> Harness {
+    let mut h = page();
+    let pad = (LAMP.lines().count()..n).fold(String::new(), |mut out, k| {
+        let _ = writeln!(out, "(* line {k} *)");
+        out
+    });
+    let code = LAMP.replace("END_PROGRAM\n", &format!("{pad}END_PROGRAM\n"));
+    assert_eq!(code.lines().count(), n);
+    {
+        let v = sim(&mut h);
+        v.proj.files.insert("main.st".into(), code);
+        v.proj.save();
+        v.proj.open_file("main.st");
+    }
+    h.wait(0.2);
+    h
+}
+
+/// Docs/help/agent.md: "A long instruction, one in several parts or one
+/// on a long file is planned first ... The first step starts at once."
+/// Each kind of big ask, typed into the Describe tab at the right panel's
+/// default width and sent once by Send or by Enter: no notice and nothing
+/// to pick before or after, one request at once and it is the plan
+/// request, the one line says it is working out the steps, nothing more
+/// goes with no click, and the plan's step 1 follows by itself. The panel
+/// keeps its width throughout.
+#[test]
+fn a_big_ask_sent_once_by_send_or_enter_is_planned_with_nothing_to_pick() {
+    use eframe::egui::{Key, Modifiers};
+    for (why, lines, ask) in [
+        ("long", 0, LONG_ASK),
+        ("in parts", 0, PARTS_ASK),
+        ("on a long file", 160, "Rename the lamp to light."),
+    ] {
+        for by_enter in [false, true] {
+            let when = format!("{why}, by {}", if by_enter { "Enter" } else { "Send" });
+            let mut h = if lines > 0 { page_of(lines) } else { page() };
+            let width = h.rect("right").width();
+            let n = requests(&mut h);
+            let at = h.rect("agent instruction").center();
+            h.click(at);
+            h.frame(vec![Event::Text(ask.into())]);
+            h.wait(0.2);
+            assert_eq!(sim(&mut h).instruct.draft, ask, "{when}: typed");
+            assert_eq!(requests(&mut h), n, "{when}: typing sends nothing");
+            assert_nothing_to_pick(&h, &format!("{when}, typed"));
+            if by_enter {
+                h.key(Modifiers::NONE, Key::Enter);
+            } else {
+                h.press("agent send");
+            }
+            h.wait(0.3);
+            assert_eq!(
+                requests(&mut h),
+                n + 1,
+                "{when}: one request at once: {}",
+                screen_text(&h)
+            );
+            let asked = asked_last(&mut h);
+            assert!(
+                asked.contains("This instruction is big, so it is planned first"),
+                "{when}: the plan request: {asked}"
+            );
+            assert_eq!(
+                sim(&mut h).instruct.run.as_ref().map(|r| r.mode.clone()),
+                Some(crate::instruct::Mode::Planning { cut_off: false }),
+                "{when}: planning"
+            );
+            assert_one_line_no_steps(&h, "Working out the steps", &when);
+            assert_nothing_to_pick(&h, &format!("{when}, sent"));
+            later(&mut h, 2.0);
+            assert_eq!(requests(&mut h), n + 1, "{when}: nothing more with no click");
+            assert_nothing_to_pick(&h, &format!("{when}, planning"));
+            assert_eq!(in_frames(&mut h, &plan(&STEPS)), 1, "{when}: step 1 follows");
+            assert_one_line_no_steps(&h, ", step 1 of 3", &when);
+            assert_nothing_to_pick(&h, &format!("{when}, step 1"));
+            assert!(
+                (h.rect("right").width() - width).abs() < 1.0,
+                "{when}: the panel keeps its {width} pt width: {}",
+                h.rect("right").width()
+            );
+        }
+    }
+}
+
+/// A small ask typed and sent goes as typed in one request, no plan, and
+/// no notice is drawn.
+#[test]
+fn a_small_ask_sent_goes_as_one_request_with_nothing_to_pick() {
+    let mut h = page();
+    let n = requests(&mut h);
+    type_and_send(&mut h, "Latch the lamp until stop.");
+    h.wait(0.2);
+    assert_eq!(requests(&mut h), n + 1, "one request");
+    let asked = asked_last(&mut h);
+    assert!(!asked.contains("planned first"), "{asked}");
+    assert_eq!(
+        sim(&mut h).instruct.run.as_ref().map(|r| r.mode.clone()),
+        Some(crate::instruct::Mode::Direct)
+    );
+    assert_nothing_to_pick(&h, "a small ask");
+}
+
+/// A big ask typed and sent again, by Send or by Enter, while its plan is
+/// being worked out is a note (docs/UI.md "One button"): no request goes,
+/// no second plan is asked, nothing is offered to pick, and the plan goes
+/// on to step 1 by itself. Sending it again is no way to have it in one go.
+#[test]
+fn a_big_ask_sent_again_while_the_plan_is_asked_sends_no_request() {
+    use eframe::egui::{Key, Modifiers};
+    let mut h = page();
+    type_and_send(&mut h, PARTS_ASK);
+    h.wait(0.2);
+    let n = requests(&mut h);
+    assert!(sim(&mut h).instruct.busy(), "planning");
+    for by_enter in [false, true] {
+        let at = h.rect("agent instruction").center();
+        h.click(at);
+        h.frame(vec![Event::Text(LONG_ASK.into())]);
+        h.wait(0.1);
+        assert_nothing_to_pick(&h, &format!("by Enter {by_enter}, typed"));
+        if by_enter {
+            h.key(Modifiers::NONE, Key::Enter);
+        } else {
+            h.press("agent send");
+        }
+        h.wait(0.2);
+        assert_eq!(requests(&mut h), n, "by Enter {by_enter}: no request");
+        assert_eq!(
+            sim(&mut h).instruct.run.as_ref().map(|r| r.mode.clone()),
+            Some(crate::instruct::Mode::Planning { cut_off: false }),
+            "by Enter {by_enter}: the plan goes on"
+        );
+        assert_nothing_to_pick(&h, &format!("by Enter {by_enter}, sent"));
+    }
+    assert_eq!(in_frames(&mut h, &plan(&STEPS)), 1, "step 1 follows, once");
+    assert_one_line_no_steps(&h, ", step 1 of 3", "step 1 after the notes");
+}
+
+/// A big ask over the longest instruction is refused and sends nothing,
+/// Send's tooltip saying why; being big gives no way to send it anyway.
+#[test]
+fn an_over_long_big_ask_is_refused_on_the_page_and_sends_nothing() {
+    let mut h = page();
+    let n = requests(&mut h);
+    let mut ask = PARTS_ASK.repeat(crate::instruct::MAX_INSTRUCTION / PARTS_ASK.len() + 2);
+    ask.truncate(crate::instruct::MAX_INSTRUCTION + 1);
+    type_and_send(&mut h, &ask);
+    h.wait(0.2);
+    assert_eq!(requests(&mut h), n, "nothing sent");
+    assert!(sim(&mut h).instruct.run.is_none(), "no run");
+    assert_nothing_to_pick(&h, "over-long, sent");
+    let at = h.rect("agent send").center();
+    h.frame(vec![Event::PointerMoved(at)]);
+    h.wait(1.2);
+    let page = screen_text(&h);
+    assert!(
+        page.contains("at most") && page.contains(&crate::instruct::MAX_INSTRUCTION.to_string()),
+        "Send's tip says why: {page}"
+    );
+    assert_eq!(requests(&mut h), n, "still nothing sent");
 }
