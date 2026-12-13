@@ -454,16 +454,23 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   waits for its answer stops the listening and the microphone is off
   (no click, no Tab) until it is answered. Tab onto the microphone then
   Enter or Space toggles it and never sends, deploys a held change or
-  answers. Where the speech pack is not installed the first press
-  downloads it, the button off meanwhile, and the next one listens; a
-  download that fails says so and changes nothing. A press that ends
+  answers. Where the page has the speech API the button is drawn and
+  nothing is asked of the browser until the first press (never at
+  load): that press asks, the button off meanwhile, a second press
+  starting nothing. The answer goes on with it: it listens with no
+  second press; or, where the speech pack is not installed, it
+  downloads it, the button off, and the next press listens (a
+  download that fails says so and changes nothing); or, where the
+  browser cannot recognise speech on the device, the microphone goes
+  and the tab says so once. An answer that comes after Send, a cut or
+  a question that took the box opens nothing. A press that ends
   in no words (microphone refused, none found, nothing heard, speech
   not available) says why, that nothing was added or sent and what to
   check, in the button's tip and, with nothing under way, where a
   failed instruction's line shows; a run under way is not ended or
-  changed. A browser that cannot promise on-device recognition (or a
-  page that is not a secure context) gets no microphone and the row is
-  as before. With the row at its fullest the panels keep their default
+  changed. A browser without the means for on-device recognition (no
+  `processLocally`, or a page that is not a secure context) gets no
+  microphone and the row is as before. With the row at its fullest the panels keep their default
   width. Tests: `ui_tests::dictation` (the browser's reports injected:
   the wasm half, `SpeechRecognition` itself, is not reached by the
   native suite and has no automated test).

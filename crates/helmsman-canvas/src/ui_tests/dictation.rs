@@ -1049,3 +1049,292 @@ fn send_on_the_box_page_stops_the_listening_too() {
     tell_box(&mut h, heard("late words", "later"));
     assert_eq!(box_ins(&mut h).draft, left, "nothing late lands");
 }
+// ---- 10. Asked at the first press, never at load (round 2) ----
+//
+// docs/UI.md "Speak instead of typing", as of 2026-12-13: where the
+// browser has the speech API at all, the button is drawn (`Support::Ask`)
+// and whether it can recognise on the device is asked at the first press.
+// While it is asked the button is off; the answer goes on with that press:
+// it listens, or downloads the pack (then the next press listens), or the
+// microphone goes and the tab says so once. The question itself is the
+// browser's half and is not seen here; what the tests see is the button
+// and what the answer does.
+
+fn ask() -> Ev {
+    Ev::Support(Support::Ask, String::new())
+}
+
+/// The playground page with the speech API present and nothing asked yet.
+fn page_asking_nothing_yet() -> Harness {
+    let mut h = page();
+    type_in(&mut h, "make the lamp");
+    tell(&mut h, ask());
+    h.wait(0.2);
+    h
+}
+
+#[test]
+fn with_the_speech_api_present_the_button_is_drawn_and_nothing_happens_until_a_press() {
+    let mut h = page_asking_nothing_yet();
+    assert!(h.has(MIC), "the button is drawn before anything is asked");
+    h.wait(1.0);
+    assert_eq!(
+        ins(&h).dictation.phase(),
+        Phase::Idle,
+        "nothing under way before a press"
+    );
+    assert!(!ins(&h).dictation.listening());
+    assert_eq!(draft(&h), "make the lamp");
+    assert_eq!(requests(&mut h), 0);
+}
+
+#[test]
+fn the_first_press_asks_with_the_button_off_and_ready_goes_straight_on_to_listening() {
+    let mut h = page_asking_nothing_yet();
+    h.press(MIC);
+    assert_eq!(
+        ins(&h).dictation.phase(),
+        Phase::Preparing,
+        "asking: the button shows it"
+    );
+    assert!(!ins(&h).dictation.listening(), "not listening before the answer");
+    assert!(!keyboard_onto_mic(&mut h), "the button is off while it asks");
+    // A second press while the question is out starts nothing.
+    h.press(MIC);
+    h.wait(0.5);
+    assert_eq!(
+        ins(&h).dictation.phase(),
+        Phase::Preparing,
+        "a second press starts nothing early"
+    );
+    assert!(!ins(&h).dictation.listening());
+    // The answer: it can, in en-US. No second press is needed.
+    assert!(tell(&mut h, ready()).is_none(), "nothing to say");
+    h.wait(0.1);
+    assert!(
+        ins(&h).dictation.listening(),
+        "the press that asked goes on to listen"
+    );
+    assert_eq!(ins(&h).dictation.phase(), Phase::Starting);
+    tell(&mut h, Ev::Started);
+    tell(&mut h, heard("blink", ""));
+    assert_eq!(draft(&h), "make the lamp blink");
+    assert_eq!(requests(&mut h), 0, "nothing sent");
+}
+
+#[test]
+fn a_ready_answer_that_comes_again_starts_nothing_twice() {
+    let mut h = page_asking_nothing_yet();
+    h.press(MIC);
+    h.press(MIC);
+    tell(&mut h, ready());
+    h.wait(0.1);
+    tell(&mut h, Ev::Started);
+    tell(&mut h, heard("", "blink"));
+    // The same answer again (a second question would bring one).
+    tell(&mut h, ready());
+    h.wait(0.2);
+    assert_eq!(
+        ins(&h).dictation.phase(),
+        Phase::Listening,
+        "still the one listening"
+    );
+    tell(&mut h, heard("", "blink twice"));
+    assert_eq!(draft(&h), "make the lamp blink twice", "no word twice");
+    // And once stopped, a late answer does not start it again.
+    h.press(MIC);
+    tell(&mut h, Ev::Ended);
+    tell(&mut h, ready());
+    h.wait(0.2);
+    assert!(!ins(&h).dictation.listening(), "a late answer starts nothing");
+}
+
+#[test]
+fn an_answer_that_needs_the_pack_goes_on_to_download_it_and_the_next_press_listens() {
+    let mut h = page_asking_nothing_yet();
+    h.press(MIC);
+    tell(&mut h, Ev::Support(Support::Download, "en-US".into()));
+    h.wait(0.2);
+    assert_eq!(
+        ins(&h).dictation.phase(),
+        Phase::Preparing,
+        "the press goes on to fetch the pack"
+    );
+    assert!(!ins(&h).dictation.listening());
+    assert!(!keyboard_onto_mic(&mut h), "the button is off while it downloads");
+    h.press(MIC);
+    assert_eq!(ins(&h).dictation.phase(), Phase::Preparing);
+    tell(&mut h, Ev::Prepared(true));
+    h.wait(0.2);
+    assert_eq!(
+        ins(&h).dictation.phase(),
+        Phase::Idle,
+        "installed; it waits for a press"
+    );
+    h.press(MIC);
+    assert!(ins(&h).dictation.listening(), "the next press listens");
+    assert_eq!(draft(&h), "make the lamp");
+}
+
+#[test]
+fn an_answer_of_no_on_device_recognition_takes_the_microphone_away_and_says_so_once() {
+    let mut h = page_asking_nothing_yet();
+    h.press(MIC);
+    let said = tell(&mut h, Ev::Support(Support::None, String::new())).expect("the answer is said, once");
+    h.wait(0.2);
+    assert!(!h.has(MIC), "the microphone goes");
+    assert!(!ins(&h).dictation.listening());
+    let low = said.to_lowercase();
+    assert!(
+        low.contains("cannot recognise speech on this device"),
+        "says what the browser cannot do: {said}"
+    );
+    assert!(
+        low.contains("nothing was added"),
+        "says the box is as it was: {said}"
+    );
+    assert!(low.contains("type"), "says what to do instead: {said}");
+    one_clean_line(&said, "the no-recognition line");
+    assert_eq!(draft(&h), "make the lamp", "the box as it was");
+    assert_eq!(requests(&mut h), 0);
+    // Once: the same answer again says nothing more.
+    assert!(
+        tell(&mut h, Ev::Support(Support::None, String::new())).is_none(),
+        "said once"
+    );
+}
+
+#[test]
+fn no_recognition_reported_with_nothing_asked_says_nothing() {
+    let mut h = page_asking_nothing_yet();
+    assert!(
+        tell(&mut h, Ev::Support(Support::None, String::new())).is_none(),
+        "nobody pressed: no word about a microphone"
+    );
+    h.wait(0.2);
+    assert!(!h.has(MIC));
+}
+
+#[test]
+fn an_answer_after_send_does_not_open_the_microphone() {
+    let mut h = page_asking_nothing_yet();
+    h.press(MIC);
+    assert_eq!(ins(&h).dictation.phase(), Phase::Preparing);
+    h.press("agent send");
+    h.frame(vec![]);
+    assert_eq!(requests(&mut h), 1, "Send sent");
+    tell(&mut h, ready());
+    h.wait(0.3);
+    assert!(
+        !ins(&h).dictation.listening(),
+        "the answer came after the box was sent: the microphone stays shut"
+    );
+    tell(&mut h, heard("late words", ""));
+    assert!(!draft(&h).contains("late"), "nothing lands: {:?}", draft(&h));
+}
+
+#[test]
+fn an_answer_after_the_dictation_was_cut_does_not_open_the_microphone() {
+    let ctx = eframe::egui::Context::default();
+    let mut wrong = Vec::new();
+    for answer in [ready(), Ev::Support(Support::Download, "en-US".into())] {
+        let mut d = Dictation::default();
+        let mut text = "make the lamp".to_string();
+        d.apply(&mut text, ask());
+        d.press(&ctx);
+        assert_eq!(d.phase(), Phase::Preparing);
+        d.cut();
+        d.apply(&mut text, answer.clone());
+        // The next pass of the tab is what carries a press on.
+        let _ = d.poll(&mut text, &ctx);
+        if d.listening() {
+            wrong.push(format!(
+                "{answer:?} after the cut: the microphone opened ({:?})",
+                d.phase()
+            ));
+        }
+        if d.phase() == Phase::Preparing {
+            wrong.push(format!(
+                "{answer:?} after the cut: a pack fetched for nobody, the button off"
+            ));
+        }
+        assert_eq!(text, "make the lamp");
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn an_answer_after_a_question_took_the_box_does_not_open_the_microphone() {
+    let mut h = asking_page();
+    tell(&mut h, ask());
+    h.wait(0.2);
+    type_and_send(&mut h, "Keep the lamp on once start was pressed.");
+    h.wait(0.2);
+    h.press(MIC);
+    assert_eq!(ins(&h).dictation.phase(), Phase::Preparing, "asking");
+    question_arrives(&mut h);
+    tell(&mut h, ready());
+    assert!(
+        !ins(&h).dictation.listening(),
+        "the question has the box: the answer opens nothing, not even for a frame ({:?})",
+        ins(&h).dictation.phase()
+    );
+    h.wait(0.5);
+    assert!(!ins(&h).dictation.listening());
+    // Answered, the microphone is there and a press listens.
+    let first = h.rect("agent answer enter").center();
+    h.click(first);
+    h.wait(0.3);
+    assert!(h.has(MIC), "the microphone is back");
+    h.press(MIC);
+    h.wait(0.1);
+    assert!(
+        ins(&h).dictation.listening() || ins(&h).dictation.phase() == Phase::Preparing,
+        "a press after the answer works: {:?}",
+        ins(&h).dictation.phase()
+    );
+}
+
+#[test]
+fn tab_onto_the_button_then_space_or_enter_asks_and_sends_nothing() {
+    for key in [Key::Space, Key::Enter] {
+        let mut h = page_asking_nothing_yet();
+        tab_onto(&mut h, MIC);
+        tap_key(&mut h, key);
+        assert_eq!(
+            ins(&h).dictation.phase(),
+            Phase::Preparing,
+            "{key:?} is a press: it asks"
+        );
+        assert_eq!(requests(&mut h), 0, "{key:?} sent nothing");
+        assert_eq!(draft(&h), "make the lamp", "{key:?} typed nothing");
+        tell(&mut h, ready());
+        h.wait(0.1);
+        assert!(
+            ins(&h).dictation.listening(),
+            "{key:?}: the answer goes on to listen"
+        );
+        assert_eq!(requests(&mut h), 0);
+    }
+}
+
+#[test]
+fn a_second_press_while_the_question_is_out_starts_nothing() {
+    // The button is off while it asks, so the page cannot press twice;
+    // the microphone itself must not take a second press either.
+    let ctx = eframe::egui::Context::default();
+    let mut d = Dictation::default();
+    let mut text = "make the lamp".to_string();
+    d.apply(&mut text, ask());
+    d.press(&ctx);
+    d.press(&ctx);
+    let _ = d.poll(&mut text, &ctx);
+    assert_eq!(d.phase(), Phase::Preparing, "still asking");
+    assert!(!d.listening(), "nothing started early");
+    d.apply(&mut text, ready());
+    let _ = d.poll(&mut text, &ctx);
+    assert_eq!(d.phase(), Phase::Starting, "the answer goes on, once");
+    d.apply(&mut text, Ev::Started);
+    let _ = d.poll(&mut text, &ctx);
+    assert_eq!(d.phase(), Phase::Listening);
+}
