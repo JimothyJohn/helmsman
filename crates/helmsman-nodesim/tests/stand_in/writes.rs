@@ -19,6 +19,7 @@ fn the_write_log_is_an_open_read_and_empty_on_the_stand_in() {
             (&json!(64), &json!(0)),
             "{token:?}: {j}"
         );
+        assert_eq!(j["kept_refused"], json!(32), "{token:?}: {j}");
         assert!(j["uptime_ms"].is_u64(), "{token:?}: {j}");
 
         let p = sim.ask("GET", "/writes", token, None, "");
