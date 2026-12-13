@@ -20,12 +20,13 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use embassy_futures::yield_now;
-use embassy_net::Stack;
+use embassy_net::{IpAddress, Stack};
 use embassy_net::tcp::TcpSocket;
 use embassy_time::{Duration, Timer, with_timeout};
 use embedded_io_async::Write;
 use esp_println::println;
 use helmsman_nodecore::modbus_server::{self, Head, MAX_FRAME};
+use helmsman_nodecore::writelog;
 
 use crate::state::{self, Shared};
 
@@ -64,14 +65,21 @@ pub async fn share_task(stack: Stack<'static>, ctx: &'static Ctx) -> ! {
             socket.abort();
             continue;
         }
-        serve(&mut socket, ctx).await;
+        // Who is writing, read once while the connection stands: a reset
+        // takes the address from the socket, and a frame already in the
+        // buffer would then be written under no address.
+        let peer = match socket.remote_endpoint().map(|e| e.addr) {
+            Some(IpAddress::Ipv4(a)) => Some(a.octets()),
+            _ => None,
+        };
+        serve(&mut socket, ctx, peer).await;
         socket.close();
         let _ = with_timeout(Duration::from_millis(500), socket.flush()).await;
         socket.abort();
     }
 }
 
-async fn serve(socket: &mut TcpSocket<'_>, ctx: &Ctx) {
+async fn serve(socket: &mut TcpSocket<'_>, ctx: &Ctx, peer: Option<[u8; 4]>) {
     let mut buf: Vec<u8> = Vec::with_capacity(MAX_FRAME);
     let mut chunk = [0u8; 128];
     loop {
@@ -79,7 +87,7 @@ async fn serve(socket: &mut TcpSocket<'_>, ctx: &Ctx) {
         loop {
             match modbus_server::head(&buf) {
                 Head::Frame(n) => {
-                    let answered = answer(socket, ctx, &buf[..n]).await;
+                    let answered = answer(socket, ctx, peer, &buf[..n]).await;
                     buf.drain(..n);
                     if !answered {
                         return;
@@ -108,14 +116,23 @@ async fn serve(socket: &mut TcpSocket<'_>, ctx: &Ctx) {
 }
 
 /// Answers one frame; false if the connection should end.
-async fn answer(socket: &mut TcpSocket<'_>, ctx: &Ctx, request: &[u8]) -> bool {
+async fn answer(socket: &mut TcpSocket<'_>, ctx: &Ctx, peer: Option<[u8; 4]>, request: &[u8]) -> bool {
     // A copy of the bank under the lock, the answer outside it.
     let bank = state::with(ctx.shared, |live| live.out.bank.clone());
     let Some(reply) = modbus_server::serve(ctx.shares, &bank, request) else {
         return false;
     };
-    if !reply.writes.is_empty() {
-        state::with(ctx.shared, |live| live.out.bank.apply(ctx.shares, &reply.writes));
+    // Every write request goes in the log, refused or not, with the
+    // address it came from: Modbus has no other name for a writer.
+    let attempt = writelog::attempt(ctx.shares, request, &reply.frame);
+    if !reply.writes.is_empty() || attempt.is_some() {
+        let at = embassy_time::Instant::now().as_millis();
+        state::with(ctx.shared, |live| {
+            live.out.bank.apply(ctx.shares, &reply.writes);
+            if let Some(a) = attempt {
+                live.writes.push(at, peer, a);
+            }
+        });
     }
     matches!(
         with_timeout(WRITE_TIMEOUT, socket.write_all(&reply.frame)).await,

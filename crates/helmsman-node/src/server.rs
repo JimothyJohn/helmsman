@@ -281,6 +281,17 @@ async fn perform(effect: Effect, ctx: &Ctx) -> Response {
             });
             router::time_set(unix_ms)
         }
+        // This board serves no Modbus, so nothing can have written.
+        Effect::ReadWrites { page } => {
+            let offset = state::with(ctx.shared, |live| live.clock_offset_ms);
+            router::writes(
+                &helmsman_nodecore::writelog::WriteLog::new(),
+                &[],
+                embassy_time::Instant::now().as_millis(),
+                offset,
+                page,
+            )
+        }
         Effect::SaveIoMap { text, page } => {
             let Some(taken) = take_list(ctx, Job::Map(text.clone())) else {
                 // A store that no longer reads is the truer cause.

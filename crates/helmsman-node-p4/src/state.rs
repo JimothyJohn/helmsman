@@ -18,6 +18,7 @@ use helmsman_nodecore::ioplan;
 use helmsman_nodecore::outputs::Outputs;
 use helmsman_nodecore::sequence::{Sequence, Ticket};
 use helmsman_nodecore::settings::Settings;
+use helmsman_nodecore::writelog::WriteLog;
 use helmsman_nodecore::zeros::Zeros;
 
 /// Bytes of the process image the I/O tasks move each way: the map's bool
@@ -197,6 +198,8 @@ pub struct Live {
     pub check: helmsman_nodecore::check::Check,
     /// Wall clock minus uptime in ms, set by `PUT /api/time`; RAM only.
     pub clock_offset_ms: Option<u64>,
+    /// Who tried to change a shared value over Modbus TCP, since boot.
+    pub writes: WriteLog,
 }
 
 impl Default for Live {
@@ -225,6 +228,7 @@ impl Default for Live {
             fw: FwLive::default(),
             check: helmsman_nodecore::check::Check::default(),
             clock_offset_ms: None,
+            writes: WriteLog::new(),
         }
     }
 }

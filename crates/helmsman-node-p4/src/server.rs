@@ -63,6 +63,8 @@ pub struct Ctx {
     pub heap_size: usize,
     pub scan_ms: f64,
     pub sizes: ImageSizes,
+    /// The map's shares, to name the values of the write log.
+    pub shares: &'static [helmsman_nodecore::iomap::Share],
 }
 
 impl Ctx {
@@ -312,6 +314,12 @@ async fn perform(effect: Effect, ctx: &Ctx) -> Response {
                 live.clock_offset_ms = Some(unix_ms.saturating_sub(up));
             });
             router::time_set(unix_ms)
+        }
+        Effect::ReadWrites { page } => {
+            // A copy under the lock: entries hold no text, so it is two
+            // blocks of at most 96 small records.
+            let (log, offset) = state::with(ctx.shared, |live| (live.writes.clone(), live.clock_offset_ms));
+            router::writes(&log, ctx.shares, embassy_time::Instant::now().as_millis(), offset, page)
         }
         Effect::SaveIoMap { text, page } => save_io_map(text, page, ctx).await,
     }

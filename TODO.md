@@ -488,6 +488,14 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
 
 ## Needs your hands
 
+- [ ] **press-5 does not answer on the bench: power or link** — on 2026-12-13 the Skipper at 192.168.33.56 gave no ARP reply from the Studio (nothing at 192.168.3.56 or 192.168.127.250 either) while the E1213 (.33.60) and the MDrive (.33.1) on the same switch answered. The write log (`hmi-write-log`) and the share guards have only run in host tests; their first run on a board waits on this. The Espressif board on USB that day (`/dev/cu.usbmodem83201`, serial B8:1F:3F:D0:DF:4C) is not press-5 and was left alone.
+  needs: press-5 powered and linked; then say so, or just leave it up
+  result: the session updates it over the network (no cable; it says what changes first) and reads, writes and gets refused over Modbus TCP from the Studio with `scratch/hmi-bench/modbus.py`
+  est: 10min
+  id: press-5-unreachable
+  asked: 2026-12-13
+  by: claude-session
+
 - [ ] **Speak into the Describe box once, with a real microphone** — the microphone button (feat/voice-dictation, 2026-12-12) types what you say into the Describe box, recognised on the device only. Its rules are tested natively, but the browser's half (Web Speech API with `processLocally`) has never run against a real recogniser: no headless browser here has one. Open the playground (or a box page) in a current desktop browser on a machine with a microphone. If no microphone button shows at the left of the row under the box, that browser cannot recognise speech on the device and the answer is which browser it was. If it shows: press it (the first press may download a speech pack, then press again), allow the microphone, say an instruction, watch the words land, press it again, Send.
   needs: a browser with on-device speech recognition and a microphone (the Studio over SSH has neither)
   note: the review (2026-12-13) read on MDN that `available()` and `install()` default to quality `command` (short phrases) while continuous speech is `dictation`; not changed blind. If dictation reads poorly at this first listen, ask for `quality: "dictation"` in both calls (dictate.rs, `browser`).
@@ -2702,6 +2710,7 @@ Nick, 2026-12-13: "build out the skipper registry and io map easily so that an H
 - [ ] **HMI 1b: a log of every write, and the first run on press-5** — the Skipper keeps the last writes (time, the address that sent it, the values named, written or refused and why) and serves them; the firmware passes the peer's address to the server. Then flash press-5 and read, write and get refused from the Studio with a Modbus client.
   depends: hmi-share-guards
   result: who changed what is on the Skipper's page, and the Modbus half has run on a board
+  note: 2026-12-13 the log is built (feat/hmi-write-log: `/writes`, `/api/writes`, the value asked for, written and refused kept apart, a busy address uses up its own rows; docs/EDGE.md "The write log") and held by host tests only. Still open: the run on press-5 (card `press-5-unreachable`), with the reviewer's three bench checks: a write pipelined before a reset is listed under its address; a controller writing a changing value every cycle leaves a panel's one write listed; the scan bench's `gaps_over` while that controller fills the list (the choice of what to drop is about 4000 comparisons with interrupts off). Also from review, not done: warn at deploy when a `locked` share binds to a VAR_INPUT, refuse a repeated share option, apply `decimals=` to a real on the page.
   est: 6h
   difficulty: med
   id: hmi-write-log

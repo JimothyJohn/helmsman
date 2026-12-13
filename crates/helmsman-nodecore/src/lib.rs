@@ -40,6 +40,7 @@ pub mod router;
 pub mod runstate;
 pub mod sequence;
 pub mod settings;
+pub mod writelog;
 pub mod zeros;
 
 /// The crate's version, which the node reports as its firmware version.

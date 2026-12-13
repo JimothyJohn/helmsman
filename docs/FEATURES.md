@@ -940,6 +940,48 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   `tests/registers.rs`; helmsman-io `tests/node_share_guards.rs` (the
   box's own Modbus client against the Skipper's server) and
   `tests/text.rs`.
+- **The Skipper keeps a log of every Modbus write, written or refused**
+  (docs/EDGE.md, "The write log"). Skipper routes, `GET /writes` and
+  `GET /api/writes`, both open reads; `/registers` links to `/writes`
+  and back. Journey: with the `share` lines and program above deployed,
+  from an HMI on the plant network write `fill_weight` (FC 16) to 120.5,
+  then 999, then write `recipe` (FC 6). Open `http://SKIPPER/writes`
+  with no sign-in: three rows, newest first, each with when (time ago,
+  `40 s ago` to `2 d 4 h ago`, or the date and time in UTC once the
+  Skipper's clock was set), the address the HMI's connection came from
+  (`unknown` if it never gave one), what was asked for (`fill_weight =
+  120.5 g`, `run_cmd = on`; four values, then how many more; a value
+  the request carried only part of shows its name alone), the table,
+  first address, count and function, and the result: `written`, or
+  refused with its exception and what it means here (03, outside the
+  limits or not whole, so the 999 g row shows the 999 that was refused;
+  02, not shared, locked or not an input of the running program; 01, a
+  function the Skipper does not take, FC 22 and FC 23, an FC 23 listed
+  by the range it writes). A request for no registers, or cut before its
+  count, is listed with a count of 0 and no values. The same request
+  with the same values from the same address and with the same result
+  is one row wherever it is, counted under `Times` and moved to the top,
+  so any number of panels writing the same values every cycle keep one
+  row each; a value changed twice is two rows, and so are two requests
+  that differ only past the eight values a row shows. Written and
+  refused rows are kept apart, 64 and 32: no flood of refusals pushes
+  out a write. When a half is full, a new row takes the place of the
+  oldest row of the address that holds the most there (a tie goes
+  against the address whose oldest row is oldest; connections with no
+  address count as one), so a controller writing a changing speed every
+  cycle for hours leaves a panel's one `fill_weight = 480 g` row in the
+  list. Distinct writes from many addresses do push rows out, and the
+  page then says older rows have gone. `/api/writes` is the same as JSON (`uptime_ms`,
+  `kept`, `kept_refused`, `dropped`, `writes`, each with `names` and
+  `values` side by side and `data`, the first eight values as sent).
+  Reads leave nothing. A Skipper that has seen no write says nothing has
+  tried to change a shared value since it started; the list starts empty
+  at every start. helmsman-nodesim serves no Modbus and answers both
+  with an empty list. Not covered: nothing of it has run on a board or
+  against a real HMI; the P4 server's pushing of each answer into the
+  log, and the peer it reads at accept, are not reached by a host test.
+  Tests: helmsman-nodecore `tests/write_log.rs`; helmsman-nodesim
+  `tests/stand_in/writes.rs`.
 - **Run on a mismatch asks first.** With that line up, Run on the toolbar
   and its key (Space) send nothing: a question (`skipper run ask`) names
   the project and the Skipper's program and offers Deploy (`skipper run

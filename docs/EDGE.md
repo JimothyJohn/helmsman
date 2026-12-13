@@ -1378,10 +1378,84 @@ address plus one, the data model's count (App §4.4). `access` is `read`,
 `read/write` (a `coil` or `hr` the running program takes as an input) or
 `locked`. All three are open reads, as the node's other reads are.
 
-**Not built yet** (TODO.md, "HMI"): a log of who wrote what, a way to
-change a locked value with the Skipper's token, the same list and writes
-over JSON for the Monitor, picking the next free address in the page's
-map editor, and the EtherNet/IP adapter.
+**The write log.** Every Modbus write request the Skipper answers goes
+into a list it keeps, refused or written (FC 5, 6, 15 and 16, and FC 22
+and 23, which it refuses with exception 01; an FC 23 is listed by its
+write half): when, the IPv4 address the connection came from, the
+function, the table, the first address and the count as the request
+carried them, the shared values that range reaches (four names, then a
+count of the rest) with what each was asked to become, and for a refusal
+the exception with what it means here. Modbus has no sign-in, so the
+address is all the Skipper knows of a writer; an address can be set by
+anyone on the network, so the log says where to look, and proves nothing
+about who. The address is read when the connection opens, so a write
+still in the buffer when its connection is reset is listed under it;
+`peer` is null (the page says "unknown") only if the connection never
+gave one.
+
+- `GET /writes`: a page to read, newest first (it links to `/registers`,
+  which links back once the map shares a value);
+- `GET /api/writes`: the same as JSON: `uptime_ms`, `kept`,
+  `kept_refused`, `dropped`, and `writes`, each with `seq`, `uptime_ms`,
+  `unix_ms` (null until the Skipper's clock was set, `PUT /api/time`),
+  `peer`, `function`, `table`, `address`, `count`, `names`, `values`,
+  `more`, `data`, `result` (`written` or `refused`), `exception`, `why`
+  and `times`.
+
+`values` runs beside `names`: what the request asked that share to
+become, in the share's format (true or false, a whole number, a real),
+or null where the request carried only part of the share, a coil word
+that is neither on nor off, masks (FC 22), or more than the log keeps.
+`data` is the request's first eight values as it sent them: register
+words, the coils of an FC 15 as 1 or 0, the word of an FC 5 (65280 for
+on), the two masks of an FC 22. A refused entry shows what was asked for, which
+is how a write of 999 to a value limited to 500 reads in the list.
+
+Both routes are open reads. The list is in memory and begins again at
+every start; nothing of it is on flash. Four rules decide what it still
+holds on a busy or a hostile network:
+
+- the same request (function, address, count and values) from the same
+  address with the same result is one entry, wherever it is in the list:
+  `times` counts up and the entry becomes the newest. Panels that write
+  the same values every cycle take one entry each, however many panels
+  and tags alternate;
+- a different value is a different entry, so a setpoint changed twice
+  from one panel is two rows, each with its time. The whole request is
+  compared, also past the eight values the entry shows;
+- what was written and what was refused are kept apart, 64 entries of
+  the first and 32 of the second. No number of refused requests pushes
+  out a write that went through;
+- when one of the two is full, the entry that goes is the one seen least
+  recently of the address that holds the most entries there (among
+  addresses that hold as many, of the one whose such entry was seen
+  longest ago). An entry's age here is its latest repeat, as in the
+  first rule. A controller that writes a changing
+  value every cycle, a speed or a counter, uses up its own rows and
+  leaves the one write a panel made at 14:02 in the list.
+
+What it does not hold: more than 64 distinct writes in all, or the
+older writes of an address that made many. Someone who sends distinct
+valid writes from many forged addresses can still push entries out;
+`dropped` says how many went. Keeping the log on flash or sending it to
+a box is not built.
+
+A request for no registers, or one cut before its count, is listed with
+a count of 0 and no names; one cut before its address is not listed.
+The page gives the time in UTC once the clock was set, and as time ago
+until then. Reads are not logged, and a frame the server drops without
+an answer (a wrong protocol id, a cut frame) is not either. The ESP32
+board and helmsman-nodesim serve no Modbus, and answer both routes with
+an empty list.
+
+A map that uses the share options, and these routes, need this firmware
+or a later one: an older Skipper refuses a `share` line with an option
+it does not know, so update the Skipper before deploying such a map.
+
+**Not built yet** (TODO.md, "HMI"): a way to change a locked value with
+the Skipper's token, the same list and writes over JSON for the Monitor,
+picking the next free address in the page's map editor, and the
+EtherNet/IP adapter.
 
 ### Updating a node without a cable (2026-11-18)
 

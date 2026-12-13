@@ -518,6 +518,7 @@ async fn main(spawner: Spawner) -> ! {
         heap_size: HEAP_SIZE,
         scan_ms: 10.0,
         sizes: SIZES,
+        shares,
     });
     match ota::fetch_task(stack, ctx) {
         Ok(t) => spawner.spawn(t),
