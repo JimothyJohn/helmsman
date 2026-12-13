@@ -1428,7 +1428,7 @@ holds on a busy or a hostile network:
   out a write that went through;
 - when one of the two is full, the entry that goes is the oldest of the
   address that holds the most entries there (among addresses that hold as
-  many, of the one unseen longest). A controller that writes a changing
+  many, of the one whose oldest entry is the oldest). A controller that writes a changing
   value every cycle, a speed or a counter, uses up its own rows and
   leaves the one write a panel made at 14:02 in the list.
 

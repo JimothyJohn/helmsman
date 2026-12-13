@@ -273,7 +273,8 @@ impl WriteLog {
         }
         if ring.len() == kept {
             // The oldest entry of the address that holds the most; among
-            // addresses that hold as many, of the one unseen longest.
+            // addresses that hold as many, of the one whose oldest entry
+            // is the oldest.
             let most = ring
                 .iter()
                 .enumerate()
