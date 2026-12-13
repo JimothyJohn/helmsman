@@ -207,7 +207,7 @@ upload or a restore shows the same window with what it has. **Restore
 this version** puts the project's files back as they were then, saved as
 a new version; Escape or **Close** leaves the window.
 
-The clock beside the arrows turns the answer area into the list of the
+The clock after the arrows turns the answer area into the list of the
 project's versions, newest first, with a box to search what each one
 says. A click runs a version, as the arrows do; the clock again brings
 the answer back.

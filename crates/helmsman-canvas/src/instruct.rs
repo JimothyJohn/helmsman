@@ -5030,9 +5030,9 @@ fn box_ui(
     enter
 }
 
-/// One row, left to right (Nick, 2026-11-23): the clock of the
-/// versions' index, the arrows through the revisions (or Undo), and at
-/// the row's right end Send, or Stop while an answer is under way, with
+/// One row, left to right (Nick, 2026-11-23): the arrows through the
+/// revisions (or Undo), the clock of the versions' index (after the
+/// arrows since 2026-12-12), and at the row's right end Send, or Stop while an answer is under way, with
 /// Deploy in green at its right when the owner has one (Nick, 2026-12-03).
 fn buttons_ui(
     ui: &mut egui::Ui,
@@ -5077,18 +5077,6 @@ fn buttons_ui(
         .clamp(if count > 5 { 24.0 } else { 30.0 }, crate::glyphs::ACTION_W);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = gap;
-        if v.versions.is_some() {
-            let on = s.versions_open;
-            let r = crate::glyphs::action_wide(ui, crate::glyphs::Icon::History, true, on, wide).tip(if on {
-                "Versions: back to the answer."
-            } else {
-                "Versions: every saved version of this project, to search and step to."
-            });
-            chrome.hit("agent versions", r.rect);
-            if r.clicked() {
-                s.versions_open = !on;
-            }
-        }
         if let Some(steps) = &v.steps {
             for (k, (key, icon, to, end)) in [
                 (
@@ -5142,6 +5130,20 @@ fn buttons_ui(
             chrome.hit("agent undo", r.rect);
             if r.clicked() {
                 act = Some(Act::Undo);
+            }
+        }
+        // The clock after the arrows (Nick, 2026-12-12): between Forward
+        // and the green Deploy arrow, so two right arrows never touch.
+        if v.versions.is_some() {
+            let on = s.versions_open;
+            let r = crate::glyphs::action_wide(ui, crate::glyphs::Icon::History, true, on, wide).tip(if on {
+                "Versions: back to the answer."
+            } else {
+                "Versions: every saved version of this project, to search and step to."
+            });
+            chrome.hit("agent versions", r.rect);
+            if r.clicked() {
+                s.versions_open = !on;
             }
         }
         // One button at the right end of the row, under the box's right
