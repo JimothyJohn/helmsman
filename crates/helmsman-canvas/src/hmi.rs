@@ -50,6 +50,8 @@ const SEND_LOST: f64 = 10.0;
 /// unless that change's answer comes first. The page ends a request
 /// 15 s after it was sent, so by then the answer has come.
 const LOST_HELD: f64 = 10.0;
+/// Seconds a given-up change's answer is still told from a later one's.
+const LOST_KEPT: f64 = 120.0;
 /// How long the line about the last change stays, page seconds.
 const RESULT_SHOWN: f64 = 20.0;
 
@@ -344,7 +346,7 @@ impl Hmi {
     /// A change sent [`SEND_LOST`] s ago with no answer: the wait ends and
     /// says so.
     fn give_up(&mut self, now: f64) {
-        self.lost.retain(|(_, at)| now - at < LOST_HELD);
+        self.lost.retain(|(_, at)| now - at < LOST_KEPT);
         if !self.sent.is_some_and(|at| now - at >= SEND_LOST) {
             return;
         }
@@ -403,7 +405,17 @@ impl Hmi {
                 // since, which keeps its own wait; when it did go through,
                 // and nothing else is on its way for this value, the line
                 // says so in place of "not known".
-                if let Some(at) = self.lost.iter().position(|(n, _)| n == name) {
+                //
+                // Past [`LOST_HELD`] the value takes a second try with the
+                // first still unanswered. The first answer after that is
+                // read as the second try's, and the given-up change stays
+                // on the list for the other one.
+                let mine = self.sending.as_deref() == Some(name.as_str());
+                let late = self
+                    .lost
+                    .iter()
+                    .position(|(n, at)| n == name && !(mine && now - at >= LOST_HELD));
+                if let Some(at) = late {
                     self.lost.remove(at);
                     if (200..300).contains(&a.status) && self.sending.as_deref() != Some(name.as_str()) {
                         self.outcome = Some(Outcome {
@@ -563,7 +575,7 @@ impl Hmi {
                             .color(t.muted),
                         );
                     } else {
-                        let held = self.lost.iter().any(|(n, _)| *n == row.name);
+                        let held = self.lost.iter().any(|(n, at)| *n == row.name && now - at < LOST_HELD);
                         ui.add_enabled_ui(old.is_none() && !busy && !held, |ui| {
                             self.control(ui, row, k, chrome, now);
                         });
