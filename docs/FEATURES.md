@@ -439,6 +439,34 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   Tests: `ui_tests::steer_notes`, `ui_tests::steer_notes_lost`,
   `box_projects_tests::steer_notes_tests`,
   `box_projects_tests::steer_notes_lost_tests`.
+- **Speak instead of typing** (docs/UI.md "Speak instead of typing",
+  Nick 2026-12-12; docs/help/agent.md "You can also say it."). Describe
+  tab, page or box, in a browser that recognises speech on the device
+  itself: the microphone (`agent microphone`) is the first button at the
+  left of the row. A press listens (a red ring breathes round it), the
+  next stops. What is said is typed at the end of the box, after a
+  space, as one line; the words the recogniser may still change are
+  replaced as it settles on them, never typed twice, and what the
+  engineer typed or edited meanwhile stays. Speaking sends nothing,
+  line breaks heard included: Send or Enter does, and stops the
+  listening, as does a note sent while the Agent works; words heard
+  after that do not land in the emptied box. A question card that
+  waits for its answer stops the listening and the microphone is off
+  (no click, no Tab) until it is answered. Tab onto the microphone then
+  Enter or Space toggles it and never sends, deploys a held change or
+  answers. Where the speech pack is not installed the first press
+  downloads it, the button off meanwhile, and the next one listens; a
+  download that fails says so and changes nothing. A press that ends
+  in no words (microphone refused, none found, nothing heard, speech
+  not available) says why, that nothing was added or sent and what to
+  check, in the button's tip and, with nothing under way, where a
+  failed instruction's line shows; a run under way is not ended or
+  changed. A browser that cannot promise on-device recognition (or a
+  page that is not a secure context) gets no microphone and the row is
+  as before. With the row at its fullest the panels keep their default
+  width. Tests: `ui_tests::dictation` (the browser's reports injected:
+  the wasm half, `SpeechRecognition` itself, is not reached by the
+  native suite and has no automated test).
 - **Show Changes.** `agent show changes` with a change held: the Code tab
   shows the proposed file read-only (`st proposed`, `changes code note`)
   and the canvas the proposed diagram under the banner "Proposed change,
