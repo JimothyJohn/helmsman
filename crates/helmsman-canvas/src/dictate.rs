@@ -189,6 +189,12 @@ impl Dictation {
             browser::abort();
             self.phase = Phase::Idle;
         }
+        // A press still waiting on the browser's answer is dropped with
+        // it: the answer is kept, and opens nothing.
+        if std::mem::take(&mut self.checking) {
+            self.phase = Phase::Idle;
+        }
+        self.go_on = false;
         self.hearing.clear();
     }
 
