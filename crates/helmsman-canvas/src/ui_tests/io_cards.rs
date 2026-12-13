@@ -330,7 +330,7 @@ fn a_right_click_on_a_card_chats_about_its_point_and_sends_nothing() {
     assert_eq!(h.app.sim.as_ref().unwrap().instruct.chips.len(), 2);
 }
 
-const DRIVE: &str = "PROGRAM p\nVAR_INPUT enable : BOOL; jog_button : BOOL; END_VAR\nVAR_OUTPUT motor : BOOL; END_VAR\nmotor := enable OR jog_button;\nEND_PROGRAM\n";
+const DRIVE: &str = "PROGRAM p\nVAR_INPUT enable : BOOL := FALSE; jog_button : BOOL; END_VAR\nVAR_OUTPUT motor : BOOL; END_VAR\nmotor := enable OR jog_button;\nEND_PROGRAM\n";
 
 /// The point's icon on card `name`, which is an input's control since
 /// 2026-11-27 (a switch flips on a click of it, a push button is on while
@@ -1180,4 +1180,45 @@ fn a_tiles_device_and_channel_line_is_16_pt_and_its_name_keeps_its_size() {
         crate::theme::BODY
     );
     assert_eq!(h.small_text(), Vec::<(f32, String)>::new(), "nothing below 16 pt");
+}
+
+// ---- a run permissive starts on (Nick, 2026-12-13) ----------------------------
+
+#[test]
+fn a_run_input_starts_on_so_a_new_program_moves_without_a_click() {
+    use crate::playground::RunState;
+    use helmsman_iec::Value::Bool;
+    let mut h = sim_with(
+        "PROGRAM p\nVAR_INPUT pump_run : BOOL; start_button : BOOL; level_ok : BOOL; END_VAR\nVAR_OUTPUT motor : BOOL; END_VAR\nmotor := pump_run;\nEND_PROGRAM\n",
+    );
+    assert_eq!(
+        value(&h, "pump_run"),
+        Some(Bool(true)),
+        "on before anything is clicked"
+    );
+    assert_eq!(
+        value(&h, "start_button"),
+        Some(Bool(false)),
+        "a push button is off"
+    );
+    assert_eq!(value(&h, "level_ok"), Some(Bool(false)), "a sensor is off");
+    h.press("run");
+    h.wait(0.5);
+    assert_eq!(h.app.sim.as_ref().unwrap().session.state(), RunState::Running);
+    assert_eq!(value(&h, "motor"), Some(Bool(true)), "it moves without a click");
+    // The user switches it off; Stop keeps it off.
+    let at = icon(&h, "pump_run");
+    h.wait(1.0);
+    h.click(at.center());
+    h.wait(0.5);
+    assert_eq!(value(&h, "pump_run"), Some(Bool(false)));
+    assert_eq!(value(&h, "motor"), Some(Bool(false)));
+    h.press("stop");
+    h.wait(0.5);
+    assert_eq!(h.app.sim.as_ref().unwrap().session.state(), RunState::Stopped);
+    assert_eq!(
+        value(&h, "pump_run"),
+        Some(Bool(false)),
+        "Stop keeps the user's off"
+    );
 }

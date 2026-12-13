@@ -999,6 +999,24 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   pane to that row either on one line or wrapped, depending on how wide
   the pane was. Tests:
   `ui_tests::space_snap`, `box_projects_tests::space_snap_tests`.
+- **A run permissive starts on in the simulation** (Nick, 2026-12-13;
+  docs/help/simulation.md "Inputs", docs/UI.md). In the simulation, a
+  BOOL program input with no initial value in its declaration starts
+  TRUE when its name reads as a run permissive: `run`, `enable`,
+  `enabled`, `en`, `auto`, `permit`, `permissive`, `allow`, whole or as
+  the first or last `_` part (`pump_run`, `auto_mode`), and `ready` only
+  as the whole name, so a new program moves without a click. A push
+  button name (`start`, `stop`, `reset`, `push`, `pb`, `button`, `btn`,
+  `pulse`, `ack`, `trigger`, `jog` and their `_` forms), a sensor
+  (`part_ready`), a permissive word beside a feedback, fault or negating
+  word (`run_fb`, `run_fault`, `run_ok`, `auto_disable`), an explicit `:= FALSE` and every non-BOOL input stay
+  as before. Stop and Restart do not reset an input, so a user's off
+  stays off, and a hot deploy carries a user-set value over by name and
+  type; an input the user never set takes the new build's start value
+  on a deploy or a load. Requirement tests and boxes are unaffected. Tests:
+  `playground_tests` (`a_bool_input_that_reads_as_a_run_permissive_starts_on`
+  and its neighbours, `a_permissive_word_next_to_a_feedback_fault_or_negating_word_starts_off`,
+  `an_untouched_permissive_takes_the_new_builds_start_value_on_deploy_and_load`), `ui_tests::io_cards::a_run_input_starts_on_so_a_new_program_moves_without_a_click`.
 - **Enter stops the simulation** (Nick, 2026-12-12: "Pressing enter
   should stop the program", the playground run; docs/help/keyboard.md).
   In the simulation, on the Editor or the Monitor, with the program

@@ -17,7 +17,7 @@ use crate::editor::Pane;
 /// and a number out.
 const PLANT: &str = "\
 PROGRAM p
-VAR_INPUT run : BOOL; enable : BOOL; jog_button : BOOL; level : INT; END_VAR
+VAR_INPUT run : BOOL := FALSE; enable : BOOL := FALSE; jog_button : BOOL; level : INT; END_VAR
 VAR_OUTPUT motor : BOOL; lamp : BOOL; speed : INT; END_VAR
 motor := (run AND enable) OR jog_button;
 lamp := TRUE;
