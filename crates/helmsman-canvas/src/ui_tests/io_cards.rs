@@ -1189,9 +1189,9 @@ fn a_run_input_starts_on_so_a_new_program_moves_without_a_click() {
     use crate::playground::RunState;
     use helmsman_iec::Value::Bool;
     let mut h = sim_with(
-        "PROGRAM p\nVAR_INPUT run : BOOL; start_button : BOOL; level_ok : BOOL; END_VAR\nVAR_OUTPUT motor : BOOL; END_VAR\nmotor := run;\nEND_PROGRAM\n",
+        "PROGRAM p\nVAR_INPUT pump_run : BOOL; start_button : BOOL; level_ok : BOOL; END_VAR\nVAR_OUTPUT motor : BOOL; END_VAR\nmotor := pump_run;\nEND_PROGRAM\n",
     );
-    assert_eq!(value(&h, "run"), Some(Bool(true)), "on before anything is clicked");
+    assert_eq!(value(&h, "pump_run"), Some(Bool(true)), "on before anything is clicked");
     assert_eq!(value(&h, "start_button"), Some(Bool(false)), "a push button is off");
     assert_eq!(value(&h, "level_ok"), Some(Bool(false)), "a sensor is off");
     h.press("run");
@@ -1199,14 +1199,14 @@ fn a_run_input_starts_on_so_a_new_program_moves_without_a_click() {
     assert_eq!(h.app.sim.as_ref().unwrap().session.state(), RunState::Running);
     assert_eq!(value(&h, "motor"), Some(Bool(true)), "it moves without a click");
     // The user switches it off; Stop keeps it off.
-    let at = icon(&h, "run");
+    let at = icon(&h, "pump_run");
     h.wait(1.0);
     h.click(at.center());
     h.wait(0.5);
-    assert_eq!(value(&h, "run"), Some(Bool(false)));
+    assert_eq!(value(&h, "pump_run"), Some(Bool(false)));
     assert_eq!(value(&h, "motor"), Some(Bool(false)));
     h.press("stop");
     h.wait(0.5);
     assert_eq!(h.app.sim.as_ref().unwrap().session.state(), RunState::Stopped);
-    assert_eq!(value(&h, "run"), Some(Bool(false)), "Stop keeps the user's off");
+    assert_eq!(value(&h, "pump_run"), Some(Bool(false)), "Stop keeps the user's off");
 }
