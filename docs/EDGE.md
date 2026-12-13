@@ -1322,8 +1322,8 @@ important". His interview answers: controls are open on the plant network
 (no operator sign-in), so the guard is what the engineer writes in the map;
 two tiers, a value others may change inside its limits and a `locked` one
 that needs the engineer; everything else is read-only. This section is the
-Modbus TCP half, held by the host tests only: nothing here has run on a
-board or against an HMI yet.
+Modbus TCP half and the Skipper's own write route beside it, held by the
+host tests only: nothing here has run on a board or against an HMI yet.
 
 **The grammar.** A `share` line takes options after its address:
 
@@ -1346,10 +1346,8 @@ the line is refused). A map written before these options reads as it did.
   address does, and reads as usual. Modbus has no sign-in, so the node
   cannot tell the engineer from anyone else on that port. A locked value
   the program writes (a `VAR_OUTPUT`) changes as the program runs. A
-  locked value the program takes as an input has no writer yet: it stays
-  0 until the signed-in write route exists (TODO.md `hmi-json-writes`),
-  so until then `locked` on an input reserves the address and holds the
-  value at 0;
+  locked value the program takes as an input is written with the
+  Skipper's token over its own API (below), and reads 0 until then;
 - a value below `min=` or above `max=` answers exception 03 (illegal data
   value, App §7) and nothing of the request is written, the other values
   of an FC 16 included: a request is all or nothing.
@@ -1371,12 +1369,71 @@ shared values, from the map and the running program:
 - `GET /api/registers.csv`: one row a value under a header row (`name,
   table, address, number, count, type, format, unit, min, max, decimals,
   access, read_fc, write_fc`), to import;
-- `GET /api/registers`: the same as JSON, with `modbus_port`.
+- `GET /api/registers`: the same as JSON, with `modbus_port`, and for
+  each value what a screen needs to show and change it: `value`, what it
+  holds now (true or false, a whole number, a real), and `write`, how
+  `PUT /api/registers/{name}` takes a change: `open`, `token` (a locked
+  value the program takes as an input), or null for one that is only
+  read.
 
 `address` is the 0-based address a request carries and `number` is the
 address plus one, the data model's count (App §4.4). `access` is `read`,
-`read/write` (a `coil` or `hr` the running program takes as an input) or
+`read/write` (a `coil` or `hr` the loaded program takes as an input,
+running or stopped) or
 `locked`. All three are open reads, as the node's other reads are.
+
+**A write over the Skipper's own API.** A screen that is no Modbus
+master (the Monitor on a phone, a web panel) changes a shared value with
+`PUT /api/registers/{name}` and a body of `{"value": true}`, `{"value":
+12}` or `{"value": 3.5}`. It passes the guards a Modbus write passes: the
+value is in a `coil` or `hr` table, the loaded program takes it as an
+input, and it is inside `min=` and `max=`. The name is matched without
+regard to case, as the map binds it, and is not percent-decoded. A whole
+number may be sent as `12`, `12.0` or `1.2e1`; a body that repeats
+`value` is read as its last. Like a Modbus write it needs no
+sign-in. One thing differs: a `locked` value takes the write when the
+request carries the Skipper's token (`Authorization: Bearer <token>`),
+which is how the engineer changes what nobody else may.
+
+| Answer | When |
+|---|---|
+| 200 `{"name", "written": true}` | written; the program reads it on its next scan |
+| 400 | the body is not `{"value": ...}`, or the value is not of the share's kind or does not fit its format |
+| 401 | a locked value, and no token or a wrong one |
+| 403 | a locked value, and the Skipper has no token set |
+| 404 | the map shares no value of that name |
+| 413 | the body is longer than the Skipper reads; it answers before it looks at the name |
+| 409 | the value is only read: an `ir` or `di`, or not an input of the program that is loaded |
+| 422 | outside `min=` and `max=`; the answer names the limits |
+
+Every refusal of a request the Skipper read says what was refused and
+ends "Nothing was changed.". A 404, a 400 and a 413 name no value to
+change and are not logged, and neither is the 409 of a Skipper whose
+saved list cannot be read (it shares no values; the answer says to check
+the list); every other
+answer is, written or refused, in the write log below, with the address
+the request came from. A value written while the program is stopped is
+held and read when it runs.
+
+`POST /api/modules/{name}/stop` needs no token either: anyone who can
+reach the Skipper can stop the machine (Nick, 2026-12-13: Stop open, Run
+guarded). `run` and `restart` take the token as before. A Stop is saved
+and survives a restart ("A Stop survives any restart"), so a machine
+somebody stopped stays stopped until the engineer runs it.
+A Stop also calls off a Run, a Restart or a first deploy that is still
+under way, as it always has; now anyone can send it.
+
+A request with no token that a browser sends from a web page (it names
+the page's `Origin`) is acted on only when it carries the header
+Helmsman's own page sends, `X-Helmsman-Request: 1`; without it the answer
+is 403 and nothing is changed. The header counts whatever its value.
+The Skipper answers so before it reads the name or the body, and such a
+request is not in the write log, which lists only requests that reached
+a shared value. That turns away a form or a link on some other page. It does not turn away a page written to send the header: the
+Skipper answers every origin's preflight, because the page that shows it
+is served from elsewhere. Which pages may send an open write is card
+`skipper-open-writes-from-pages`. A panel or a script that is no browser
+sends no `Origin` and needs no header.
 
 **The write log.** Every Modbus write request the Skipper answers goes
 into a list it keeps, refused or written (FC 5, 6, 15 and 16, and FC 22
@@ -1398,9 +1455,16 @@ gave one.
 - `GET /api/writes`: the same as JSON: `uptime_ms`, `kept`,
   `kept_refused`, `dropped`, and `writes`, each with `seq`, `uptime_ms`,
   `unix_ms` (null until the Skipper's clock was set, `PUT /api/time`),
-  `peer`, `function`, `table`, `address`, `count`, `names`, `values`,
+  `peer`, `function`, `by`, `table`, `address`, `count`, `names`, `values`,
   `more`, `data`, `result` (`written` or `refused`), `exception`, `why`
   and `times`.
+
+A write over the Skipper's own API is in the same list with `function`
+0 and `by` `"api"` (a Modbus write has `by` `"modbus"`); the page says
+`web` under Function. Its refusal has `why` and no `exception`, which is
+a Modbus code. A locked value asked for without the token is listed as
+refused: one row for an address and a value however often it tries, and
+a different value is a different row, as for any write.
 
 `values` runs beside `names`: what the request asked that share to
 become, in the share's format (true or false, a whole number, a real),
@@ -1445,17 +1509,17 @@ a count of 0 and no names; one cut before its address is not listed.
 The page gives the time in UTC once the clock was set, and as time ago
 until then. Reads are not logged, and a frame the server drops without
 an answer (a wrong protocol id, a cut frame) is not either. The ESP32
-board and helmsman-nodesim serve no Modbus, and answer both routes with
-an empty list.
+board shares no values and answers both routes with an empty list;
+helmsman-nodesim serves no Modbus, and lists the writes that came over
+its API.
 
 A map that uses the share options, and these routes, need this firmware
 or a later one: an older Skipper refuses a `share` line with an option
 it does not know, so update the Skipper before deploying such a map.
 
-**Not built yet** (TODO.md, "HMI"): a way to change a locked value with
-the Skipper's token, the same list and writes over JSON for the Monitor,
-picking the next free address in the page's map editor, and the
-EtherNet/IP adapter.
+**Not built yet** (TODO.md, "HMI"): the same read and write on the box,
+the Monitor's controls drawn from this list, picking the next free
+address in the page's map editor, and the EtherNet/IP adapter.
 
 ### Updating a node without a cable (2026-11-18)
 

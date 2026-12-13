@@ -384,7 +384,7 @@ fn write_coils(
 
 /// Whether the value a write would give `share` (its slot's bytes,
 /// little-endian) lies inside the `min=` and `max=` of its line.
-fn within(share: &Share, raw: [u8; 4]) -> bool {
+pub(crate) fn within(share: &Share, raw: [u8; 4]) -> bool {
     let bits = u32::from_le_bytes(raw);
     let low = u16::from_le_bytes([raw[0], raw[1]]);
     let value = match share.fmt {

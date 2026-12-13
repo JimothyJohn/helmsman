@@ -87,14 +87,20 @@ pub async fn http_task(stack: Stack<'static>, ctx: &'static Ctx) -> ! {
             socket.abort();
             continue;
         }
-        serve(&mut socket, ctx).await;
+        // Who is asking, read once while the connection stands (a reset
+        // takes the address from the socket): the write log names it.
+        let peer = match socket.remote_endpoint().map(|e| e.addr) {
+            Some(embassy_net::IpAddress::Ipv4(a)) => Some(a.octets()),
+            _ => None,
+        };
+        serve(&mut socket, ctx, peer).await;
         socket.close();
         let _ = with_timeout(Duration::from_millis(500), socket.flush()).await;
         socket.abort();
     }
 }
 
-async fn serve(socket: &mut TcpSocket<'_>, ctx: &Ctx) {
+async fn serve(socket: &mut TcpSocket<'_>, ctx: &Ctx, peer: Option<[u8; 4]>) {
     let mut buf: Vec<u8> = Vec::with_capacity(1024);
     let mut chunk = [0u8; 512];
     let request = loop {
@@ -120,7 +126,7 @@ async fn serve(socket: &mut TcpSocket<'_>, ctx: &Ctx) {
         Outcome::Reply(r) => send(socket, &r).await,
         Outcome::Stream => stream(socket, ctx).await,
         Outcome::Effect(effect) => {
-            let reply = perform(effect, ctx).await;
+            let reply = perform(effect, ctx, peer).await;
             send(socket, &reply).await;
             // A save that restarts the node waits for this reply to leave
             // (the sequence's Flush step); the reset itself is the scan
@@ -247,7 +253,7 @@ async fn answer(ctx: &Ctx, ticket: Ticket) -> Option<Answer> {
 }
 
 /// Carries an effect out; the reply.
-async fn perform(effect: Effect, ctx: &Ctx) -> Response {
+async fn perform(effect: Effect, ctx: &Ctx, peer: Option<[u8; 4]>) -> Response {
     match effect {
         Effect::Deploy { name, source } => deploy(name, source, ctx).await,
         Effect::DeployMap { name, source, io_map } => deploy_map(name, source, io_map, ctx).await,
@@ -320,6 +326,16 @@ async fn perform(effect: Effect, ctx: &Ctx) -> Response {
             // blocks of at most 96 small records.
             let (log, offset) = state::with(ctx.shared, |live| (live.writes.clone(), live.clock_offset_ms));
             router::writes(&log, ctx.shares, embassy_time::Instant::now().as_millis(), offset, page)
+        }
+        Effect::WriteShare { attempt, write, reply } => {
+            let at = embassy_time::Instant::now().as_millis();
+            state::with(ctx.shared, |live| {
+                if let Some(w) = write {
+                    live.out.bank.apply(ctx.shares, &[w]);
+                }
+                live.writes.push(at, peer, attempt);
+            });
+            reply
         }
         Effect::SaveIoMap { text, page } => save_io_map(text, page, ctx).await,
     }

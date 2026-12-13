@@ -1,4 +1,5 @@
-//! Who tried to change a shared value over Modbus TCP, and what came of
+//! Who tried to change a shared value, over Modbus TCP or the node's own
+//! API, and what came of
 //! it: the latest attempts, written or refused, with the value asked for
 //! and the address they came from. Modbus has no sign-in, so the address
 //! is all a node knows of a writer; the log is how an engineer finds the
@@ -49,10 +50,36 @@ pub const DATA: usize = 8;
 const MASK_WRITE_REGISTER: u8 = 0x16;
 const READ_WRITE_MULTIPLE_REGISTERS: u8 = 0x17;
 
+/// The `function` of a write that came over the node's own API (`PUT
+/// /api/registers/{name}`) and not over Modbus: 0 is no function this
+/// node's Modbus server lists a request under.
+pub const JSON_WRITE: u8 = 0;
+/// Why such a write was refused, in [`Attempt::refused`]: the two Modbus
+/// exceptions that mean the same, and one Modbus has no word for.
+pub const NOT_WRITABLE: u8 = ILLEGAL_DATA_ADDRESS;
+pub const OUTSIDE_LIMITS: u8 = ILLEGAL_DATA_VALUE;
+/// A `locked` value, asked for without the node's token.
+pub const LOCKED: u8 = 0x81;
+
+/// What a refusal of a write over the node's own API means: one value,
+/// named, so it says more than the Modbus exception of the same code can.
+#[must_use]
+pub fn why_api(code: u8) -> &'static str {
+    match code {
+        NOT_WRITABLE => {
+            "the value is read-only: it is not an input of the running program, or its table is only read"
+        }
+        OUTSIDE_LIMITS => "the value asked for is outside its limits",
+        LOCKED => "the value is locked, and the request carried no token that unlocks it",
+        _ => "this Skipper refused it",
+    }
+}
+
 /// One write request as the log keeps it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Attempt {
-    /// The Modbus function code: 5, 6, 15, 16, 22 or 23.
+    /// The Modbus function code: 5, 6, 15, 16, 22 or 23; [`JSON_WRITE`]
+    /// for a write over the node's own API.
     pub function: u8,
     pub table: Table,
     /// The first address, from 0, as the request carried it.
@@ -199,8 +226,10 @@ pub fn asked(attempt: &Attempt, s: &Share) -> Option<Asked> {
     let w0 = *data.get(at)?;
     let Some(fmt) = s.fmt else {
         return match (attempt.function, w0) {
-            (WRITE_SINGLE_COIL, COIL_ON) | (WRITE_MULTIPLE_COILS, 1) => Some(Asked::Bool(true)),
-            (WRITE_SINGLE_COIL, COIL_OFF) | (WRITE_MULTIPLE_COILS, 0) => Some(Asked::Bool(false)),
+            (WRITE_SINGLE_COIL, COIL_ON) | (WRITE_MULTIPLE_COILS | JSON_WRITE, 1) => Some(Asked::Bool(true)),
+            (WRITE_SINGLE_COIL, COIL_OFF) | (WRITE_MULTIPLE_COILS | JSON_WRITE, 0) => {
+                Some(Asked::Bool(false))
+            }
             _ => None,
         };
     };
@@ -238,9 +267,19 @@ pub struct Entry {
 /// The node's write log.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct WriteLog {
-    written: VecDeque<Entry>,
-    refused: VecDeque<Entry>,
+    written: VecDeque<Kept>,
+    refused: VecDeque<Kept>,
     made: u64,
+    /// Counts every attempt taken in, so two in one millisecond still
+    /// have an order.
+    seen: u64,
+}
+
+/// An entry with the count of the attempt that last touched it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Kept {
+    seen: u64,
+    entry: Entry,
 }
 
 impl WriteLog {
@@ -250,6 +289,7 @@ impl WriteLog {
             written: VecDeque::new(),
             refused: VecDeque::new(),
             made: 0,
+            seen: 0,
         }
     }
 
@@ -258,17 +298,22 @@ impl WriteLog {
     /// the newest. A new one in a full list takes the place of the oldest
     /// entry of the address that holds the most.
     pub fn push(&mut self, uptime_ms: u64, peer: Option<[u8; 4]>, attempt: Attempt) {
+        self.seen += 1;
+        let seen = self.seen;
         let (ring, kept) = if attempt.refused.is_some() {
             (&mut self.refused, KEPT_REFUSED)
         } else {
             (&mut self.written, KEPT)
         };
-        if let Some(at) = ring.iter().position(|e| e.peer == peer && e.attempt == attempt)
-            && let Some(mut entry) = ring.remove(at)
+        if let Some(at) = ring
+            .iter()
+            .position(|k| k.entry.peer == peer && k.entry.attempt == attempt)
+            && let Some(mut k) = ring.remove(at)
         {
-            entry.times = entry.times.saturating_add(1);
-            entry.uptime_ms = uptime_ms;
-            ring.push_back(entry);
+            k.entry.times = k.entry.times.saturating_add(1);
+            k.entry.uptime_ms = uptime_ms;
+            k.seen = seen;
+            ring.push_back(k);
             return;
         }
         if ring.len() == kept {
@@ -278,28 +323,31 @@ impl WriteLog {
             let most = ring
                 .iter()
                 .enumerate()
-                .map(|(at, e)| (ring.iter().filter(|o| o.peer == e.peer).count(), at))
+                .map(|(at, k)| (ring.iter().filter(|o| o.entry.peer == k.entry.peer).count(), at))
                 .max_by_key(|(held, at)| (*held, core::cmp::Reverse(*at)))
                 .map_or(0, |(_, at)| at);
             ring.remove(most);
         }
         self.made += 1;
-        ring.push_back(Entry {
-            seq: self.made,
-            uptime_ms,
-            peer,
-            attempt,
-            times: 1,
+        ring.push_back(Kept {
+            seen,
+            entry: Entry {
+                seq: self.made,
+                uptime_ms,
+                peer,
+                attempt,
+                times: 1,
+            },
         });
     }
 
-    /// The entries, newest first: by the time of the latest attempt, and
-    /// among those of one millisecond by which began later.
+    /// The entries, newest first: by the latest attempt each saw, in the
+    /// order the attempts came, so two in one millisecond keep theirs.
     #[must_use]
     pub fn newest_first(&self) -> Vec<&Entry> {
-        let mut all: Vec<&Entry> = self.written.iter().chain(&self.refused).collect();
-        all.sort_by_key(|e| core::cmp::Reverse((e.uptime_ms, e.seq)));
-        all
+        let mut all: Vec<&Kept> = self.written.iter().chain(&self.refused).collect();
+        all.sort_by_key(|k| core::cmp::Reverse(k.seen));
+        all.into_iter().map(|k| &k.entry).collect()
     }
 
     #[must_use]
@@ -416,6 +464,7 @@ pub fn json(log: &WriteLog, shares: &[Share], uptime_ms: u64, clock_offset_ms: O
                 "unix_ms": clock_offset_ms.map(|o| o.saturating_add(e.uptime_ms)),
                 "peer": e.peer.map(peer_text),
                 "function": a.function,
+                "by": if a.function == JSON_WRITE { "api" } else { "modbus" },
                 "table": a.table.word(),
                 "address": a.address,
                 "count": a.count,
@@ -424,8 +473,9 @@ pub fn json(log: &WriteLog, shares: &[Share], uptime_ms: u64, clock_offset_ms: O
                 "more": a.more,
                 "data": a.data(),
                 "result": if a.refused.is_some() { "refused" } else { "written" },
-                "exception": a.refused,
-                "why": a.refused.map(why),
+                // A Modbus exception code; a write over the API has none.
+                "exception": a.refused.filter(|_| a.function != JSON_WRITE),
+                "why": a.refused.map(if a.function == JSON_WRITE { why_api } else { why }),
                 "times": e.times,
             })
         })
@@ -482,7 +532,7 @@ pub fn page(log: &WriteLog, shares: &[Share], uptime_ms: u64, clock_offset_ms: O
     let mut body = String::from(PAGE_HEAD);
     if log.is_empty() {
         body.push_str(
-            "<p>Nothing has tried to change a shared value over Modbus since this Skipper started. The list \
+            "<p>Nothing has tried to change a shared value since this Skipper started. The list \
              begins again at every start.</p>",
         );
         body.push_str(PAGE_FOOT);
@@ -490,9 +540,10 @@ pub fn page(log: &WriteLog, shares: &[Share], uptime_ms: u64, clock_offset_ms: O
     }
     let _ = write!(
         body,
-        "<p>The latest attempts to change a shared value over Modbus TCP, newest first: what was asked \
-         for, and the address it came from. Modbus has no sign-in, so the address is all this Skipper \
-         knows of a writer. A request repeated from one address is one row, counted under Times. The \
+        "<p>The latest attempts to change a shared value, newest first: what was asked for, and the \
+         address it came from. Under Function, a number is the Modbus function of a write over Modbus \
+         TCP, and web is a write from a screen over this Skipper's own API. A write needs no sign-in unless \
+         the value is locked, so the address is all this Skipper knows of a writer. A request repeated from one address is one row, counted under Times. The \
          list keeps up to {KEPT} rows of what was written and {KEPT_REFUSED} of what was refused, in \
          memory, and begins again at every start{}.</p>\
          <table><tr><th>When</th><th>From</th><th>Asked for</th><th>Table</th><th>Address</th>\
@@ -511,7 +562,13 @@ pub fn page(log: &WriteLog, shares: &[Share], uptime_ms: u64, clock_offset_ms: O
         };
         let result = match a.refused {
             None => "written".to_string(),
+            Some(code) if a.function == JSON_WRITE => alloc::format!("refused: {}", why_api(code)),
             Some(code) => alloc::format!("refused (exception {code:02}): {}", why(code)),
+        };
+        let function = if a.function == JSON_WRITE {
+            "web".to_string()
+        } else {
+            a.function.to_string()
         };
         let _ = write!(
             body,
@@ -522,7 +579,7 @@ pub fn page(log: &WriteLog, shares: &[Share], uptime_ms: u64, clock_offset_ms: O
             a.table.word(),
             a.address,
             a.count,
-            a.function,
+            function,
             e.times,
         );
     }

@@ -28,6 +28,7 @@ use helmsman_nodecore::restart::Cause;
 use helmsman_nodecore::runstate;
 use helmsman_nodecore::sequence::{Sequence, Ticket};
 use helmsman_nodecore::settings::{Net, Settings};
+use helmsman_nodecore::writelog::WriteLog;
 use helmsman_nodecore::zeros::{Kind, Zeros};
 
 use crate::bind;
@@ -188,6 +189,8 @@ pub struct Live {
     pub ip: Option<[u8; 4]>,
     pub check: Check,
     pub clock_offset_ms: Option<u64>,
+    /// The writes to shared values that came over the API.
+    pub writes: WriteLog,
 }
 
 impl Default for Live {
@@ -214,6 +217,7 @@ impl Default for Live {
             ip: None,
             check: Check::default(),
             clock_offset_ms: None,
+            writes: WriteLog::new(),
         }
     }
 }

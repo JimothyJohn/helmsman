@@ -445,7 +445,9 @@ fn a_request_the_node_turns_away_itself_meets_no_fault() {
             ("PUT", "/api/modules/other", OTHER),
             ("POST", "/api/io_map/check", MAP),
             ("PUT", "/api/io_map", MAP_2),
-            ("POST", "/api/modules/press/stop", ""),
+            // A Stop needs no token (docs/EDGE.md, Nick 2026-12-13), so
+            // it is no request the node turns away: Restart stands in.
+            ("POST", "/api/modules/press/restart", ""),
         ] {
             assert_eq!(
                 sim.ask(method, path, token, text, body).status,

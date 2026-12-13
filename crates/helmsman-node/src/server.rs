@@ -292,6 +292,11 @@ async fn perform(effect: Effect, ctx: &Ctx) -> Response {
                 page,
             )
         }
+        // This board shares no values: the router finds no share to name.
+        Effect::WriteShare { .. } => Response::error(
+            409,
+            "this board shares no values, so there is none to change. Nothing was changed.",
+        ),
         Effect::SaveIoMap { text, page } => {
             let Some(taken) = take_list(ctx, Job::Map(text.clone())) else {
                 // A store that no longer reads is the truer cause.
