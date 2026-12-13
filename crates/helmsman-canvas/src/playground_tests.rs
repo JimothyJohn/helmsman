@@ -3737,7 +3737,7 @@ fn only_a_bool_input_gets_the_default() {
     let s = Session::new(
         "PROGRAM p\nVAR_INPUT x : BOOL; END_VAR\nVAR_OUTPUT run : BOOL; END_VAR\nVAR enable : BOOL; END_VAR\nEND_PROGRAM\n",
     );
-    assert_eq!(s.inputs().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["x"]);
+    assert_eq!(s.inputs().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["X"]);
     assert!(s.outputs().all(|p| p.value == b(false)), "an output is not an input");
 }
 
