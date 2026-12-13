@@ -652,6 +652,10 @@ impl App {
         // and Enter come in one frame, so the P after it opened Proposals
         // (the tester's find, 2026-11-26).
         let typing = ctx.egui_wants_keyboard_input();
+        // A menu, popup or question open as the frame began owns its Enter.
+        let covered = egui::Popup::is_any_open(&ctx)
+            || ctx.any_popup_open()
+            || ctx.memory(|m| m.top_modal_layer().is_some());
         hotkeys::swallow_text(&ctx);
         glyphs::set_hotkeys(&ctx, self.chrome.hotkeys);
         let now = ctx.input(|i| i.time);
@@ -937,6 +941,7 @@ impl App {
             }
         }
         self.space_key(&ctx);
+        self.enter_key(&ctx, typing || covered);
         self.tour_ui(&ctx);
         self.box_popup(&ctx, now);
         self.confirm_ui(&ctx, now);
@@ -997,6 +1002,48 @@ impl App {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// Enter (Nick, 2026-12-12: "Pressing enter should stop the
+    /// program"): in the simulation, a new plain Enter is the Stop glyph
+    /// (Shift+F8), and it never starts anything. It is not the program's
+    /// when something else has it: a field or button that had the keyboard
+    /// as the frame began (`taken`, with a menu, popup or question open
+    /// then), one open now, or the Describe tab, which consumes the Enter
+    /// that answers a question or deploys ([`crate::instruct`]) before
+    /// this runs. A box is untouched: Space asks there.
+    fn enter_key(&mut self, ctx: &egui::Context, taken: bool) {
+        if taken
+            || self.source != Source::Sim
+            || self.screen == Screen::Proposals
+            || ctx.egui_wants_keyboard_input()
+            || egui::Popup::is_any_open(ctx)
+            || ctx.any_popup_open()
+            || ctx.memory(|m| m.top_modal_layer().is_some())
+        {
+            return;
+        }
+        let new = crate::instruct::new_press(ctx).0;
+        let enter = ctx.input(|i| {
+            i.events.iter().any(|e| {
+                matches!(
+                    e,
+                    egui::Event::Key {
+                        key: egui::Key::Enter,
+                        pressed: true,
+                        repeat: false,
+                        modifiers,
+                        ..
+                    } if modifiers.is_none()
+                )
+            })
+        });
+        let stoppable = self.sim.as_ref().is_some_and(|s| {
+            s.session.build.is_some() && s.session.state() != crate::playground::RunState::Stopped
+        });
+        if new && enter && stoppable {
+            self.act(Action::Stop, ctx);
         }
     }
 
