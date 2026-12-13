@@ -2,7 +2,7 @@
 //! /api/registers/{name}`), for a screen that is not a Modbus master: the
 //! Monitor on a phone, a web panel. It passes the guards a Modbus write
 //! passes (docs/EDGE.md, "Guarding what an HMI may change"): only a
-//! `coil` or `hr` share the running program takes as an input, only
+//! `coil` or `hr` share the loaded program takes as an input, only
 //! inside its `min=` and `max=`. One thing differs: a `locked` share,
 //! which no Modbus write may change, takes this write when the request
 //! carries the node's token.
@@ -35,10 +35,14 @@ pub struct Decided {
 fn slot(share: &Share, body: &[u8]) -> Result<[u8; 4], String> {
     let name = &share.name;
     let Ok(Json::Object(mut obj)) = serde_json::from_slice::<Json>(body) else {
-        return Err(String::from("want {\"value\": ...}"));
+        return Err(String::from(
+            "the request's body must be {\"value\": ...}, with true, false or a number as the value",
+        ));
     };
     let (1, Some(v)) = (obj.len(), obj.remove("value")) else {
-        return Err(String::from("want {\"value\": ...} and nothing else"));
+        return Err(String::from(
+            "the request's body must be {\"value\": ...} and nothing else, with true, false or a number as the value",
+        ));
     };
     let mut raw = [0u8; 4];
     match (share.ty, share.fmt, v) {
@@ -56,7 +60,7 @@ fn slot(share: &Share, body: &[u8]) -> Result<[u8; 4], String> {
         }
         (Ty::Real, ..) => return Err(alloc::format!("{name} is a real: value is a number")),
         (Ty::Int, fmt, Json::Number(n)) => {
-            let fits = n.as_i64().and_then(|i| match fmt {
+            let fits = whole(&n).and_then(|i| match fmt {
                 Some(Fmt::I16) => i16::try_from(i).ok().map(|x| i32::from(x).to_le_bytes()),
                 Some(Fmt::I32) => i32::try_from(i).ok().map(i32::to_le_bytes),
                 Some(Fmt::U32) => u32::try_from(i).ok().map(u32::to_le_bytes),
@@ -69,7 +73,9 @@ fn slot(share: &Share, body: &[u8]) -> Result<[u8; 4], String> {
                     Some(Fmt::U32) => (0, i64::from(u32::MAX)),
                     _ => (0, i64::from(u16::MAX)),
                 };
-                return Err(alloc::format!("{name} is a whole number from {least} to {most}"));
+                return Err(alloc::format!(
+                    "{name} takes a whole number from {least} to {most}, and the value sent is not one"
+                ));
             };
             raw = bytes;
             // A 16-bit slot holds two bytes; the rest stays 0 as the
@@ -82,6 +88,20 @@ fn slot(share: &Share, body: &[u8]) -> Result<[u8; 4], String> {
         (Ty::Int, ..) => return Err(alloc::format!("{name} is a whole number: value is an integer")),
     }
     Ok(raw)
+}
+
+/// The whole number `n` is: `12`, and `12.0` or `1.2e1` too, because a
+/// screen that keeps every number as a float sends those. Not `12.5`.
+fn whole(n: &serde_json::Number) -> Option<i64> {
+    if let Some(i) = n.as_i64() {
+        return Some(i);
+    }
+    // Every format here fits 32 bits, which an f64 holds exactly.
+    let x = n.as_f64().filter(|x| x.abs() <= 4_294_967_295.0)?;
+    #[allow(clippy::cast_possible_truncation)] // in range, checked above
+    let i = x as i64;
+    #[allow(clippy::cast_precision_loss, clippy::float_cmp)] // exact below 2^53
+    (i as f64 == x).then_some(i)
 }
 
 /// `50 to 500 g`, `at least 50 g`, `at most 500 g`.

@@ -23,7 +23,7 @@
 //! GET  /api/signals  /api/devices  /api/io_map  /api/site  /api/node  /api/settings
 //! GET  /registers  /api/registers  /api/registers.csv   the shared values as an outside HMI reads them: a page, JSON, CSV
 //! PUT  /api/registers/{name}     WriteShare {"value": true | 12 | 3.5}: a shared value the running program takes as an input, inside its limits; open, and the token for a `locked` one; 404 no such share, 400 not a value of its kind, 409 read-only, 401/403 locked, 422 outside its limits; logged
-//! GET  /writes  /api/writes       ReadWrites: who tried to change a shared value over Modbus TCP and what came of it, newest first (a page, JSON)
+//! GET  /writes  /api/writes       ReadWrites: who tried to change a shared value, over Modbus TCP or this API, and what came of it, newest first (a page, JSON)
 //! PUT  /api/settings              token: SaveSettings from JSON
 //! PUT  /api/io_map                token: SaveIoMap from {"text"} or text/plain; 422 names the bad line; 409 until the check of that text passed
 //! POST /api/io_map/check          token: CheckIoMap: the node asks every device of the map (202; poll the GET)
@@ -162,6 +162,18 @@ fn authorize(token: Option<&str>, settings: &Settings) -> Result<(), Response> {
     }
 }
 
+/// Whether a request that carries no token came from a web page without
+/// the header Helmsman's own page sends (`X-Helmsman-Request`). A browser
+/// names the page's `Origin` on every such request, and a form or a
+/// `no-cors` fetch on some other page cannot add the header, so this is
+/// a page the person did not mean to control the machine with. A panel
+/// or a script that is no browser sends no `Origin` and is not asked.
+fn from_a_form(req: &Request) -> bool {
+    req.header("origin").is_some() && req.header("x-helmsman-request").is_none()
+}
+
+const FROM_A_FORM: &str = "this request came from a web page that is not Helmsman's, and it carried no token, so the Skipper did not act on it. Nothing was changed.";
+
 fn module_named<'a>(view: &'a NodeView, name: &str) -> Option<&'a api::ModuleView> {
     view.module.as_ref().filter(|m| m.name == name)
 }
@@ -287,10 +299,14 @@ fn control(req: &Request, view: &NodeView, settings: &Settings, name: &str, acti
     // Anyone on the network may stop the machine (Nick,
     // 2026-12-13: an operator at a screen with no sign-in must be
     // able to); starting it again takes the token.
+    let token = authorize(req.bearer(), settings);
     if action != Control::Stop
-        && let Err(e) = authorize(req.bearer(), settings)
+        && let Err(e) = token
     {
         return Outcome::Reply(e);
+    }
+    if token.is_err() && from_a_form(req) {
+        return Outcome::Reply(Response::error(403, FROM_A_FORM));
     }
     // A Stop stops whatever is loaded, whatever name it was sent
     // with; Run and Restart need the program's name, and a list
@@ -320,11 +336,14 @@ fn control(req: &Request, view: &NodeView, settings: &Settings, name: &str, acti
 fn register_put(req: &Request, view: &NodeView, settings: &Settings, name: &str) -> Outcome {
     let Ok(map) = crate::iomap::parse(&view.io_map) else {
         return Outcome::Reply(Response::error(
-            500,
-            "the Skipper's I/O list does not parse, so it shares no values. Nothing was changed.",
+            409,
+            "the Skipper's I/O list cannot be read, so it shares no values: check the list on the Skipper's page. Nothing was changed.",
         ));
     };
     let token = authorize(req.bearer(), settings);
+    if token.is_err() && from_a_form(req) {
+        return Outcome::Reply(Response::error(403, FROM_A_FORM));
+    }
     match crate::sharewrite::decide(&map.shares, &view.shares, name, &req.body, &token) {
         Ok(d) => Outcome::Effect(Effect::WriteShare {
             attempt: d.attempt,

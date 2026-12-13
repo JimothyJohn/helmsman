@@ -217,7 +217,7 @@ pub fn registers_json(view: &NodeView) -> Json {
                 "access": r.access,
                 "bound": r.bound,
                 "write": r.write,
-                "value": value(r.value),
+                "value": held(r.value),
                 "read_fc": r.read_fc(),
                 "write_fc": r.write_fc(),
             })
@@ -471,6 +471,20 @@ pub fn module_detail(m: &ModuleView) -> Json {
     j["source"] = json!(m.source);
     j["manifest"] = Json::Null;
     j
+}
+
+/// A shared value as a screen shows it: a real through the shortest text
+/// of the 32 bits the node holds it in, so 0.1 reads 0.1 and not those
+/// bits' digits as an f64 (the write log says a value the same way).
+fn held(v: Option<SignalValue>) -> Json {
+    match v {
+        #[allow(clippy::cast_possible_truncation)] // every real on a node is 32 bits
+        Some(SignalValue::Real(x)) if x.is_finite() => (x as f32)
+            .to_string()
+            .parse::<f64>()
+            .map_or(Json::Null, |f| json!(f)),
+        other => value(other),
+    }
 }
 
 fn value(v: Option<SignalValue>) -> Json {

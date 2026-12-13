@@ -1041,6 +1041,28 @@ fn a_repeat_anywhere_counts_up_and_becomes_the_newest() {
     assert_eq!(log.dropped(), 0);
 }
 
+/// The same within one millisecond: two panels on one switch write
+/// within a millisecond of each other, and the repeat seen last is still
+/// the newest, in the list and in the JSON (found by the stand-in's
+/// `a_repeated_locked_attempt_is_one_row`, round 2, 2026-12-13).
+#[test]
+fn a_repeat_in_the_same_millisecond_still_becomes_the_newest() {
+    let mut log = WriteLog::new();
+    log.push(41, PEER, att(8, 0, None));
+    log.push(41, PEER, att(9, 0, None));
+    log.push(41, PEER, att(8, 0, None));
+    assert_eq!(addresses(&log), [8, 9], "the repeat of 8 came last");
+    let shares = shares();
+    let j = writelog::json(&log, &shares, 50, None);
+    let order: Vec<_> = j["writes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["address"].as_u64().unwrap())
+        .collect();
+    assert_eq!(order, [8, 9], "{j}");
+}
+
 #[test]
 fn a_flood_of_one_refused_request_pushes_nothing_out() {
     let mut log = WriteLog::new();
@@ -1263,6 +1285,7 @@ fn the_json_is_newest_first_with_the_fields_the_doc_names() {
         "unix_ms",
         "peer",
         "function",
+        "by",
         "table",
         "address",
         "count",
@@ -1280,6 +1303,8 @@ fn the_json_is_newest_first_with_the_fields_the_doc_names() {
         let mut keys: Vec<_> = e.as_object().unwrap().keys().map(String::as_str).collect();
         keys.sort_unstable();
         assert_eq!(keys, want, "{e}");
+        // docs/EDGE.md, "The write log": a Modbus write has `by` "modbus".
+        assert_eq!(e["by"], "modbus", "{e}");
         assert_eq!(e["unix_ms"], Json::Null, "no clock set: {e}");
         assert_eq!(
             e["names"].as_array().unwrap().len(),
@@ -1300,7 +1325,7 @@ fn the_json_is_newest_first_with_the_fields_the_doc_names() {
     assert_eq!(
         w[1],
         json!({
-            "seq": 3, "uptime_ms": 3_000, "unix_ms": null, "peer": "255.255.255.255", "function": 16,
+            "seq": 3, "uptime_ms": 3_000, "unix_ms": null, "peer": "255.255.255.255", "function": 16, "by": "modbus",
             "table": "hr", "address": 20, "count": 2, "names": ["fill_weight"], "values": [999.0],
             "more": 0, "data": [hi, lo], "result": "refused", "exception": 3,
             "why": writelog::why(3), "times": 1,

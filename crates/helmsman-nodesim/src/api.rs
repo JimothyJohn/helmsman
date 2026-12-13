@@ -17,10 +17,12 @@ use helmsman_nodecore::api;
 use helmsman_nodecore::check::Check;
 use helmsman_nodecore::http::{self, Read as HttpRead, Response};
 use helmsman_nodecore::ioplan;
+use helmsman_nodecore::modbus_server::ShareWrite;
 use helmsman_nodecore::program::Found;
 use helmsman_nodecore::router::{self, Control, Effect, Outcome};
 use helmsman_nodecore::runstate::Why;
 use helmsman_nodecore::sequence::{Answer, Ask, Refused, Save, Sequence, Ticket};
+use helmsman_nodecore::writelog::Attempt;
 use helmsman_nodecore::zeros::Took;
 
 use crate::node::{Boot, Job, Live, LogEntry, Mode, Sim, Step, lock, view};
@@ -398,6 +400,19 @@ fn store_read<R>(sim: &Sim, boot: &Boot, f: impl FnOnce(&crate::flash::Flash) ->
     Some(f(&lock(&sim.flash)))
 }
 
+/// Commits a write to a shared value, if it was approved, and lists the
+/// attempt in the write log either way.
+fn write_share(boot: &Arc<Boot>, peer: Option<[u8; 4]>, attempt: Attempt, write: Option<ShareWrite>) {
+    let at = boot.uptime_ms();
+    boot.with(|live| {
+        if let Some(w) = write {
+            let shares = live.shares.clone();
+            live.out.bank.apply(&shares, &[w]);
+        }
+        live.writes.push(at, peer, attempt);
+    });
+}
+
 /// Carries an effect out (server.rs:247-318); the reply, or `None` for a
 /// request the test tool drops (closed unanswered, not carried out) or one
 /// the node went down under.
@@ -495,14 +510,7 @@ fn perform(sim: &Arc<Sim>, boot: &Arc<Boot>, effect: Effect, peer: Option<[u8; 4
             write,
             reply,
         } => {
-            let at = boot.uptime_ms();
-            boot.with(|live| {
-                if let Some(w) = write {
-                    let shares = live.shares.clone();
-                    live.out.bank.apply(&shares, &[w]);
-                }
-                live.writes.push(at, peer, attempt);
-            });
+            write_share(boot, peer, attempt, write);
             reply
         }
         Effect::SaveIoMap { text, page } => save_io_map(sim, boot, &text, page, &gate)?,
