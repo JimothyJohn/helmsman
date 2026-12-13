@@ -21,6 +21,7 @@
 //! PUT  /api/time                  token: SetTime {"unix_ms": <ms since 1970>}: the node's wall clock (RAM only, set again after a restart); 400 for a non-number, 0 or a date outside 2020..2100
 //! GET  /api/signals  /api/devices  /api/io_map  /api/site  /api/node  /api/settings
 //! GET  /registers  /api/registers  /api/registers.csv   the shared values as an outside HMI reads them: a page, JSON, CSV
+//! GET  /writes  /api/writes       ReadWrites: who tried to change a shared value over Modbus TCP and what came of it, newest first (a page, JSON)
 //! PUT  /api/settings              token: SaveSettings from JSON
 //! PUT  /api/io_map                token: SaveIoMap from {"text"} or text/plain; 422 names the bad line; 409 until the check of that text passed
 //! POST /api/io_map/check          token: CheckIoMap: the node asks every device of the map (202; poll the GET)
@@ -43,6 +44,7 @@ use crate::iomap::{Dir, Point, Ty};
 use crate::ota;
 use crate::sequence::Refused;
 use crate::settings::Settings;
+use crate::writelog::{self, WriteLog};
 
 /// What the firmware must do before the reply.
 #[derive(Debug, Clone, PartialEq)]
@@ -86,6 +88,10 @@ pub enum Effect {
     /// Set the wall clock to `unix_ms` now ([`time_set`]); the firmware
     /// keeps `unix_ms` minus its uptime, in RAM.
     SetTime { unix_ms: u64 },
+    /// Answer with the node's write log ([`writes`]): the page when
+    /// `page` is set, else the JSON. The log is the firmware's, since
+    /// only it sees the Modbus connections.
+    ReadWrites { page: bool },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -241,13 +247,15 @@ pub fn handle(req: &Request, view: &NodeView, settings: &Settings) -> Outcome {
             "text/csv; charset=utf-8",
             api::registers_csv(view).into_bytes(),
         )),
+        ("GET", ["writes"]) => Outcome::Effect(Effect::ReadWrites { page: true }),
+        ("GET", ["api", "writes"]) => Outcome::Effect(Effect::ReadWrites { page: false }),
         ("GET", ["api", "site"]) => Outcome::Reply(Response::json(200, &api::site(view, settings))),
         ("GET", ["api", "node"]) => Outcome::Reply(Response::json(200, &api::node(view, settings))),
         ("GET", ["api", "settings"]) => Outcome::Reply(Response::json(200, &api::settings_json(settings))),
         ("PUT", ["api", "settings"]) => settings_put(req, settings),
         ("GET", ["api", ..]) => Outcome::Reply(Response::error(
             404,
-            "not on a node (a node serves modules, events, signals, devices, io_map, registers, site, node, settings)",
+            "not on a node (a node serves modules, events, signals, devices, io_map, registers, writes, site, node, settings)",
         )),
         ("GET", _) => Outcome::Reply(Response::error(404, "not found")),
         _ => Outcome::Reply(Response::error(405, "method not allowed")),
@@ -310,6 +318,18 @@ fn time_put(req: &Request, settings: &Settings) -> Outcome {
         return Outcome::Reply(Response::error(400, "unix_ms is a time between 2020 and 2100"));
     }
     Outcome::Effect(Effect::SetTime { unix_ms: ms })
+}
+
+/// The reply to an [`Effect::ReadWrites`]: `log` as the firmware holds it
+/// now, `uptime_ms` its uptime and `clock_offset_ms` what a
+/// [`Effect::SetTime`] left, if one came.
+#[must_use]
+pub fn writes(log: &WriteLog, uptime_ms: u64, clock_offset_ms: Option<u64>, page: bool) -> Response {
+    if page {
+        Response::html(200, writelog::page(log, uptime_ms, clock_offset_ms))
+    } else {
+        Response::json(200, &writelog::json(log, uptime_ms, clock_offset_ms))
+    }
 }
 
 /// The reply to an [`Effect::SetTime`] the firmware has applied.

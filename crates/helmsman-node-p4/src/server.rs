@@ -313,6 +313,11 @@ async fn perform(effect: Effect, ctx: &Ctx) -> Response {
             });
             router::time_set(unix_ms)
         }
+        Effect::ReadWrites { page } => {
+            // A copy under the lock, the reply built outside it.
+            let (log, offset) = state::with(ctx.shared, |live| (live.writes.clone(), live.clock_offset_ms));
+            router::writes(&log, embassy_time::Instant::now().as_millis(), offset, page)
+        }
         Effect::SaveIoMap { text, page } => save_io_map(text, page, ctx).await,
     }
 }

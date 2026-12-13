@@ -20,12 +20,13 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use embassy_futures::yield_now;
-use embassy_net::Stack;
+use embassy_net::{IpAddress, Stack};
 use embassy_net::tcp::TcpSocket;
 use embassy_time::{Duration, Timer, with_timeout};
 use embedded_io_async::Write;
 use esp_println::println;
 use helmsman_nodecore::modbus_server::{self, Head, MAX_FRAME};
+use helmsman_nodecore::writelog;
 
 use crate::state::{self, Shared};
 
@@ -114,8 +115,22 @@ async fn answer(socket: &mut TcpSocket<'_>, ctx: &Ctx, request: &[u8]) -> bool {
     let Some(reply) = modbus_server::serve(ctx.shares, &bank, request) else {
         return false;
     };
-    if !reply.writes.is_empty() {
-        state::with(ctx.shared, |live| live.out.bank.apply(ctx.shares, &reply.writes));
+    // Every write request goes in the log, refused or not, with the
+    // address it came from: Modbus has no other name for a writer.
+    let attempt = writelog::attempt(ctx.shares, request, &reply.frame).map(|a| {
+        let peer = match socket.remote_endpoint().map(|e| e.addr) {
+            Some(IpAddress::Ipv4(a)) => a.octets(),
+            _ => [0; 4],
+        };
+        (embassy_time::Instant::now().as_millis(), peer, a)
+    });
+    if !reply.writes.is_empty() || attempt.is_some() {
+        state::with(ctx.shared, |live| {
+            live.out.bank.apply(ctx.shares, &reply.writes);
+            if let Some((at, peer, a)) = attempt {
+                live.writes.push(at, peer, a);
+            }
+        });
     }
     matches!(
         with_timeout(WRITE_TIMEOUT, socket.write_all(&reply.frame)).await,

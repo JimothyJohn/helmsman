@@ -1378,10 +1378,41 @@ address plus one, the data model's count (App §4.4). `access` is `read`,
 `read/write` (a `coil` or `hr` the running program takes as an input) or
 `locked`. All three are open reads, as the node's other reads are.
 
-**Not built yet** (TODO.md, "HMI"): a log of who wrote what, a way to
-change a locked value with the Skipper's token, the same list and writes
-over JSON for the Monitor, picking the next free address in the page's
-map editor, and the EtherNet/IP adapter.
+**The write log.** Every Modbus write request the Skipper answers goes
+into a list it keeps, refused or written: when, the IPv4 address the
+connection came from, the function, the table, the first address and the
+count as the request carried them, the shared values that range reaches
+(four names, then a count of the rest), and for a refusal the exception
+with what it means here. Modbus has no sign-in, so the address is all the
+Skipper knows of a writer; an address can be set by anyone on the network,
+so the log says where to look, and proves nothing about who.
+
+- `GET /writes`: a page to read, newest first;
+- `GET /api/writes`: the same as JSON: `uptime_ms`, `kept`, `dropped`, and
+  `writes`, each with `seq`, `uptime_ms`, `unix_ms` (null until the
+  Skipper's clock was set, `PUT /api/time`), `peer`, `function`, `table`,
+  `address`, `count`, `names`, `more`, `result` (`written` or `refused`),
+  `exception`, `why` and `times`.
+
+Both are open reads. The list holds the last 64 entries in memory and
+begins again at every start; nothing of it is on flash. The same request
+from the same address with the same result, repeated, counts up `times`
+on its entry, so a panel that writes one value every cycle takes one
+entry and does not push the others out. A panel that alternates two
+requests does fill it: 64 is what the log remembers, and `dropped` says
+how many went. Reads are not logged, and a frame the server drops
+without an answer (a wrong protocol id, a cut frame) is not either. The
+ESP32 board and helmsman-nodesim serve no Modbus, and answer both routes
+with an empty list.
+
+A map that uses the share options, and these routes, need this firmware
+or a later one: an older Skipper refuses a `share` line with an option
+it does not know, so update the Skipper before deploying such a map.
+
+**Not built yet** (TODO.md, "HMI"): a way to change a locked value with
+the Skipper's token, the same list and writes over JSON for the Monitor,
+picking the next free address in the page's map editor, and the
+EtherNet/IP adapter.
 
 ### Updating a node without a cable (2026-11-18)
 

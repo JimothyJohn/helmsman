@@ -21,6 +21,7 @@ use helmsman_nodecore::program::Found;
 use helmsman_nodecore::router::{self, Control, Effect, Outcome};
 use helmsman_nodecore::runstate::Why;
 use helmsman_nodecore::sequence::{Answer, Ask, Refused, Save, Sequence, Ticket};
+use helmsman_nodecore::writelog::WriteLog;
 use helmsman_nodecore::zeros::Took;
 
 use crate::node::{Boot, Job, Live, LogEntry, Mode, Sim, Step, lock, view};
@@ -478,6 +479,11 @@ fn perform(sim: &Arc<Sim>, boot: &Arc<Boot>, effect: Effect) -> Option<Response>
             let up = boot.uptime_ms();
             boot.with(|live| live.clock_offset_ms = Some(unix_ms.saturating_sub(up)));
             router::time_set(unix_ms)
+        }
+        // The stand-in serves no Modbus, so nothing can have written.
+        Effect::ReadWrites { page } => {
+            let offset = boot.with(|live| live.clock_offset_ms);
+            router::writes(&WriteLog::new(), boot.uptime_ms(), offset, page)
         }
         Effect::SaveIoMap { text, page } => save_io_map(sim, boot, &text, page, &gate)?,
     };
