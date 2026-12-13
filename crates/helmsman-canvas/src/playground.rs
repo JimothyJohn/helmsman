@@ -328,25 +328,26 @@ fn momentary(name: &str) -> bool {
 /// Names that read as a run permissive: a toggle that lets the program
 /// run, which starts on in the simulation (Nick, 2026-12-13) so a new
 /// program moves without a click. Start and stop are push buttons and
-/// never match.
+/// never match. `ready` counts only as the whole name: `part_ready` and
+/// its kind are sensors, which start off.
 fn permissive(name: &str) -> bool {
     if momentary(name) {
         return false;
     }
     let n = name.to_ascii_lowercase();
-    [
-        "run",
-        "enable",
-        "enabled",
-        "en",
-        "auto",
-        "ready",
-        "permit",
-        "permissive",
-        "allow",
-    ]
-    .iter()
-    .any(|w| n == *w || n.starts_with(&format!("{w}_")) || n.ends_with(&format!("_{w}")))
+    n == "ready"
+        || [
+            "run",
+            "enable",
+            "enabled",
+            "en",
+            "auto",
+            "permit",
+            "permissive",
+            "allow",
+        ]
+        .iter()
+        .any(|w| n == *w || n.starts_with(&format!("{w}_")) || n.ends_with(&format!("_{w}")))
 }
 
 fn widget(name: &str, ty: Ty) -> Widget {
