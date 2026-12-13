@@ -191,16 +191,21 @@ impl Skipper {
             );
         }
         head.push_str("\r\n");
-        let mut s = TcpStream::connect(self.api).unwrap();
+        let Ok(mut s) = TcpStream::connect(self.api) else {
+            return (0, NO_ANSWER.into());
+        };
         s.set_read_timeout(Some(LIMIT)).unwrap();
-        s.write_all(head.as_bytes()).unwrap();
-        s.write_all(body).unwrap();
+        if s.write_all(head.as_bytes()).and_then(|()| s.write_all(body)).is_err() {
+            return (0, NO_ANSWER.into());
+        }
         let mut out = Vec::new();
         let _ = s.read_to_end(&mut out);
         let raw = String::from_utf8_lossy(&out).into_owned();
-        let (h, b) = raw
-            .split_once("\r\n\r\n")
-            .unwrap_or_else(|| panic!("{method} {path}: no reply head: {raw:?}"));
+        // Closed with no reply: what a browser's fetch reports as no
+        // answer (status 0).
+        let Some((h, b)) = raw.split_once("\r\n\r\n") else {
+            return (0, NO_ANSWER.into());
+        };
         (h[9..12].parse().unwrap(), b.to_string())
     }
 
@@ -299,6 +304,8 @@ struct Rig {
     heard: f64,
     /// Every other call the page made to the Skipper ("METHOD /url").
     others: Vec<String>,
+    /// The values stream stays open and says nothing.
+    quiet: bool,
 }
 
 impl Rig {
@@ -359,6 +366,7 @@ impl Rig {
             held: Vec::new(),
             heard: 0.0,
             others: Vec::new(),
+            quiet: false,
         };
         r.frame(vec![]);
         r.frame(vec![]);
@@ -427,7 +435,9 @@ impl Rig {
             // Page time runs ahead of the Skipper's clock: wait for its
             // next event once the page has gone a quarter second without
             // one, so the stream is as live on the page as it is.
-            if got.is_empty()
+            if self.quiet {
+                got.clear();
+            } else if got.is_empty()
                 && self.time - self.heard > 0.25
                 && let Ok(e) = rx.recv_timeout(Duration::from_secs(2))
             {
@@ -1372,68 +1382,74 @@ fn h8_registers_that_stop_arriving_are_asked_for_again_within_15_s() {
     assert!(again - hung <= 16.0, "asked again {} s after an unanswered read", again - hung);
 }
 
-/// The row's words and their colours: what tells a live value from an
-/// old one, to the eye.
-fn looks(r: &mut Rig, name: &str) -> Vec<(String, egui::Color32)> {
-    let key = format!("hmi {name}");
-    r.reveal(&key);
-    let area = r.rect(&key).expand(2.0);
-    fn walk(s: &egui::Shape, area: Rect, out: &mut Vec<(String, egui::Color32)>) {
-        match s {
-            egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, area, out)),
-            egui::Shape::Text(t) if area.contains(t.visual_bounding_rect().center()) => {
-                let c = t
-                    .override_text_color
-                    .or_else(|| t.galley.job.sections.first().map(|s| s.format.color))
-                    .unwrap_or(t.fallback_color);
-                out.push((t.galley.job.text.clone(), c));
-            }
-            _ => {}
+/// What the Controls section says, from its heading on.
+fn controls_text(r: &Rig) -> String {
+    let all = r.said();
+    all.find("Controls").map_or_else(String::new, |k| all[k..].to_string())
+}
+
+/// Whether the Controls section says its values are not current.
+fn says_old(r: &Rig) -> bool {
+    let t = controls_text(r).to_lowercase();
+    ["old", "not current", "out of date", "not been read", "last read", "stale"]
+        .iter()
+        .any(|w| t.contains(w))
+}
+
+/// Taps Turn on for `run_cmd` and Yes if it asks; the writes that sent.
+fn try_turn_on(r: &mut Rig) -> Vec<(f64, String, String)> {
+    let from = r.sent.len();
+    if r.has("hmi act run_cmd") {
+        r.tap("hmi act run_cmd");
+        if r.asking() {
+            r.tap("hmi yes");
         }
     }
-    let mut out = Vec::new();
-    for c in &r.shapes {
-        walk(&c.shape, area, &mut out);
-    }
-    out
+    r.wait(0.5);
+    r.sent_since(from)
 }
 
 #[test]
-fn h8_a_value_not_read_for_20_s_does_not_look_live() {
+fn h8_registers_not_read_for_20_s_are_marked_old() {
     for net in [Net::Hang, Net::Lost] {
         let mut r = Rig::new(PHONE, true);
         r.wait(1.5);
-        let live = looks(&mut r, "fill_weight");
+        assert!(!says_old(&r), "setup: live values called old: {}", controls_text(&r));
         r.reads = net;
         r.wait(20.0);
-        let old = looks(&mut r, "fill_weight");
-        assert_ne!(
-            live, old,
-            "{net:?}: 20 s without the registers, fill_weight's row looks as it did live: {old:?}"
+        r.reveal("hmi fill_weight");
+        assert!(
+            says_old(&r),
+            "{net:?}: 20 s without an answer to /api/registers (the values stream still live), the Controls say nothing of it: {}",
+            controls_text(&r)
         );
     }
 }
 
 #[test]
-fn h8_a_value_not_read_for_20_s_is_not_offered_as_live_to_change() {
+fn h8_a_value_not_read_for_20_s_is_never_changed_without_a_sign() {
     let mut r = Rig::new(PHONE, true);
     r.wait(1.5);
     r.reads = Net::Lost;
     r.wait(20.0);
-    let open = r.has("hmi act run_cmd");
-    let mut asked = String::new();
-    if open {
-        r.tap("hmi act run_cmd");
-        if r.asking() {
-            asked = r.question();
-        }
-    }
-    let t = row(&mut r, "run_cmd");
-    let sign = ["not current", "no current", "not read", "old", "last read", "not answer", "did not answer", "no data"]
-        .iter()
-        .any(|w| t.to_lowercase().contains(w) || asked.to_lowercase().contains(w));
+    let sign = says_old(&r);
+    let sent = try_turn_on(&mut r);
     assert!(
-        !open || sign,
-        "20 s without the registers, run_cmd still offers Turn on with no sign the value is old: row {t:?}, question {asked:?}"
+        sent.is_empty() || sign,
+        "20 s without the registers, Turn on then Yes sent {sent:?} with nothing on the page saying the value is old: {}",
+        controls_text(&r)
     );
+}
+
+#[test]
+fn h8_with_the_whole_skipper_silent_the_controls_say_old_and_send_nothing() {
+    let mut r = Rig::new(PHONE, true);
+    r.wait(1.5);
+    r.reads = Net::Hang;
+    r.quiet = true;
+    r.wait(20.0);
+    r.reveal("hmi fill_weight");
+    assert!(says_old(&r), "a silent Skipper, and the Controls say nothing of it: {}", controls_text(&r));
+    let sent = try_turn_on(&mut r);
+    assert_eq!(sent, Vec::new(), "a silent Skipper's old value was written");
 }

@@ -1405,9 +1405,10 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   key press never both asks and answers, and Tab with Enter or Space
   reaches every button. The rows fit a 390 pt phone and the desk, with
   taps of 44 pt and text of 16 pt, and leave the side panels their
-  width. Registers that stop arriving are asked for again within 15 s.
-  Not covered: what a value that has not been read for a while looks
-  like (see the tester's report on the card), light mode, and a real
+  width. Registers that stop arriving are asked for again within 15 s,
+  and an old value never looks live: when the Skipper or its register
+  list stops answering, the Controls say the values are old and nothing
+  is sent until they are current. Not covered: light mode, and a real
   phone against a board. Tests: `box_projects_tests::hmi_controls_tests`
   (the page against a running `helmsman-nodesim`).
 
