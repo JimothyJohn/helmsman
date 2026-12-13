@@ -3169,6 +3169,7 @@ impl PlaygroundView {
     /// is typed ([`crate::complete`]): what its files declare, then the
     /// program's inputs and outputs.
     fn project_names(&self, ctx: &egui::Context, chrome: &mut Chrome) {
+        type Spelled = std::sync::Arc<std::collections::HashMap<String, String>>;
         let mut names = crate::complete::names_of_files(
             ctx,
             self.proj
@@ -3186,7 +3187,6 @@ impl PlaygroundView {
             h.finish()
         };
         let key = egui::Id::unique("complete-io-spellings");
-        type Spelled = std::sync::Arc<std::collections::HashMap<String, String>>;
         let spelled: Spelled = match ctx.data(|d| d.get_temp::<(u64, Spelled)>(key)) {
             Some((was, m)) if was == hash => m,
             _ => {
