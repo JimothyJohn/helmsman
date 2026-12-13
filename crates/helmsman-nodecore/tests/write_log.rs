@@ -1154,3 +1154,258 @@ fn the_page_says_how_long_ago_and_that_older_ones_went() {
     let p = writelog::page(&log, 9_500, None);
     assert!(p.contains("older attempts have gone"), "{p}");
 }
+
+// ---------------------------------------------------------------- round 2
+//
+// docs/EDGE.md as of 02ccb49b: FC 22 and FC 23 are listed, refused with
+// 01, an FC 23 by its write half; a request cut before its count is
+// listed with a count of 0 and no names; the page gives the time in UTC
+// once the clock was set.
+
+/// FC 23 carries a read range and a write range. The entry is the write
+/// half: its start, its quantity, and the shares it reaches, not those
+/// the read half reaches.
+#[test]
+fn an_fc_23_is_listed_by_its_write_half() {
+    let map = "\
+share rd_a int hr:10
+share rd_b int hr:11
+share wr_a int hr:50
+share wr_b int hr:51:i32
+";
+    let shares = iomap::parse(map).unwrap().shares;
+    let bank = ShareBank {
+        writable: u32::MAX,
+        bound: u32::MAX,
+        ..ShareBank::default()
+    };
+    // Read hr:10 x2, write hr:51 x2 (four bytes).
+    let p = vec![0x17, 0, 10, 0, 2, 0, 51, 0, 2, 4, 0, 1, 0, 2];
+    let (req, reply, a) = ask(&shares, &bank, &p);
+    let a = a.unwrap_or_else(|| panic!("{req:02X?} -> {reply:02X?} left no entry"));
+    assert_eq!(exception(&reply), Some(1), "{reply:02X?}");
+    let want = Attempt {
+        function: 0x17,
+        table: Table::Holding,
+        address: 51,
+        count: 2,
+        names: vec!["wr_b".into()],
+        more: 0,
+        refused: Some(1),
+    };
+    assert_eq!(a, want, "{req:02X?}");
+    // The write range reaches two shares, the read range none.
+    let p = vec![0x17, 0, 200, 0, 5, 0, 50, 0, 3, 6, 0, 0, 0, 0, 0, 0];
+    let a = ask(&shares, &bank, &p).2.unwrap();
+    assert_eq!(
+        (a.address, a.count, got(&a)),
+        (50, 3, (join(&["wr_a", "wr_b"]), 0)),
+        "{a:?}"
+    );
+    // Read and write ranges the same length but apart: still the write's.
+    let p = vec![0x17, 0, 10, 0, 1, 0, 50, 0, 1, 2, 0, 0];
+    let a = ask(&shares, &bank, &p).2.unwrap();
+    assert_eq!(
+        (a.address, a.count, got(&a)),
+        (50, 1, (join(&["wr_a"]), 0)),
+        "{a:?}"
+    );
+}
+
+/// FC 22 names one holding register, as FC 6 does.
+#[test]
+fn an_fc_22_is_listed_refused_with_01() {
+    let shares = shares();
+    let bank = bank();
+    let (req, reply, a) = ask(&shares, &bank, &[0x16, 0, 20, 0xFF, 0xFF, 0, 0]);
+    let a = a.unwrap_or_else(|| panic!("{req:02X?} -> {reply:02X?} left no entry"));
+    let want = Attempt {
+        function: 0x16,
+        table: Table::Holding,
+        address: 20,
+        count: 1,
+        names: vec!["fill_weight".into()],
+        more: 0,
+        refused: Some(1),
+    };
+    assert_eq!(a, want, "{reply:02X?}");
+    let j = {
+        let mut log = WriteLog::new();
+        log.push(5, PEER, a);
+        writelog::json(&log, 6, None)
+    };
+    let e = &j["writes"][0];
+    assert_eq!(
+        (&e["result"], &e["exception"], &e["why"]),
+        (
+            &Json::from("refused"),
+            &Json::from(1),
+            &Json::from(writelog::why(1))
+        ),
+        "{j}"
+    );
+}
+
+/// A write cut before its count is listed with a count of 0 and no names;
+/// cut before its address, it is not listed.
+#[test]
+fn a_write_cut_before_its_count_is_listed_with_none() {
+    let shares = shares();
+    let bank = bank();
+    for (p, address) in [
+        (vec![0x10, 0, 20], 20),
+        (vec![0x10, 0, 20, 0], 20),
+        (vec![0x0F, 0, 7], 7),
+        (vec![0x0F, 0, 7, 0], 7),
+        // FC 23: the write address is bytes 5-6 and its count 7-8.
+        (vec![0x17, 0, 10, 0, 1, 0, 20], 20),
+        (vec![0x17, 0, 10, 0, 1, 0, 20, 0], 20),
+    ] {
+        let (req, reply, a) = ask(&shares, &bank, &p);
+        let a = a.unwrap_or_else(|| panic!("{req:02X?} -> {reply:02X?} left no entry"));
+        assert_eq!(
+            (a.function, a.address, a.count, got(&a)),
+            (p[0], address, 0, (String::new(), 0)),
+            "{req:02X?}: {a:?}"
+        );
+        assert_eq!(a.refused, exception(&reply), "{a:?}");
+        assert!(a.refused.is_some(), "{a:?}");
+    }
+    for p in [
+        vec![0x16],
+        vec![0x16, 0],
+        vec![0x17, 0, 20, 0, 1],
+        vec![0x17, 0, 20, 0, 1, 0],
+    ] {
+        let (req, reply, a) = ask(&shares, &bank, &p);
+        assert_eq!(a, None, "{req:02X?} -> {reply:02X?}");
+    }
+}
+
+/// A day-by-day count from 1970, sharing nothing with a day-number
+/// formula: the oracle for `utc`.
+fn naive_utc(unix_s: u64) -> String {
+    let mut days = unix_s / 86_400;
+    let mut y = 1970;
+    loop {
+        let n = if leap(y) { 366 } else { 365 };
+        if days < n {
+            break;
+        }
+        days -= n;
+        y += 1;
+    }
+    let lens = [
+        31,
+        if leap(y) { 29 } else { 28 },
+        31,
+        30,
+        31,
+        30,
+        31,
+        31,
+        30,
+        31,
+        30,
+        31,
+    ];
+    let mut m = 0;
+    while days >= lens[m] {
+        days -= lens[m];
+        m += 1;
+    }
+    let s = unix_s % 86_400;
+    format!(
+        "{y:04}-{:02}-{:02} {:02}:{:02}:{:02} UTC",
+        m + 1,
+        days + 1,
+        s / 3600,
+        s / 60 % 60,
+        s % 60
+    )
+}
+
+#[test]
+fn utc_gives_the_civil_date_and_time() {
+    // Reference values from Python's datetime (UTC).
+    for (unix_s, text) in [
+        (0, "1970-01-01 00:00:00 UTC"),
+        (86_399, "1970-01-01 23:59:59 UTC"),
+        (68_169_600, "1972-02-29 00:00:00 UTC"),
+        (946_684_799, "1999-12-31 23:59:59 UTC"),
+        (946_684_800, "2000-01-01 00:00:00 UTC"),
+        (951_782_400, "2000-02-29 00:00:00 UTC"),
+        (951_868_799, "2000-02-29 23:59:59 UTC"),
+        (951_868_800, "2000-03-01 00:00:00 UTC"),
+        (1_709_208_000, "2024-02-29 12:00:00 UTC"),
+        (1_767_225_599, "2025-12-31 23:59:59 UTC"),
+        (1_767_225_600, "2026-01-01 00:00:00 UTC"),
+        (4_102_444_799, "2099-12-31 23:59:59 UTC"),
+        (4_107_542_399, "2100-02-28 23:59:59 UTC"),
+        (4_107_542_400, "2100-03-01 00:00:00 UTC"),
+    ] {
+        assert_eq!(writelog::utc(unix_s * 1000), text, "{unix_s} s");
+        assert_eq!(writelog::utc(unix_s * 1000 + 999), text, "{unix_s} s and 999 ms");
+    }
+    assert_eq!(writelog::utc(1_765_600_002_500), "2025-12-13 04:26:42 UTC");
+}
+
+/// Every day from 1970 to 2200, at its first and last second, against
+/// the day-by-day count.
+#[test]
+fn utc_agrees_with_a_day_by_day_count_to_2200() {
+    let end = naive_end_of(2200);
+    let mut day = 0u64;
+    while day < end {
+        for s in [day * 86_400, day * 86_400 + 43_210, day * 86_400 + 86_399] {
+            assert_eq!(writelog::utc(s * 1000), naive_utc(s), "{s} s");
+        }
+        day += 1;
+    }
+}
+
+fn naive_end_of(year: u64) -> u64 {
+    (1970..year).map(|y| if leap(y) { 366 } else { 365 }).sum()
+}
+
+/// No time a clock can be set to makes the page or `utc` panic.
+#[test]
+fn utc_takes_any_number() {
+    for ms in [
+        u64::MAX,
+        u64::MAX - 1,
+        u64::MAX / 2,
+        253_402_300_799_999,
+        253_402_300_800_000,
+    ] {
+        let t = writelog::utc(ms);
+        assert!(t.ends_with(" UTC"), "{ms}: {t}");
+    }
+    let mut log = WriteLog::new();
+    log.push(u64::MAX, PEER, att(1, None));
+    let p = writelog::page(&log, u64::MAX, Some(u64::MAX));
+    assert!(p.contains(" UTC"), "{p}");
+}
+
+#[test]
+fn the_page_gives_utc_once_the_clock_is_set_and_seconds_ago_before() {
+    let mut log = WriteLog::new();
+    log.push(2_500, PEER, att(1, None));
+    let set = writelog::page(&log, 9_500, Some(1_765_600_000_000));
+    assert!(set.contains("2025-12-13 04:26:42 UTC"), "{set}");
+    assert!(
+        !set.contains("ms since 1970") && !set.contains("1765600002500"),
+        "{set}"
+    );
+    let unset = writelog::page(&log, 9_500, None);
+    assert!(unset.contains("7 s ago") && !unset.contains("UTC"), "{unset}");
+    // The JSON keeps the number.
+    let j = writelog::json(&log, 9_500, Some(1_765_600_000_000));
+    assert_eq!(j["writes"][0]["unix_ms"], 1_765_600_002_500_u64, "{j}");
+}
+
+/// Gregorian: every fourth year, but not a century unless its number
+/// divides by 400.
+fn leap(y: u64) -> bool {
+    (y.is_multiple_of(4) && !y.is_multiple_of(100)) || y.is_multiple_of(400)
+}

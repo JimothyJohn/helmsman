@@ -894,13 +894,16 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   program above deployed, from an HMI on the plant network write
   `fill_weight` (FC 16) inside its limits, then 500.1, then write
   `recipe` (FC 6). Open `http://SKIPPER/writes` with no sign-in: three
-  rows, newest first, each with when (seconds ago, or the time once the
-  Skipper's clock was set), the address the HMI's connection came from,
+  rows, newest first, each with when (seconds ago, or the date and time
+  in UTC once the Skipper's clock was set), the address the HMI's connection came from,
   the shared values the request reached (four names, then how many
   more), the table, first address, count and function, and the result:
   `written`, or refused with its exception and what it means here (03,
   outside the limits or not whole; 02, not shared, locked or not an input
-  of the running program). The same request repeated from the same
+  of the running program). An HMI that writes with FC 22 or FC 23 is
+  listed too, refused with 01 (FC 23 by the range it writes); a request
+  for no registers, or cut before its count, is listed with a count of 0
+  and no names. The same request repeated from the same
   address with the same result counts up `Times` on its row, so a panel
   writing every cycle keeps one row. `/api/writes` is the same as JSON
   (`uptime_ms`, `kept`, `dropped`, `writes`). Reads leave nothing. A
