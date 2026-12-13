@@ -605,6 +605,11 @@ The canvas must feel alive and professionally built. The theme basics stay
   or presses it, or takes a typed number (written on Enter). On a Pi, the same click **forces** the input, for an
   engineer only: the block shows FORCED in the warning colour, a banner
   lists every force with "release all", and forces end on logout or deploy.
+  In the simulation a BOOL input named like a run permissive (`run`, `enable`,
+  `en`, `auto`, `permit`, `allow`, or with one of them as a `_` part; `ready`
+  only as the whole name, since `part_ready` is a sensor)
+  starts on when its declaration gives no initial value (2026-12-13); `:= FALSE`
+  keeps it off, and the push-button names (`start`, `stop`) are never on.
 
 ## Show Changes (Nick, 2026-11-27)
 
@@ -629,6 +634,44 @@ staged and slowly implemented specs.
   brings a new change to hold; after Stop, a failed request, a refused
   answer or a reply that is only words, it is still pending and the reply
   is shown. A pending change lives in the page; a reload drops it.
+- **Speak instead of typing** (Nick, 2026-12-12: "simply describe
+  what's happening"; `crate::dictate`). Where the browser recognises
+  speech on the device itself, a microphone is the first button at the
+  left of the Describe tab's row. A press listens (a red ring breathes
+  round the button while the microphone is open), the next press stops.
+  The words are typed at the end of the box as they are heard, the ones
+  the recogniser may still change replaced as it settles on them; the
+  box can be edited meanwhile. Speaking sends nothing: Send or Enter
+  does, as for typed text, and that stops the listening (so does a note
+  sent while the Agent works, and a question that takes the box, whose
+  answer comes first). On-device only (Nick, the same day): the
+  recogniser is asked for with `processLocally`, and a browser that
+  cannot promise it (no `SpeechRecognition.available`, no
+  `processLocally`, a page that is not a secure context such as a
+  Skipper's) gets no microphone and no word about one. Whether the
+  browser has a speech pack for its language (else for en-US) is asked
+  at the first press and never at load: a headless Chromium 145 lost
+  its whole page to that question (2026-12-13), so a page nobody
+  speaks to does not ask it. While it is asked, and while a pack that
+  is not installed yet downloads, the button is off; then it listens,
+  or after a download the next press does. A browser that answers it
+  has no pack loses the microphone and says so once. A press that ends in no words
+  says why in plain words (microphone refused, none found, nothing
+  heard, pack not downloaded), that nothing was added or sent, and what
+  to check: on a red line of its own above the answer, which stays as
+  it was with its offers (a microphone that failed is no outcome of an
+  instruction), in the button's tip, and in Messages; the line goes at
+  the next press or Send. A wait that runs out says it timed out and
+  gives the button back: 15 s for the browser's answer, 5 minutes for
+  a pack. The words the recogniser may still change are taken back only
+  where the engineer's edits left them whole (typing after them leaves
+  them in place, typing before them moves them), so the same words
+  typed elsewhere are never removed, and nothing is taken back from a
+  box the page itself refilled. Any send closes the microphone, by
+  Send, an offer or a plan's button. The
+  microphone closes when the Describe tab is not on show, since nothing
+  would say that it listens. Reading the Agent's questions aloud is
+  a later card (TODO.md `describe-read-aloud`).
 - **Enter for the instruction, Enter for the answer, Enter for the
   deployment** (Nick, 2026-12-03: "Buttery smooth"). **One button** sits
   at the right end of the Describe tab's row (Nick, 2026-12-05: "even

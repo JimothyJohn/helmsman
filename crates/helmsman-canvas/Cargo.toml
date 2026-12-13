@@ -35,6 +35,8 @@ wasm-bindgen-futures = "0.4"
 # asked to remember, Element for the page's mode.
 # Projects: HtmlInputElement, File and FileList for Upload's file picker;
 # Blob, BlobPropertyBag, Url and HtmlAnchorElement for Download.
+# Dictation into the Describe box (dictate.rs): SpeechRecognition, asked
+# for on-device recognition only.
 # The sign-in as a real form the browser can fill: HtmlButtonElement,
 # HtmlElement (focus), KeyboardEvent (Esc) and Node (text).
 # CustomEvent(Init) to tell the page's loading screen how starting went.
@@ -74,6 +76,7 @@ web-sys = { version = "0.3", features = [
     "RequestInit",
     "RequestMode",
     "Response",
+    "SpeechRecognition",
     "Storage",
     "TextDecodeOptions",
     "TextDecoder",

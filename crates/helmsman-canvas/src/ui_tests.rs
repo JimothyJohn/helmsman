@@ -8355,6 +8355,7 @@ mod design;
 mod device_io;
 mod device_rename;
 mod diagram_menu;
+mod dictation;
 mod enter_deploy;
 mod enter_stop;
 mod files_tab;

@@ -88,6 +88,10 @@ show.
 
 - A BOOL input the program reads once in a while is a **switch**: click
   to flip. It shows TRUE in green, FALSE in red.
+  A switch named like a run permissive, such as `run`, `enable` or
+  `auto`, starts on when the program gives it no initial value, so a new
+  program moves without a click; `:= FALSE` starts it off. A name with a
+  feedback or fault part, such as `run_fb`, is a signal and starts off.
 - A BOOL input the program reads as a button (`start_pb`, `stop_pb`,
   `ack_pb`) is a **push button**: on while you hold it.
 - A number takes what you type; <kbd>Enter</kbd> or leaving the field

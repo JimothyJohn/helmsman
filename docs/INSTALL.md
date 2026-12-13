@@ -1,5 +1,9 @@
 # Installing Helmsman on a Linux machine or a Mac
 
+No release is published yet, so the command below has nothing to download.
+The playground at <https://helmsman.advin.io/playground/> is the way to try
+Helmsman for now.
+
 A release is one archive per system and processor: the box as one binary,
 the browser editor it serves, and on Linux its systemd unit.
 `scripts/install.sh` installs it; nothing is compiled on the machine and

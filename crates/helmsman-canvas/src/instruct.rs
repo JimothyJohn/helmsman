@@ -719,6 +719,9 @@ pub struct Instruct {
     pub run_sent: Option<u64>,
     /// The instruction box.
     pub draft: String,
+    /// The box's microphone ([`crate::dictate`]): what is said is typed
+    /// into [`Self::draft`], and sent by hand like anything typed.
+    pub dictation: crate::dictate::Dictation,
     /// The prompt the arrows last put in the box ([`Self::show_step`]):
     /// while the box still holds it, the next step may replace it.
     pub stepped: Option<String>,
@@ -1084,6 +1087,7 @@ impl Instruct {
             return false;
         }
         self.draft = text.to_string();
+        self.dictation.settle();
         // The arrows through the revisions may still replace it.
         self.stepped = Some(text.to_string());
         true
@@ -1136,6 +1140,10 @@ impl Instruct {
             return Err(why);
         }
         let instruction = std::mem::take(&mut self.draft).trim().to_string();
+        // However it was sent (Send, an offer, a plan's button): what is
+        // said after it would land in the emptied box.
+        self.dictation.cut();
+        self.dictation.forget();
         self.held = None;
         let text = if plan {
             crate::steps::plan_request(&instruction, false)
@@ -1294,6 +1302,8 @@ impl Instruct {
             return false;
         }
         self.draft.clear();
+        self.dictation.cut();
+        self.dictation.forget();
         let old = notes_envelope(&self.notes);
         let base = self.about.strip_suffix(&old).unwrap_or(&self.about).len();
         self.about.truncate(base);
@@ -1709,6 +1719,7 @@ impl Instruct {
         } else {
             draft
         };
+        self.dictation.settle();
         Ok(ask)
     }
 
@@ -2877,6 +2888,7 @@ impl Instruct {
             self.held = Some((std::mem::take(&mut self.draft), self.outcome.take()));
         }
         self.draft.clone_from(&prompt);
+        self.dictation.settle();
         self.stepped = Some(prompt);
         let mut o = Outcome::new(
             Kind::Applied,
@@ -2897,6 +2909,7 @@ impl Instruct {
     pub fn leave_steps(&mut self) {
         if let Some((draft, outcome)) = self.held.take() {
             self.draft = draft;
+            self.dictation.settle();
             self.outcome = outcome;
             self.stepped = None;
         }
@@ -4535,10 +4548,39 @@ fn box_height(ui: &egui::Ui, text_empty: bool) -> f32 {
 /// of it. Idle, it offers examples in the program's own names and the
 /// fixes for names the draft spells another way ([`crate::phrasing`]).
 pub fn ui(ui: &mut egui::Ui, chrome: &mut crate::editor::Chrome, s: &mut Instruct, v: &View) -> Option<Act> {
+    dictation_pass(ui, s, v);
     let pick = enter_pick(ui, s, v);
     let deploy = enter_deploy(ui, s, v);
     let act = tab_ui(ui, chrome, s, v);
-    pick.map(Act::Answer).or(deploy).or(act)
+    let act = pick.map(Act::Answer).or(deploy).or(act);
+    if act == Some(Act::Send) {
+        // What was said is sent as it stands; words that come after it
+        // would land in the emptied box.
+        s.dictation.cut();
+        s.dictation.forget();
+    }
+    act
+}
+
+/// A question on show has the box until it is answered ([`box_ui`]).
+fn question_waits(s: &Instruct, v: &View) -> bool {
+    s.run.is_some()
+        && v.card
+            .as_ref()
+            .is_some_and(|c| c.state == crate::ask::State::Open)
+}
+
+/// What the microphone heard since the last pass goes into the box
+/// ([`crate::dictate`]). While a question has the box nothing is
+/// listened for. A press that ended in no words says why on a line of its
+/// own above the answer ([`answer_area`]), which stays as it was: the
+/// microphone failing is no outcome of an instruction. The page puts the
+/// same line in its Messages ([`crate::dictate::Dictation::tick`]).
+fn dictation_pass(ui: &egui::Ui, s: &mut Instruct, v: &View) {
+    if question_waits(s, v) {
+        s.dictation.cut();
+    }
+    s.dictation.poll(&mut s.draft, ui.ctx());
 }
 
 /// What the input of a pass says, read before egui touches it and before
@@ -4943,10 +4985,7 @@ fn box_ui(
     // A question on show has the keyboard until it is answered: the box
     // waits for it, and says so. Before it shows and once it is
     // answered, the box takes notes.
-    let waits = s.run.is_some()
-        && v.card
-            .as_ref()
-            .is_some_and(|c| c.state == crate::ask::State::Open);
+    let waits = question_waits(s, v);
     let tip = if waits {
         "A question waits for your answer above. Answer it first; then a note typed here steers the run."
             .to_string()
@@ -5030,7 +5069,48 @@ fn box_ui(
     enter
 }
 
-/// One row, left to right (Nick, 2026-11-23): the arrows through the
+/// The microphone at the row's left end, where the browser recognises
+/// speech on the device ([`crate::dictate`]; nowhere else is it drawn): a
+/// press listens, the next one stops, and a red ring breathes round it
+/// for as long as the microphone is open.
+fn microphone_ui(
+    ui: &mut egui::Ui,
+    chrome: &mut crate::editor::Chrome,
+    s: &mut Instruct,
+    v: &View,
+    wide: f32,
+) {
+    use crate::dictate::Phase;
+
+    let waits = question_waits(s, v);
+    let on = !waits && s.dictation.phase() != Phase::Preparing;
+    let r = crate::glyphs::action_wide(ui, crate::glyphs::Icon::Mic, on, false, wide).tip(if waits {
+        "A question waits for your answer. Answer it first; then the microphone listens again.".to_string()
+    } else {
+        s.dictation.tip()
+    });
+    chrome.hit("agent microphone", r.rect);
+    if s.dictation.listening() {
+        let time = ui.input(|i| i.time);
+        #[allow(clippy::cast_possible_truncation)]
+        let phase = ((time * std::f64::consts::TAU).sin() * 0.5 + 0.5) as f32;
+        let red = crate::theme::theme(ui).ink(crate::st_view::brand::RED);
+        ui.painter().rect_stroke(
+            r.rect.expand(1.0 + 2.0 * phase),
+            egui::CornerRadius::same(7),
+            egui::Stroke::new(2.0, red.gamma_multiply(1.0 - 0.6 * phase)),
+            egui::StrokeKind::Outside,
+        );
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(33));
+    }
+    if r.clicked() {
+        s.dictation.press(ui.ctx());
+    }
+}
+
+/// One row, left to right (Nick, 2026-11-23): the microphone where the
+/// browser has one ([`microphone_ui`]), the arrows through the
 /// revisions (or Undo), the clock of the versions' index (after the
 /// arrows since 2026-12-12), and at the row's right end Send, or Stop
 /// while an answer is under way, with Deploy in green at its right when
@@ -5059,6 +5139,7 @@ fn buttons_ui(
     let go = deploy_act(s, v);
     let count = 1
         + usize::from(v.versions.is_some())
+        + usize::from(s.dictation.shown())
         + if v.steps.is_some() {
             3
         } else {
@@ -5078,6 +5159,9 @@ fn buttons_ui(
         .clamp(if count > 5 { 24.0 } else { 30.0 }, crate::glyphs::ACTION_W);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = gap;
+        if s.dictation.shown() {
+            microphone_ui(ui, chrome, s, v, wide);
+        }
         if let Some(steps) = &v.steps {
             for (k, (key, icon, to, end)) in [
                 (
@@ -5175,6 +5259,7 @@ fn buttons_ui(
                 });
                 chrome.hit("agent send", r.rect);
                 if !full && (r.clicked() || enter) {
+                    s.dictation.cut();
                     s.add_note();
                 }
             } else if s.stoppable() {
@@ -5381,6 +5466,19 @@ fn answer_area(
 
     let t = crate::theme::theme(ui);
     let mut act = None;
+    // Why the microphone's last press ended in no words, until the next
+    // press or Send; what is under it is untouched.
+    if let Some(why) = s.dictation.problem() {
+        let r = ui
+            .add(
+                egui::Label::new(RichText::new(why).color(t.ink(RED)))
+                    .wrap()
+                    .selectable(true),
+            )
+            .tip("The microphone: nothing was sent, and the answer below is as it was.");
+        chrome.hit("agent microphone problem", r.rect);
+        ui.add_space(8.0);
+    }
     // The green arrow beside the box applies the held change: no Apply
     // of its own under it (Nick, 2026-12-05).
     // Only while it shows: with other text typed the button is Send, and
@@ -5864,6 +5962,7 @@ fn fixes_ui(
             chrome.hit(format!("phrase fix {k}"), b.rect);
             if b.clicked() {
                 s.draft = crate::phrasing::apply(&s.draft, f);
+                s.dictation.settle();
             }
         });
     }
@@ -5896,6 +5995,7 @@ fn fixes_ui(
                             to: name.clone(),
                         },
                     );
+                    s.dictation.settle();
                 }
             }
         });

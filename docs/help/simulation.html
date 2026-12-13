@@ -143,7 +143,11 @@ show.</p>
 <ul>
 <li>A BOOL input the program reads once in a while is a
 <strong>switch</strong>: click to flip. It shows TRUE in green, FALSE in
-red.</li>
+red. A switch named like a run permissive, such as <code>run</code>,
+<code>enable</code> or <code>auto</code>, starts on when the program
+gives it no initial value, so a new program moves without a click;
+<code>:= FALSE</code> starts it off. A name with a feedback or fault
+part, such as <code>run_fb</code>, is a signal and starts off.</li>
 <li>A BOOL input the program reads as a button (<code>start_pb</code>,
 <code>stop_pb</code>, <code>ack_pb</code>) is a <strong>push
 button</strong>: on while you hold it.</li>

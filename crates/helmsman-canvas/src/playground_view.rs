@@ -1253,6 +1253,7 @@ impl PlaygroundView {
         };
         self.big = None;
         self.instruct.draft = asked;
+        self.instruct.dictation.settle();
         let file = crate::instruct::target(&scope);
         // From the project's history log, which outlives its revisions.
         let log = self.proj.log();
@@ -4020,6 +4021,7 @@ impl PlaygroundView {
         };
         self.watching.dismiss(&n.key);
         self.instruct.draft = n.ask;
+        self.instruct.dictation.settle();
         chrome.show(editor::Pane::Claude);
         self.send_instruction(ctx);
     }
@@ -4027,6 +4029,9 @@ impl PlaygroundView {
     pub fn tick(&mut self, ctx: &egui::Context) {
         self.note_program();
         self.notice_problems(ctx.input(|i| i.time));
+        if let Some(why) = self.instruct.dictation.tick(ctx) {
+            self.log.error(ctx.input(|i| i.time), why);
+        }
         if !self.proxy_asked {
             self.proxy_asked = true;
             self.link.check_proxy(ctx);

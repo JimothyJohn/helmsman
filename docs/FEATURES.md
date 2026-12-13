@@ -439,6 +439,58 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   Tests: `ui_tests::steer_notes`, `ui_tests::steer_notes_lost`,
   `box_projects_tests::steer_notes_tests`,
   `box_projects_tests::steer_notes_lost_tests`.
+- **Speak instead of typing** (docs/UI.md "Speak instead of typing",
+  Nick 2026-12-12; docs/help/agent.md "You can also say it."). Describe
+  tab, page or box, in a browser that recognises speech on the device
+  itself: the microphone (`agent microphone`) is the first button at the
+  left of the row. A press listens (a red ring breathes round it), the
+  next stops. What is said is typed at the end of the box, after a
+  space, as one line; the words the recogniser may still change are
+  replaced as it settles on them, never typed twice, and what the
+  engineer typed or edited meanwhile stays: unsettled words are taken
+  back only where they were put, so the same words typed by hand or
+  put in the box by an arrow are never removed. Speaking sends nothing,
+  line breaks heard included: Send or Enter does, and stops the
+  listening, as does a note sent while the Agent works; words heard
+  after that do not land in the emptied box. A question card that
+  waits for its answer stops the listening and the microphone is off
+  (no click, no Tab) until it is answered. Tab onto the microphone then
+  Enter or Space toggles it and never sends, deploys a held change or
+  answers. Where the page has the speech API the button is drawn and
+  nothing is asked of the browser until the first press (never at
+  load): that press asks, the button off meanwhile, a second press
+  starting nothing. The answer goes on with it: it listens with no
+  second press; or, where the speech pack is not installed, it
+  downloads it, the button off, and the next press listens (a
+  download that fails says so and changes nothing); or, where the
+  browser cannot recognise speech on the device, the microphone goes
+  and the tab says so once. An answer that comes after Send, a cut or
+  a question that took the box opens nothing, nor does one that comes
+  after the wait ran out: no answer in 15 s, or no pack in 5 minutes,
+  says it timed out on the problem line and gives the button back
+  (before then the button stays off and nothing is said). A start
+  refused with `service-not-allowed` asks the browser again at the
+  next press. A press that ends in no words (microphone refused, none
+  found, nothing heard, pack not downloaded, speech not available)
+  says why, that nothing was added or sent and what to check (for a
+  pack: the connection, and that the browser was not told to refuse
+  the download): on a red line of its own above the answer (`agent
+  microphone problem`), in the button's tip, and once in Messages as
+  an error, page and box alike. The answer on show, its offers and a
+  held checked change stay exactly as they were (Show Changes there,
+  Apply still applies it); no instruction is marked as failed; an open
+  question card says what it said; a run under way is not ended or
+  changed. The line goes at the next press and at Send. The microphone
+  closes when the Describe tab is not on show (another tab, a collapsed
+  pane), a press waiting for the browser's answer is dropped the same
+  way, and words reported meanwhile do not land. A browser without the
+  means for on-device recognition (no `processLocally`, or a page that
+  is not a secure context) gets no microphone and the row is as
+  before. With the row at its fullest (page and box: clock, arrows,
+  microphone, Send or Deploy) the panels keep their default width.
+  Tests: `ui_tests::dictation` (the browser's reports injected, into
+  the tab's own pass; the wasm half, `SpeechRecognition` itself, is
+  not reached by the native suite and has no automated test).
 - **Show Changes.** `agent show changes` with a change held: the Code tab
   shows the proposed file read-only (`st proposed`, `changes code note`)
   and the canvas the proposed diagram under the banner "Proposed change,
@@ -1066,6 +1118,24 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   pane to that row either on one line or wrapped, depending on how wide
   the pane was. Tests:
   `ui_tests::space_snap`, `box_projects_tests::space_snap_tests`.
+- **A run permissive starts on in the simulation** (Nick, 2026-12-13;
+  docs/help/simulation.md "Inputs", docs/UI.md). In the simulation, a
+  BOOL program input with no initial value in its declaration starts
+  TRUE when its name reads as a run permissive: `run`, `enable`,
+  `enabled`, `en`, `auto`, `permit`, `permissive`, `allow`, whole or as
+  the first or last `_` part (`pump_run`, `auto_mode`), and `ready` only
+  as the whole name, so a new program moves without a click. A push
+  button name (`start`, `stop`, `reset`, `push`, `pb`, `button`, `btn`,
+  `pulse`, `ack`, `trigger`, `jog` and their `_` forms), a sensor
+  (`part_ready`), a permissive word beside a feedback, fault or negating
+  word (`run_fb`, `run_fault`, `run_ok`, `auto_disable`), an explicit `:= FALSE` and every non-BOOL input stay
+  as before. Stop and Restart do not reset an input, so a user's off
+  stays off, and a hot deploy carries a user-set value over by name and
+  type; an input the user never set takes the new build's start value
+  on a deploy or a load. Requirement tests and boxes are unaffected. Tests:
+  `playground_tests` (`a_bool_input_that_reads_as_a_run_permissive_starts_on`
+  and its neighbours, `a_permissive_word_next_to_a_feedback_fault_or_negating_word_starts_off`,
+  `an_untouched_permissive_takes_the_new_builds_start_value_on_deploy_and_load`), `ui_tests::io_cards::a_run_input_starts_on_so_a_new_program_moves_without_a_click`.
 - **Enter stops the simulation** (Nick, 2026-12-12: "Pressing enter
   should stop the program", the playground run; docs/help/keyboard.md).
   In the simulation, on the Editor or the Monitor, with the program

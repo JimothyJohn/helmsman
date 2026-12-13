@@ -325,6 +325,41 @@ fn momentary(name: &str) -> bool {
     .any(|w| n == *w || n.starts_with(&format!("{w}_")) || n.ends_with(&format!("_{w}")))
 }
 
+/// `_` parts that make a name a feedback, fault or negating signal
+/// (`run_fb`, `run_fault`, `auto_disable`): never a run permissive.
+const SENSING: [&str; 15] = [
+    "fb", "feedback", "fault", "flt", "fail", "alarm", "trip", "status", "sts", "inhibit", "disable",
+    "disabled", "block", "blocked", "ok",
+];
+
+/// Names that read as a run permissive: a toggle that lets the program
+/// run, which starts on in the simulation (Nick, 2026-12-13) so a new
+/// program moves without a click. Start and stop are push buttons and
+/// never match. `ready` counts only as the whole name: `part_ready` and
+/// its kind are sensors, which start off.
+fn permissive(name: &str) -> bool {
+    if momentary(name) {
+        return false;
+    }
+    let n = name.to_ascii_lowercase();
+    if n.split('_').any(|part| SENSING.contains(&part)) {
+        return false;
+    }
+    n == "ready"
+        || [
+            "run",
+            "enable",
+            "enabled",
+            "en",
+            "auto",
+            "permit",
+            "permissive",
+            "allow",
+        ]
+        .iter()
+        .any(|w| n == *w || n.starts_with(&format!("{w}_")) || n.ends_with(&format!("_{w}")))
+}
+
 fn widget(name: &str, ty: Ty) -> Widget {
     match ty {
         Ty::Bool if momentary(name) => Widget::Push,
@@ -431,7 +466,7 @@ impl Build {
         )
     }
 
-    fn from_program(src: &str, program: Program) -> Self {
+    fn from_program(src: &str, mut program: Program) -> Self {
         let (module, module_error) = match helmsman_diagram::lower(src, &program.trace_map()) {
             Ok(m) => (Some(m), None),
             Err(e) => (None, Some(e.to_string())),
@@ -451,6 +486,31 @@ impl Build {
                 place: Place::Port,
                 ty: p.ty,
             });
+        }
+        // A run permissive the code gives no initial value starts on in the
+        // simulation; `:= FALSE` in the code is respected. Simulation
+        // controls only: the program's own initial value is untouched.
+        if let Ok(unit) = helmsman_iec::ast::parse(src)
+            && let Some(pou) = unit
+                .pous
+                .iter()
+                .find(|p| p.kind == helmsman_iec::ast::PouKind::Program)
+        {
+            for p in points.iter_mut().filter(|p| {
+                p.dir == Dir::In
+                    && p.ty == Ty::Bool
+                    && p.widget == Some(Widget::Toggle)
+                    && permissive(&p.name)
+            }) {
+                let given = pou.vars.iter().any(|v| {
+                    v.section == helmsman_iec::ast::Section::Input
+                        && v.name.eq_ignore_ascii_case(&p.name)
+                        && v.init.is_some()
+                });
+                if !given && program.set_input(&p.name, Value::Bool(true)).is_ok() {
+                    p.value = Value::Bool(true);
+                }
+            }
         }
         // Located bits declared with AT, then direct addresses in the code.
         let mut bits: Vec<(Dir, usize, u8)> = Vec::new();
@@ -1088,6 +1148,16 @@ impl Session {
                 let mut carried = Carried::default();
                 if let Some(old) = &self.build {
                     for p in b.points.iter_mut().filter(|p| p.dir == Dir::In) {
+                        // A run permissive nobody set takes the new build's
+                        // start value: its old TRUE was this page's default,
+                        // not a choice, and `:= FALSE` must turn it off.
+                        if p.ty == Ty::Bool
+                            && p.widget == Some(Widget::Toggle)
+                            && permissive(&p.name)
+                            && !self.panel.contains_key(&p.name)
+                        {
+                            continue;
+                        }
                         if let Some(o) = old
                             .points
                             .iter()

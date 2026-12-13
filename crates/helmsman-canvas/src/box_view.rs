@@ -287,6 +287,7 @@ impl BoxView {
     fn put_back(&mut self, d: crate::desk::Desk, keep_here: bool) {
         if !keep_here || self.instruct.draft.is_empty() {
             self.instruct.draft.clone_from(&d.agent);
+            self.instruct.dictation.settle();
         }
         let has_conversation = !self.agent.turns.is_empty() || self.instruct.outcome.is_some();
         let keep_conversation = keep_here && has_conversation;
@@ -768,6 +769,9 @@ impl BoxView {
         self.deploy_after_save();
         self.design_settle(ctx);
         self.watch(now);
+        if let Some(why) = self.instruct.dictation.tick(ctx) {
+            self.log.error(now, why);
+        }
     }
 
     #[cfg(target_arch = "wasm32")]

@@ -488,6 +488,15 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
 
 ## Needs your hands
 
+- [ ] **Speak into the Describe box once, with a real microphone** — the microphone button (feat/voice-dictation, 2026-12-12) types what you say into the Describe box, recognised on the device only. Its rules are tested natively, but the browser's half (Web Speech API with `processLocally`) has never run against a real recogniser: no headless browser here has one. Open the playground (or a box page) in a current desktop browser on a machine with a microphone. If no microphone button shows at the left of the row under the box, that browser cannot recognise speech on the device and the answer is which browser it was. If it shows: press it (the first press may download a speech pack, then press again), allow the microphone, say an instruction, watch the words land, press it again, Send.
+  needs: a browser with on-device speech recognition and a microphone (the Studio over SSH has neither)
+  note: the review (2026-12-13) read on MDN that `available()` and `install()` default to quality `command` (short phrases) while continuous speech is `dictation`; not changed blind. If dictation reads poorly at this first listen, ask for `quality: "dictation"` in both calls (dictate.rs, `browser`).
+  result: which browsers show the button, and that words spoken land in the box; docs/SOURCES.md "Web Speech API" loses its "not established" lines
+  est: 0.25h
+  id: voice-dictation-first-listen
+  asked: 2026-12-12
+  by: claude-session
+
 - [ ] **Film the Skipper and the motor it controls for the benefits reel** — Why: reel v5 (~/Movies/helmsman-benefits-reel-v5.mp4, 34.5 s, PR #646, you said "Way better") shows one device at a time, so a viewer can't tell what controls what. Shots, landscape 1080p or higher, into ~/Movies/helmsman-benefits/footage/: (1) Skipper and motor in one frame, the cable going in, the LED turning green (replaces the H3 plug-in shot); (2) the motor playing the song with the Skipper in view, with sound (step 3, Control devices); (3) optional: an idle shot of both for step 2, Scan (otherwise the current scan take stays, per your answer). Files only, never committed.
   needs: the Skipper, the bench motor, a phone or camera
   result: a session cuts the footage into plug / control (and scan), re-renders, runs the gate, pushes #646 for your approval
@@ -650,6 +659,15 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   audit: 2026-11-25 waits for Nick: the web console and the two firmware files.
 
 ## Next to build
+
+- [ ] **Describe: read the Agent's question aloud** — Nick, 2026-12-12: "eventually hear audio questions back". Decided in the same interview: after dictation, as its own card. Shape to build: where the microphone was used for the instruction (or a setting says so), a question card is spoken with the browser's own speech synthesis (`speechSynthesis`, voices that are local only: `SpeechSynthesisVoice.localService`), the question and its options; picking an answer stays a click or a key at first. Open before building: whether an answer may be spoken ("the second one") and how it is confirmed; whether it speaks only after a spoken instruction or always when on; where the on/off lives (crate::settings follows the person).
+  depends: voice-dictation-first-listen
+  result: a question asked after a spoken instruction is heard as well as shown
+  est: 6h
+  difficulty: med
+  id: describe-read-aloud
+  asked: 2026-12-12
+  by: claude-session
 
 - [ ] **Describe: Stop between a step's write and its save, and the save then fails** — on a box, #746 lets Stop end a plan in the gap between a step's write and the box's answer. If that save then fails, the outcome line keeps "applied and sent to the box to save", and on a 401 the project note says "nothing was changed" although the step is written in the page. Only the project note reports the failure. Found by the reviewer of #746 (round 2), not reproduced on a real box. Fix this one first of the Describe nits: it is the only one that says something untrue.
       result: after a failed save the outcome says the step is in the page and was not saved to the box, and what to do next (Errors a user meets)

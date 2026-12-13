@@ -75,6 +75,7 @@ mod device_proposal;
 mod device_vendor;
 mod devices;
 mod diagram_menu;
+mod dictate;
 mod diff_ui;
 mod documents;
 mod editor;
