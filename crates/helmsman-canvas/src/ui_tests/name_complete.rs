@@ -161,8 +161,8 @@ fn a_name_is_found_anywhere_in_it_in_any_case() {
 
 #[test]
 fn nothing_when_nothing_matches_or_the_only_match_is_what_was_typed() {
-    assert!(rows("zz", &["heater", "lamp"]).is_empty());
-    assert!(rows("zz", &[]).is_empty());
+    assert_eq!(rows("zz", &["heater", "lamp"]), Vec::<String>::new());
+    assert_eq!(rows("zz", &[]), Vec::<String>::new());
     assert!(
         rows("heater", &["heater", "lamp"]).is_empty(),
         "exactly what was typed, same case"
@@ -597,11 +597,11 @@ fn escape_closes_the_list_until_the_word_changes() {
     let mut h = describe_page(boiler_view(), true);
     focus_describe(&mut h);
     type_text(&mut h, "he");
-    let field = h.ctx.memory(|m| m.focused());
+    let field = h.ctx.memory(egui::Memory::focused);
     tap_key(&mut h, Key::Escape);
     assert!(open(&h).is_none());
     assert_eq!(
-        h.ctx.memory(|m| m.focused()),
+        h.ctx.memory(egui::Memory::focused),
         field,
         "Esc leaves the keyboard in the box"
     );
@@ -640,7 +640,7 @@ fn with_no_list_open_tab_is_the_boxs_own_and_takes_no_name() {
     tap_key(&mut h, Key::Tab);
     // As on dev: the box takes the Tab as a tab character.
     assert_eq!(draft(&mut h), "Make it so\t", "Tab took no name");
-    assert!(sim(&mut h).link.sent.is_empty());
+    assert_eq!(sim(&mut h).link.sent.len(), 0);
 }
 
 #[test]
@@ -670,10 +670,13 @@ fn with_a_list_open_tab_stays_in_the_box() {
     let mut h = describe_page(boiler_view(), true);
     focus_describe(&mut h);
     type_text(&mut h, "he");
-    let field = h.ctx.memory(|m| m.focused()).expect("the box has the keyboard");
+    let field = h
+        .ctx
+        .memory(egui::Memory::focused)
+        .expect("the box has the keyboard");
     tap_key(&mut h, Key::Tab);
     assert_eq!(
-        h.ctx.memory(|m| m.focused()),
+        h.ctx.memory(egui::Memory::focused),
         Some(field),
         "the keyboard did not move"
     );
