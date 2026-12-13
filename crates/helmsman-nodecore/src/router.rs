@@ -20,6 +20,7 @@
 //! PUT  /api/signals/{name}        token: SetSim {"value": true | 12 | 3.5}: sets a sim input (409 for any other signal)
 //! PUT  /api/time                  token: SetTime {"unix_ms": <ms since 1970>}: the node's wall clock (RAM only, set again after a restart); 400 for a non-number, 0 or a date outside 2020..2100
 //! GET  /api/signals  /api/devices  /api/io_map  /api/site  /api/node  /api/settings
+//! GET  /registers  /api/registers  /api/registers.csv   the shared values as an outside HMI reads them: a page, JSON, CSV
 //! PUT  /api/settings              token: SaveSettings from JSON
 //! PUT  /api/io_map                token: SaveIoMap from {"text"} or text/plain; 422 names the bad line; 409 until the check of that text passed
 //! POST /api/io_map/check          token: CheckIoMap: the node asks every device of the map (202; poll the GET)
@@ -233,13 +234,20 @@ pub fn handle(req: &Request, view: &NodeView, settings: &Settings) -> Outcome {
         ("PUT", ["api", "time"]) => time_put(req, settings),
         ("GET", ["api", "devices"]) => Outcome::Reply(Response::json(200, &api::devices(view))),
         ("GET", ["api", "io_map"]) => Outcome::Reply(Response::json(200, &api::io_map(view))),
+        ("GET", ["registers"]) => Outcome::Reply(Response::html(200, api::registers_page(view))),
+        ("GET", ["api", "registers"]) => Outcome::Reply(Response::json(200, &api::registers_json(view))),
+        ("GET", ["api", "registers.csv"]) => Outcome::Reply(Response::new(
+            200,
+            "text/csv; charset=utf-8",
+            api::registers_csv(view).into_bytes(),
+        )),
         ("GET", ["api", "site"]) => Outcome::Reply(Response::json(200, &api::site(view, settings))),
         ("GET", ["api", "node"]) => Outcome::Reply(Response::json(200, &api::node(view, settings))),
         ("GET", ["api", "settings"]) => Outcome::Reply(Response::json(200, &api::settings_json(settings))),
         ("PUT", ["api", "settings"]) => settings_put(req, settings),
         ("GET", ["api", ..]) => Outcome::Reply(Response::error(
             404,
-            "not on a node (a node serves modules, events, signals, devices, io_map, site, node, settings)",
+            "not on a node (a node serves modules, events, signals, devices, io_map, registers, site, node, settings)",
         )),
         ("GET", _) => Outcome::Reply(Response::error(404, "not found")),
         _ => Outcome::Reply(Response::error(405, "method not allowed")),

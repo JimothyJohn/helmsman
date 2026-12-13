@@ -4,6 +4,14 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
 
 ## Open questions for Nick
 
+- [ ] **EtherNet/IP adapter on the Skipper: whose Vendor ID does it announce?** — you asked (2026-12-13) for outside HMIs to reach a Skipper over EtherNet/IP as well as Modbus TCP. An adapter answers ListIdentity and the Identity object with a Vendor ID, and docs/SOURCES.md ("What this means for the project", point 5, PUB00213 p.27) says a shipped device needs ODVA's Terms of Usage and a Vendor ID of its own. Modbus TCP, the JSON API and the Monitor do not depend on this; the adapter (step 4, last) does.
+  options: you get an ODVA Vendor ID — the adapter ships announcing it; costs ODVA membership and time | bench only for now — it is built behind a feature that stays out of the default build, with a placeholder ID, until an ID exists | drop EtherNet/IP for HMIs — Modbus TCP and the JSON API only
+  recommend: bench only for now — the work can be done and tested against OpENer and EIPScanner without committing to ODVA, as `enip-io` was
+  stakes: announcing someone else's or an unregistered Vendor ID from shipped devices is a licence problem, not a technical one
+  id: skipper-enip-vendor-id
+  asked: 2026-12-13
+  by: claude-session
+
 - [ ] **Relay PR #80 (accounts on AWS) is a draft: mark it ready?** — JimothyJohn/agent-relay#80 holds the whole accounts service with its template and IAM, so it is a draft by the global rule and the session was refused when it tried `gh pr ready`. Production is unchanged with the accounts parameters empty (two empty env vars on the demo functions). Reviewer: five rounds, ready for dev and for a staging deploy at 50/20/20 mails an hour. Staging cannot get accounts until it is in the relay's dev: `make staging` deploys the staging relay from its `staging` branch.
   options: gh pr ready 80 --repo JimothyJohn/agent-relay | read it first | hold
   result: accounts merge into the relay's dev, then `make staging` puts them on staging.helmsman.advin.io
@@ -2661,6 +2669,54 @@ Demo: on the bench, "flash the light when CompactLogix tag X is high for 5 s". T
   id: io-bench
   status: blocked
   audit: 2026-11-25 waits for the Modbus block to be bought and wired.
+
+## HMI: outside panels, then the Monitor as the HMI (interview 2026-12-13)
+
+Nick, 2026-12-13: "build out the skipper registry and io map easily so that an HMI can easily pull data from it ... the monitor is now a mobile HMI and a physical HMI is no longer needed." Decided in two interview rounds: outside HMIs first; writes guarded by what the engineer declares, in two tiers (open inside min and max with a confirm step, or `locked`: shown, changed only with the engineer's sign-in or token), everything else read-only, every write logged; controls open on the plant network, no operator sign-in; the screen generated from the catalogue, then arranged, saved with the project; program Stop open, Run and Restart guarded; Modbus TCP and EtherNet/IP; press-5 may be flashed (say what changes first).
+
+- [ ] **HMI 1a: share options, write guards and the register list** — feat/hmi-marks: `locked` and `unit= min= max= ...` on a `share` line, Modbus writes refused for a locked or out-of-range value, `GET /registers`, `/api/registers`, `/api/registers.csv` (docs/EDGE.md "Guarding what an HMI may change").
+  result: an HMI engineer imports a Skipper's register list, and a write outside the limits or to a locked value is refused
+  est: 6h
+  id: hmi-share-guards
+  asked: 2026-12-13
+  by: claude-session
+
+- [ ] **HMI 1b: a log of every write, and the first run on press-5** — the Skipper keeps the last writes (time, the address that sent it, the values named, written or refused and why) and serves them; the firmware passes the peer's address to the server. Then flash press-5 and read, write and get refused from the Studio with a Modbus client.
+  depends: hmi-share-guards
+  result: who changed what is on the Skipper's page, and the Modbus half has run on a board
+  est: 6h
+  difficulty: med
+  id: hmi-write-log
+  asked: 2026-12-13
+  by: claude-session
+
+- [ ] **HMI 2: the catalogue and an operator write over JSON, Skipper and box** — one read (`/api/registers` grown: every value an HMI can use, its limits and whether it may be written) and one write route that applies the same guards as Modbus; a `locked` value takes the Skipper's token or an engineer's box session; program Stop open on the network, Run and Restart as today. The box's side maps to its manifest `param`s.
+  depends: hmi-write-log
+  result: a web screen reads and writes the same guarded values an outside HMI does
+  est: 8h
+  difficulty: high
+  id: hmi-json-writes
+  asked: 2026-12-13
+  by: claude-session
+
+- [ ] **HMI 3: the Monitor is the HMI** — controls generated from the catalogue (a button for a command bit, a field with its limits for a setpoint, a confirm step), the engineer picks, orders and names what shows, the layout saved with the project so every phone gets it; "share this value" in the map editor picks the next free address.
+  depends: hmi-json-writes
+  result: an operator runs the machine from a phone with no panel on it
+  est: 20h
+  difficulty: high
+  id: hmi-monitor-controls
+  asked: 2026-12-13
+  by: claude-session
+
+- [ ] **HMI 4: the Skipper as an EtherNet/IP adapter** — the shared values as assemblies a panel or a PLC's scanner connects to (Nick asked for it on 2026-11-25 too, docs/EDGE.md "Sharing values").
+  needs: `skipper-enip-vendor-id` answered
+  depends: hmi-json-writes
+  result: a panel that speaks only EtherNet/IP reads and writes a Skipper
+  est: 32h
+  difficulty: high
+  id: hmi-enip-adapter
+  asked: 2026-12-13
+  by: claude-session
 
 ## Roadmap M2: floor-ready core
 

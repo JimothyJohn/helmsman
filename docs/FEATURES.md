@@ -848,6 +848,46 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
     `tests/stop_reply.rs`, `tests/stop_and_update_routes.rs`,
     `tests/stop_record.rs`, `tests/program_flag_frames.rs`,
     `tests/keeps_stop.rs`, and the canvas's `node_api_tests`.
+- **An HMI reads the Skipper, and changes only what the I/O list lets
+  it** (Nick, 2026-12-13; docs/EDGE.md "Guarding what an HMI may change,
+  and the register list"). Skipper routes, `GET /registers`,
+  `GET /api/registers` and `GET /api/registers.csv`: the table above is
+  held to the box's route list, so a Skipper's routes are written here, as
+  `GET /api/node` and `POST /api/deploy` are. Journey: put `share` lines in
+  the Skipper's I/O list, with options after the address
+  (`share fill_weight real hr:20:f32 unit=g min=50 max=500 decimals=1`,
+  `share recipe int hr:30 locked`), and deploy a program that takes
+  `fill_weight` as an input and writes `recipe` as an output. Open
+  `http://SKIPPER/registers` with no sign-in: a row a shared value, in the
+  list's order, with its
+  table, 0-based address, number (the address plus one), count (2 for a
+  32-bit value), type, format, unit, limits, decimals, access (`read`,
+  `read/write` for a coil or holding register the program takes as an
+  input, `locked`) and the function codes that read and write it.
+  `/api/registers.csv` is the same list to import (a header row, CRLF line
+  ends, a field quoted when it holds a comma or a quote) and
+  `/api/registers` is it as JSON with `modbus_port` (502, or null while
+  nothing is shared). The page gives the word order of a 32-bit value
+  (high word first, low first for an `sw` format) and the exceptions a
+  refused write answers with; when the saved I/O list does not read, it
+  says so and that nothing was changed, where an empty list says it shares
+  no values yet. `GET /api/io_map` gives `locked` as a locked share's
+  access, as the list does. From an HMI on the plant network: a write to
+  `recipe` (FC 6 or 16) answers exception 02 and changes nothing, while
+  the program's own writes to it show as it runs. A locked share the
+  program takes as an input has no writer yet: it reads 0 until a
+  signed-in write exists (docs/EDGE.md). A `fill_weight` of 500 is taken and 500.1 answers exception 03; an FC 16
+  with one value out of its limits writes none of its values. A list
+  without the options reads as it did; a bad option (`locked` on a `di` or
+  an `ir`, a limit on a bool, `min=` not below `max=`, a word or key the
+  line does not know, a unit that is empty, over 16 characters or not
+  printable) is refused with its line number. The box keeps the
+  options as written when it saves the list. Not covered: none of this
+  has run on a board or against a real HMI. Tests: helmsman-nodecore
+  `tests/share_options.rs`, `tests/share_write_props.rs`,
+  `tests/registers.rs`; helmsman-io `tests/node_share_guards.rs` (the
+  box's own Modbus client against the Skipper's server) and
+  `tests/text.rs`.
 - **Run on a mismatch asks first.** With that line up, Run on the toolbar
   and its key (Space) send nothing: a question (`skipper run ask`) names
   the project and the Skipper's program and offers Deploy (`skipper run

@@ -93,6 +93,238 @@ pub struct ShareView {
     pub value: Option<SignalValue>,
 }
 
+/// One shared value as an outside HMI or controller needs it to read and
+/// write the node over Modbus TCP: a row of the register list
+/// (`GET /registers`, `/api/registers`, `/api/registers.csv`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Register {
+    pub name: String,
+    /// `coil`, `di`, `hr` or `ir`.
+    pub table: &'static str,
+    /// The 0-based address a request carries (App §4.4).
+    pub address: u16,
+    /// Coils, bits or registers it takes: 2 for a 32-bit format.
+    pub count: u16,
+    /// `bool`, `int` or `real`.
+    pub ty: &'static str,
+    /// `bit` for a bool, else the register format (`u16`, `f32sw`, ...).
+    pub format: String,
+    pub unit: Option<String>,
+    /// The least and the most it is shown at, and may be written to.
+    pub min: Option<f64>,
+    pub max: Option<f64>,
+    pub decimals: Option<u8>,
+    /// `read`, `read/write` or `locked`.
+    pub access: &'static str,
+    /// The running program has a variable of that name.
+    pub bound: bool,
+}
+
+impl Register {
+    /// The function codes that read it.
+    #[must_use]
+    pub fn read_fc(&self) -> &'static str {
+        match self.table {
+            "coil" => "1",
+            "di" => "2",
+            "hr" => "3",
+            _ => "4",
+        }
+    }
+
+    /// The function codes that write it, when it may be written.
+    #[must_use]
+    pub fn write_fc(&self) -> &'static str {
+        match (self.access, self.table) {
+            ("read/write", "coil") => "5, 15",
+            ("read/write", "hr") if self.count == 2 => "16",
+            ("read/write", "hr") => "6, 16",
+            _ => "",
+        }
+    }
+}
+
+/// The node's register list: its map's `share` lines, in map order, with
+/// what the running program makes of each. Empty when the map does not
+/// parse or shares nothing.
+#[must_use]
+pub fn registers(view: &NodeView) -> Vec<Register> {
+    let Ok(map) = crate::iomap::parse(&view.io_map) else {
+        return Vec::new();
+    };
+    map.shares
+        .iter()
+        .enumerate()
+        .map(|(k, s)| {
+            let live = view.shares.get(k).filter(|v| v.name == s.name);
+            let writable = live.is_some_and(|v| v.writable);
+            let token = s.token();
+            Register {
+                name: s.name.clone(),
+                table: s.table.word(),
+                address: s.addr,
+                count: s.words(),
+                ty: s.ty.word(),
+                format: if s.fmt.is_none() {
+                    String::from("bit")
+                } else {
+                    String::from(token.splitn(3, ':').nth(2).unwrap_or("u16"))
+                },
+                unit: s.unit.clone(),
+                min: s.show.min,
+                max: s.show.max,
+                decimals: s.show.decimals,
+                access: match (s.locked, writable) {
+                    (true, _) => "locked",
+                    (false, true) => "read/write",
+                    (false, false) => "read",
+                },
+                bound: live.is_some_and(|v| v.bound),
+            }
+        })
+        .collect()
+}
+
+/// `GET /api/registers`.
+#[must_use]
+pub fn registers_json(view: &NodeView) -> Json {
+    let rows: Vec<Json> = registers(view)
+        .iter()
+        .map(|r| {
+            json!({
+                "name": r.name,
+                "table": r.table,
+                "address": r.address,
+                "number": u32::from(r.address) + 1,
+                "count": r.count,
+                "type": r.ty,
+                "format": r.format,
+                "unit": r.unit,
+                "min": r.min,
+                "max": r.max,
+                "decimals": r.decimals,
+                "access": r.access,
+                "bound": r.bound,
+                "read_fc": r.read_fc(),
+                "write_fc": r.write_fc(),
+            })
+        })
+        .collect();
+    json!({
+        "modbus_port": if rows.is_empty() { Json::Null } else { json!(crate::modbus_server::PORT) },
+        "registers": rows,
+    })
+}
+
+/// One CSV field: quoted when it holds a comma, a quote or a line end.
+fn csv_field(text: &str) -> String {
+    if text.contains([',', '"', '\n', '\r']) {
+        alloc::format!("\"{}\"", text.replace('"', "\"\""))
+    } else {
+        String::from(text)
+    }
+}
+
+/// `GET /api/registers.csv`: the register list for an HMI tool to import,
+/// one row a shared value under one header row.
+#[must_use]
+pub fn registers_csv(view: &NodeView) -> String {
+    let number = |x: Option<f64>| x.map_or_else(String::new, |x| alloc::format!("{x}"));
+    let mut out = String::from(
+        "name,table,address,number,count,type,format,unit,min,max,decimals,access,read_fc,write_fc\r\n",
+    );
+    for r in registers(view) {
+        let fields = [
+            csv_field(&r.name),
+            String::from(r.table),
+            alloc::format!("{}", r.address),
+            alloc::format!("{}", u32::from(r.address) + 1),
+            alloc::format!("{}", r.count),
+            String::from(r.ty),
+            csv_field(&r.format),
+            csv_field(r.unit.as_deref().unwrap_or("")),
+            number(r.min),
+            number(r.max),
+            r.decimals.map_or_else(String::new, |d| alloc::format!("{d}")),
+            String::from(r.access),
+            csv_field(r.read_fc()),
+            csv_field(r.write_fc()),
+        ];
+        out.push_str(&fields.join(","));
+        out.push_str("\r\n");
+    }
+    out
+}
+
+/// `GET /registers`: the register list as a page to read and print.
+#[must_use]
+pub fn registers_page(view: &NodeView) -> String {
+    use crate::http::html_escape as esc;
+    let rows = registers(view);
+    let mut body = String::from(
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
+         <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\
+         <title>Shared values</title><style>body{font:16px system-ui,sans-serif;margin:1.5rem}\
+         table{border-collapse:collapse}th,td{border:1px solid #999;padding:.3rem .6rem;text-align:left}\
+         </style></head><body><h1>Shared values</h1>",
+    );
+    if rows.is_empty() && !view.io_map.trim().is_empty() && crate::iomap::parse(&view.io_map).is_err() {
+        body.push_str(
+            "<p>The shared values cannot be listed: this Skipper's I/O list does not read as one, so nothing \
+             of it is shown here. Nothing was changed. Save the I/O list again from Helmsman, which names the \
+             line that is wrong.</p></body></html>",
+        );
+        return body;
+    }
+    if rows.is_empty() {
+        body.push_str(
+            "<p>This Skipper shares no values yet. A <code>share</code> line in its I/O list puts a value \
+             here for an HMI or another controller to read.</p></body></html>",
+        );
+        return body;
+    }
+    let _ = core::fmt::Write::write_fmt(
+        &mut body,
+        format_args!(
+            "<p>Modbus TCP, port {}, any unit id. Addresses start at 0, as a request carries them; the number \
+             is the address plus one, as some tools count. A 32-bit value takes two registers, the high word \
+             first (the low word first where the format ends in sw), and is written whole. A write below Min \
+             or above Max is refused with exception 03 and nothing of that request is written. A value marked \
+             locked can be read; a write to it over Modbus is refused with exception 02. \
+             <a href=\"/api/registers.csv\">Download as CSV</a>.</p>\
+             <table><tr><th>Name</th><th>Table</th><th>Address</th><th>Number</th><th>Count</th><th>Type</th>\
+             <th>Format</th><th>Unit</th><th>Min</th><th>Max</th><th>Access</th><th>Read with</th>\
+             <th>Write with</th></tr>",
+            crate::modbus_server::PORT
+        ),
+    );
+    let number = |x: Option<f64>| x.map_or_else(String::new, |x| alloc::format!("{x}"));
+    for r in rows {
+        let _ = core::fmt::Write::write_fmt(
+            &mut body,
+            format_args!(
+                "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td>\
+                 <td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+                esc(&r.name),
+                r.table,
+                r.address,
+                u32::from(r.address) + 1,
+                r.count,
+                r.ty,
+                esc(&r.format),
+                esc(r.unit.as_deref().unwrap_or("")),
+                number(r.min),
+                number(r.max),
+                r.access,
+                r.read_fc(),
+                r.write_fc(),
+            ),
+        );
+    }
+    body.push_str("</table></body></html>");
+    body
+}
+
 /// One fieldbus link as the canvas lists it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeviceView {
@@ -309,15 +541,19 @@ pub fn io_map(view: &NodeView) -> Json {
     } else {
         json!(crate::modbus_server::PORT)
     };
+    // As the register list says it: a locked share is not `read/write`
+    // to anyone on the Modbus port, whatever the program takes.
+    let listed = registers(view);
     j["shares"] = Json::Array(
         view.shares
             .iter()
             .map(|s| {
+                let locked = listed.iter().any(|r| r.name == s.name && r.access == "locked");
                 json!({
                     "name": s.name,
                     "type": s.ty,
                     "address": s.address,
-                    "access": if s.writable { "read/write" } else { "read" },
+                    "access": if locked { "locked" } else if s.writable { "read/write" } else { "read" },
                     "bound": s.bound,
                     "value": value(s.value),
                 })
