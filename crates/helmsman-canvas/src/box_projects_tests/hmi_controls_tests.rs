@@ -1,0 +1,1439 @@
+//! The Monitor's controls over a Skipper's shared values (card
+//! `hmi-monitor-controls`, 2026-12-13): a phone on the plant network
+//! replaces a physical HMI.
+//!
+//! The contract, as the card states it:
+//! - H1. While the Monitor shows a Skipper the page reads `GET
+//!   /api/registers` about once a second; not on a Skipper, or not on the
+//!   Monitor, it never does. Rows with no `write` are not controls.
+//! - H2. A writable BOOL offers Turn on / Turn off, a writable number a
+//!   field and Set. Neither sends anything: each asks ("Turn run_cmd on?",
+//!   "Set fill_weight to 120.5 g?"), and only Yes sends `PUT
+//!   /api/registers/{name}`. No sends nothing; the question closes by
+//!   itself after 30 s and sends nothing.
+//! - H3. A number outside the row's limits, or not a number, is refused
+//!   on the page with the limits in words, and nothing is sent.
+//! - H4. A locked value (`write: "token"`) without the Skipper's token held
+//!   says the engineer changes it, signed in with the token, and offers no
+//!   way to change it; with the token held it is like an open one.
+//! - H5. The answer is drawn in the value's row: 200 says it was changed;
+//!   no answer says the Skipper did not answer and that it is not known
+//!   whether the value changed (never "nothing changed"); 401/403 the
+//!   locked words; anything else the Skipper's own error text.
+//! - H6. One key press or tap never both asks and answers Yes; the
+//!   keyboard reaches every button.
+//! - H7. It fits a phone (390 pt) and the desk, taps at least 44 pt, text
+//!   at least 16 pt, and no side panel grows.
+//! - H8. Registers that stop arriving are asked for again within 15 s.
+//!
+//! The Skipper is the real stand-in, `helmsman-nodesim`, started as a
+//! process and spoken to over loopback; the page's transport is the
+//! test's (a browser's `fetch` and `EventSource`), carrying the token the
+//! browser holds for the Skipper when it holds one. The page is served by
+//! the bench box (`super::Bench`), as `--projects --node` serves it.
+
+use std::io::{BufRead as _, BufReader};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc;
+
+use super::*;
+use crate::box_projects::PCall;
+use crate::monitor::NARROW;
+use crate::st_view::TAP;
+use crate::theme::MIN_TEXT;
+
+/// The Skipper's token in these tests.
+const TOKEN: &str = "hmi-tok-5c1e";
+
+/// The shared values: an open number with limits, an open BOOL, a locked
+/// INT the program takes as an input, and two the program writes (no
+/// `write`).
+const MAP: &str = "\
+share fill_weight real hr:20:f32 unit=g min=50 max=500 decimals=1
+share run_cmd     bool coil:0
+share recipe      int  hr:30 locked
+share level       real ir:4:f32 unit=mm min=0 max=1200
+share speed       int  hr:0
+";
+
+const FILL: &str = "\
+PROGRAM fill
+VAR_INPUT
+  fill_weight : REAL;
+  run_cmd : BOOL;
+  recipe : INT;
+END_VAR
+VAR_OUTPUT
+  level : REAL;
+  speed : INT;
+END_VAR
+level := fill_weight * 2.0;
+IF run_cmd THEN speed := recipe + 1; ELSE speed := 0; END_IF;
+END_PROGRAM
+";
+
+/// The same program, `fill_weight` no longer an input of it.
+const FILL_NO_WEIGHT: &str = "\
+PROGRAM fill
+VAR_INPUT
+  run_cmd : BOOL;
+  recipe : INT;
+END_VAR
+VAR_OUTPUT
+  level : REAL;
+  speed : INT;
+END_VAR
+level := 1.0;
+IF run_cmd THEN speed := recipe + 1; ELSE speed := 0; END_IF;
+END_PROGRAM
+";
+
+/// What a browser's `fetch` reports when no answer came.
+const NO_ANSWER: &str = "TypeError: Failed to fetch";
+
+/// The phone and the desk.
+const PHONE: Vec2 = Vec2::new(390.0, 844.0);
+const DESK: Vec2 = Vec2::new(1400.0, 1000.0);
+
+/// Longest any wall-clock wait may take: six copies of the suite run at
+/// once.
+const LIMIT: Duration = Duration::from_secs(60);
+
+// ---- the Skipper ----
+
+/// `helmsman-nodesim`, running until dropped (its stdin is kept: it exits
+/// when that closes, so a killed test leaves nothing running).
+struct Skipper {
+    child: Child,
+    _stdin: ChildStdin,
+    api: SocketAddr,
+    dir: PathBuf,
+}
+
+impl Drop for Skipper {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// The built stand-in, in the profile directory this test binary was
+/// built under (`target/debug`, whichever layout cargo gave its build
+/// directory).
+fn nodesim() -> PathBuf {
+    let exe = std::env::current_exe().unwrap();
+    exe.ancestors()
+        .map(|d| d.join("helmsman-nodesim"))
+        .find(|p| p.is_file())
+        .unwrap_or_else(|| {
+            panic!(
+                "helmsman-nodesim is not built beside {}: `cargo build -p helmsman-nodesim` (the workspace's test run builds it)",
+                exe.display()
+            )
+        })
+}
+
+impl Skipper {
+    /// The stand-in with [`MAP`] and [`FILL`], `fill` running.
+    fn start() -> Self {
+        static N: AtomicUsize = AtomicUsize::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "hmi-controls-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("hmi.map"), MAP).unwrap();
+        std::fs::write(dir.join("fill.st"), FILL).unwrap();
+        let mut child = Command::new(nodesim())
+            .args(["--listen", "127.0.0.1:0", "--token", TOKEN, "--io-map"])
+            .arg(dir.join("hmi.map"))
+            .arg("--program")
+            .arg(format!("fill={}", dir.join("fill.st").display()))
+            .env("HELMSMAN_EXIT_WITH_STDIN", "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let stdin = child.stdin.take().unwrap();
+        let mut line = String::new();
+        BufReader::new(child.stdout.take().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        let j: Json = serde_json::from_str(&line).unwrap_or_else(|e| panic!("first line {line:?}: {e}"));
+        let api = j["api"].as_str().unwrap().parse().unwrap();
+        let sk = Self {
+            child,
+            _stdin: stdin,
+            api,
+            dir,
+        };
+        let (s, body) = sk.call("POST", "/api/modules/fill/run", Some(TOKEN), b"{}");
+        assert_eq!(s, 200, "setup: fill runs: {body}");
+        sk
+    }
+
+    /// One request, as `curl` would send it: the status and body.
+    fn call(&self, method: &str, path: &str, token: Option<&str>, body: &[u8]) -> (u16, String) {
+        let mut head = format!("{method} {path} HTTP/1.1\r\nHost: skipper\r\n");
+        if let Some(t) = token {
+            let (k, v) = crate::node_token::header(t);
+            let _ = write!(head, "{k}: {v}\r\n");
+        }
+        if method != "GET" {
+            let _ = write!(
+                head,
+                "Content-Type: application/json\r\nContent-Length: {}\r\n",
+                body.len()
+            );
+        }
+        head.push_str("\r\n");
+        let mut s = TcpStream::connect(self.api).unwrap();
+        s.set_read_timeout(Some(LIMIT)).unwrap();
+        s.write_all(head.as_bytes()).unwrap();
+        s.write_all(body).unwrap();
+        let mut out = Vec::new();
+        let _ = s.read_to_end(&mut out);
+        let raw = String::from_utf8_lossy(&out).into_owned();
+        let (h, b) = raw
+            .split_once("\r\n\r\n")
+            .unwrap_or_else(|| panic!("{method} {path}: no reply head: {raw:?}"));
+        (h[9..12].parse().unwrap(), b.to_string())
+    }
+
+    /// `GET /api/registers`, by name: the value as JSON.
+    fn value(&self, name: &str) -> Json {
+        let (s, b) = self.call("GET", "/api/registers", None, b"");
+        assert_eq!(s, 200, "{b}");
+        let j: Json = serde_json::from_str(&b).unwrap();
+        j["registers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["name"] == name)
+            .unwrap_or_else(|| panic!("no {name} in {b}"))["value"]
+            .clone()
+    }
+
+    /// The Skipper's write log (`GET /api/writes`), as text.
+    fn writes(&self) -> String {
+        self.call("GET", "/api/writes", None, b"").1
+    }
+
+    /// Opens the values stream; its events come through the channel, read
+    /// on a thread of their own until the connection closes.
+    fn listen(&self, path: &str) -> (TcpStream, mpsc::Receiver<(String, String)>) {
+        let mut s = TcpStream::connect(self.api).unwrap();
+        write!(
+            s,
+            "GET {path} HTTP/1.1\r\nHost: skipper\r\nAccept: text/event-stream\r\n\r\n"
+        )
+        .unwrap();
+        let keep = s.try_clone().unwrap();
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || {
+            let mut buf = String::new();
+            let mut chunk = [0u8; 8192];
+            let mut given = 0;
+            while let Ok(k) = s.read(&mut chunk) {
+                if k == 0 {
+                    break;
+                }
+                buf.push_str(&String::from_utf8_lossy(&chunk[..k]));
+                let events = sse(&buf);
+                for e in events.into_iter().skip(given) {
+                    given += 1;
+                    if tx.send(e).is_err() {
+                        return;
+                    }
+                }
+            }
+        });
+        (keep, rx)
+    }
+}
+
+// ---- the page ----
+
+/// How the page's requests to the Skipper fare on the way.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Net {
+    /// Carried and answered.
+    Up,
+    /// Never answered (held, as a fetch that hangs).
+    Hang,
+    /// No answer: the fetch fails, and the Skipper never saw it.
+    Lost,
+    /// The Skipper takes it, and its answer is lost on the way back.
+    ReplyLost,
+}
+
+/// A phone watching a Skipper on the Monitor, and the Skipper.
+struct Rig {
+    b: Bench,
+    jar: Jar,
+    sk: Skipper,
+    ctx: egui::Context,
+    app: App,
+    time: f64,
+    size: Vec2,
+    shapes: Vec<egui::epaint::ClippedShape>,
+    /// The token the browser keeps for the Skipper and sends with each
+    /// call to it (`None`: none kept).
+    token: Option<String>,
+    /// The values stream, while open.
+    stream: Option<(TcpStream, mpsc::Receiver<(String, String)>)>,
+    /// How `GET /api/registers` and `PUT /api/registers/{name}` fare.
+    reads: Net,
+    writes: Net,
+    /// Every register read the page sent, with the page time it was sent.
+    read_times: Vec<f64>,
+    /// Every register write the page sent: page time, URL and body.
+    sent: Vec<(f64, String, String)>,
+    /// Requests held by [`Net::Hang`].
+    held: Vec<PReq>,
+    /// The page time the last values event was given.
+    heard: f64,
+    /// Every other call the page made to the Skipper ("METHOD /url").
+    others: Vec<String>,
+}
+
+impl Rig {
+    /// The page at `size`, holding the Skipper's token or not, on the
+    /// Monitor; waits until the controls are drawn.
+    fn new(size: Vec2, token: bool) -> Self {
+        let mut r = Self::off(size, token, true);
+        r.until("the controls are drawn", 10.0, |r| r.has("hmi act run_cmd"));
+        r
+    }
+
+    /// A Monitor on the box that served the page, watching no Skipper
+    /// (a Skipper runs beside it all the same).
+    fn on_box(size: Vec2) -> Self {
+        Self::build(size, false, true, false)
+    }
+
+    /// The page, on the Monitor (`monitor`) or the Editor, before any
+    /// control is waited for.
+    fn off(size: Vec2, token: bool, monitor: bool) -> Self {
+        Self::build(size, token, monitor, true)
+    }
+
+    fn build(size: Vec2, token: bool, monitor: bool, node: bool) -> Self {
+        let b = Bench::new();
+        let jar = Jar::default();
+        let sk = Skipper::start();
+        let mut v = page(&b, &jar, Some(("alice", ALICE)));
+        v.watches_node = node;
+        v.node_token = token;
+        let session = v.session.clone();
+        let mut app = App::boxed();
+        let mut review = ReviewView::new();
+        review.state.session = session;
+        review.token_held = token;
+        review.remote = node.then(|| format!("http://{}", sk.api));
+        app.review = Some(review);
+        app.boxv = Some(v);
+        app.chrome.msgs = false;
+        if monitor {
+            app.open_monitor();
+        }
+        let mut r = Self {
+            b,
+            jar,
+            sk,
+            ctx: egui::Context::default(),
+            app,
+            time: 0.0,
+            size,
+            shapes: Vec::new(),
+            token: token.then(|| TOKEN.to_string()),
+            stream: None,
+            reads: Net::Up,
+            writes: Net::Up,
+            read_times: Vec::new(),
+            sent: Vec::new(),
+            held: Vec::new(),
+            heard: 0.0,
+            others: Vec::new(),
+        };
+        r.frame(vec![]);
+        r.frame(vec![]);
+        r
+    }
+
+    fn bv(&mut self) -> &mut BoxView {
+        self.app.boxv.as_mut().unwrap()
+    }
+
+    /// One frame with `events`; what it asked carried out before the next.
+    fn frame(&mut self, events: Vec<Event>) {
+        let input = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, self.size)),
+            time: Some(self.time),
+            events,
+            ..Default::default()
+        };
+        self.time += 1.0 / 60.0;
+        let Self { ctx, app, .. } = self;
+        let mut out = ctx.run_ui(input, |ui| app.show(ui));
+        out.textures_delta.clear();
+        self.shapes = out.shapes;
+        self.carry();
+    }
+
+    /// What the page asked, carried as a browser's transport carries it.
+    fn carry(&mut self) {
+        let cmds = std::mem::take(&mut self.bv().sent);
+        let reqs = std::mem::take(&mut self.bv().psent);
+        let mut msgs = Vec::new();
+        for c in cmds {
+            match c {
+                Cmd::Get(what, url) => {
+                    let path = path_of(&url);
+                    let (s, body) = self.sk.call("GET", &path, self.token.as_deref(), b"");
+                    msgs.push(Msg::Got(
+                        what,
+                        if s == 200 {
+                            Ok(body)
+                        } else {
+                            Err(format!("HTTP {s}"))
+                        },
+                    ));
+                }
+                Cmd::Listen(Stream::Values, url) => {
+                    // Opening replaces any open one, as `EventSource` does.
+                    if let Some((s, _)) = self.stream.take() {
+                        let _ = s.shutdown(std::net::Shutdown::Both);
+                    }
+                    self.stream = Some(self.sk.listen(&path_of(&url)));
+                    msgs.push(Msg::Opened(Stream::Values));
+                }
+                // The stand-in serves no traced scans.
+                Cmd::Listen(s, _) => msgs.push(Msg::Failed(s)),
+                Cmd::Close(Stream::Values) => {
+                    if let Some((s, _)) = self.stream.take() {
+                        let _ = s.shutdown(std::net::Shutdown::Both);
+                    }
+                }
+                Cmd::Close(_) => {}
+            }
+        }
+        if let Some((_, rx)) = &self.stream {
+            let mut got: Vec<(String, String)> = rx.try_iter().collect();
+            // Page time runs ahead of the Skipper's clock: wait for its
+            // next event once the page has gone a quarter second without
+            // one, so the stream is as live on the page as it is.
+            if got.is_empty()
+                && self.time - self.heard > 0.25
+                && let Ok(e) = rx.recv_timeout(Duration::from_secs(2))
+            {
+                got.push(e);
+            }
+            if !got.is_empty() {
+                self.heard = self.time;
+            }
+            for (name, data) in got {
+                msgs.push(Msg::Event(Stream::Values, name, data));
+            }
+        }
+        let now = self.time;
+        let mut answers = Vec::new();
+        for q in reqs {
+            let a = match q.call {
+                PCall::Registers => {
+                    self.read_times.push(now);
+                    self.over(self.reads, q)
+                }
+                PCall::Register(_) => {
+                    let body = String::from_utf8_lossy(q.body.as_deref().unwrap_or_default()).into_owned();
+                    self.sent.push((now, format!("{} {}", q.method, q.url), body));
+                    self.over(self.writes, q)
+                }
+                _ if q.call.on_node() => {
+                    self.others.push(format!("{} {}", q.method, q.url));
+                    let a = self.to_skipper(&q);
+                    Some((q.call, a))
+                }
+                _ => {
+                    let a = self.b.send(&self.jar, &q);
+                    Some((q.call, a))
+                }
+            };
+            answers.extend(a);
+        }
+        let ctx = self.ctx.clone();
+        self.bv().step_all(&ctx, msgs, answers, now);
+    }
+
+    fn over(&mut self, net: Net, q: PReq) -> Option<(PCall, Answer)> {
+        let lost = || Answer {
+            status: 0,
+            retry_after: None,
+            body: NO_ANSWER.into(),
+        };
+        match net {
+            Net::Up => {
+                let a = self.to_skipper(&q);
+                Some((q.call, a))
+            }
+            Net::Hang => {
+                self.held.push(q);
+                None
+            }
+            Net::Lost => Some((q.call, lost())),
+            Net::ReplyLost => {
+                let _ = self.to_skipper(&q);
+                Some((q.call, lost()))
+            }
+        }
+    }
+
+    fn to_skipper(&self, q: &PReq) -> Answer {
+        let (status, body) = self.sk.call(
+            q.method,
+            &path_of(&q.url),
+            self.token.as_deref(),
+            q.body.as_deref().unwrap_or_default(),
+        );
+        Answer {
+            status,
+            retry_after: None,
+            body,
+        }
+    }
+
+    /// Frames until `ok`, at most `secs` of page time (and [`LIMIT`] of
+    /// the machine's).
+    #[track_caller]
+    fn until(&mut self, what: &str, secs: f64, mut ok: impl FnMut(&Self) -> bool) {
+        let end = self.time + secs;
+        let wall = Instant::now() + LIMIT;
+        while !ok(self) {
+            assert!(
+                self.time < end && Instant::now() < wall,
+                "{what}: not within {secs} s of page time; on screen: {:?}\n{}",
+                self.keys(),
+                self.texts().join(" | ")
+            );
+            self.frame(vec![]);
+        }
+    }
+
+    /// Frames for `secs` of page time.
+    fn wait(&mut self, secs: f64) {
+        let end = self.time + secs;
+        while self.time < end {
+            self.frame(vec![]);
+        }
+    }
+
+    fn has(&self, key: &str) -> bool {
+        self.app.chrome.rect(key).is_some()
+    }
+
+    fn keys(&self) -> Vec<String> {
+        self.app.chrome.hits.iter().map(|(k, _)| k.clone()).collect()
+    }
+
+    #[track_caller]
+    fn rect(&self, key: &str) -> Rect {
+        self.app
+            .chrome
+            .rect(key)
+            .unwrap_or_else(|| panic!("no {key} on screen: {:?}", self.keys()))
+    }
+
+    /// Every text the last frame drew, with where and how big.
+    fn seen(&self) -> Vec<Seen> {
+        fn walk(s: &egui::Shape, clip: Rect, out: &mut Vec<Seen>) {
+            match s {
+                egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, clip, out)),
+                egui::Shape::Text(t) if !t.galley.job.text.trim().is_empty() => out.push(Seen {
+                    text: t.galley.job.text.clone(),
+                    rect: t.galley.rect.translate(t.pos.to_vec2()),
+                    clip,
+                    size: t
+                        .galley
+                        .job
+                        .sections
+                        .iter()
+                        .map(|s| s.format.font_id.size)
+                        .fold(0.0, f32::max),
+                }),
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        for c in &self.shapes {
+            walk(&c.shape, c.clip_rect, &mut out);
+        }
+        out
+    }
+
+    fn texts(&self) -> Vec<String> {
+        self.seen().into_iter().map(|s| s.text).collect()
+    }
+
+    /// The texts drawn inside `key`'s rect, joined.
+    fn text_in(&self, key: &str) -> String {
+        let r = self.rect(key).expand(2.0);
+        self.seen()
+            .into_iter()
+            .filter(|s| r.contains(s.rect.center()))
+            .map(|s| s.text)
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    /// All the page says, one line.
+    fn said(&self) -> String {
+        self.texts().join(" | ")
+    }
+
+    /// The part of the screen the page scrolls in: under the breadcrumb
+    /// and above the bottom Log and Trend panel.
+    fn view(&self) -> Rect {
+        let hits = &self.app.chrome.hits;
+        let top = hits
+            .iter()
+            .filter(|(k, _)| k.starts_with("monitor crumb"))
+            .map(|(_, r)| r.bottom())
+            .fold(0.0, f32::max);
+        let bottom = hits
+            .iter()
+            .filter(|(k, _)| k.starts_with("trend ") || k.starts_with("bottom ") || k == "notice")
+            .map(|(_, r)| r.top())
+            .fold(self.size.y, f32::min);
+        Rect::from_min_max(Pos2::new(0.0, top), Pos2::new(self.size.x, bottom))
+    }
+
+    /// Scrolls the page until `key` shows whole (or as much of it as the
+    /// view holds), as a thumb would; where to tap it.
+    #[track_caller]
+    fn reveal(&mut self, key: &str) -> Pos2 {
+        for _ in 0..80 {
+            let r = self.rect(key);
+            let view = self.view();
+            let fits = r.height() > view.height() - 8.0;
+            if (r.top() >= view.top() - 0.5 && r.bottom() <= view.bottom() + 0.5) || (fits && view.contains(r.center())) {
+                return r.center();
+            }
+            let at = Pos2::new(view.center().x, view.center().y);
+            let dy = if r.bottom() > view.bottom() { -60.0 } else { 60.0 };
+            self.frame(vec![Event::PointerMoved(at)]);
+            self.frame(vec![Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: Vec2::new(0.0, dy),
+                modifiers: Modifiers::NONE,
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Wheel,
+            }]);
+            self.frame(vec![]);
+            self.frame(vec![]);
+            if self.rect(key) == r {
+                break;
+            }
+        }
+        let r = self.rect(key);
+        let shown = r.intersect(self.view());
+        assert!(
+            shown.is_positive(),
+            "{key} cannot be scrolled into sight: {r:?}, the page shows {:?}",
+            self.view()
+        );
+        shown.center()
+    }
+
+    fn tap(&mut self, key: &str) {
+        let at = self.reveal(key);
+        let button = |pressed| Event::PointerButton {
+            pos: at,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        };
+        self.frame(vec![Event::PointerMoved(at)]);
+        self.frame(vec![button(true)]);
+        self.frame(vec![button(false)]);
+        self.frame(vec![]);
+    }
+
+    /// Taps the field of `name` and types `text` over what was there.
+    fn type_in(&mut self, name: &str, text: &str) {
+        self.tap(&format!("hmi field {name}"));
+        self.frame(vec![Event::Key {
+            key: egui::Key::A,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::COMMAND,
+        }]);
+        self.frame(vec![Event::Text(text.into())]);
+        self.frame(vec![]);
+    }
+
+    fn key(&mut self, key: egui::Key) {
+        for pressed in [true, false] {
+            self.frame(vec![Event::Key {
+                key,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            }]);
+        }
+    }
+
+    /// The hit key whose rect holds the focused widget, if any.
+    fn focused(&self) -> Option<String> {
+        let id = self.ctx.memory(|m| m.focused())?;
+        let r = self.ctx.read_response(id)?.rect;
+        self.app
+            .chrome
+            .hits
+            .iter()
+            .filter(|(k, h)| k.starts_with("hmi") && h.expand(1.0).contains(r.center()))
+            .min_by(|a, b| a.1.area().total_cmp(&b.1.area()))
+            .map(|(k, _)| k.clone())
+    }
+
+    /// Tab until `key` has the keyboard's focus (at most 200 presses).
+    #[track_caller]
+    fn tab_to(&mut self, key: &str) {
+        for _ in 0..200 {
+            if self.focused().as_deref() == Some(key) {
+                return;
+            }
+            self.key(egui::Key::Tab);
+        }
+        panic!("Tab never reached {key}; on screen: {:?}", self.keys());
+    }
+
+    fn asking(&self) -> bool {
+        self.has("hmi yes")
+    }
+
+    /// The question's words.
+    fn question(&self) -> String {
+        let r = self.rect("hmi yes").union(self.rect("hmi no"));
+        let near = Rect::from_min_max(
+            Pos2::new(0.0, r.top() - 200.0),
+            Pos2::new(self.size.x, r.bottom()),
+        );
+        self.seen()
+            .into_iter()
+            .filter(|s| near.contains(s.rect.center()) && s.text.trim_end().ends_with('?'))
+            .map(|s| s.text)
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    /// Writes the page sent since `from`.
+    fn sent_since(&self, from: usize) -> Vec<(f64, String, String)> {
+        self.sent[from..].to_vec()
+    }
+}
+
+#[derive(Clone, Debug)]
+struct Seen {
+    text: String,
+    rect: Rect,
+    clip: Rect,
+    size: f32,
+}
+
+/// The path of `url`, with or without its origin.
+fn path_of(url: &str) -> String {
+    match url.find("://") {
+        Some(k) => url[k + 3..]
+            .find('/')
+            .map_or_else(|| "/".into(), |p| url[k + 3 + p..].to_string()),
+        None => url.to_string(),
+    }
+}
+
+/// The words drawn in `name`'s row (scrolled into sight first), with the
+/// answer to its last change if the page drew that apart.
+fn row(r: &mut Rig, name: &str) -> String {
+    let key = format!("hmi {name}");
+    r.reveal(&key);
+    let mut t = r.text_in(&key);
+    if r.has("hmi outcome") {
+        t.push_str(" | ");
+        t.push_str(&r.text_in("hmi outcome"));
+    }
+    t
+}
+
+/// Whether `text` claims that nothing was changed.
+fn says_nothing_changed(text: &str) -> bool {
+    let t = text.to_lowercase();
+    ["nothing changed", "nothing was changed", "not changed", "was not changed", "unchanged"]
+        .iter()
+        .any(|w| t.contains(w))
+}
+
+/// The page with the question for turning `run_cmd` on up.
+fn asked_run_cmd(size: Vec2) -> Rig {
+    let mut r = Rig::new(size, true);
+    r.tap("hmi act run_cmd");
+    assert!(r.asking(), "setup: Turn on asks; on screen: {:?}", r.keys());
+    r
+}
+
+// ---- H1. what the page reads, and when ----
+
+#[test]
+fn h1_the_monitor_on_a_skipper_reads_the_registers_about_once_a_second() {
+    let mut r = Rig::new(PHONE, false);
+    let from = r.read_times.len();
+    let t0 = r.time;
+    r.wait(6.0);
+    let reads: Vec<f64> = r.read_times[from..].to_vec();
+    assert!(
+        (4..=9).contains(&reads.len()),
+        "6 s on the Monitor: {} reads of /api/registers at {reads:?} (from {t0})",
+        reads.len()
+    );
+    let mut last = t0;
+    for t in &reads {
+        assert!(t - last <= 2.0, "a gap of {} s between reads: {reads:?}", t - last);
+        last = *t;
+    }
+}
+
+#[test]
+fn h1_off_the_monitor_the_page_reads_no_registers_and_back_on_it_does() {
+    let mut r = Rig::new(PHONE, false);
+    r.app.screen = crate::app::Screen::Editor;
+    r.frame(vec![]);
+    let from = r.read_times.len();
+    r.wait(5.0);
+    assert_eq!(
+        r.read_times[from..].len(),
+        0,
+        "the Editor read /api/registers at {:?}",
+        &r.read_times[from..]
+    );
+    r.app.open_monitor();
+    r.until("reads again on the Monitor", 3.0, |r| r.read_times.len() > from);
+}
+
+#[test]
+fn h1_a_page_never_on_the_monitor_reads_no_registers() {
+    let mut r = Rig::off(DESK, true, false);
+    r.wait(5.0);
+    assert!(r.app.screen == crate::app::Screen::Editor, "setup: the desk opens on the Editor");
+    assert_eq!(r.read_times, Vec::<f64>::new(), "the Editor read /api/registers");
+}
+
+#[test]
+fn h1_the_monitor_not_watching_a_skipper_reads_no_registers() {
+    let mut r = Rig::on_box(PHONE);
+    let from = r.read_times.len();
+    r.wait(5.0);
+    assert_eq!(
+        &r.read_times[from..],
+        &[] as &[f64],
+        "a Monitor on a box, not a Skipper, read /api/registers"
+    );
+    assert!(!r.keys().iter().any(|k| k.starts_with("hmi")), "{:?}", r.keys());
+}
+
+#[test]
+fn h1_values_the_program_writes_are_shown_but_never_controls() {
+    let mut r = Rig::new(DESK, true);
+    r.wait(1.5);
+    for name in ["level", "speed"] {
+        for k in [format!("hmi act {name}"), format!("hmi field {name}")] {
+            assert!(!r.has(&k), "{k} is a control; {name} has no write");
+        }
+    }
+    assert_eq!(r.sent, Vec::new(), "nothing sent unasked");
+}
+
+// ---- H2. nothing is sent until Yes ----
+
+#[test]
+fn h2_turn_on_asks_and_only_yes_sends_one_write() {
+    let mut r = asked_run_cmd(PHONE);
+    assert!(
+        r.question().contains("Turn run_cmd on?"),
+        "the question: {:?}",
+        r.question()
+    );
+    r.wait(2.0);
+    assert_eq!(r.sent, Vec::new(), "Turn on sent before Yes");
+    assert_eq!(r.sk.value("run_cmd"), Json::Bool(false), "setup");
+    r.tap("hmi yes");
+    r.wait(0.5);
+    assert_eq!(r.sent.len(), 1, "one Yes, one write: {:?}", r.sent);
+    let (_, call, body) = &r.sent[0];
+    assert_eq!(call, "PUT /api/registers/run_cmd");
+    assert_eq!(serde_json::from_str::<Json>(body).unwrap(), serde_json::json!({"value": true}));
+    assert_eq!(r.sk.value("run_cmd"), Json::Bool(true), "the Skipper took it");
+    assert!(!r.asking(), "the question closed");
+    r.until("the answer is drawn", 3.0, |r| r.said().contains("run_cmd was changed."));
+}
+
+#[test]
+fn h2_set_asks_with_the_value_and_unit_and_yes_sends_exactly_that() {
+    let mut r = Rig::new(PHONE, true);
+    r.type_in("fill_weight", "120.5");
+    r.tap("hmi act fill_weight");
+    assert!(r.asking(), "Set asks: {:?}", r.keys());
+    assert!(
+        r.question().contains("Set fill_weight to 120.5 g?"),
+        "the question: {:?}",
+        r.question()
+    );
+    assert_eq!(r.sent, Vec::new(), "Set sent before Yes");
+    r.tap("hmi yes");
+    r.wait(0.5);
+    assert_eq!(r.sent.len(), 1, "{:?}", r.sent);
+    assert_eq!(r.sent[0].1, "PUT /api/registers/fill_weight");
+    assert_eq!(
+        serde_json::from_str::<Json>(&r.sent[0].2).unwrap()["value"].as_f64(),
+        Some(120.5)
+    );
+    assert_eq!(r.sk.value("fill_weight").as_f64(), Some(120.5));
+}
+
+#[test]
+fn h2_a_value_typed_after_the_question_is_never_what_yes_sends() {
+    let mut r = Rig::new(DESK, true);
+    r.type_in("fill_weight", "120.5");
+    r.tap("hmi act fill_weight");
+    assert!(r.asking(), "setup");
+    // The field may still take keys while the question is up.
+    if r.has("hmi field fill_weight") {
+        r.type_in("fill_weight", "450");
+    }
+    if r.asking() {
+        r.tap("hmi yes");
+    }
+    r.wait(0.5);
+    for (_, _, body) in &r.sent {
+        let v = serde_json::from_str::<Json>(body).unwrap()["value"].as_f64();
+        assert_eq!(v, Some(120.5), "Yes to 120.5 g sent {body}");
+    }
+}
+
+#[test]
+fn h2_no_sends_nothing_and_turn_off_asks_too() {
+    let mut r = asked_run_cmd(DESK);
+    r.tap("hmi no");
+    r.wait(1.0);
+    assert!(!r.asking(), "No closes the question");
+    assert_eq!(r.sent, Vec::new(), "No sent a write");
+    assert_eq!(r.sk.value("run_cmd"), Json::Bool(false));
+    // On, then Turn off asks in its own words.
+    r.tap("hmi act run_cmd");
+    r.tap("hmi yes");
+    r.until("run_cmd reads on", 5.0, |r| r.sk.value("run_cmd") == Json::Bool(true) && r.said().contains("Turn off"));
+    let from = r.sent.len();
+    r.tap("hmi act run_cmd");
+    assert!(r.question().contains("Turn run_cmd off?"), "{:?}", r.question());
+    assert_eq!(r.sent_since(from), Vec::new(), "Turn off sent before Yes");
+    r.tap("hmi no");
+    r.wait(1.0);
+    assert_eq!(r.sent_since(from), Vec::new());
+    assert_eq!(r.sk.value("run_cmd"), Json::Bool(true));
+}
+
+#[test]
+fn h2_the_question_closes_by_itself_after_30_s_and_sends_nothing() {
+    let mut r = asked_run_cmd(PHONE);
+    r.wait(28.5);
+    assert!(r.asking(), "the question closed before 30 s");
+    r.until("the question closes by itself", 3.0, |r| !r.asking());
+    r.wait(2.0);
+    assert_eq!(r.sent, Vec::new(), "the timed-out question sent a write");
+    assert_eq!(r.sk.value("run_cmd"), Json::Bool(false));
+    assert!(!r.sk.writes().contains("run_cmd"), "the Skipper logged a write: {}", r.sk.writes());
+}
+
+#[test]
+fn h2_yes_tapped_twice_sends_one_write() {
+    let mut r = asked_run_cmd(PHONE);
+    let at = r.reveal("hmi yes");
+    for _ in 0..2 {
+        for pressed in [true, false] {
+            r.frame(vec![Event::PointerButton {
+                pos: at,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            }]);
+        }
+    }
+    r.wait(1.0);
+    assert_eq!(r.sent.len(), 1, "two taps on Yes: {:?}", r.sent);
+}
+
+#[test]
+fn h2_a_double_tap_on_turn_on_never_answers_its_own_question() {
+    for size in [PHONE, DESK] {
+        let mut r = Rig::new(size, true);
+        let at = r.reveal("hmi act run_cmd");
+        r.frame(vec![Event::PointerMoved(at)]);
+        for _ in 0..2 {
+            for pressed in [true, false] {
+                r.frame(vec![Event::PointerButton {
+                    pos: at,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                }]);
+            }
+        }
+        r.wait(1.0);
+        assert_eq!(r.sent, Vec::new(), "a double tap on Turn on at {size:?} wrote");
+    }
+}
+
+// ---- H3. limits, on the page ----
+
+#[test]
+fn h3_a_number_outside_the_limits_or_not_a_number_is_refused_on_the_page() {
+    let mut r = Rig::new(DESK, true);
+    let long = "9".repeat(400);
+    for typed in [
+        "999", "49.9", "500.1", "-1", "0", "abc", "", " ", "1e400", "NaN", "nan", "inf", "-inf", "12,5", "0x10",
+        "120.5.5", "\u{0661}\u{0662}\u{0660}", "120\u{0}", "1e2x", &long,
+    ] {
+        r.type_in("fill_weight", typed);
+        r.tap("hmi act fill_weight");
+        r.frame(vec![]);
+        assert!(!r.asking(), "{typed:?} into fill_weight (50..500 g) was asked about");
+        assert!(
+            r.said().contains("Enter a number from 50.0 to 500.0 g."),
+            "{typed:?}: no refusal on the page: {}",
+            row(&mut r, "fill_weight")
+        );
+        assert_eq!(r.sent, Vec::new(), "{typed:?} was sent");
+    }
+    assert_eq!(r.sk.value("fill_weight").as_f64(), Some(0.0));
+    // The limits themselves are inside.
+    for typed in ["50", "500"] {
+        r.type_in("fill_weight", typed);
+        r.tap("hmi act fill_weight");
+        assert!(r.asking(), "{typed} (a limit) was refused: {}", row(&mut r, "fill_weight"));
+        r.tap("hmi no");
+    }
+    assert_eq!(r.sent, Vec::new());
+}
+
+// ---- H4. a locked value ----
+
+#[test]
+fn h4_a_locked_value_without_the_token_says_who_changes_it_and_offers_nothing() {
+    for size in [PHONE, DESK] {
+        let mut r = Rig::new(size, false);
+        r.wait(1.5);
+        assert!(!r.has("hmi act recipe"), "a way to change recipe without the token at {size:?}");
+        assert!(!r.has("hmi field recipe"), "a field for recipe without the token at {size:?}");
+        let t = row(&mut r, "recipe");
+        assert!(
+            t.contains("The engineer changes this, signed in with the Skipper's token (Sign in, top right)."),
+            "recipe's row at {size:?}: {t}"
+        );
+        // The open ones still are.
+        assert!(r.has("hmi act run_cmd") && r.has("hmi act fill_weight"), "{:?}", r.keys());
+        assert_eq!(r.sent, Vec::new());
+    }
+}
+
+#[test]
+fn h4_with_the_token_a_locked_value_is_set_like_an_open_one() {
+    let mut r = Rig::new(PHONE, true);
+    r.type_in("recipe", "7");
+    r.tap("hmi act recipe");
+    assert!(r.question().contains("recipe"), "{:?}", r.question());
+    assert_eq!(r.sent, Vec::new());
+    r.tap("hmi yes");
+    r.until("recipe is 7 on the Skipper", 5.0, |r| r.sk.value("recipe") == serde_json::json!(7));
+    assert_eq!(r.sent.len(), 1, "{:?}", r.sent);
+    r.until("the answer is drawn", 3.0, |r| r.said().contains("recipe was changed."));
+}
+
+// ---- H5. the answer, in the row ----
+
+#[test]
+fn h5_no_answer_says_so_and_never_that_nothing_changed() {
+    for net in [Net::Lost, Net::ReplyLost] {
+        let mut r = asked_run_cmd(PHONE);
+        r.writes = net;
+        r.tap("hmi yes");
+        r.wait(1.0);
+        assert_eq!(r.sent.len(), 1, "{net:?}: {:?}", r.sent);
+        let t = row(&mut r, "run_cmd");
+        let l = t.to_lowercase();
+        assert!(l.contains("did not answer"), "{net:?}: the row says {t}");
+        assert!(
+            l.contains("not known") || l.contains("not know") || l.contains("cannot tell"),
+            "{net:?}: the row does not say it is not known whether run_cmd changed: {t}"
+        );
+        assert!(!says_nothing_changed(&t), "{net:?}: the row claims nothing changed: {t}");
+        assert!(
+            !t.replace("whether run_cmd was changed", "").contains("run_cmd was changed"),
+            "{net:?}: the row claims a change: {t}"
+        );
+    }
+}
+
+#[test]
+fn h5_a_refused_token_gets_the_locked_words() {
+    let mut r = Rig::new(PHONE, true);
+    // The browser keeps a token the Skipper no longer takes.
+    r.token = Some("not-the-token".into());
+    r.type_in("recipe", "7");
+    r.tap("hmi act recipe");
+    r.tap("hmi yes");
+    r.wait(1.0);
+    assert_eq!(r.sent.len(), 1, "{:?}", r.sent);
+    assert_eq!(r.sk.value("recipe"), serde_json::json!(0), "setup: the Skipper refused it");
+    let t = row(&mut r, "recipe");
+    assert!(
+        t.contains("locked") && t.contains("Skipper's token") && t.contains("Sign in"),
+        "a 401 on recipe: the row says {t}"
+    );
+    assert!(!t.contains("recipe was changed."), "{t}");
+}
+
+#[test]
+fn h5_any_other_refusal_shows_the_skippers_own_words() {
+    let mut r = Rig::new(DESK, true);
+    // The registers stop being answered; behind the page, a program that
+    // no longer takes fill_weight is deployed.
+    r.reads = Net::Hang;
+    let deploy = serde_json::json!({ "source": FILL_NO_WEIGHT }).to_string();
+    let (s, body) = r.sk.call("PUT", "/api/modules/fill", Some(TOKEN), deploy.as_bytes());
+    assert!((200..300).contains(&s), "setup: deploy {s} {body}");
+    let (s, said) = r.sk.call("PUT", "/api/registers/fill_weight", Some(TOKEN), br#"{"value": 120.5}"#);
+    assert!(!(200..300).contains(&s), "setup: the Skipper must refuse fill_weight now: {s} {said}");
+    let words = serde_json::from_str::<Json>(&said).unwrap()["error"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    r.type_in("fill_weight", "120.5");
+    r.tap("hmi act fill_weight");
+    assert!(r.asking(), "setup: {:?}", r.keys());
+    r.tap("hmi yes");
+    r.wait(1.0);
+    assert_eq!(r.sent.len(), 1, "{:?}", r.sent);
+    let t = row(&mut r, "fill_weight");
+    assert!(t.contains(&words), "a {s}: the row says {t:?}, the Skipper said {words:?}");
+    assert!(!t.contains("fill_weight was changed."), "{t}");
+}
+
+// ---- H6. the keyboard ----
+
+/// Presses `key` on whatever has the focus: down and up, one frame each.
+fn press_on_focus(r: &mut Rig, key: egui::Key) {
+    r.key(key);
+    r.frame(vec![]);
+}
+
+#[test]
+fn h6_one_key_on_a_focused_turn_on_or_set_never_answers_or_touches_the_machine() {
+    for key in [egui::Key::Enter, egui::Key::Space] {
+        for act in ["hmi act run_cmd", "hmi act fill_weight"] {
+            let mut r = Rig::new(DESK, true);
+            r.type_in("fill_weight", "120.5");
+            r.tab_to(act);
+            let n = r.others.len();
+            press_on_focus(&mut r, key);
+            r.wait(0.5);
+            assert_eq!(r.sent, Vec::new(), "one {key:?} on {act} both asked and answered Yes");
+            assert_eq!(&r.others[n..], &[] as &[String], "{key:?} on {act} reached the machine");
+        }
+    }
+}
+
+#[test]
+fn h6_a_key_on_a_focused_turn_on_or_set_asks() {
+    let mut bad = Vec::new();
+    for key in [egui::Key::Enter, egui::Key::Space] {
+        for act in ["hmi act run_cmd", "hmi act fill_weight"] {
+            // Typed by tapping the field first, and by keyboard alone.
+            for tapped in [true, false] {
+                let mut r = Rig::new(DESK, true);
+                if tapped {
+                    r.type_in("fill_weight", "120.5");
+                } else {
+                    r.tab_to("hmi field fill_weight");
+                    r.frame(vec![Event::Text("120.5".into())]);
+                }
+                r.tab_to(act);
+                press_on_focus(&mut r, key);
+                if !r.asking() {
+                    let how = if tapped { "after a tap on the field" } else { "keyboard only" };
+                    bad.push(format!("{key:?} on a focused {act} did not ask ({how})"));
+                }
+            }
+        }
+    }
+    // Turn on on a page where nothing was typed or tapped.
+    for key in [egui::Key::Enter, egui::Key::Space] {
+        let mut r = Rig::new(DESK, true);
+        r.wait(2.0);
+        r.tab_to("hmi act run_cmd");
+        r.wait(1.0);
+        press_on_focus(&mut r, key);
+        if !r.asking() {
+            bad.push(format!("{key:?} on a focused hmi act run_cmd did not ask (nothing typed or tapped before)"));
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+#[test]
+fn h6_a_held_key_on_turn_on_never_answers() {
+    let mut r = Rig::new(DESK, true);
+    r.tab_to("hmi act run_cmd");
+    let down = |repeat| Event::Key {
+        key: egui::Key::Enter,
+        physical_key: None,
+        pressed: true,
+        repeat,
+        modifiers: Modifiers::NONE,
+    };
+    r.frame(vec![down(false)]);
+    for _ in 0..40 {
+        r.frame(vec![down(true)]);
+    }
+    r.frame(vec![Event::Key {
+        key: egui::Key::Enter,
+        physical_key: None,
+        pressed: false,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    }]);
+    r.wait(0.5);
+    assert_eq!(r.sent, Vec::new(), "Enter held on Turn on wrote");
+}
+
+#[test]
+fn h6_the_keyboard_reaches_yes_and_it_sends_once() {
+    for key in [egui::Key::Enter, egui::Key::Space] {
+        let mut r = asked_run_cmd(DESK);
+        r.tab_to("hmi yes");
+        press_on_focus(&mut r, key);
+        r.wait(0.5);
+        assert_eq!(r.sent.len(), 1, "{key:?} on Yes: {:?}", r.sent);
+        assert_eq!(r.sk.value("run_cmd"), Json::Bool(true));
+    }
+}
+
+#[test]
+fn h6_the_keyboard_reaches_no_and_it_sends_nothing() {
+    for key in [egui::Key::Enter, egui::Key::Space] {
+        let mut r = asked_run_cmd(DESK);
+        r.tab_to("hmi no");
+        press_on_focus(&mut r, key);
+        r.wait(0.5);
+        assert!(!r.asking(), "{key:?} on No left the question up");
+        assert_eq!(r.sent, Vec::new(), "{key:?} on No wrote");
+        assert_eq!(r.sk.value("run_cmd"), Json::Bool(false));
+    }
+}
+
+#[test]
+fn h6_enter_in_the_field_never_answers_and_the_keyboard_sets_the_number() {
+    let mut r = Rig::new(DESK, true);
+    r.tab_to("hmi field fill_weight");
+    r.frame(vec![Event::Text("120.5".into())]);
+    press_on_focus(&mut r, egui::Key::Enter);
+    r.wait(0.5);
+    assert_eq!(r.sent, Vec::new(), "Enter in the field wrote");
+    if !r.asking() {
+        r.tap("hmi act fill_weight");
+    }
+    assert!(r.question().contains("120.5 g"), "{:?}", r.question());
+    assert_eq!(r.sent, Vec::new());
+    r.tab_to("hmi yes");
+    press_on_focus(&mut r, egui::Key::Enter);
+    r.wait(0.5);
+    assert_eq!(r.sent.len(), 1, "{:?}", r.sent);
+    assert_eq!(r.sk.value("fill_weight").as_f64(), Some(120.5));
+}
+
+// ---- H7. it fits ----
+
+/// What does not fit in the controls: a text cut sideways or under 16
+/// pt, a control off the screen, or a tap target under 44 pt.
+fn misfits(r: &mut Rig, what: &str) -> Vec<String> {
+    let w = r.size.x;
+    let mut bad = Vec::new();
+    let hits: Vec<(String, Rect)> = r
+        .app
+        .chrome
+        .hits
+        .iter()
+        .filter(|(k, _)| k.starts_with("hmi"))
+        .cloned()
+        .collect();
+    assert!(!hits.is_empty(), "{what}: no controls drawn");
+    for (k, h) in &hits {
+        if h.left() < -1.0 || h.right() > w + 1.0 {
+            bad.push(format!("{k} off the screen {h:?} (width {w})"));
+        }
+        let tap = ["hmi act ", "hmi field ", "hmi yes", "hmi no"]
+            .iter()
+            .any(|p| k.starts_with(p));
+        if tap && (h.height() < TAP - 0.5 || h.width() < TAP - 0.5) {
+            bad.push(format!("{k} is {}x{} pt, under {TAP}", h.width(), h.height()));
+        }
+    }
+    for s in r.seen() {
+        let inside = hits.iter().any(|(_, h)| h.expand(2.0).contains(s.rect.center()));
+        if !inside || !s.rect.intersect(s.clip).is_positive() {
+            continue;
+        }
+        if s.size < MIN_TEXT - 0.01 {
+            bad.push(format!("{} pt: {:?}", s.size, s.text));
+        }
+        if s.rect.left() < s.clip.left() - 1.0 || s.rect.right() > s.clip.right() + 1.0 || s.rect.right() > w + 1.0 {
+            bad.push(format!("cut off sideways: {:?} at {:?} (clip {:?})", s.text, s.rect, s.clip));
+        }
+    }
+    bad.into_iter().map(|b| format!("{what} at {w} pt: {b}")).collect()
+}
+
+#[test]
+fn h7_the_controls_fit_a_phone_and_the_desk_with_taps_44_and_text_16_pt() {
+    let mut bad = Vec::new();
+    for size in [PHONE, DESK] {
+        assert!(PHONE.x < NARROW, "the phone is narrow");
+        let mut r = Rig::new(size, false);
+        r.wait(1.5);
+        for name in ["fill_weight", "run_cmd", "recipe"] {
+            r.reveal(&format!("hmi {name}"));
+            bad.extend(misfits(&mut r, &format!("{name}, no token")));
+        }
+        r.type_in("fill_weight", "999");
+        r.tap("hmi act fill_weight");
+        r.reveal("hmi fill_weight");
+        bad.extend(misfits(&mut r, "the refusal"));
+        r.tap("hmi act run_cmd");
+        r.reveal("hmi yes");
+        bad.extend(misfits(&mut r, "the question"));
+        r.writes = Net::ReplyLost;
+        r.tap("hmi yes");
+        r.wait(0.5);
+        r.reveal("hmi run_cmd");
+        bad.extend(misfits(&mut r, "no answer"));
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+#[test]
+fn h7_the_controls_arriving_leave_the_side_panels_their_width() {
+    let mut r = Rig::off(DESK, true, true);
+    r.reads = Net::Hang;
+    r.wait(1.0);
+    let before = ["left", "right"].map(|k| r.app.chrome.rect(k));
+    r.reads = Net::Up;
+    r.until("the controls are drawn", 5.0, |r| r.has("hmi act run_cmd"));
+    r.tap("hmi act run_cmd");
+    r.wait(0.5);
+    let after = ["left", "right"].map(|k| r.app.chrome.rect(k));
+    for (k, (a, b)) in ["left", "right"].iter().zip(before.iter().zip(&after)) {
+        match (a, b) {
+            (Some(a), Some(b)) => assert!(
+                (a.width() - b.width()).abs() <= 8.0,
+                "the {k} panel went from {} to {} pt",
+                a.width(),
+                b.width()
+            ),
+            (None, None) => {}
+            _ => panic!("the {k} panel came or went: {a:?} -> {b:?}"),
+        }
+    }
+}
+
+// ---- H8. registers that stop arriving ----
+
+#[test]
+fn h8_registers_that_stop_arriving_are_asked_for_again_within_15_s() {
+    let mut r = Rig::new(PHONE, true);
+    r.reads = Net::Hang;
+    r.wait(1.5);
+    let from = r.read_times.len();
+    assert!(from > 0, "setup");
+    let hung = r.read_times[from - 1];
+    r.until("the page asks again", 17.0, |r| r.read_times.len() > from);
+    let again = r.read_times[from];
+    assert!(again - hung <= 16.0, "asked again {} s after an unanswered read", again - hung);
+}
+
+/// The row's words and their colours: what tells a live value from an
+/// old one, to the eye.
+fn looks(r: &mut Rig, name: &str) -> Vec<(String, egui::Color32)> {
+    let key = format!("hmi {name}");
+    r.reveal(&key);
+    let area = r.rect(&key).expand(2.0);
+    fn walk(s: &egui::Shape, area: Rect, out: &mut Vec<(String, egui::Color32)>) {
+        match s {
+            egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, area, out)),
+            egui::Shape::Text(t) if area.contains(t.visual_bounding_rect().center()) => {
+                let c = t
+                    .override_text_color
+                    .or_else(|| t.galley.job.sections.first().map(|s| s.format.color))
+                    .unwrap_or(t.fallback_color);
+                out.push((t.galley.job.text.clone(), c));
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    for c in &r.shapes {
+        walk(&c.shape, area, &mut out);
+    }
+    out
+}
+
+#[test]
+fn h8_a_value_not_read_for_20_s_does_not_look_live() {
+    for net in [Net::Hang, Net::Lost] {
+        let mut r = Rig::new(PHONE, true);
+        r.wait(1.5);
+        let live = looks(&mut r, "fill_weight");
+        r.reads = net;
+        r.wait(20.0);
+        let old = looks(&mut r, "fill_weight");
+        assert_ne!(
+            live, old,
+            "{net:?}: 20 s without the registers, fill_weight's row looks as it did live: {old:?}"
+        );
+    }
+}
+
+#[test]
+fn h8_a_value_not_read_for_20_s_is_not_offered_as_live_to_change() {
+    let mut r = Rig::new(PHONE, true);
+    r.wait(1.5);
+    r.reads = Net::Lost;
+    r.wait(20.0);
+    let open = r.has("hmi act run_cmd");
+    let mut asked = String::new();
+    if open {
+        r.tap("hmi act run_cmd");
+        if r.asking() {
+            asked = r.question();
+        }
+    }
+    let t = row(&mut r, "run_cmd");
+    let sign = ["not current", "no current", "not read", "old", "last read", "not answer", "did not answer", "no data"]
+        .iter()
+        .any(|w| t.to_lowercase().contains(w) || asked.to_lowercase().contains(w));
+    assert!(
+        !open || sign,
+        "20 s without the registers, run_cmd still offers Turn on with no sign the value is old: row {t:?}, question {asked:?}"
+    );
+}

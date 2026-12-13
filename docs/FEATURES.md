@@ -1376,6 +1376,41 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   the same rules against replies shaped after docs/accounts-protocol.md,
   run in CI); in the browser, `scripts/playground-accounts-smoke.py`.
 
+- **The Monitor changes a Skipper's shared values, asking first**
+  (card `hmi-monitor-controls`, Nick 2026-12-13: a phone on the plant
+  network in place of a physical HMI). Journey: put the `share` lines of
+  the HMI row above in a Skipper's I/O list (`fill_weight` 50 to 500 g,
+  `run_cmd` a coil, `recipe` locked) with a program that takes them as
+  inputs, and open the page on the Skipper (`?box=ORIGIN&monitor`) on a
+  phone. While the Monitor shows the Skipper, the page reads `GET
+  /api/registers` about once a second, and never off the Monitor or on a
+  box that is not a Skipper. Under Controls, a value the Skipper lets the
+  page write (`write` `open`, or `token` with the token held) is a row
+  (`hmi {name}`): a BOOL has Turn on or Turn off (`hmi act {name}`), a
+  number a field (`hmi field {name}`) and Set (`hmi act {name}`). A value
+  the program writes is no control. Nothing is sent by a tap or a key on
+  them: each asks ("Turn run_cmd on?", "Set fill_weight to 120.5 g?"),
+  and only Yes (`hmi yes`) sends `PUT /api/registers/{name}` with the
+  value asked about, once; Cancel (`hmi no`) sends nothing, and the
+  question closes by itself after 30 s and sends nothing. A number
+  outside the row's limits or not a number is refused on the page
+  ("Enter a number from 50.0 to 500.0 g.") and nothing is sent. Without
+  the token, a locked value says "The engineer changes this, signed in
+  with the Skipper's token (Sign in, top right)." and offers no way to
+  change it. The answer is drawn in the value's row: "{name} was
+  changed."; no answer says the Skipper did not answer and that it is
+  not known whether the value changed, never that nothing changed; a
+  refused token says the value is locked and to enter the token under
+  Sign in; any other refusal shows the Skipper's own words. One tap or
+  key press never both asks and answers, and Tab with Enter or Space
+  reaches every button. The rows fit a 390 pt phone and the desk, with
+  taps of 44 pt and text of 16 pt, and leave the side panels their
+  width. Registers that stop arriving are asked for again within 15 s.
+  Not covered: what a value that has not been read for a while looks
+  like (see the tester's report on the card), light mode, and a real
+  phone against a board. Tests: `box_projects_tests::hmi_controls_tests`
+  (the page against a running `helmsman-nodesim`).
+
 ## The Account page (the site)
 
 A page of the site (docs/account/, reached from the Account entry of the
