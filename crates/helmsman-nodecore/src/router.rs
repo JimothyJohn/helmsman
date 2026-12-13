@@ -23,7 +23,7 @@
 //! GET  /api/signals  /api/devices  /api/io_map  /api/site  /api/node  /api/settings
 //! GET  /registers  /api/registers  /api/registers.csv   the shared values as an outside HMI reads them: a page, JSON, CSV
 //! PUT  /api/registers/{name}     WriteShare {"value": true | 12 | 3.5}: a shared value the running program takes as an input, inside its limits; open, and the token for a `locked` one; 404 no such share, 400 not a value of its kind, 409 read-only, 401/403 locked, 422 outside its limits; logged
-//! GET  /writes  /api/writes       ReadWrites: who tried to change a shared value over Modbus TCP and what came of it, newest first (a page, JSON)
+//! GET  /writes  /api/writes       ReadWrites: who tried to change a shared value, over Modbus TCP or this API, and what came of it, newest first (a page, JSON)
 //! PUT  /api/settings              token: SaveSettings from JSON
 //! PUT  /api/io_map                token: SaveIoMap from {"text"} or text/plain; 422 names the bad line; 409 until the check of that text passed
 //! POST /api/io_map/check          token: CheckIoMap: the node asks every device of the map (202; poll the GET)

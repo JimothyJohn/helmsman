@@ -1,4 +1,5 @@
-//! Who tried to change a shared value over Modbus TCP, and what came of
+//! Who tried to change a shared value, over Modbus TCP or the node's own
+//! API, and what came of
 //! it: the latest attempts, written or refused, with the value asked for
 //! and the address they came from. Modbus has no sign-in, so the address
 //! is all a node knows of a writer; the log is how an engineer finds the
