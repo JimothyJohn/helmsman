@@ -226,6 +226,8 @@ pub struct Ask {
     from: Option<Val>,
     /// Page time it opened.
     at: f64,
+    /// It has been drawn once, and brought into view then.
+    seen: bool,
 }
 
 /// What the last change came to, for the line in its row.
@@ -255,6 +257,9 @@ pub struct Hmi {
     pub sending: Option<String>,
     /// Page time that change was sent.
     sent: Option<f64>,
+    /// The values of changes given up on whose answers may still come:
+    /// such an answer is not the answer to a change sent since.
+    lost: Vec<String>,
     pub outcome: Option<Outcome>,
     /// What is typed in each number field, by name.
     drafts: HashMap<String, String>,
@@ -306,6 +311,7 @@ impl Hmi {
         }
         self.sent = None;
         if let Some(name) = self.sending.take() {
+            self.lost.push(name.clone());
             self.outcome = Some(Outcome {
                 text: format!(
                     "The Skipper did not answer in {SEND_LOST:.0} seconds, so it is not known whether {name} \
@@ -353,6 +359,24 @@ impl Hmi {
                 }
             }
             PCall::Register(name) => {
+                // The answer to a change already given up on: the oldest
+                // such for this value. It says nothing of a change sent
+                // since, which keeps its own wait; when it did go through,
+                // and nothing else is on its way for this value, the line
+                // says so in place of "not known".
+                if let Some(at) = self.lost.iter().position(|n| n == name) {
+                    self.lost.remove(at);
+                    if (200..300).contains(&a.status) && self.sending.as_deref() != Some(name.as_str()) {
+                        self.outcome = Some(Outcome {
+                            name: name.clone(),
+                            text: format!("{name} was changed."),
+                            bad: false,
+                            at: now,
+                        });
+                    }
+                    self.asked = None;
+                    return;
+                }
                 self.sending = None;
                 self.sent = None;
                 let (text, bad) = match a.status {
@@ -417,6 +441,7 @@ impl Hmi {
             yes,
             from: row.value,
             at: now,
+            seen: false,
         });
     }
 
@@ -524,9 +549,19 @@ impl Hmi {
         let t = theme(ui);
         let size = (18.0 * k).max(MIN_TEXT);
         let Some(q) = self.ask.clone() else { return };
-        ui.horizontal_wrapped(|ui| {
+        // The question takes the place of the control, at least as tall
+        // as it was, and its answers go on the line below: no tap meant
+        // for Set or Turn on, however often repeated, lands on Yes.
+        ui.allocate_ui_with_layout(
+            egui::vec2(ui.available_width(), TAP * k),
+            egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true),
+            |ui| {
+                ui.set_min_height(TAP * k);
+                ui.label(RichText::new(&q.text).size(size).color(t.fg));
+            },
+        );
+        let answers = ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 10.0 * k;
-            ui.label(RichText::new(&q.text).size(size).color(t.fg));
             let tall = egui::vec2(0.0, TAP * k);
             // Yes takes no press until the question has been up a
             // moment: by tap or by key, the press that opened it and the
@@ -553,6 +588,12 @@ impl Hmi {
                 self.ask = None;
             }
         });
+        // The answers are a line lower than the control was: on a screen
+        // where that is past the edge, they come into view by themselves.
+        if let Some(q) = self.ask.as_mut().filter(|q| !q.seen) {
+            q.seen = true;
+            answers.response.scroll_to_me(None);
+        }
     }
 
     /// One value's control: a button for a BOOL, a field and Set for a number.
