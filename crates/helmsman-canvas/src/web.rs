@@ -821,7 +821,14 @@ impl ProjHttp {
             } else {
                 req.url.clone()
             };
-            let give_up = matches!(req.call, PCall::Control(..)).then_some(GET_TIMEOUT_S);
+            // A press, and the Monitor's controls: a wait on a Skipper
+            // that went off the network ends here and says so, not when
+            // the browser gives up minutes later.
+            let give_up = matches!(
+                req.call,
+                PCall::Control(..) | PCall::Register(_) | PCall::Registers
+            )
+            .then_some(GET_TIMEOUT_S);
             let answer = fetch(req.method, &url, body, ctype, give_up)
                 .await
                 .unwrap_or_else(|why| Answer {
