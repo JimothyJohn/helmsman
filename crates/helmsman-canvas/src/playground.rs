@@ -335,6 +335,15 @@ fn permissive(name: &str) -> bool {
         return false;
     }
     let n = name.to_ascii_lowercase();
+    // A feedback, fault or negating part makes it a sensor or an inhibit
+    // (`run_fb`, `run_fault`, `auto_disable`), which starts off.
+    const SENSING: [&str; 15] = [
+        "fb", "feedback", "fault", "flt", "fail", "alarm", "trip", "status", "sts", "inhibit", "disable",
+        "disabled", "block", "blocked", "ok",
+    ];
+    if n.split('_').any(|part| SENSING.contains(&part)) {
+        return false;
+    }
     n == "ready"
         || [
             "run",
@@ -1138,6 +1147,16 @@ impl Session {
                 let mut carried = Carried::default();
                 if let Some(old) = &self.build {
                     for p in b.points.iter_mut().filter(|p| p.dir == Dir::In) {
+                        // A run permissive nobody set takes the new build's
+                        // start value: its old TRUE was this page's default,
+                        // not a choice, and `:= FALSE` must turn it off.
+                        if p.ty == Ty::Bool
+                            && p.widget == Some(Widget::Toggle)
+                            && permissive(&p.name)
+                            && !self.panel.contains_key(&p.name)
+                        {
+                            continue;
+                        }
                         if let Some(o) = old
                             .points
                             .iter()
