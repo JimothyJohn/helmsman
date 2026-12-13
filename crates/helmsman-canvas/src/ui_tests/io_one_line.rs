@@ -17,7 +17,7 @@ use crate::editor::{Pane, RIGHT_W};
 /// number out; an input and an output the program never touches.
 const PLANT: &str = "\
 PROGRAM p
-VAR_INPUT run : BOOL; enable : BOOL; jog_button : BOOL; level : INT; spare_in : BOOL; END_VAR
+VAR_INPUT run : BOOL := FALSE; enable : BOOL := FALSE; jog_button : BOOL; level : INT; spare_in : BOOL; END_VAR
 VAR_OUTPUT motor : BOOL; lamp : BOOL; speed : INT; spare_out : BOOL; END_VAR
 motor := (run AND enable) OR jog_button;
 lamp := TRUE;

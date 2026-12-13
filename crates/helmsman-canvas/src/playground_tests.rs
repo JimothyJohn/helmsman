@@ -3620,3 +3620,203 @@ fn a_new_program_after_a_single_scan_leaves_no_lane_of_the_old_one() {
     scans(&mut s, 3);
     assert_eq!(s.trend.history.changes("RED"), 0, "the traffic light's lane");
 }
+
+// ---- a run permissive starts on (Nick, 2026-12-13) ---------------------------
+//
+// docs/help/simulation.md "Inputs": a BOOL input that reads as a run
+// permissive and has no initial value starts on in the simulation.
+
+fn permissive_program(decl: &str) -> String {
+    format!("PROGRAM p\nVAR_INPUT {decl} END_VAR\nVAR_OUTPUT q : BOOL; END_VAR\nq := TRUE;\nEND_PROGRAM\n")
+}
+
+/// The value the simulation gives input `name` declared as `decl`, read
+/// two ways: the session's variable and the I/O panel's point.
+fn start_value(decl: &str, name: &str) -> Value {
+    let s = Session::new(&permissive_program(decl));
+    assert!(s.diags.is_empty(), "{decl}: {:?}", s.diags);
+    let v = s.value(name).unwrap_or_else(|| panic!("{decl}: no {name}"));
+    let p = s
+        .inputs()
+        .find(|p| p.name.eq_ignore_ascii_case(name))
+        .unwrap_or_else(|| panic!("{decl}: {name} not on the panel"));
+    assert_eq!(p.value, v, "{decl}: the panel and the variable agree");
+    v
+}
+
+#[test]
+fn a_bool_input_that_reads_as_a_run_permissive_starts_on() {
+    for name in [
+        "run", "enable", "enabled", "en", "auto", "permit", "permissive", "allow", "ready", "RUN", "Enable",
+        "pump_run", "auto_mode", "motor_enable", "run_pump", "enable_pump", "line_1_allow", "ready",
+    ] {
+        assert_eq!(start_value(&format!("{name} : BOOL;"), name), b(true), "{name}");
+    }
+}
+
+#[test]
+fn a_program_with_a_run_input_moves_without_a_click() {
+    let src = "PROGRAM p\nVAR_INPUT run : BOOL; END_VAR\nVAR_OUTPUT motor : BOOL; END_VAR\nmotor := run;\nEND_PROGRAM\n";
+    let mut s = Session::new(src);
+    scans(&mut s, 3);
+    assert_eq!(s.value("motor"), Some(b(true)));
+}
+
+#[test]
+fn ready_is_a_permissive_only_as_the_whole_name_and_other_names_stay_off() {
+    for name in [
+        // a sensor
+        "part_ready",
+        "ready_part",
+        "is_ready_x",
+        // not a part of the name, only letters of it
+        "runner",
+        "runtime",
+        "rerun",
+        "trun",
+        "enabler",
+        "renable",
+        "automatic",
+        "allowance",
+        "permitted",
+        "men",
+        "ten",
+        // neither a permissive nor a button
+        "level_ok",
+        "door_closed",
+        "e_stop_ok",
+        "sensor",
+        "x",
+    ] {
+        assert_eq!(start_value(&format!("{name} : BOOL;"), name), b(false), "{name}");
+    }
+}
+
+#[test]
+fn push_button_names_stay_off_whatever_else_they_say() {
+    for name in [
+        "start", "stop", "reset", "push", "pb", "button", "btn", "pulse", "ack", "trigger", "jog",
+        "START", "start_button", "jog_button", "pump_start", "stop_btn", "reset_pb", "ack_alarm",
+        "run_button", "start_run", "auto_start", "enable_pb", "jog_run",
+    ] {
+        assert_eq!(start_value(&format!("{name} : BOOL;"), name), b(false), "{name}");
+    }
+}
+
+#[test]
+fn an_explicit_initial_value_is_kept() {
+    assert_eq!(start_value("run : BOOL := FALSE;", "run"), b(false));
+    assert_eq!(start_value("run : bool := false;", "run"), b(false));
+    assert_eq!(start_value("pump_enable : BOOL := FALSE;", "pump_enable"), b(false));
+    assert_eq!(start_value("ready : BOOL := FALSE;", "ready"), b(false));
+    assert_eq!(start_value("run : BOOL := TRUE;", "run"), b(true));
+    // Both names of one declaration share its initial value.
+    for name in ["run", "enable"] {
+        assert_eq!(start_value("run, enable : BOOL := FALSE;", name), b(false), "{name}");
+    }
+    // One input's value does not leak to the next.
+    assert_eq!(start_value("run : BOOL := FALSE; enable : BOOL;", "enable"), b(true));
+    assert_eq!(start_value("run : BOOL; enable : BOOL := FALSE;", "run"), b(true));
+}
+
+#[test]
+fn only_a_bool_input_gets_the_default() {
+    for (decl, name) in [
+        ("run : INT;", "run"),
+        ("enable : REAL;", "enable"),
+        ("en : DINT;", "en"),
+        ("auto : TIME;", "auto"),
+        ("allow : BYTE;", "allow"),
+    ] {
+        let v = start_value(decl, name);
+        assert!(!matches!(v, Value::Bool(_)), "{decl}: {v:?}");
+        let zero = Session::new(&permissive_program(&decl.replace(name, "zz_x"))).value("zz_x");
+        assert_eq!(Some(v), zero, "{decl}: the same as any other input of its type");
+    }
+    // An output or a local of a permissive's name is not an input.
+    let s = Session::new(
+        "PROGRAM p\nVAR_INPUT x : BOOL; END_VAR\nVAR_OUTPUT run : BOOL; END_VAR\nVAR enable : BOOL; END_VAR\nEND_PROGRAM\n",
+    );
+    assert_eq!(s.inputs().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["x"]);
+    assert!(s.outputs().all(|p| p.value == b(false)), "an output is not an input");
+}
+
+#[test]
+fn stop_and_restart_keep_what_the_user_set_an_input_to() {
+    let src = "PROGRAM p\nVAR_INPUT run : BOOL; END_VAR\nVAR_OUTPUT motor : BOOL; END_VAR\nmotor := run;\nEND_PROGRAM\n";
+    let mut s = Session::new(src);
+    assert_eq!(s.value("run"), Some(b(true)), "starts on");
+    // Left on, it stays on across a run and a Stop.
+    scans(&mut s, 3);
+    s.stop();
+    assert_eq!(s.value("run"), Some(b(true)), "Stop does not change an untouched input");
+    // The user switches it off: Stop and a restart keep it off.
+    assert!(s.set_input("run", b(false)));
+    s.set_running(true);
+    scans(&mut s, 3);
+    assert_eq!(s.value("motor"), Some(b(false)));
+    s.stop();
+    assert_eq!(s.value("run"), Some(b(false)), "Stop keeps the user's off");
+    assert!(s.inputs().all(|p| p.value == b(false)), "and so does the panel");
+    s.restart();
+    assert_eq!(s.value("run"), Some(b(false)), "so does Restart");
+    s.set_running(true);
+    scans(&mut s, 3);
+    assert_eq!(s.value("motor"), Some(b(false)), "the next run starts with it off");
+    // Switched back on, it runs.
+    assert!(s.set_input("run", b(true)));
+    scans(&mut s, 3);
+    assert_eq!(s.value("motor"), Some(b(true)));
+}
+
+#[test]
+fn a_hot_deploy_carries_a_user_set_input_by_name_and_type() {
+    let src = "PROGRAM p\nVAR_INPUT run : BOOL; END_VAR\nVAR_OUTPUT motor : BOOL; END_VAR\nmotor := run;\nEND_PROGRAM\n";
+    let edited = src.replace("motor := run;", "motor := run; (* edited *)");
+    let mut s = Session::new(src);
+    s.set_running(true);
+    scans(&mut s, 3);
+    // Untouched: it is on before and after.
+    s.deploy(&edited).expect("compiles");
+    scans(&mut s, 3);
+    assert_eq!(s.value("run"), Some(b(true)));
+    assert_eq!(s.value("motor"), Some(b(true)));
+    // The user switched it off: the deploy leaves it off.
+    assert!(s.set_input("run", b(false)));
+    scans(&mut s, 2);
+    s.deploy(&src).expect("compiles");
+    scans(&mut s, 3);
+    assert_eq!(s.value("run"), Some(b(false)), "carried by name and type");
+    assert_eq!(s.value("motor"), Some(b(false)));
+}
+
+/// A requirement test judges the code by the inputs it drives itself: the
+/// simulation's start-on default is not in its world.
+#[test]
+fn a_requirement_test_result_does_not_depend_on_the_simulations_default() {
+    use crate::scope::{Files, Scope};
+    let code = "PROGRAM main\nVAR_INPUT run : BOOL; END_VAR\nVAR_OUTPUT motor : BOOL; END_VAR\nmotor := run;\nEND_PROGRAM\n";
+    // The test never presses run: the motor must be off. Green with the
+    // program's own (FALSE) start, red if the simulation's default leaked in.
+    let idle = "(* The motor is off while run is not given. *)\nPROGRAM test_idle\nVAR_INPUT motor : BOOL; END_VAR\nVAR_OUTPUT done : BOOL; END_VAR\nVAR n : INT; off : ASSERT; END_VAR\nn := n + 1;\nIF n > 3 THEN off(COND := NOT motor); done := TRUE; END_IF;\nEND_PROGRAM\n";
+    // And one that gives run: the motor follows it.
+    let given = "(* The motor follows run. *)\nPROGRAM test_given\nVAR_INPUT motor : BOOL; END_VAR\nVAR_OUTPUT run : BOOL; done : BOOL; END_VAR\nVAR n : INT; on : ASSERT; END_VAR\nrun := TRUE;\nn := n + 1;\nIF n > 3 THEN on(COND := motor); done := TRUE; END_IF;\nEND_PROGRAM\n";
+    let files = Files::from([
+        ("main.st".to_string(), code.to_string()),
+        ("test_idle.st".to_string(), idle.to_string()),
+        ("test_given.st".to_string(), given.to_string()),
+    ]);
+    let answer = format!("Noted.\n\n```st\n{}```\n", code.replace("motor := run;", "motor := run; (* follows run *)"));
+    let c = crate::verify::check(
+        &Scope::File("main.st".into()),
+        &files,
+        &answer,
+        helmsman_iec::spec::Settings::new(crate::playground::SIZES),
+    );
+    assert!(c.green(), "{c:?}");
+    assert_eq!(c.tests_green, 2, "both requirement tests ran: {c:?}");
+    // While the simulation of the same code does start with run on.
+    let mut s = Session::new(code);
+    scans(&mut s, 3);
+    assert_eq!(s.value("motor"), Some(b(true)));
+}
