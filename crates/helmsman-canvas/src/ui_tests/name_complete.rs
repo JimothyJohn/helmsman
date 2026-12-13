@@ -927,3 +927,330 @@ fn a_file_mid_edit_in_the_editor_keeps_offering_the_names_it_had() {
     );
     assert!(h.drew(&real("heat_limit")));
 }
+
+// ---- round 3: the list opens only while typing, never inside a name, a
+// taken name is an edit, read-only editors offer none ----
+
+/// The caret of field `id` put at character `at`, as a click would.
+fn caret_to(h: &Harness, id: egui::Id, at: usize) {
+    let mut state = egui::TextEdit::load_state(&h.ctx, id).unwrap_or_default();
+    state
+        .cursor
+        .set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(
+            egui::text::CharIndex(at),
+        ))));
+    state.store(&h.ctx, id);
+}
+
+/// The list of field `id` is up: the page's flag names this very field (a
+/// slot for the whole page, so the checks here name the field they mean,
+/// and each test that asserts a list is not up has typed one up first, in
+/// the same field, so the flag is known to follow it).
+fn listed(h: &Harness, id: egui::Id, _word: &str) -> bool {
+    open(h) == Some(id)
+}
+
+/// The list of field `id` is not up (another field's list would not do).
+fn unlisted(h: &Harness, id: egui::Id, _word: &str) -> bool {
+    open(h) != Some(id)
+}
+
+fn field_id(h: &Harness) -> egui::Id {
+    h.ctx
+        .memory(egui::Memory::focused)
+        .expect("a field has the keyboard")
+}
+
+#[test]
+fn the_editors_list_opens_only_while_typing_not_when_the_caret_moves() {
+    let mut h = editor_page();
+    let id = h.editor_id();
+    // Line 1 ends in a word that names things; line 2 is longer.
+    sim(&mut h)
+        .proj
+        .files
+        .insert("main.st".into(), "PROGRAM he\nxxxxxxxxxxxxxxxx\n".into());
+    h.frame(vec![]);
+    h.ctx.memory_mut(|m| m.request_focus(id));
+    h.frame(vec![]);
+    caret_to(&h, id, "PROGRAM he\nxxxxxxxxxx".chars().count());
+    h.frame(vec![]);
+    tap_key(&mut h, Key::ArrowUp);
+    // The caret now sits after `he` (the line's end); nothing was typed.
+    h.wait(0.2);
+    assert!(
+        unlisted(&h, id, "he"),
+        "Up moved the caret next to a word: no list (flag {:?})",
+        open(&h)
+    );
+    // Tab is the editor's own: it indents.
+    let before = main_st(&mut h);
+    tap_key(&mut h, Key::Tab);
+    let after = main_st(&mut h);
+    assert!(
+        after != before && after.starts_with("PROGRAM he"),
+        "Tab indented: {after:?}"
+    );
+    assert!(
+        !after.to_lowercase().contains("heat"),
+        "and put no name in: {after:?}"
+    );
+    // Down and Up keep moving the caret, still no list.
+    tap_key(&mut h, Key::ArrowDown);
+    tap_key(&mut h, Key::ArrowUp);
+    assert!(unlisted(&h, id, "he"));
+    // Typing again opens it.
+    caret_to(&h, id, "PROGRAM he".chars().count());
+    h.frame(vec![]);
+    type_text(&mut h, "a");
+    assert!(listed(&h, id, "hea"), "typing opens it: flag {:?}", open(&h));
+}
+
+#[test]
+fn a_caret_moved_into_the_middle_of_a_name_opens_nothing_and_arrows_still_move_it() {
+    let mut h = editor_page();
+    let id = h.editor_id();
+    sim(&mut h)
+        .proj
+        .files
+        .insert("main.st".into(), "heat_limit\nheat_limit\n".into());
+    h.frame(vec![]);
+    h.ctx.memory_mut(|m| m.request_focus(id));
+    h.frame(vec![]);
+    caret_to(&h, id, 4); // heat|_limit
+    h.frame(vec![]);
+    tap_key(&mut h, Key::ArrowDown); // line 2, col 4
+    h.wait(0.2);
+    assert!(unlisted(&h, id, "heat"), "no list from moving the caret");
+    tap_key(&mut h, Key::ArrowDown);
+    tap_key(&mut h, Key::ArrowUp);
+    assert_eq!(
+        main_st(&mut h),
+        "heat_limit\nheat_limit\n",
+        "arrows changed no text"
+    );
+    assert!(unlisted(&h, id, "heat"));
+}
+
+#[test]
+fn the_describe_list_opens_only_while_typing_too() {
+    let mut h = describe_page(boiler_view(), true);
+    focus_describe(&mut h);
+    type_text(&mut h, "make he x");
+    let id = field_id(&h);
+    assert!(unlisted(&h, id, "he"), "the caret is after the x");
+    tap_key(&mut h, Key::ArrowLeft);
+    tap_key(&mut h, Key::ArrowLeft);
+    h.wait(0.2);
+    // The caret is after `he` now, next character a space.
+    assert!(
+        unlisted(&h, id, "he"),
+        "arrows moved the caret by a word: no list"
+    );
+    assert_eq!(draft(&mut h), "make he x");
+    type_text(&mut h, "a");
+    assert!(listed(&h, id, "hea"), "typing opens it");
+}
+
+#[test]
+fn no_list_with_the_caret_inside_a_name_and_no_half_word_is_made() {
+    // The editor: `_limit` is there, `heat` is typed in front of it.
+    let mut h = editor_page();
+    let id = h.editor_id();
+    sim(&mut h).proj.files.insert("main.st".into(), "_limit\n".into());
+    h.frame(vec![]);
+    h.ctx.memory_mut(|m| m.request_focus(id));
+    h.frame(vec![]);
+    tap_key(&mut h, Key::Home);
+    type_text(&mut h, "heat");
+    assert_eq!(main_st(&mut h), "heat_limit\n");
+    assert!(
+        unlisted(&h, id, "heat"),
+        "the character after the caret is part of a name: no list (flag {:?})",
+        open(&h)
+    );
+    tap_key(&mut h, Key::Tab);
+    let t = main_st(&mut h);
+    assert!(
+        !t.to_lowercase().contains("heater_limit") && t.contains("heat") && t.contains("_limit"),
+        "Tab took nothing: {t:?}"
+    );
+    // Control: typing a word at a clear spot does open this field's list.
+    caret_to(&h, id, t.chars().count());
+    h.frame(vec![]);
+    type_text(&mut h, " he");
+    assert!(listed(&h, id, "he"), "typing opens it");
+    // The Describe box, the same.
+    let mut d = describe_page(boiler_view(), true);
+    sim(&mut d).instruct.draft = "_limit".into();
+    d.frame(vec![]);
+    focus_describe(&mut d);
+    tap_key(&mut d, Key::Home);
+    type_text(&mut d, "heat");
+    assert_eq!(draft(&mut d), "heat_limit");
+    let fid = field_id(&d);
+    assert!(
+        unlisted(&d, fid, "heat"),
+        "no list inside a name (flag {:?})",
+        open(&d)
+    );
+    tap_key(&mut d, Key::Tab);
+    assert!(
+        !draft(&mut d).to_lowercase().contains("heater_limit"),
+        "no half word: {:?}",
+        draft(&mut d)
+    );
+    type_text(&mut d, " he");
+    assert!(listed(&d, fid, "he"), "typing opens it (flag {:?})", open(&d));
+}
+
+/// A one-file project the editor shows, to take names in.
+fn program_with_a_gap() -> Harness {
+    let mut h = editor_page();
+    let id = h.editor_id();
+    type_text(
+        &mut h,
+        "PROGRAM q\nVAR_INPUT\n  start_button : BOOL;\nEND_VAR\nVAR_OUTPUT\n  o : BOOL;\nEND_VAR\no := ;\nEND_PROGRAM\n",
+    );
+    h.wait(2.0);
+    let t = main_st(&mut h);
+    let at = t.chars().count() - "\nEND_PROGRAM\n".chars().count() - 1;
+    caret_to(&h, id, at);
+    h.frame(vec![]);
+    type_text(&mut h, "st");
+    assert!(listed(&h, id, "st"), "the list is up: flag {:?}", open(&h));
+    h
+}
+
+fn src_of(h: &mut Harness) -> String {
+    sim(h).session.src.clone()
+}
+
+#[test]
+fn a_name_taken_by_tab_is_an_edit_the_program_checks_and_describe_sends() {
+    let mut h = program_with_a_gap();
+    assert!(!src_of(&mut h).contains("o := start_button;"), "not yet");
+    tap_key(&mut h, Key::Tab);
+    assert!(
+        main_st(&mut h).contains("o := start_button;"),
+        "{:?}",
+        main_st(&mut h)
+    );
+    // At once: the program the checks run on is the new text.
+    assert!(
+        src_of(&mut h).contains("o := start_button;"),
+        "the program's source did not follow the taken name: {:?}",
+        src_of(&mut h)
+    );
+    // The old fragment's red mark goes after the usual pause.
+    h.wait(2.0);
+    assert!(
+        sim(&mut h).diags().is_empty(),
+        "no problem is left on the old fragment: {:?}",
+        sim(&mut h).diags()
+    );
+    // A Send right after carries the new text.
+    sim(&mut h).instruct.draft = "Keep it on".into();
+    let n = sim(&mut h).link.sent.len();
+    let ctx = h.ctx.clone();
+    sim(&mut h).send_instruction(&ctx);
+    assert_eq!(sim(&mut h).link.sent.len(), n + 1);
+    assert!(
+        sim(&mut h).link.sent[n].1.body.contains("o := start_button;"),
+        "the request carries the old text"
+    );
+}
+
+#[test]
+fn a_name_taken_by_a_click_is_an_edit_too() {
+    let mut h = program_with_a_gap();
+    let row = expected("st")
+        .into_iter()
+        .find(|n| n.eq_ignore_ascii_case("start_button"))
+        .expect("start_button is offered");
+    let r = row_rect(&h, &row).expect("its row");
+    h.click(r.center());
+    h.frame(vec![]);
+    assert!(
+        main_st(&mut h).contains("o := start_button;"),
+        "{:?}",
+        main_st(&mut h)
+    );
+    assert!(
+        src_of(&mut h).contains("o := start_button;"),
+        "the program's source did not follow the clicked name: {:?}",
+        src_of(&mut h)
+    );
+    h.wait(2.0);
+    assert!(sim(&mut h).diags().is_empty(), "{:?}", sim(&mut h).diags());
+}
+
+/// Where the editor drew a line that holds `needle`, for a click.
+fn drawn_at(h: &Harness, needle: &str) -> Option<Rect> {
+    fn walk(s: &Shape, needle: &str, out: &mut Option<Rect>) {
+        match s {
+            Shape::Vec(v) => v.iter().for_each(|x| walk(x, needle, out)),
+            Shape::Text(t)
+                if t.galley.job.text.contains(needle) && t.galley.job.text.len() > needle.len() =>
+            {
+                *out = Some(t.visual_bounding_rect());
+            }
+            _ => {}
+        }
+    }
+    let mut out = None;
+    for c in &h.shapes {
+        walk(&c.shape, needle, &mut out);
+    }
+    out
+}
+
+#[test]
+fn a_read_only_editor_offers_no_list() {
+    // An old version on show: two saved versions of the lamp.
+    let mut h = Harness::new(App::sim());
+    {
+        let v = h.app.sim.as_mut().unwrap();
+        v.chat.receive(Incoming::Proxy(true));
+        v.proj.create("mine", None);
+        v.proj
+            .files
+            .insert("main.st".into(), crate::instruct_tests::LAMP.into());
+        v.proj
+            .add_file("test_lamp.st", crate::instruct_tests::FOLLOWS.into());
+        v.proj.save_as("first", None);
+        v.proj.files.insert(
+            "main.st".into(),
+            crate::instruct_tests::LAMP.replace("start;", "NOT start;"),
+        );
+        v.proj.save_as("second", None);
+        v.open_project("mine");
+    }
+    h.app.chrome.show_code();
+    h.wait(0.3);
+    let first = sim(&mut h).proj.revisions()[0].n;
+    sim(&mut h).show_revision(first);
+    h.wait(0.3);
+    let r = drawn_at(&h, "PROGRAM lamp").expect("the old version's text is drawn");
+    h.click(Pos2::new(r.left() + 6.0, r.top() + 6.0));
+    h.frame(vec![]);
+    tap_key(&mut h, Key::End);
+    // Something typed at a caret after a name: a read-only text takes none.
+    type_text(&mut h, "m");
+    h.wait(0.2);
+    let id = h.ctx.memory(egui::Memory::focused);
+    assert!(
+        sim(&mut h).history_at.is_some(),
+        "the old version is still on show"
+    );
+    let names = ["lamp", "test_lamp"];
+    let rows = names.iter().any(|n| {
+        row_rect(&h, n)
+            .is_some_and(|r| r.height() < 40.0 && drawn_at(&h, "PROGRAM lamp").is_none_or(|e| e != r))
+    });
+    assert!(
+        id.is_none_or(|i| open(&h) != Some(i)) && !rows,
+        "a read-only editor offered a list (focus {id:?}, flag {:?})",
+        open(&h)
+    );
+}
