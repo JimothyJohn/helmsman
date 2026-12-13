@@ -201,9 +201,11 @@ pub struct Ask {
     at: f64,
 }
 
-/// What the last change came to, for the line under the heading.
+/// What the last change came to, for the line in its row.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Outcome {
+    /// The value it is about: the line is drawn in that value's row.
+    pub name: String,
     pub text: String,
     /// It was refused or lost.
     pub bad: bool,
@@ -316,7 +318,12 @@ impl Hmi {
                     ),
                     _ => (error_of(a), true),
                 };
-                self.outcome = Some(Outcome { text, bad, at: now });
+                self.outcome = Some(Outcome {
+                    name: name.clone(),
+                    text,
+                    bad,
+                    at: now,
+                });
                 // The value on show is the one from before: read again now.
                 self.asked = None;
             }
@@ -377,11 +384,6 @@ impl Hmi {
                 .color(t.muted),
             );
         }
-        if let Some(o) = &self.outcome {
-            let ink = if o.bad { t.ink(crate::monitor::RED) } else { t.fg };
-            let r = ui.label(RichText::new(&o.text).size(small).color(ink));
-            chrome.hit("hmi outcome", r.rect);
-        }
         let busy = self.sending.is_some();
         let rows: Vec<Row> = self
             .rows
@@ -421,6 +423,14 @@ impl Hmi {
                         ui.add_enabled_ui(old.is_none() && !busy, |ui| {
                             self.control(ui, row, k, chrome, now);
                         });
+                        // What the last change to this value came to, in
+                        // its own row: a line over the list would move
+                        // every control under the next tap.
+                        if let Some(o) = self.outcome.as_ref().filter(|o| o.name == row.name) {
+                            let ink = if o.bad { t.ink(crate::monitor::RED) } else { t.muted };
+                            let r = ui.label(RichText::new(&o.text).size(small).color(ink));
+                            chrome.hit("hmi outcome", r.rect);
+                        }
                         if self.sending.as_deref() == Some(row.name.as_str()) {
                             ui.label(RichText::new("Sending\u{2026}").size(small).color(t.muted));
                         }
@@ -492,6 +502,7 @@ impl Hmi {
                     egui::vec2((170.0 * k).min(ui.available_width()), TAP * k),
                     egui::TextEdit::singleline(draft)
                         .font(egui::FontId::proportional(size))
+                        .align(egui::Align2::LEFT_CENTER)
                         .hint_text(RichText::new(hint).size(small)),
                 )
                 .tip("Type the new value, then Set. Nothing changes until you answer the question.");
