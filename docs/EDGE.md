@@ -1426,9 +1426,11 @@ holds on a busy or a hostile network:
 - what was written and what was refused are kept apart, 64 entries of
   the first and 32 of the second. No number of refused requests pushes
   out a write that went through;
-- when one of the two is full, the entry that goes is the oldest of the
-  address that holds the most entries there (among addresses that hold as
-  many, of the one whose oldest entry is the oldest). A controller that writes a changing
+- when one of the two is full, the entry that goes is the one seen least
+  recently of the address that holds the most entries there (among
+  addresses that hold as many, of the one whose such entry was seen
+  longest ago). An entry's age here is its latest repeat, as in the
+  first rule. A controller that writes a changing
   value every cycle, a speed or a counter, uses up its own rows and
   leaves the one write a panel made at 14:02 in the list.
 

@@ -2710,6 +2710,7 @@ Nick, 2026-12-13: "build out the skipper registry and io map easily so that an H
 - [ ] **HMI 1b: a log of every write, and the first run on press-5** — the Skipper keeps the last writes (time, the address that sent it, the values named, written or refused and why) and serves them; the firmware passes the peer's address to the server. Then flash press-5 and read, write and get refused from the Studio with a Modbus client.
   depends: hmi-share-guards
   result: who changed what is on the Skipper's page, and the Modbus half has run on a board
+  note: 2026-12-13 the log is built (feat/hmi-write-log: `/writes`, `/api/writes`, the value asked for, written and refused kept apart, a busy address uses up its own rows; docs/EDGE.md "The write log") and held by host tests only. Still open: the run on press-5 (card `press-5-unreachable`), with the reviewer's three bench checks: a write pipelined before a reset is listed under its address; a controller writing a changing value every cycle leaves a panel's one write listed; the scan bench's `gaps_over` while that controller fills the list (the choice of what to drop is about 4000 comparisons with interrupts off). Also from review, not done: warn at deploy when a `locked` share binds to a VAR_INPUT, refuse a repeated share option, apply `decimals=` to a real on the page.
   est: 6h
   difficulty: med
   id: hmi-write-log

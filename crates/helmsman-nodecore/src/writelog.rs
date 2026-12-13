@@ -33,7 +33,7 @@ use serde_json::{Value as Json, json};
 
 use crate::iomap::{Fmt, Share, Table};
 
-/// Written attempts kept; the one longest unseen goes first.
+/// Written attempts kept ([`WriteLog::push`] says which goes when full).
 pub const KEPT: usize = 64;
 /// Refused attempts kept, apart from the written ones.
 pub const KEPT_REFUSED: usize = 32;
