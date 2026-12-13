@@ -40,7 +40,7 @@ use serde_json::json;
 
 use crate::api::{self, NodeView, SignalValue};
 use crate::http::{Request, Response, form_pairs};
-use crate::iomap::{Dir, Point, Ty};
+use crate::iomap::{Dir, Point, Share, Ty};
 use crate::ota;
 use crate::sequence::Refused;
 use crate::settings::Settings;
@@ -321,14 +321,20 @@ fn time_put(req: &Request, settings: &Settings) -> Outcome {
 }
 
 /// The reply to an [`Effect::ReadWrites`]: `log` as the firmware holds it
-/// now, `uptime_ms` its uptime and `clock_offset_ms` what a
-/// [`Effect::SetTime`] left, if one came.
+/// now, `shares` the map's in its order, `uptime_ms` the node's uptime
+/// and `clock_offset_ms` what a [`Effect::SetTime`] left, if one came.
 #[must_use]
-pub fn writes(log: &WriteLog, uptime_ms: u64, clock_offset_ms: Option<u64>, page: bool) -> Response {
+pub fn writes(
+    log: &WriteLog,
+    shares: &[Share],
+    uptime_ms: u64,
+    clock_offset_ms: Option<u64>,
+    page: bool,
+) -> Response {
     if page {
-        Response::html(200, writelog::page(log, uptime_ms, clock_offset_ms))
+        Response::html(200, writelog::page(log, shares, uptime_ms, clock_offset_ms))
     } else {
-        Response::json(200, &writelog::json(log, uptime_ms, clock_offset_ms))
+        Response::json(200, &writelog::json(log, shares, uptime_ms, clock_offset_ms))
     }
 }
 

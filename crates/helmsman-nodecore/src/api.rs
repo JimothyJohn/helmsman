@@ -291,7 +291,8 @@ pub fn registers_page(view: &NodeView) -> String {
              first (the low word first where the format ends in sw), and is written whole. A write below Min \
              or above Max is refused with exception 03 and nothing of that request is written. A value marked \
              locked can be read; a write to it over Modbus is refused with exception 02. \
-             <a href=\"/api/registers.csv\">Download as CSV</a>.</p>\
+             <a href=\"/api/registers.csv\">Download as CSV</a>. \
+             <a href=\"/writes\">Who has changed these values</a>.</p>\
              <table><tr><th>Name</th><th>Table</th><th>Address</th><th>Number</th><th>Count</th><th>Type</th>\
              <th>Format</th><th>Unit</th><th>Min</th><th>Max</th><th>Access</th><th>Read with</th>\
              <th>Write with</th></tr>",

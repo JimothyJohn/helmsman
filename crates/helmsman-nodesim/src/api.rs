@@ -483,7 +483,7 @@ fn perform(sim: &Arc<Sim>, boot: &Arc<Boot>, effect: Effect) -> Option<Response>
         // The stand-in serves no Modbus, so nothing can have written.
         Effect::ReadWrites { page } => {
             let offset = boot.with(|live| live.clock_offset_ms);
-            router::writes(&WriteLog::new(), boot.uptime_ms(), offset, page)
+            router::writes(&WriteLog::new(), &[], boot.uptime_ms(), offset, page)
         }
         Effect::SaveIoMap { text, page } => save_io_map(sim, boot, &text, page, &gate)?,
     };

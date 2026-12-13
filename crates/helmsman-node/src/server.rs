@@ -286,6 +286,7 @@ async fn perform(effect: Effect, ctx: &Ctx) -> Response {
             let offset = state::with(ctx.shared, |live| live.clock_offset_ms);
             router::writes(
                 &helmsman_nodecore::writelog::WriteLog::new(),
+                &[],
                 embassy_time::Instant::now().as_millis(),
                 offset,
                 page,

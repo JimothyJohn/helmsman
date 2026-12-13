@@ -1381,35 +1381,63 @@ address plus one, the data model's count (App §4.4). `access` is `read`,
 **The write log.** Every Modbus write request the Skipper answers goes
 into a list it keeps, refused or written (FC 5, 6, 15 and 16, and FC 22
 and 23, which it refuses with exception 01; an FC 23 is listed by its
-write half): when, the IPv4 address the
-connection came from, the function, the table, the first address and the
-count as the request carried them, the shared values that range reaches
-(four names, then a count of the rest), and for a refusal the exception
-with what it means here. Modbus has no sign-in, so the address is all the
-Skipper knows of a writer; an address can be set by anyone on the network,
-so the log says where to look, and proves nothing about who.
+write half): when, the IPv4 address the connection came from, the
+function, the table, the first address and the count as the request
+carried them, the shared values that range reaches (four names, then a
+count of the rest) with what each was asked to become, and for a refusal
+the exception with what it means here. Modbus has no sign-in, so the
+address is all the Skipper knows of a writer; an address can be set by
+anyone on the network, so the log says where to look, and proves nothing
+about who. The address is read when the connection opens, so a write
+still in the buffer when its connection is reset is listed under it;
+`peer` is null (the page says "unknown") only if the connection never
+gave one.
 
-- `GET /writes`: a page to read, newest first;
-- `GET /api/writes`: the same as JSON: `uptime_ms`, `kept`, `dropped`, and
-  `writes`, each with `seq`, `uptime_ms`, `unix_ms` (null until the
-  Skipper's clock was set, `PUT /api/time`), `peer`, `function`, `table`,
-  `address`, `count`, `names`, `more`, `result` (`written` or `refused`),
-  `exception`, `why` and `times`.
+- `GET /writes`: a page to read, newest first (linked from `/registers`,
+  and back);
+- `GET /api/writes`: the same as JSON: `uptime_ms`, `kept`,
+  `kept_refused`, `dropped`, and `writes`, each with `seq`, `uptime_ms`,
+  `unix_ms` (null until the Skipper's clock was set, `PUT /api/time`),
+  `peer`, `function`, `table`, `address`, `count`, `names`, `values`,
+  `more`, `data`, `result` (`written` or `refused`), `exception`, `why`
+  and `times`.
 
-Both are open reads. The list holds the last 64 entries in memory and
-begins again at every start; nothing of it is on flash. The same request
-from the same address with the same result, repeated, counts up `times`
-on its entry, so a panel that writes one value every cycle takes one
-entry and does not push the others out. A panel that alternates two
-requests does fill it: 64 is what the log remembers, and `dropped` says
-how many went. A request for no registers, or one cut before its
-count, is listed with a count of 0 and no names; one cut before its
-address is not listed. The page gives the time in UTC once the clock
-was set, and as seconds ago until then. Reads are not logged, and a
-frame the server drops without an answer (a wrong protocol id, a cut
-frame) is not either. The
-ESP32 board and helmsman-nodesim serve no Modbus, and answer both routes
-with an empty list.
+`values` runs beside `names`: what the request asked that share to
+become, in the share's format (true or false, a whole number, a real),
+or null where the request carried only part of the share, a coil word
+that is neither on nor off, masks (FC 22), or more than the log keeps.
+`data` is the request's first eight values as it sent them: register
+words, coils as 1 or 0. A refused entry shows what was asked for, which
+is how a write of 999 to a value limited to 500 reads in the list.
+
+Both routes are open reads. The list is in memory and begins again at
+every start; nothing of it is on flash. Three rules decide what it still
+holds on a busy or a hostile network:
+
+- the same request (function, address, count and values) from the same
+  address with the same result is one entry, wherever it is in the list:
+  `times` counts up and the entry becomes the newest. Panels that write
+  the same values every cycle take one entry each, however many panels
+  and tags alternate;
+- a different value is a different entry, so a setpoint changed twice
+  from one panel is two rows, each with its time;
+- what was written and what was refused are kept apart, 64 entries of
+  the first and 32 of the second. No number of refused requests pushes
+  out a write that went through.
+
+What it does not hold: more than 64 distinct writes. A panel that writes
+a value that changes every cycle (a counter, a ramp) fills the written
+half in 64 cycles, and so does anyone on the network who sends 64
+different valid writes; `dropped` says how many entries went. Keeping
+the log on flash or sending it to a box is not built.
+
+A request for no registers, or one cut before its count, is listed with
+a count of 0 and no names; one cut before its address is not listed.
+The page gives the time in UTC once the clock was set, and as time ago
+until then. Reads are not logged, and a frame the server drops without
+an answer (a wrong protocol id, a cut frame) is not either. The ESP32
+board and helmsman-nodesim serve no Modbus, and answer both routes with
+an empty list.
 
 A map that uses the share options, and these routes, need this firmware
 or a later one: an older Skipper refuses a `share` line with an option
