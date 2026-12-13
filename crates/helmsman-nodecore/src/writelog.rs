@@ -25,15 +25,22 @@ pub const KEPT: usize = 64;
 /// Names kept of the values one request reaches; the rest are counted.
 pub const NAMES: usize = 4;
 
+/// FC 22, mask write register, and FC 23, read/write multiple registers:
+/// writes this node does not take, logged so that a panel set up to use
+/// one shows in the list with its refusal.
+const MASK_WRITE_REGISTER: u8 = 0x16;
+const READ_WRITE_MULTIPLE_REGISTERS: u8 = 0x17;
+
 /// One write request as the log keeps it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Attempt {
-    /// The Modbus function code: 5, 6, 15 or 16.
+    /// The Modbus function code: 5, 6, 15, 16, 22 or 23.
     pub function: u8,
     pub table: Table,
     /// The first address, from 0, as the request carried it.
     pub address: u16,
-    /// How many coils or registers it named.
+    /// How many coils or registers it named; 0 when the request named
+    /// none or was cut before its count.
     pub count: u16,
     /// The shared values it reaches, in map order, [`NAMES`] at most.
     pub names: Vec<String>,
@@ -45,23 +52,28 @@ pub struct Attempt {
 
 /// What a request and the reply [`crate::modbus_server::serve`] gave it
 /// amount to, if the request is a write. A read, another function or a
-/// frame too short to name its address is nothing to log.
+/// frame too short to name its address is nothing to log. The address
+/// and count of an FC 23 are those of its write half.
 #[must_use]
 pub fn attempt(shares: &[Share], request: &[u8], reply: &[u8]) -> Option<Attempt> {
     let pdu = request.get(MBAP_LEN..)?;
     let function = *pdu.first()?;
     let table = match function {
         WRITE_SINGLE_COIL | WRITE_MULTIPLE_COILS => Table::Coil,
-        WRITE_SINGLE_REGISTER | WRITE_MULTIPLE_REGISTERS => Table::Holding,
+        WRITE_SINGLE_REGISTER
+        | WRITE_MULTIPLE_REGISTERS
+        | MASK_WRITE_REGISTER
+        | READ_WRITE_MULTIPLE_REGISTERS => Table::Holding,
         _ => return None,
     };
     let word = |at: usize| Some(u16::from_be_bytes([*pdu.get(at)?, *pdu.get(at + 1)?]));
-    let address = word(1)?;
-    let count = match function {
-        WRITE_SINGLE_COIL | WRITE_SINGLE_REGISTER => 1,
-        _ => word(3)?,
+    let (address, count) = match function {
+        WRITE_SINGLE_COIL | WRITE_SINGLE_REGISTER | MASK_WRITE_REGISTER => (word(1)?, 1),
+        READ_WRITE_MULTIPLE_REGISTERS => (word(5)?, word(7).unwrap_or(0)),
+        _ => (word(1)?, word(3).unwrap_or(0)),
     };
-    let (from, to) = (u32::from(address), u32::from(address) + u32::from(count.max(1)));
+    // A request for no coils or registers reaches no value.
+    let (from, to) = (u32::from(address), u32::from(address) + u32::from(count));
     let mut names = Vec::new();
     let mut more = 0u16;
     for s in shares.iter().filter(|s| s.table == table) {
@@ -178,6 +190,29 @@ pub fn peer_text(peer: [u8; 4]) -> String {
     alloc::format!("{a}.{b}.{c}.{d}")
 }
 
+/// `2026-12-13 14:05:09 UTC` for a time in ms since 1970 (the civil date
+/// from the day count, Gregorian, no leap seconds, as Unix time has none).
+#[must_use]
+pub fn utc(unix_ms: u64) -> String {
+    let secs = unix_ms / 1000;
+    let (days, rest) = (secs / 86_400, secs % 86_400);
+    // Days since 0000-03-01, in 400-year eras of 146 097 days.
+    let z = days + 719_468;
+    let (era, doe) = (z / 146_097, z % 146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + u64::from(month <= 2);
+    alloc::format!(
+        "{year:04}-{month:02}-{day:02} {:02}:{:02}:{:02} UTC",
+        rest / 3600,
+        rest % 3600 / 60,
+        rest % 60
+    )
+}
+
 /// `GET /api/writes`: the log, newest first. `clock_offset_ms` is the wall
 /// clock minus the uptime where the node's clock was set; without it
 /// `unix_ms` is null and only the uptime tells when.
@@ -250,7 +285,7 @@ pub fn page(log: &WriteLog, uptime_ms: u64, clock_offset_ms: Option<u64>) -> Str
     for e in log.entries().rev() {
         let a = &e.attempt;
         let when = match clock_offset_ms {
-            Some(o) => alloc::format!("{} ms since 1970", o.saturating_add(e.uptime_ms)),
+            Some(o) => utc(o.saturating_add(e.uptime_ms)),
             None => alloc::format!("{} s ago", uptime_ms.saturating_sub(e.uptime_ms) / 1000),
         };
         let mut names = a.names.iter().map(|n| esc(n)).collect::<Vec<_>>().join(", ");

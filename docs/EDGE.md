@@ -1379,7 +1379,9 @@ address plus one, the data model's count (App §4.4). `access` is `read`,
 `locked`. All three are open reads, as the node's other reads are.
 
 **The write log.** Every Modbus write request the Skipper answers goes
-into a list it keeps, refused or written: when, the IPv4 address the
+into a list it keeps, refused or written (FC 5, 6, 15 and 16, and FC 22
+and 23, which it refuses with exception 01; an FC 23 is listed by its
+write half): when, the IPv4 address the
 connection came from, the function, the table, the first address and the
 count as the request carried them, the shared values that range reaches
 (four names, then a count of the rest), and for a refusal the exception
@@ -1400,8 +1402,12 @@ from the same address with the same result, repeated, counts up `times`
 on its entry, so a panel that writes one value every cycle takes one
 entry and does not push the others out. A panel that alternates two
 requests does fill it: 64 is what the log remembers, and `dropped` says
-how many went. Reads are not logged, and a frame the server drops
-without an answer (a wrong protocol id, a cut frame) is not either. The
+how many went. A request for no registers, or one cut before its
+count, is listed with a count of 0 and no names; one cut before its
+address is not listed. The page gives the time in UTC once the clock
+was set, and as seconds ago until then. Reads are not logged, and a
+frame the server drops without an answer (a wrong protocol id, a cut
+frame) is not either. The
 ESP32 board and helmsman-nodesim serve no Modbus, and answer both routes
 with an empty list.
 
