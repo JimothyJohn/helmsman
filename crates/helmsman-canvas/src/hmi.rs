@@ -12,7 +12,8 @@
 //! names the value and what it becomes ("Set `fill_weight` to 120.5 g?"),
 //! and only its Yes sends. The question closes by itself after
 //! [`ASK_OPEN`] s, when the value is no longer offered, and when the
-//! values on show are old.
+//! values on show are old: the Monitor says so, or the list itself was
+//! last answered more than [`OLD_AFTER`] s ago.
 //!
 //! A `locked` value is shown with its control only on a page that holds
 //! the Skipper's token; elsewhere it says who changes it.
@@ -33,6 +34,9 @@ use crate::tips::Tip;
 const ASK_EVERY: f64 = 1.0;
 /// A read with no answer for this long is asked again, page seconds.
 const ASK_LOST: f64 = 15.0;
+/// A list read longer ago than this is old: its values are shown as such
+/// and nothing is sent on them, page seconds.
+const OLD_AFTER: f64 = 5.0;
 /// How long a question stays open with no answer, page seconds.
 pub const ASK_OPEN: f64 = 30.0;
 /// How long the line about the last change stays, page seconds.
@@ -221,6 +225,8 @@ pub struct Hmi {
     /// still on its way.
     asked: Option<f64>,
     waiting: bool,
+    /// Page time of the last list the Skipper answered with.
+    read: Option<f64>,
     pub ask: Option<Ask>,
     /// The value a change was sent for, until the Skipper answers.
     pub sending: Option<String>,
@@ -283,6 +289,7 @@ impl Hmi {
                 };
                 if let Some(list) = j["registers"].as_array() {
                     self.rows = list.iter().filter_map(Row::parse).collect();
+                    self.read = Some(now);
                 }
                 // A question about a value no longer offered closes.
                 if let Some(q) = &self.ask
@@ -372,6 +379,10 @@ impl Hmi {
         let now = ui.input(|i| i.time);
         let size = (18.0 * k).max(MIN_TEXT);
         let small = (16.0 * k).max(MIN_TEXT);
+        // The list has its own age: the Skipper's other reads can go on
+        // while this one gets no answer.
+        let late = self.read.is_none_or(|at| now - at > OLD_AFTER);
+        let old = old.or(late.then_some("the Skipper has not answered for a while"));
         if old.is_some() {
             self.ask = None;
         }
