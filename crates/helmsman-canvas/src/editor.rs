@@ -2133,7 +2133,7 @@ pub fn st_editor(
                     .lock_focus(true)
                     .layouter(&mut layouter)
                     .show(ui);
-                crate::complete::after(ui, id, &out, text, &chrome.names);
+                crate::complete::after(ui, id, &out, text, &chrome.names, crate::complete::Side::Below);
                 // The gutter was laid out a frame behind a change of width.
                 if wrap_on
                     && ui

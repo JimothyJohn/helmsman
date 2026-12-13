@@ -2,7 +2,8 @@
 //! it is two characters long, is looked for inside the names of the open
 //! project, anywhere in them and not only at their start, and the ones
 //! that hold it drop down under the cursor. Tab or Enter takes the
-//! highlighted one, Up and Down move, Esc closes it, a click takes a row.
+//! highlighted one (so does a click on a row), Up and Down move, Esc closes
+//! it; Enter keeps its own meaning and only closes the list.
 //! It serves two fields: the Describe tab's instruction box and the Code
 //! tab's editor.
 //!
@@ -10,7 +11,7 @@
 //! [`replace`], [`names_of_source`]), tested natively. The second half
 //! ([`before`], [`after`]) is the egui side: [`before`] runs ahead of the
 //! text field and takes the keys the list owns, so the field never sees
-//! them (no newline, no indent, no send); [`after`] runs on the field's
+//! them (no indent); [`after`] runs on the field's
 //! output and draws the list on a layer above the panels, so a side panel
 //! never grows for it.
 
@@ -201,6 +202,10 @@ pub fn names_of_source(src: &str) -> Option<Vec<Name>> {
     for p in &unit.pous {
         pou_names(p, &mut out);
     }
+    // The parser holds names in capitals: offer each as the source spells it.
+    for n in &mut out {
+        n.name = crate::phrasing::spelled(src, &n.name);
+    }
     Some(out)
 }
 
@@ -234,6 +239,18 @@ pub fn names_of_files<'a>(
     out
 }
 
+/// Which side of the caret's line the list prefers. It goes to the other
+/// when there is no room.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    /// Under the line, as a menu drops.
+    Below,
+    /// Over the line: for a field whose buttons sit just under it, which a
+    /// list under the line would cover (a press meant for Send would take
+    /// a name).
+    Above,
+}
+
 /// What the list remembers of one field between frames.
 #[derive(Clone, Debug, Default)]
 struct Mem {
@@ -245,6 +262,9 @@ struct Mem {
     dismissed: Option<(usize, String)>,
     /// Where the list was drawn.
     rect: Option<Rect>,
+    /// A click on a row took a name: the field keeps the keyboard through
+    /// the release of that click, which would drop it.
+    refocus: bool,
 }
 
 fn mem_key(id: Id) -> Id {
@@ -255,8 +275,9 @@ fn flag_key() -> Id {
     Id::unique("complete-open-field")
 }
 
-/// The field whose list is open as of the last frame, if one is: the
-/// Describe tab's Enter belongs to it (no send, no answer, no deploy).
+/// The field whose list is open as of the last frame, if one is (the
+/// tests' handle on it).
+#[cfg(test)]
 #[must_use]
 pub fn open_field(ctx: &egui::Context) -> Option<Id> {
     ctx.data(|d| d.get_temp::<Option<Id>>(flag_key())).flatten()
@@ -282,6 +303,17 @@ fn pressed(ui: &egui::Ui, key: Key) -> bool {
     })
 }
 
+/// Keeps the keyboard in the field while `mem.refocus` holds, until the
+/// pointer's click is over.
+fn keep_focus(ui: &egui::Ui, id: Id, mem: &mut Mem) {
+    if mem.refocus {
+        ui.ctx().memory_mut(|m| m.request_focus(id));
+        if !ui.input(|i| i.pointer.any_down() || i.pointer.any_click()) {
+            mem.refocus = false;
+        }
+    }
+}
+
 fn set_caret(ctx: &egui::Context, id: Id, at: usize) {
     let mut state = egui::TextEdit::load_state(ctx, id).unwrap_or_default(); // tip: exempt, the caret, no control
     state
@@ -302,16 +334,18 @@ fn take(ctx: &egui::Context, id: Id, text: &mut dyn TextBuffer, word: &Word, nam
 /// Ahead of the text field `id`: while its list is open and the field has
 /// the keyboard, the keys the list owns are taken out of the input, so
 /// the field never sees them. Up and Down move the highlight, Esc closes
-/// the list, Tab takes the highlighted name, Enter does when it is not
-/// already what is typed (then Enter is the field's, as it was).
-/// Shift/Ctrl/Alt keys are never taken. With the list closed, nothing is
-/// touched.
+/// the list (the field keeps the keyboard), Tab takes the highlighted
+/// name. Enter is never taken: it reaches the field as it always did and
+/// closes the list. Keys with a modifier are never taken. With the list
+/// closed, nothing is touched.
 pub fn before(ui: &egui::Ui, id: Id, text: &mut dyn TextBuffer) {
     let ctx = ui.ctx();
     let Some(mut mem) = ctx.data(|d| d.get_temp::<Mem>(mem_key(id))) else {
         return;
     };
+    keep_focus(ui, id, &mut mem);
     let Some((word, rows)) = mem.open.clone() else {
+        ctx.data_mut(|d| d.insert_temp(mem_key(id), mem));
         return;
     };
     // The text moved under the list (another writer): it is stale.
@@ -321,7 +355,9 @@ pub fn before(ui: &egui::Ui, id: Id, text: &mut dyn TextBuffer) {
         .skip(word.start)
         .take(word.end - word.start)
         .collect();
-    if !ui.memory(|m| m.has_focus(id)) || now != word.text {
+    // egui drops the keyboard on Escape before this runs.
+    let held = ui.memory(|m| m.has_focus(id)) || pressed(ui, Key::Escape);
+    if !held || now != word.text {
         mem.open = None;
         ctx.data_mut(|d| d.insert_temp(mem_key(id), mem));
         return;
@@ -335,15 +371,19 @@ pub fn before(ui: &egui::Ui, id: Id, text: &mut dyn TextBuffer) {
         mem.picked = if mem.picked == 0 { last } else { mem.picked - 1 };
     }
     if take_key(ui, Key::Escape) {
+        // egui drops the keyboard on Escape before this runs: the field
+        // keeps it, the list is what closes.
+        ctx.memory_mut(|m| m.request_focus(id));
         mem.dismissed = Some((word.start, word.text.clone()));
         mem.open = None;
-    } else {
-        // Enter on a name already typed in full is the field's own.
-        let enter = pressed(ui, Key::Enter) && rows[mem.picked].name != word.text;
-        if take_key(ui, Key::Tab) || (enter && take_key(ui, Key::Enter)) {
-            let name = rows[mem.picked].name.clone();
-            take(ctx, id, text, &word, &name, &mut mem);
-        }
+    } else if take_key(ui, Key::Tab) {
+        let name = rows[mem.picked].name.clone();
+        take(ctx, id, text, &word, &name, &mut mem);
+    } else if pressed(ui, Key::Enter) {
+        // Enter is never the list's: it does what it does without one,
+        // and the list closes.
+        mem.dismissed = Some((word.start, word.text.clone()));
+        mem.open = None;
     }
     ctx.data_mut(|d| d.insert_temp(mem_key(id), mem));
 }
@@ -352,9 +392,17 @@ pub fn before(ui: &egui::Ui, id: Id, text: &mut dyn TextBuffer) {
 /// at the cursor, and draws the list under the cursor on a layer above
 /// the panels. A click on a row takes it and keeps the keyboard in the
 /// field.
-pub fn after(ui: &egui::Ui, id: Id, out: &TextEditOutput, text: &mut dyn TextBuffer, names: &[Name]) {
+pub fn after(
+    ui: &egui::Ui,
+    id: Id,
+    out: &TextEditOutput,
+    text: &mut dyn TextBuffer,
+    names: &[Name],
+    side: Side,
+) {
     let ctx = ui.ctx();
     let mut mem = ctx.data(|d| d.get_temp::<Mem>(mem_key(id))).unwrap_or_default();
+    keep_focus(ui, id, &mut mem);
     // A press on the list takes the keyboard from the field for a frame:
     // the list stays up for it.
     let over = mem
@@ -404,11 +452,12 @@ pub fn after(ui: &egui::Ui, id: Id, out: &TextEditOutput, text: &mut dyn TextBuf
             .pos_from_cursor(r.primary)
             .translate(out.galley_pos.to_vec2())
     });
-    let (rect, click) = list(ui, id, caret, &rows, mem.picked);
+    let (rect, click) = list(ui, id, caret, &rows, mem.picked, side);
     mem.rect = Some(rect);
     if let Some(k) = click {
         let name = rows[k].name.clone();
         take(ctx, id, text, &word, &name, &mut mem);
+        mem.refocus = true;
         ctx.memory_mut(|m| m.request_focus(id));
         ctx.request_repaint();
         ctx.data_mut(|d| {
@@ -427,7 +476,14 @@ pub fn after(ui: &egui::Ui, id: Id, out: &TextEditOutput, text: &mut dyn TextBuf
 /// Draws the rows on a layer above the panels, just under the caret (over
 /// it when there is no room below), and says where it sat and which row
 /// was pressed.
-fn list(ui: &egui::Ui, id: Id, caret: Rect, rows: &[Name], picked: usize) -> (Rect, Option<usize>) {
+fn list(
+    ui: &egui::Ui,
+    id: Id,
+    caret: Rect,
+    rows: &[Name],
+    picked: usize,
+    side: Side,
+) -> (Rect, Option<usize>) {
     let ctx = ui.ctx();
     let t = crate::theme::theme(ui);
     let body = egui::FontId::proportional(crate::theme::BODY);
@@ -438,7 +494,12 @@ fn list(ui: &egui::Ui, id: Id, caret: Rect, rows: &[Name], picked: usize) -> (Re
     let row_h = crate::theme::BODY + 10.0;
     #[allow(clippy::cast_precision_loss)]
     let height = rows.len() as f32 * row_h + 2.0 * pad;
-    let below = caret.bottom() + 2.0 + height <= screen.bottom() || caret.top() - 2.0 - height < screen.top();
+    let room_below = caret.bottom() + 2.0 + height <= screen.bottom();
+    let room_above = caret.top() - 2.0 - height >= screen.top();
+    let below = match side {
+        Side::Below => room_below || !room_above,
+        Side::Above => !room_above,
+    };
     let (at, pivot) = if below {
         (egui::pos2(caret.left(), caret.bottom() + 2.0), Align2::LEFT_TOP)
     } else {
@@ -472,7 +533,7 @@ fn list(ui: &egui::Ui, id: Id, caret: Rect, rows: &[Name], picked: usize) -> (Re
                     for (k, (a, b)) in cells.into_iter().enumerate() {
                         let (r, resp) = ui.allocate_exact_size(egui::vec2(w, row_h), Sense::click());
                         let resp = resp.tip(format!(
-                            "{} ({}). Tab or Enter puts it in place of what you typed; Up and Down choose; Esc closes the list.",
+                            "{} ({}). Tab puts it in place of what you typed; Up and Down choose; Esc closes the list.",
                             rows[k].name, rows[k].kind
                         ));
                         if k == picked || resp.hovered() {

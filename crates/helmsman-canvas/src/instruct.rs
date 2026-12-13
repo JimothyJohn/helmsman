@@ -3955,7 +3955,7 @@ pub(crate) fn chat_box_sized(
     if !names.is_empty() {
         let id = out.response.id;
         ui.data_mut(|d| d.insert_temp(egui::Id::unique(("complete-field", id_salt)), id));
-        crate::complete::after(ui, id, &out, draft, names);
+        crate::complete::after(ui, id, &out, draft, names, crate::complete::Side::Above);
     }
     ui.data_mut(|d| d.insert_temp(egui::Id::unique("agent-instruction-rows"), out.galley.rows.len()));
     let mut send = false;
@@ -4735,10 +4735,6 @@ fn enter_pick(ui: &egui::Ui, s: &Instruct, v: &View) -> Option<usize> {
         return None;
     }
     let field = ctx.data(|d| d.get_temp::<egui::Id>(egui::Id::unique("agent-field-id")));
-    // A list of names is open under the caret: Enter takes a name there.
-    if field.is_some() && crate::complete::open_field(ctx) == field {
-        return None;
-    }
     // The box holds nothing, or only the instruction put back after a run
     // that ended, untouched: that Enter is the answer's. Any other text is
     // the engineer's, and Enter in the box sends it.
@@ -4827,10 +4823,6 @@ fn enter_deploy(ui: &egui::Ui, s: &Instruct, v: &View) -> Option<Act> {
         return None;
     }
     let field = ctx.data(|d| d.get_temp::<egui::Id>(egui::Id::unique("agent-field-id")));
-    // A list of names is open under the caret: Enter takes a name there.
-    if field.is_some() && crate::complete::open_field(ctx) == field {
-        return None;
-    }
     let text_ok = s.box_blank();
     let ours = match watch.focus {
         None => text_ok,

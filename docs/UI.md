@@ -250,8 +250,8 @@ The canvas must feel alive and professionally built. The theme basics stay
   (loading/loading.js hands the key over),
   In the Code tab's editor a list of the project's names drops down under
   the caret as a word is typed (two characters, matched anywhere in the
-  name; Tab or Enter takes the highlighted one, Up and Down choose, Esc
-  closes it; Nick, 2026-12-13, `crate::complete`, the Describe tab's
+  name; Tab or a click takes the highlighted one, Up and Down choose, Esc
+  closes it, Enter stays a new line; Nick, 2026-12-13, `crate::complete`, the Describe tab's
   rules above). Closed, Tab indents and Enter breaks the line as before.
   Devices (Nick, 2026-11-02: the I/O map's devices as a tree like the file
   system's, each with its points under it, live values and the link's
@@ -431,12 +431,11 @@ The canvas must feel alive and professionally built. The theme basics stay
   down under the caret and follow it, exact match first, then those that
   start with it, then the rest, each with its kind (`BOOL input`, `TON`).
   The list is drawn on its own layer, so a panel never widens for it. Up and Down
-  choose, Tab or Enter puts the name in place of the word, Esc closes it
-  until the word changes, a click takes a row. While it is open its Enter
-  and Tab are taken whole: Enter does not send, answer the question or
-  deploy, and in the editor neither Enter nor Tab inserts anything. Enter
-  with the word already typed in full, same case, is the box's own. Closed,
-  every key does what it did. "Design a machine…" takes the description and, in the same window, pasted
+  choose, Tab or a click puts the name in place of the word, Esc closes it
+  until the word changes (the field keeps the keyboard). Enter is never
+  the list's (decided 2026-12-13): it sends, answers or deploys exactly as
+  before, and closes the list. While the list is open its Tab is taken, so
+  it indents nothing. Closed, every key does what it did. "Design a machine…" takes the description and, in the same window, pasted
   text or `.md` and `.txt` files (`crate::documents`, Nick, 2026-11-23: one
   entry, not a second "From a spec" button), with the total against the cap.
   "Design a machine…" (`crate::design_step`, `crate::design_ui`;

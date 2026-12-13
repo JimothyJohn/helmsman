@@ -64,10 +64,11 @@ for its name and key.
 In the Code tab, once you have typed two letters of a name, a list under
 the cursor shows the names of the project that contain them, anywhere in
 the name: the variables, the blocks and their types, and the points of
-the I/O map. <kbd>Tab</kbd> or <kbd>Enter</kbd> takes the highlighted
-one in place of what you typed, <kbd>Up</kbd> and <kbd>Down</kbd> choose,
-<kbd>Esc</kbd> closes the list, and a click takes a name. The Describe
-tab does the same. While the list is closed, Tab and Enter work as usual.
+the I/O map. <kbd>Tab</kbd> takes the highlighted one in place of
+what you typed (so does a click on a name), <kbd>Up</kbd> and
+<kbd>Down</kbd> choose, and <kbd>Esc</kbd> closes the list. <kbd>Enter</kbd>
+still starts a new line. The Describe tab does the same. While the list
+is closed, Tab indents as usual.
 
 ## The diagram
 
