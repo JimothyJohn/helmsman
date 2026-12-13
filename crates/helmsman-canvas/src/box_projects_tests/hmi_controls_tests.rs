@@ -2498,3 +2498,150 @@ fn r5_a_key_that_opens_the_question_on_a_phone_never_answers_it() {
         }
     }
 }
+
+// ---- Round 6 (2026-12-13): the same change tried again after a give-up
+// is not confused with the first ----
+
+/// The held writes of `name`, answered now as no answer at all: the
+/// Skipper never saw them.
+fn drop_writes(r: &mut Rig, name: &str) {
+    let (mine, rest): (Vec<PReq>, Vec<PReq>) = std::mem::take(&mut r.held)
+        .into_iter()
+        .partition(|q| matches!(&q.call, PCall::Register(n) if n == name));
+    r.held = rest;
+    assert!(!mine.is_empty(), "setup: no held write of {name}");
+    for q in mine {
+        r.late.push((
+            q.call,
+            Answer {
+                status: 0,
+                retry_after: None,
+                body: NO_ANSWER.into(),
+            },
+        ));
+    }
+}
+
+/// Turn on for `run_cmd` sent and held until it is given up at 10 s;
+/// the page time it was sent.
+fn given_up_run_cmd() -> (Rig, f64) {
+    let mut r = asked_run_cmd(DESK);
+    r.writes = Net::Hang;
+    r.yes();
+    let t = r.sent.last().expect("Turn on sent").0;
+    while r.time < t + 10.5 {
+        r.frame(vec![]);
+    }
+    assert!(
+        r.said().contains("did not answer in 10 seconds"),
+        "setup: given up: {}",
+        r.said()
+    );
+    r.writes = Net::Up;
+    (r, t)
+}
+
+#[test]
+fn r6_after_a_give_up_that_value_takes_no_press_until_its_answer_and_others_do() {
+    let (mut r, t) = given_up_run_cmd();
+    while r.time < t + 12.0 {
+        r.frame(vec![]);
+    }
+    // By tap.
+    r.tap("hmi act run_cmd");
+    assert!(
+        !r.asking(),
+        "12 s in, before the given-up change's answer, Turn on asked"
+    );
+    // By key, if it can take the focus at all.
+    for _ in 0..60 {
+        if r.focused().as_deref() == Some("hmi act run_cmd") {
+            r.key(egui::Key::Enter);
+            break;
+        }
+        r.key(egui::Key::Tab);
+    }
+    assert!(!r.asking(), "12 s in, Enter on Turn on asked");
+    // Another value is not held.
+    r.type_in("fill_weight", "120.5");
+    r.tap("hmi act fill_weight");
+    assert!(
+        r.asking(),
+        "fill_weight is held by run_cmd's give-up: {}",
+        r.said()
+    );
+    r.tap("hmi no");
+    assert_eq!(r.sent.len(), 1, "{:?}", r.sent);
+    // The given-up change's answer: it never reached the Skipper.
+    drop_writes(&mut r, "run_cmd");
+    r.wait(0.5);
+    r.tap("hmi act run_cmd");
+    assert!(
+        r.asking(),
+        "after the given-up change's answer, Turn on is still off"
+    );
+    r.yes();
+    r.wait(0.5);
+    assert_eq!(r.sent.len(), 2, "{:?}", r.sent);
+    assert_eq!(r.sk.value("run_cmd"), Json::Bool(true));
+    let t2 = row(&mut r, "run_cmd");
+    assert!(t2.contains("run_cmd was changed."), "the second try's 200: {t2}");
+    assert!(
+        !r.said().contains("Sending"),
+        "still Sending… after the second try's 200: {}",
+        r.said()
+    );
+}
+
+/// The given-up change held with no answer past the hold, and a second
+/// try made then; the page with its answer in.
+fn second_try_after_the_hold() -> Rig {
+    let (mut r, t) = given_up_run_cmd();
+    // 10 s after the give-up the control works without the first's answer.
+    while r.time < t + 20.6 {
+        r.frame(vec![]);
+    }
+    r.tap("hmi act run_cmd");
+    assert!(r.asking(), "10 s after the give-up, Turn on is still off");
+    r.yes();
+    r.wait(0.5);
+    assert_eq!(r.sent.len(), 2, "{:?}", r.sent);
+    assert_eq!(
+        r.sk.value("run_cmd"),
+        Json::Bool(true),
+        "setup: the Skipper took the second try"
+    );
+    r
+}
+
+#[test]
+fn r6_a_second_try_after_the_hold_is_reported_as_its_own() {
+    let mut r = second_try_after_the_hold();
+    let t2 = row(&mut r, "run_cmd");
+    assert!(
+        t2.contains("run_cmd was changed."),
+        "the second try's 200 is not its own: {t2}"
+    );
+    assert!(
+        !r.said().contains("Sending"),
+        "still Sending… after the second try's 200: {}",
+        r.said()
+    );
+}
+
+#[test]
+fn r6_the_first_tries_late_answer_after_the_hold_is_never_shown_as_the_seconds() {
+    let mut r = second_try_after_the_hold();
+    // The first try's answer comes at last: no answer at all.
+    drop_writes(&mut r, "run_cmd");
+    r.wait(0.5);
+    let t3 = row(&mut r, "run_cmd");
+    assert!(
+        !t3.contains("not known whether run_cmd was changed"),
+        "the first try's late no-answer was shown for the second, which the Skipper made: {t3}"
+    );
+    assert!(
+        t3.contains("run_cmd was changed."),
+        "after the first's late answer: {t3}"
+    );
+}
