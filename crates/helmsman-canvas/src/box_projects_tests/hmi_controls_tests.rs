@@ -1463,7 +1463,13 @@ fn misfits(r: &mut Rig, what: &str) -> Vec<String> {
             bad.push(format!("{k} is {}x{} pt, under {TAP}", h.width(), h.height()));
         }
     }
+    // Only what the page shows: a text under the bottom panel (the
+    // trend's own hint) is the panel's, not the controls'.
+    let view = r.view();
     for s in r.seen() {
+        if !view.contains(s.rect.center()) {
+            continue;
+        }
         let inside = hits.iter().any(|(_, h)| h.expand(2.0).contains(s.rect.center()));
         if !inside || !s.rect.intersect(s.clip).is_positive() {
             continue;
@@ -2349,5 +2355,146 @@ fn r4_a_late_answer_to_a_change_given_up_on_is_not_the_next_changes() {
             "{how}: after B's answer: {t}"
         );
         assert_eq!(r.sk.value("fill_weight").as_f64(), Some(120.5));
+    }
+}
+
+// ---- Round 5 (2026-12-13): the answers sit clear of the button that
+// opened the question, at every width and scale ----
+
+/// Narrow phones (where the answers may fall back to one place), a wide
+/// desk and televisions (the Monitor's text scale grows with the screen).
+const SIZES: [Vec2; 6] = [
+    Vec2::new(300.0, 844.0),
+    Vec2::new(320.0, 844.0),
+    Vec2::new(360.0, 844.0),
+    Vec2::new(2560.0, 1000.0),
+    Vec2::new(1920.0, 1080.0),
+    Vec2::new(3840.0, 2160.0),
+];
+
+/// Where the answers to `what` sit, opened by a tap on `act` at the
+/// bottom of the view; what is wrong with it.
+fn placement(size: Vec2, what: &str, act: &str, typed: Option<(&str, &str)>) -> Vec<String> {
+    let mut bad = Vec::new();
+    let mut r = start(size, what, typed);
+    let at = r.reveal(act);
+    r.frame(vec![Event::PointerMoved(at)]);
+    let was = r.rect(act);
+    taps_at(&mut r, at, 1, 0.0);
+    r.frame(vec![]);
+    let how = format!("{what} at {}x{}", size.x, size.y);
+    if !r.asking() {
+        return vec![format!("{how}: the tap did not ask")];
+    }
+    r.wait(0.3);
+    let view = r.view();
+    for k in ["hmi yes", "hmi no"] {
+        let h = r.rect(k);
+        if h.intersect(was).is_positive() {
+            bad.push(format!("{how}: {k} {h:?} overlaps where the control was {was:?}"));
+        }
+        if !view.contains_rect(h) {
+            bad.push(format!("{how}: {k} {h:?} is not in view {view:?}"));
+        }
+        if h.left() < -1.0 || h.right() > size.x + 1.0 {
+            bad.push(format!("{how}: {k} {h:?} off the screen"));
+        }
+    }
+    // The finger, still where the control was, taps again and again.
+    for _ in 0..3 {
+        r.wait(0.7);
+        taps_at(&mut r, at, 1, 0.0);
+    }
+    r.wait(0.5);
+    if !r.sent.is_empty() {
+        bad.push(format!("{how}: taps where the control was sent {:?}", r.sent));
+    } else if !r.asking() {
+        bad.push(format!("{how}: taps where the control was closed the question"));
+    }
+    bad
+}
+
+#[test]
+fn r5_at_narrow_wide_and_tv_sizes_the_answers_stay_clear_and_repeated_taps_land_on_nothing() {
+    let mut bad = Vec::new();
+    for size in SIZES {
+        for (what, act, typed) in writable() {
+            bad.extend(placement(size, what, act, typed));
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+#[test]
+fn r5_the_controls_and_their_question_fit_at_narrow_wide_and_tv_sizes() {
+    let mut bad = Vec::new();
+    for size in SIZES {
+        for (what, act, typed) in writable() {
+            let mut r = start(size, what, typed);
+            r.reveal(act);
+            bad.extend(misfits(&mut r, &format!("{what} before")));
+            r.tap(act);
+            r.wait(0.3);
+            if r.asking() {
+                r.reveal("hmi yes");
+                bad.extend(misfits(&mut r, &format!("{what}'s question")));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+#[test]
+fn r5_the_keyboard_reaches_yes_and_cancel_on_a_phone() {
+    for (what, act, typed) in writable() {
+        for key in [egui::Key::Enter, egui::Key::Space] {
+            // Yes: one write.
+            let mut r = start(PHONE, what, typed);
+            r.tap(act);
+            assert!(r.asking(), "setup: {what}");
+            r.wait(YES_AFTER + 0.1);
+            r.tab_to("hmi yes");
+            r.key(key);
+            r.wait(0.5);
+            assert_eq!(
+                r.sent.len(),
+                1,
+                "{key:?} on Yes for {what} at 390 pt: {:?}",
+                r.sent
+            );
+            // Cancel: nothing.
+            let mut r = start(PHONE, what, typed);
+            r.tap(act);
+            r.tab_to("hmi no");
+            r.key(key);
+            r.wait(0.5);
+            assert!(
+                !r.asking(),
+                "{key:?} on Cancel for {what} at 390 pt left the question up"
+            );
+            assert_eq!(r.sent, Vec::new(), "{key:?} on Cancel for {what} wrote");
+        }
+    }
+}
+
+#[test]
+fn r5_a_key_that_opens_the_question_on_a_phone_never_answers_it() {
+    for (what, act, typed) in writable() {
+        for key in [egui::Key::Enter, egui::Key::Space] {
+            let mut r = start(PHONE, what, typed);
+            r.tab_to(act);
+            r.key(key);
+            assert!(r.asking(), "setup: {key:?} on {what} asks");
+            // The same key again, at once and after the moment.
+            r.key(key);
+            r.wait(YES_AFTER + 0.2);
+            r.key(key);
+            r.wait(0.5);
+            assert_eq!(
+                r.sent,
+                Vec::new(),
+                "{key:?} pressed again after opening {what} at 390 pt wrote"
+            );
+        }
     }
 }
