@@ -42,10 +42,14 @@ const OLD_AFTER: f64 = 5.0;
 /// How long a question stays open with no answer, page seconds.
 pub const ASK_OPEN: f64 = 30.0;
 /// How long after a question opens its Yes takes a press, page seconds:
-/// the second tap of a double tap on Set or Turn on lands where Yes is.
+/// the press that opened it, by tap or key, repeated at once is no answer.
 pub const YES_AFTER: f64 = 0.6;
 /// A change with no answer for this long is given up on, page seconds.
 const SEND_LOST: f64 = 10.0;
+/// Seconds a value whose change was given up on takes no other change,
+/// unless that change's answer comes first. The page ends a request
+/// 15 s after it was sent, so by then the answer has come.
+const LOST_HELD: f64 = 10.0;
 /// How long the line about the last change stays, page seconds.
 const RESULT_SHOWN: f64 = 20.0;
 
@@ -289,8 +293,11 @@ pub struct Hmi {
     /// Page time that change was sent.
     sent: Option<f64>,
     /// The values of changes given up on whose answers may still come:
-    /// such an answer is not the answer to a change sent since.
-    lost: Vec<String>,
+    /// such an answer is not the answer to a change sent since. Each has
+    /// the page time it was given up at, and until its answer comes or
+    /// [`LOST_HELD`] s pass its value takes no other change, so the answer
+    /// to a second try is never mistaken for it.
+    lost: Vec<(String, f64)>,
     pub outcome: Option<Outcome>,
     /// What is typed in each number field, by name.
     drafts: HashMap<String, String>,
@@ -337,12 +344,13 @@ impl Hmi {
     /// A change sent [`SEND_LOST`] s ago with no answer: the wait ends and
     /// says so.
     fn give_up(&mut self, now: f64) {
+        self.lost.retain(|(_, at)| now - at < LOST_HELD);
         if !self.sent.is_some_and(|at| now - at >= SEND_LOST) {
             return;
         }
         self.sent = None;
         if let Some(name) = self.sending.take() {
-            self.lost.push(name.clone());
+            self.lost.push((name.clone(), now));
             self.outcome = Some(Outcome {
                 text: format!(
                     "The Skipper did not answer in {SEND_LOST:.0} seconds, so it is not known whether {name} \
@@ -395,7 +403,7 @@ impl Hmi {
                 // since, which keeps its own wait; when it did go through,
                 // and nothing else is on its way for this value, the line
                 // says so in place of "not known".
-                if let Some(at) = self.lost.iter().position(|n| n == name) {
+                if let Some(at) = self.lost.iter().position(|(n, _)| n == name) {
                     self.lost.remove(at);
                     if (200..300).contains(&a.status) && self.sending.as_deref() != Some(name.as_str()) {
                         self.outcome = Some(Outcome {
@@ -555,7 +563,8 @@ impl Hmi {
                             .color(t.muted),
                         );
                     } else {
-                        ui.add_enabled_ui(old.is_none() && !busy, |ui| {
+                        let held = self.lost.iter().any(|(n, _)| *n == row.name);
+                        ui.add_enabled_ui(old.is_none() && !busy && !held, |ui| {
                             self.control(ui, row, k, chrome, now);
                         });
                         // What the last change to this value came to, in
