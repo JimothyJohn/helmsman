@@ -22,6 +22,11 @@ pub enum Support {
     /// Not answered yet, or it cannot: no microphone is shown.
     #[default]
     None,
+    /// It has the means; whether it can here is asked at the first
+    /// press, never before. Asking is not free of risk: a headless
+    /// Chromium 145 lost its page to the question (2026-12-13), so a page
+    /// nobody speaks to never asks it.
+    Ask,
     /// It can once its speech pack for the language is downloaded.
     Download,
     /// It can now.
@@ -33,7 +38,8 @@ pub enum Support {
 pub enum Phase {
     #[default]
     Idle,
-    /// The speech pack is being downloaded.
+    /// The browser is being asked what it can do, or its speech pack is
+    /// being downloaded.
     Preparing,
     /// Asked to listen; the browser has not said it does yet.
     Starting,
@@ -72,8 +78,12 @@ pub struct Dictation {
     hearing: String,
     /// Why the last press did not end in words, until the next press.
     problem: Option<String>,
-    /// The browser has been asked what it can do.
+    /// The browser's means have been looked at.
     asked: bool,
+    /// A press waits for the browser to say what it can do.
+    checking: bool,
+    /// The browser said it can: carry on with the press that asked.
+    go_on: bool,
 }
 
 impl Dictation {
@@ -109,7 +119,9 @@ impl Dictation {
                     .to_string()
             }
             (Phase::Preparing, _) => {
-                "Downloading this browser's speech pack. The microphone is ready when this button is.".to_string()
+                "Getting this browser's speech recognition ready; the first time it may download a speech pack. \
+                 The microphone is ready when this button is."
+                    .to_string()
             }
             (Phase::Idle, Support::Download) => format!(
                 "Speak: the first press downloads this browser's speech pack for {lang}, once. After that your \
@@ -138,6 +150,9 @@ impl Dictation {
         for event in browser::take_events() {
             raised = self.apply(draft, event).or(raised);
         }
+        if std::mem::take(&mut self.go_on) {
+            self.press(ctx);
+        }
         raised
     }
 
@@ -147,6 +162,12 @@ impl Dictation {
         match (self.phase, self.support) {
             (Phase::Starting | Phase::Listening, _) => browser::stop(),
             (Phase::Preparing, _) | (Phase::Idle, Support::None) => {}
+            (Phase::Idle, Support::Ask) => {
+                self.problem = None;
+                self.phase = Phase::Preparing;
+                self.checking = true;
+                browser::ask_languages(ctx);
+            }
             (Phase::Idle, Support::Download) => {
                 self.problem = None;
                 self.phase = Phase::Preparing;
@@ -176,13 +197,28 @@ impl Dictation {
     pub fn apply(&mut self, draft: &mut String, event: Event) -> Option<String> {
         match event {
             Event::Support(support, lang) => {
-                // No button to stop it with: it does not stay open.
-                if support == Support::None {
-                    self.cut();
-                    self.phase = Phase::Idle;
-                }
+                let asked = std::mem::take(&mut self.checking);
                 self.support = support;
                 self.lang = clean(&lang);
+                if support == Support::None {
+                    // No button to stop it with: it does not stay open.
+                    self.cut();
+                    self.phase = Phase::Idle;
+                    return if asked {
+                        self.raise(
+                            "This browser cannot recognise speech on this device, so the microphone was taken \
+                             away and nothing was heard. Nothing was added to the box. Type the instruction \
+                             instead.",
+                        )
+                    } else {
+                        None
+                    };
+                }
+                if asked {
+                    // The press that asked goes on: listen, or fetch the pack.
+                    self.phase = Phase::Idle;
+                    self.go_on = support != Support::Ask;
+                }
                 None
             }
             Event::Prepared(ok) => {
@@ -326,6 +362,7 @@ mod browser {
     use eframe::egui;
 
     pub fn ask_support(_ctx: &egui::Context) {}
+    pub fn ask_languages(_ctx: &egui::Context) {}
     pub fn take_events() -> Vec<super::Event> {
         Vec::new()
     }
@@ -424,8 +461,20 @@ mod browser {
         langs
     }
 
+    /// Looks at what the page has, and asks the browser nothing.
     pub fn ask_support(ctx: &egui::Context) {
-        let Some(ctor) = constructor() else { return };
+        if constructor().is_some() {
+            push(ctx, Event::Support(Support::Ask, String::new()));
+        }
+    }
+
+    /// Asks the browser which language it recognises on the device: its
+    /// own, else English. Reports [`Support::None`] when neither.
+    pub fn ask_languages(ctx: &egui::Context) {
+        let Some(ctor) = constructor() else {
+            push(ctx, Event::Support(Support::None, String::new()));
+            return;
+        };
         let ctx = ctx.clone();
         wasm_bindgen_futures::spawn_local(async move {
             for lang in languages() {
@@ -441,6 +490,7 @@ mod browser {
                 push(&ctx, Event::Support(support, lang));
                 return;
             }
+            push(&ctx, Event::Support(Support::None, String::new()));
         });
     }
 

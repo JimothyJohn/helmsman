@@ -643,10 +643,14 @@ staged and slowly implemented specs.
   recogniser is asked for with `processLocally`, and a browser that
   cannot promise it (no `SpeechRecognition.available`, no
   `processLocally`, a page that is not a secure context such as a
-  Skipper's, no speech pack for the browser's language or for en-US)
-  gets no microphone and no word about one. Where the speech pack is
-  not installed yet, the first press downloads it (the button is off
-  meanwhile) and the next one listens. A press that ends in no words
+  Skipper's) gets no microphone and no word about one. Whether the
+  browser has a speech pack for its language (else for en-US) is asked
+  at the first press and never at load: a headless Chromium 145 lost
+  its whole page to that question (2026-12-13), so a page nobody
+  speaks to does not ask it. While it is asked, and while a pack that
+  is not installed yet downloads, the button is off; then it listens,
+  or after a download the next press does. A browser that answers it
+  has no pack loses the microphone and says so once. A press that ends in no words
   says why in plain words (microphone refused, none found, nothing
   heard, pack not downloaded), that nothing was added or sent, and what
   to check: as a failed instruction's line when nothing is under way,
