@@ -19,6 +19,11 @@
 //!   controller drives that input) and in the `coil` or `hr` table. Any
 //!   other address, shared or not, answers exception 02 (illegal data
 //!   address) and nothing is written: a request is all or nothing.
+//! - A share marked `locked` in the map is never written here: its address
+//!   answers exception 02 to a write, as a read-only one does. Modbus has
+//!   no sign-in, so nothing could tell the engineer from anyone else.
+//! - A write outside a share's `min=` or `max=` answers exception 03
+//!   (illegal data value, App §7) and nothing of the request is written.
 //! - A write must cover each 32-bit share it touches whole (FC 16 with both
 //!   registers; FC 6 cannot write one): a part of a value answers
 //!   exception 03, as does a REAL written as NaN or infinity.
@@ -361,7 +366,7 @@ fn write_coils(
     let mut writes = Vec::new();
     for (k, s) in shares.iter().enumerate().filter(|(_, s)| s.table == Table::Coil) {
         if (u32::from(start)..end).contains(&u32::from(s.addr)) {
-            if !bank.may_write(k) {
+            if !bank.may_write(k) || s.locked {
                 return Err(ILLEGAL_DATA_ADDRESS);
             }
             writes.push(ShareWrite::Bit {
@@ -375,6 +380,21 @@ fn write_coils(
         return Err(ILLEGAL_DATA_ADDRESS);
     }
     Ok(writes)
+}
+
+/// Whether the value a write would give `share` (its slot's bytes,
+/// little-endian) lies inside the `min=` and `max=` of its line.
+fn within(share: &Share, raw: [u8; 4]) -> bool {
+    let bits = u32::from_le_bytes(raw);
+    let low = u16::from_le_bytes([raw[0], raw[1]]);
+    let value = match share.fmt {
+        Some(Fmt::F32) => f64::from(f32::from_bits(bits)),
+        Some(Fmt::U32) => f64::from(bits),
+        Some(Fmt::I32) => f64::from(i32::from_le_bytes(raw)),
+        Some(Fmt::I16) => f64::from(i16::from_le_bytes([raw[0], raw[1]])),
+        _ => f64::from(low),
+    };
+    share.show.min.is_none_or(|min| value >= min) && share.show.max.is_none_or(|max| value <= max)
 }
 
 fn write_regs(shares: &[Share], bank: &ShareBank, start: u16, values: &[u16]) -> Result<Vec<ShareWrite>, u8> {
@@ -394,7 +414,7 @@ fn write_regs(shares: &[Share], bank: &ShareBank, start: u16, values: &[u16]) ->
     {
         let (from, to) = (u32::from(s.addr), u32::from(s.addr) + u32::from(s.words()));
         if from < end && first_addr < to {
-            if !bank.may_write(k) {
+            if !bank.may_write(k) || s.locked {
                 return Err(ILLEGAL_DATA_ADDRESS);
             }
             covered += usize::try_from(to.min(end) - from.max(first_addr)).unwrap_or(0);
@@ -428,6 +448,9 @@ fn write_regs(shares: &[Share], bank: &ShareBank, start: u16, values: &[u16]) ->
             raw = v.to_le_bytes();
         } else {
             raw[..2].copy_from_slice(&values[first].to_le_bytes());
+        }
+        if !within(s, raw) {
+            return Err(ILLEGAL_DATA_VALUE);
         }
         writes.push(ShareWrite::Slot { share: k, raw });
     }

@@ -1313,6 +1313,65 @@ image has not been flashed: the first on-board check is a read of each
 function code from the Studio (`/usr/bin/python3 -I`, a few requests at a
 time) before any other controller is pointed at it.
 
+### Guarding what an HMI may change, and the register list (2026-12-13)
+
+Nick, 2026-12-13: "build out the skipper registry and io map easily so that
+an HMI can easily pull data from it", outside HMIs first, and "ensure you
+have robust controls against idiots tweaking stuff that should be
+important". His interview answers: controls are open on the plant network
+(no operator sign-in), so the guard is what the engineer writes in the map;
+two tiers, a value others may change inside its limits and a `locked` one
+that needs the engineer; everything else is read-only. This section is the
+Modbus TCP half, held by the host tests only: nothing here has run on a
+board or against an HMI yet.
+
+**The grammar.** A `share` line takes options after its address:
+
+```text
+share fill_weight real hr:20:f32 unit=g min=50 max=500 decimals=1
+share run_cmd     bool coil:0
+share recipe      int  hr:30 locked
+share level       real ir:4:f32 unit=mm min=0 max=1200 warn=..1000 alarm=..1150
+```
+
+`unit=`, and for an `int` or a `real` the `min=`, `max=`, `warn=`, `alarm=`
+and `decimals=` an `in` or `out` point takes, with the same rules. `locked`
+goes on a `coil` or an `hr` only (a `di` or an `ir` is never written, and
+the line is refused). A map written before these options reads as it did.
+
+**What they do to a write.** As before, a write reaches only a `coil` or
+`hr` share that is a `VAR_INPUT` of the running program. Now also:
+
+- a `locked` share answers exception 02 to every write, as a read-only
+  address does, and reads as usual. Modbus has no sign-in, so the node
+  cannot tell the engineer from anyone else on that port; a locked value
+  is changed by the program or by a deploy;
+- a value below `min=` or above `max=` answers exception 03 (illegal data
+  value, App §7) and nothing of the request is written, the other values
+  of an FC 16 included: a request is all or nothing.
+
+The limits are judged on the value in the share's format (an `i16` of
+0xFFFF is -1). A bool has no limits.
+
+**The register list.** What an HMI tool or its engineer needs to reach the
+shared values, from the map and the running program:
+
+- `GET /registers`: a page to read and print;
+- `GET /api/registers.csv`: one row a value under a header row (`name,
+  table, address, number, count, type, format, unit, min, max, decimals,
+  access, read_fc, write_fc`), to import;
+- `GET /api/registers`: the same as JSON, with `modbus_port`.
+
+`address` is the 0-based address a request carries and `number` is the
+address plus one, the data model's count (App §4.4). `access` is `read`,
+`read/write` (a `coil` or `hr` the running program takes as an input) or
+`locked`. All three are open reads, as the node's other reads are.
+
+**Not built yet** (TODO.md, "HMI"): a log of who wrote what, a way to
+change a locked value with the Skipper's token, the same list and writes
+over JSON for the Monitor, picking the next free address in the page's
+map editor, and the EtherNet/IP adapter.
+
 ### Updating a node without a cable (2026-11-18)
 
 A node in a cabinet takes new firmware over its network connection. You
