@@ -1448,9 +1448,10 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   reaches every button. The rows fit a 390 pt phone and the desk, with
   taps of 44 pt and text of 16 pt, and leave the side panels their
   width. Registers that stop arriving are asked for again within 15 s,
-  and an old value never looks live: when the Skipper or its register
-  list stops answering, the Controls say the values are old and nothing
-  is sent until they are current. Not covered: light mode, and a real
+  and an old value never looks live: when the Skipper stops answering,
+  or its register list was last answered more than 5 s ago, the Controls
+  say the values are old, an open question closes and nothing is sent;
+  they come back once the list is answered again. Not covered: light mode, and a real
   phone against a board. Tests: `box_projects_tests::hmi_controls_tests`
   (the page against a running `helmsman-nodesim`).
 
