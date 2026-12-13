@@ -4,6 +4,14 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
 
 ## Open questions for Nick
 
+- [ ] **HMI on the box: may a screen with no sign-in read values, change operator values and Stop?** — you answered (2026-12-13) "open on the plant network" and "Stop open, Run guarded", and the Skipper now does that: its reads were always open, `PUT /api/registers/{name}` changes a shared value inside its limits with no sign-in, a `locked` one takes the Skipper's token, and Stop takes none. The box is built the other way: every `/api` call, reads included, needs a session or the box token; run, stop and restart need an Engineer session (the box token gets 403); a param changes only through a proposal and its apply. So the same HMI on a box needs either a hole in that model or a sign-in. This decides what the Monitor (step 3) talks to on a box; the Skipper side and Modbus do not wait for it.
+  options: open, per box, off by default — a box setting the engineer turns on ("screens on this network may read, change operator values and Stop"); with it on, a new `/api/hmi/...` surface serves the catalogue, the guarded write and Stop with no session, every write audited with its address; everything else on the box stays signed-in | operators sign in — the HMI is the Monitor behind the box's sign-in with the Operator role: nothing opens, but every phone needs an account and a Stop needs a signed-in screen | Skipper only — the box gets no HMI surface; a machine that wants an open HMI runs its program on a Skipper
+  recommend: open, per box, off by default — it is what you asked for, it is one switch an engineer can see and audit, and a box that never turns it on is exactly as closed as today
+  stakes: this opens unauthenticated writes and Stop on a box that today refuses even reads without a session; on by default, or wider than a fixed HMI surface, it undoes the box's access model for every site
+  id: hmi-box-open-controls
+  asked: 2026-12-13
+  by: claude-session
+
 - [ ] **EtherNet/IP adapter on the Skipper: whose Vendor ID does it announce?** — you asked (2026-12-13) for outside HMIs to reach a Skipper over EtherNet/IP as well as Modbus TCP. An adapter answers ListIdentity and the Identity object with a Vendor ID, and docs/SOURCES.md ("What this means for the project", point 5, PUB00213 p.27) says a shipped device needs ODVA's Terms of Usage and a Vendor ID of its own. Modbus TCP, the JSON API and the Monitor do not depend on this; the adapter (step 4, last) does.
   options: you get an ODVA Vendor ID — the adapter ships announcing it; costs ODVA membership and time | bench only for now — it is built behind a feature that stays out of the default build, with a placeholder ID, until an ID exists | drop EtherNet/IP for HMIs — Modbus TCP and the JSON API only
   recommend: bench only for now — the work can be done and tested against OpENer and EIPScanner without committing to ODVA, as `enip-io` was
@@ -2720,6 +2728,7 @@ Nick, 2026-12-13: "build out the skipper registry and io map easily so that an H
 - [ ] **HMI 2: the catalogue and an operator write over JSON, Skipper and box** — one read (`/api/registers` grown: every value an HMI can use, its limits and whether it may be written) and one write route that applies the same guards as Modbus; a `locked` value takes the Skipper's token or an engineer's box session; program Stop open on the network, Run and Restart as today. The box's side maps to its manifest `param`s.
   depends: hmi-write-log
   result: a web screen reads and writes the same guarded values an outside HMI does
+  note: 2026-12-13 the Skipper's half is built (feat/hmi-json-writes: `PUT /api/registers/{name}`, `value` and `write` in `/api/registers`, Stop with no token, the writes in `/writes`; docs/EDGE.md "A write over the Skipper's own API"), run on helmsman-nodesim and held by host tests, not on a board. The box's half waits for `hmi-box-open-controls`.
   est: 8h
   difficulty: high
   id: hmi-json-writes

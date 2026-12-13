@@ -40,6 +40,7 @@ pub mod router;
 pub mod runstate;
 pub mod sequence;
 pub mod settings;
+pub mod sharewrite;
 pub mod writelog;
 pub mod zeros;
 

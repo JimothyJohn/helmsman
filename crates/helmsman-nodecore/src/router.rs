@@ -15,12 +15,14 @@
 //! GET  /api/modules/{name}        with its source
 //! PUT  /api/modules/{name}        token: Deploy the body (ST text, or {"source": ...})
 //! POST /api/deploy                token: a program and its I/O list in one, {"name", "source", "io_map", "base_io_map_sha256"}: DeployMap (or Deploy when the list is the one the node has); 412 when the node's list is not the base
-//! POST /api/modules/{name}/run|stop|restart   token: Control (stop takes any name: it stops whatever runs)
+//! POST /api/modules/{name}/run|restart   token: Control
+//! POST /api/modules/{name}/stop   Control, with no token: anyone on the network may stop the machine (it takes any name: it stops whatever runs)
 //! GET  /api/events                the values stream
 //! PUT  /api/signals/{name}        token: SetSim {"value": true | 12 | 3.5}: sets a sim input (409 for any other signal)
 //! PUT  /api/time                  token: SetTime {"unix_ms": <ms since 1970>}: the node's wall clock (RAM only, set again after a restart); 400 for a non-number, 0 or a date outside 2020..2100
 //! GET  /api/signals  /api/devices  /api/io_map  /api/site  /api/node  /api/settings
 //! GET  /registers  /api/registers  /api/registers.csv   the shared values as an outside HMI reads them: a page, JSON, CSV
+//! PUT  /api/registers/{name}     WriteShare {"value": true | 12 | 3.5}: a shared value the running program takes as an input, inside its limits; open, and the token for a `locked` one; 404 no such share, 400 not a value of its kind, 409 read-only, 401/403 locked, 422 outside its limits; logged
 //! GET  /writes  /api/writes       ReadWrites: who tried to change a shared value over Modbus TCP and what came of it, newest first (a page, JSON)
 //! PUT  /api/settings              token: SaveSettings from JSON
 //! PUT  /api/io_map                token: SaveIoMap from {"text"} or text/plain; 422 names the bad line; 409 until the check of that text passed
@@ -41,10 +43,11 @@ use serde_json::json;
 use crate::api::{self, NodeView, SignalValue};
 use crate::http::{Request, Response, form_pairs};
 use crate::iomap::{Dir, Point, Share, Ty};
+use crate::modbus_server::ShareWrite;
 use crate::ota;
 use crate::sequence::Refused;
 use crate::settings::Settings;
-use crate::writelog::{self, WriteLog};
+use crate::writelog::{self, Attempt, WriteLog};
 
 /// What the firmware must do before the reply.
 #[derive(Debug, Clone, PartialEq)]
@@ -88,6 +91,15 @@ pub enum Effect {
     /// Set the wall clock to `unix_ms` now ([`time_set`]); the firmware
     /// keeps `unix_ms` minus its uptime, in RAM.
     SetTime { unix_ms: u64 },
+    /// Commit `write` to the share bank if there is one, put `attempt`
+    /// in the write log with the address the request came from, and
+    /// answer `reply`: a `PUT /api/registers/{name}` the node decided
+    /// ([`crate::sharewrite::decide`]), written or refused.
+    WriteShare {
+        attempt: Attempt,
+        write: Option<ShareWrite>,
+        reply: Response,
+    },
     /// Answer with the node's write log ([`writes`]): the page when
     /// `page` is set, else the JSON. The log is the firmware's, since
     /// only it sees the Modbus connections.
@@ -197,37 +209,7 @@ pub fn handle(req: &Request, view: &NodeView, settings: &Settings) -> Outcome {
         },
         ("PUT", ["api", "modules", name]) => deploy(req, view, settings, name),
         ("POST", ["api", "deploy"]) => deploy_with_map(req, view, settings),
-        ("POST", ["api", "modules", name, action]) => {
-            if let Err(e) = authorize(req.bearer(), settings) {
-                return Outcome::Reply(e);
-            }
-            let action = match *action {
-                "run" => Control::Run,
-                "stop" => Control::Stop,
-                "restart" => Control::Restart,
-                _ => return Outcome::Reply(Response::error(404, "run, stop or restart")),
-            };
-            // A Stop stops whatever is loaded, whatever name it was sent
-            // with; Run and Restart need the program's name, and a list
-            // this board can run.
-            if action == Control::Stop {
-                let loaded = view.module.as_ref().map_or(*name, |m| m.name.as_str());
-                return Outcome::Effect(Effect::Control {
-                    name: String::from(loaded),
-                    action,
-                });
-            }
-            if module_named(view, name).is_none() {
-                return Outcome::Reply(Response::error(404, "no such module on this node"));
-            }
-            if view.map_error.is_some() {
-                return Outcome::Reply(refused(Refused::MapUnusable));
-            }
-            Outcome::Effect(Effect::Control {
-                name: String::from(*name),
-                action,
-            })
-        }
+        ("POST", ["api", "modules", name, action]) => control(req, view, settings, name, action),
         (
             "GET",
             ["api", "modules", _, "trace"]
@@ -247,6 +229,7 @@ pub fn handle(req: &Request, view: &NodeView, settings: &Settings) -> Outcome {
             "text/csv; charset=utf-8",
             api::registers_csv(view).into_bytes(),
         )),
+        ("PUT", ["api", "registers", name]) => register_put(req, view, settings, name),
         ("GET", ["writes"]) => Outcome::Effect(Effect::ReadWrites { page: true }),
         ("GET", ["api", "writes"]) => Outcome::Effect(Effect::ReadWrites { page: false }),
         ("GET", ["api", "site"]) => Outcome::Reply(Response::json(200, &api::site(view, settings))),
@@ -291,6 +274,65 @@ fn sim_put(req: &Request, view: &NodeView, settings: &Settings, name: &str) -> O
         point: point.clone(),
         value,
     })
+}
+
+/// `POST /api/modules/{name}/run|stop|restart`.
+fn control(req: &Request, view: &NodeView, settings: &Settings, name: &str, action: &str) -> Outcome {
+    let action = match action {
+        "run" => Control::Run,
+        "stop" => Control::Stop,
+        "restart" => Control::Restart,
+        _ => return Outcome::Reply(Response::error(404, "run, stop or restart")),
+    };
+    // Anyone on the network may stop the machine (Nick,
+    // 2026-12-13: an operator at a screen with no sign-in must be
+    // able to); starting it again takes the token.
+    if action != Control::Stop
+        && let Err(e) = authorize(req.bearer(), settings)
+    {
+        return Outcome::Reply(e);
+    }
+    // A Stop stops whatever is loaded, whatever name it was sent
+    // with; Run and Restart need the program's name, and a list
+    // this board can run.
+    if action == Control::Stop {
+        let loaded = view.module.as_ref().map_or(name, |m| m.name.as_str());
+        return Outcome::Effect(Effect::Control {
+            name: String::from(loaded),
+            action,
+        });
+    }
+    if module_named(view, name).is_none() {
+        return Outcome::Reply(Response::error(404, "no such module on this node"));
+    }
+    if view.map_error.is_some() {
+        return Outcome::Reply(refused(Refused::MapUnusable));
+    }
+    Outcome::Effect(Effect::Control {
+        name: String::from(name),
+        action,
+    })
+}
+
+/// `PUT /api/registers/{name}`: `{"value": true | 12 | 3.5}`. Open, as
+/// a Modbus write is, for a value others may change; the token unlocks a
+/// `locked` one.
+fn register_put(req: &Request, view: &NodeView, settings: &Settings, name: &str) -> Outcome {
+    let Ok(map) = crate::iomap::parse(&view.io_map) else {
+        return Outcome::Reply(Response::error(
+            500,
+            "the Skipper's I/O list does not parse, so it shares no values. Nothing was changed.",
+        ));
+    };
+    let token = authorize(req.bearer(), settings);
+    match crate::sharewrite::decide(&map.shares, &view.shares, name, &req.body, &token) {
+        Ok(d) => Outcome::Effect(Effect::WriteShare {
+            attempt: d.attempt,
+            write: d.write,
+            reply: d.reply,
+        }),
+        Err(reply) => Outcome::Reply(reply),
+    }
 }
 
 /// Unix ms of 2020-01-01 and 2100-01-01: what a clock set by a client may be.

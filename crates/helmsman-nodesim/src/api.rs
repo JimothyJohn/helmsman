@@ -21,7 +21,6 @@ use helmsman_nodecore::program::Found;
 use helmsman_nodecore::router::{self, Control, Effect, Outcome};
 use helmsman_nodecore::runstate::Why;
 use helmsman_nodecore::sequence::{Answer, Ask, Refused, Save, Sequence, Ticket};
-use helmsman_nodecore::writelog::WriteLog;
 use helmsman_nodecore::zeros::Took;
 
 use crate::node::{Boot, Job, Live, LogEntry, Mode, Sim, Step, lock, view};
@@ -118,6 +117,10 @@ fn serve(sim: &Arc<Sim>, boot: &Arc<Boot>, mut stream: TcpStream) {
     if !boot.is_alive() {
         return;
     }
+    let peer = match stream.peer_addr() {
+        Ok(std::net::SocketAddr::V4(a)) => Some(a.ip().octets()),
+        _ => None,
+    };
     match router::handle(&request, &view(boot), &boot.settings) {
         Outcome::Reply(r) => {
             let segments = request.segments();
@@ -149,7 +152,7 @@ fn serve(sim: &Arc<Sim>, boot: &Arc<Boot>, mut stream: TcpStream) {
             events(boot, &mut stream);
         }
         Outcome::Effect(effect) => {
-            let Some(reply) = perform(sim, boot, effect) else {
+            let Some(reply) = perform(sim, boot, effect, peer) else {
                 return;
             };
             if !send(boot, &mut stream, &reply) {
@@ -398,7 +401,7 @@ fn store_read<R>(sim: &Sim, boot: &Boot, f: impl FnOnce(&crate::flash::Flash) ->
 /// Carries an effect out (server.rs:247-318); the reply, or `None` for a
 /// request the test tool drops (closed unanswered, not carried out) or one
 /// the node went down under.
-fn perform(sim: &Arc<Sim>, boot: &Arc<Boot>, effect: Effect) -> Option<Response> {
+fn perform(sim: &Arc<Sim>, boot: &Arc<Boot>, effect: Effect, peer: Option<[u8; 4]>) -> Option<Response> {
     let gate = match &effect {
         Effect::Deploy { .. } | Effect::DeployMap { .. } => Gate::new(sim, Step::Deploy, |_| true),
         Effect::Control { .. } => Gate::new(sim, Step::Control, |_| true),
@@ -480,10 +483,27 @@ fn perform(sim: &Arc<Sim>, boot: &Arc<Boot>, effect: Effect) -> Option<Response>
             boot.with(|live| live.clock_offset_ms = Some(unix_ms.saturating_sub(up)));
             router::time_set(unix_ms)
         }
-        // The stand-in serves no Modbus, so nothing can have written.
+        // The stand-in serves no Modbus: its log holds the writes that
+        // came over this API.
         Effect::ReadWrites { page } => {
-            let offset = boot.with(|live| live.clock_offset_ms);
-            router::writes(&WriteLog::new(), &[], boot.uptime_ms(), offset, page)
+            let (log, shares, offset) =
+                boot.with(|live| (live.writes.clone(), live.shares.clone(), live.clock_offset_ms));
+            router::writes(&log, &shares, boot.uptime_ms(), offset, page)
+        }
+        Effect::WriteShare {
+            attempt,
+            write,
+            reply,
+        } => {
+            let at = boot.uptime_ms();
+            boot.with(|live| {
+                if let Some(w) = write {
+                    let shares = live.shares.clone();
+                    live.out.bank.apply(&shares, &[w]);
+                }
+                live.writes.push(at, peer, attempt);
+            });
+            reply
         }
         Effect::SaveIoMap { text, page } => save_io_map(sim, boot, &text, page, &gate)?,
     };

@@ -49,10 +49,35 @@ pub const DATA: usize = 8;
 const MASK_WRITE_REGISTER: u8 = 0x16;
 const READ_WRITE_MULTIPLE_REGISTERS: u8 = 0x17;
 
+/// The `function` of a write that came over the node's own API (`PUT
+/// /api/registers/{name}`) and not over Modbus, which has no function 0.
+pub const JSON_WRITE: u8 = 0;
+/// Why such a write was refused, in [`Attempt::refused`]: the two Modbus
+/// exceptions that mean the same, and one Modbus has no word for.
+pub const NOT_WRITABLE: u8 = ILLEGAL_DATA_ADDRESS;
+pub const OUTSIDE_LIMITS: u8 = ILLEGAL_DATA_VALUE;
+/// A `locked` value, asked for without the node's token.
+pub const LOCKED: u8 = 0x81;
+
+/// What a refusal of a write over the node's own API means: one value,
+/// named, so it says more than the Modbus exception of the same code can.
+#[must_use]
+pub fn why_api(code: u8) -> &'static str {
+    match code {
+        NOT_WRITABLE => {
+            "the value is read-only: it is not an input of the running program, or its table is only read"
+        }
+        OUTSIDE_LIMITS => "the value asked for is outside its limits",
+        LOCKED => "the value is locked, and the request carried no token that unlocks it",
+        _ => "this Skipper refused it",
+    }
+}
+
 /// One write request as the log keeps it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Attempt {
-    /// The Modbus function code: 5, 6, 15, 16, 22 or 23.
+    /// The Modbus function code: 5, 6, 15, 16, 22 or 23; [`JSON_WRITE`]
+    /// for a write over the node's own API.
     pub function: u8,
     pub table: Table,
     /// The first address, from 0, as the request carried it.
@@ -199,8 +224,10 @@ pub fn asked(attempt: &Attempt, s: &Share) -> Option<Asked> {
     let w0 = *data.get(at)?;
     let Some(fmt) = s.fmt else {
         return match (attempt.function, w0) {
-            (WRITE_SINGLE_COIL, COIL_ON) | (WRITE_MULTIPLE_COILS, 1) => Some(Asked::Bool(true)),
-            (WRITE_SINGLE_COIL, COIL_OFF) | (WRITE_MULTIPLE_COILS, 0) => Some(Asked::Bool(false)),
+            (WRITE_SINGLE_COIL, COIL_ON) | (WRITE_MULTIPLE_COILS | JSON_WRITE, 1) => Some(Asked::Bool(true)),
+            (WRITE_SINGLE_COIL, COIL_OFF) | (WRITE_MULTIPLE_COILS | JSON_WRITE, 0) => {
+                Some(Asked::Bool(false))
+            }
             _ => None,
         };
     };
@@ -416,6 +443,7 @@ pub fn json(log: &WriteLog, shares: &[Share], uptime_ms: u64, clock_offset_ms: O
                 "unix_ms": clock_offset_ms.map(|o| o.saturating_add(e.uptime_ms)),
                 "peer": e.peer.map(peer_text),
                 "function": a.function,
+                "by": if a.function == JSON_WRITE { "api" } else { "modbus" },
                 "table": a.table.word(),
                 "address": a.address,
                 "count": a.count,
@@ -424,8 +452,9 @@ pub fn json(log: &WriteLog, shares: &[Share], uptime_ms: u64, clock_offset_ms: O
                 "more": a.more,
                 "data": a.data(),
                 "result": if a.refused.is_some() { "refused" } else { "written" },
-                "exception": a.refused,
-                "why": a.refused.map(why),
+                // A Modbus exception code; a write over the API has none.
+                "exception": a.refused.filter(|_| a.function != JSON_WRITE),
+                "why": a.refused.map(if a.function == JSON_WRITE { why_api } else { why }),
                 "times": e.times,
             })
         })
@@ -482,7 +511,7 @@ pub fn page(log: &WriteLog, shares: &[Share], uptime_ms: u64, clock_offset_ms: O
     let mut body = String::from(PAGE_HEAD);
     if log.is_empty() {
         body.push_str(
-            "<p>Nothing has tried to change a shared value over Modbus since this Skipper started. The list \
+            "<p>Nothing has tried to change a shared value since this Skipper started. The list \
              begins again at every start.</p>",
         );
         body.push_str(PAGE_FOOT);
@@ -490,9 +519,10 @@ pub fn page(log: &WriteLog, shares: &[Share], uptime_ms: u64, clock_offset_ms: O
     }
     let _ = write!(
         body,
-        "<p>The latest attempts to change a shared value over Modbus TCP, newest first: what was asked \
-         for, and the address it came from. Modbus has no sign-in, so the address is all this Skipper \
-         knows of a writer. A request repeated from one address is one row, counted under Times. The \
+        "<p>The latest attempts to change a shared value, newest first: what was asked for, and the \
+         address it came from. Under Function, a number is the Modbus function of a write over Modbus \
+         TCP, and web is a write from a screen over this Skipper's own address. Neither has a sign-in, \
+         so the address is all this Skipper knows of a writer. A request repeated from one address is one row, counted under Times. The \
          list keeps up to {KEPT} rows of what was written and {KEPT_REFUSED} of what was refused, in \
          memory, and begins again at every start{}.</p>\
          <table><tr><th>When</th><th>From</th><th>Asked for</th><th>Table</th><th>Address</th>\
@@ -511,7 +541,13 @@ pub fn page(log: &WriteLog, shares: &[Share], uptime_ms: u64, clock_offset_ms: O
         };
         let result = match a.refused {
             None => "written".to_string(),
+            Some(code) if a.function == JSON_WRITE => alloc::format!("refused: {}", why_api(code)),
             Some(code) => alloc::format!("refused (exception {code:02}): {}", why(code)),
+        };
+        let function = if a.function == JSON_WRITE {
+            "web".to_string()
+        } else {
+            a.function.to_string()
         };
         let _ = write!(
             body,
@@ -522,7 +558,7 @@ pub fn page(log: &WriteLog, shares: &[Share], uptime_ms: u64, clock_offset_ms: O
             a.table.word(),
             a.address,
             a.count,
-            a.function,
+            function,
             e.times,
         );
     }

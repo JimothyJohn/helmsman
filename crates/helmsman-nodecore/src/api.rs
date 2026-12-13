@@ -118,6 +118,11 @@ pub struct Register {
     pub access: &'static str,
     /// The running program has a variable of that name.
     pub bound: bool,
+    /// How `PUT /api/registers/{name}` takes a write: `open`, `token` (a
+    /// locked value the program takes as an input), or `None`.
+    pub write: Option<&'static str>,
+    /// What it holds now.
+    pub value: Option<SignalValue>,
 }
 
 impl Register {
@@ -180,6 +185,12 @@ pub fn registers(view: &NodeView) -> Vec<Register> {
                     (false, false) => "read",
                 },
                 bound: live.is_some_and(|v| v.bound),
+                write: match (writable && s.writable_table(), s.locked) {
+                    (true, false) => Some("open"),
+                    (true, true) => Some("token"),
+                    (false, _) => None,
+                },
+                value: live.and_then(|v| v.value),
             }
         })
         .collect()
@@ -205,6 +216,8 @@ pub fn registers_json(view: &NodeView) -> Json {
                 "decimals": r.decimals,
                 "access": r.access,
                 "bound": r.bound,
+                "write": r.write,
+                "value": value(r.value),
                 "read_fc": r.read_fc(),
                 "write_fc": r.write_fc(),
             })
