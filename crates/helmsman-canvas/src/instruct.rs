@@ -1140,6 +1140,10 @@ impl Instruct {
             return Err(why);
         }
         let instruction = std::mem::take(&mut self.draft).trim().to_string();
+        // However it was sent (Send, an offer, a plan's button): what is
+        // said after it would land in the emptied box.
+        self.dictation.cut();
+        self.dictation.forget();
         self.held = None;
         let text = if plan {
             crate::steps::plan_request(&instruction, false)
@@ -1298,7 +1302,8 @@ impl Instruct {
             return false;
         }
         self.draft.clear();
-        self.dictation.settle();
+        self.dictation.cut();
+        self.dictation.forget();
         let old = notes_envelope(&self.notes);
         let base = self.about.strip_suffix(&old).unwrap_or(&self.about).len();
         self.about.truncate(base);

@@ -78,6 +78,8 @@ pub struct Dictation {
     hearing: String,
     /// Where in the box they begin.
     hearing_at: usize,
+    /// The box's text as the last words heard left it.
+    left: String,
     /// Why the last press did not end in words, until the next press.
     problem: Option<String>,
     /// The browser's means have been looked at.
@@ -369,18 +371,11 @@ impl Dictation {
     }
 
     /// The unsettled words last put at the box's end are taken back (where
-    /// they still stand where they were put), then the settled ones and the new unsettled ones
+    /// the engineer's edits left them whole, [`Dictation::still_at`]), then the settled ones and the new unsettled ones
     /// are added.
     fn heard(&mut self, draft: &mut String, settled: &str, hearing: &str) {
-        // Only where they were put, or at the box's end when an edit
-        // before them moved them: the same words anywhere else are the
-        // engineer's own.
-        let to = self.hearing_at + self.hearing.len();
-        if self.hearing.is_empty() {
-        } else if draft.get(self.hearing_at..to) == Some(self.hearing.as_str()) {
-            draft.replace_range(self.hearing_at..to, "");
-        } else if draft.ends_with(&self.hearing) {
-            draft.truncate(draft.len() - self.hearing.len());
+        if let Some(at) = self.still_at(draft) {
+            draft.replace_range(at..at + self.hearing.len(), "");
         }
         self.hearing.clear();
         add(draft, settled);
@@ -388,6 +383,39 @@ impl Dictation {
         add(draft, hearing);
         self.hearing = draft[before..].to_string();
         self.hearing_at = before;
+        self.left.clone_from(draft);
+    }
+
+    /// Where the unsettled words stand in `draft` now, if the engineer's
+    /// edit since they were put left them whole: typed after them, they
+    /// are where they were; typed or deleted before them, they moved by
+    /// as much. An edit that touched them, or the same words standing
+    /// anywhere else, is the engineer's own text and nothing is taken.
+    fn still_at(&self, draft: &str) -> Option<usize> {
+        if self.hearing.is_empty() {
+            return None;
+        }
+        let (was, now) = (self.left.as_bytes(), draft.as_bytes());
+        let to = self.hearing_at + self.hearing.len();
+        let same_before = was.iter().zip(now).take_while(|(a, b)| a == b).count();
+        let at = if same_before >= to {
+            self.hearing_at
+        } else {
+            // Everything from the words to the box's end is as it was.
+            let room = was.len().min(now.len()) - same_before;
+            let same_after = was
+                .iter()
+                .rev()
+                .zip(now.iter().rev())
+                .take(room)
+                .take_while(|(a, b)| a == b)
+                .count();
+            if same_after < was.len().checked_sub(self.hearing_at)? {
+                return None;
+            }
+            (self.hearing_at + now.len()).checked_sub(was.len())?
+        };
+        (draft.get(at..at + self.hearing.len()) == Some(self.hearing.as_str())).then_some(at)
     }
 }
 

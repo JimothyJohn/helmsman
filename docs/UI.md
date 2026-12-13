@@ -659,8 +659,11 @@ staged and slowly implemented specs.
   the next press or Send. A wait that runs out says it timed out and
   gives the button back: 15 s for the browser's answer, 5 minutes for
   a pack. The words the recogniser may still change are taken back only
-  where they were put (or at the box's end when an edit before them
-  moved them), so the same words typed elsewhere are never removed. The
+  where the engineer's edits left them whole (typing after them leaves
+  them in place, typing before them moves them), so the same words
+  typed elsewhere are never removed, and nothing is taken back from a
+  box the page itself refilled. Any send closes the microphone, by
+  Send, an offer or a plan's button. The
   microphone closes when the Describe tab is not on show, since nothing
   would say that it listens. Reading the Agent's questions aloud is
   a later card (TODO.md `describe-read-aloud`).
