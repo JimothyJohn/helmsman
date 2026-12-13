@@ -888,6 +888,30 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   `tests/registers.rs`; helmsman-io `tests/node_share_guards.rs` (the
   box's own Modbus client against the Skipper's server) and
   `tests/text.rs`.
+- **The Skipper keeps a log of every Modbus write, written or refused**
+  (docs/EDGE.md, "The write log"). Skipper routes, `GET /writes` and
+  `GET /api/writes`, both open reads. Journey: with the `share` lines and
+  program above deployed, from an HMI on the plant network write
+  `fill_weight` (FC 16) inside its limits, then 500.1, then write
+  `recipe` (FC 6). Open `http://SKIPPER/writes` with no sign-in: three
+  rows, newest first, each with when (seconds ago, or the time once the
+  Skipper's clock was set), the address the HMI's connection came from,
+  the shared values the request reached (four names, then how many
+  more), the table, first address, count and function, and the result:
+  `written`, or refused with its exception and what it means here (03,
+  outside the limits or not whole; 02, not shared, locked or not an input
+  of the running program). The same request repeated from the same
+  address with the same result counts up `Times` on its row, so a panel
+  writing every cycle keeps one row. `/api/writes` is the same as JSON
+  (`uptime_ms`, `kept`, `dropped`, `writes`). Reads leave nothing. A
+  Skipper that has seen no write says nothing has tried to change a
+  shared value since it started. The list keeps the last 64 and starts
+  empty at every start; `dropped` counts what went. helmsman-nodesim
+  serves no Modbus and answers both with an empty list. Not covered:
+  nothing of it has run on a board or against a real HMI; the P4 server's
+  pushing of each answer into the log is not reached by a host test.
+  Tests: helmsman-nodecore `tests/write_log.rs`; helmsman-nodesim
+  `tests/stand_in/writes.rs`.
 - **Run on a mismatch asks first.** With that line up, Run on the toolbar
   and its key (Space) send nothing: a question (`skipper run ask`) names
   the project and the Skipper's program and offers Deploy (`skipper run
