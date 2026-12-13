@@ -1408,7 +1408,9 @@ which is how the engineer changes what nobody else may.
 
 Every refusal of a request the Skipper read says what was refused and
 ends "Nothing was changed.". A 404, a 400 and a 413 name no value to
-change and are not logged; every other
+change and are not logged, and neither is the 409 of a Skipper whose
+saved list cannot be read (it shares no values; the answer says to check
+the list); every other
 answer is, written or refused, in the write log below, with the address
 the request came from. A value written while the program is stopped is
 held and read when it runs.
@@ -1424,8 +1426,10 @@ under way, as it always has; now anyone can send it.
 A request with no token that a browser sends from a web page (it names
 the page's `Origin`) is acted on only when it carries the header
 Helmsman's own page sends, `X-Helmsman-Request: 1`; without it the answer
-is 403 and nothing is changed. That turns away a form or a link on some
-other page. It does not turn away a page written to send the header: the
+is 403 and nothing is changed. The header counts whatever its value.
+The Skipper answers so before it reads the name or the body, and such a
+request is not in the write log, which lists only requests that reached
+a shared value. That turns away a form or a link on some other page. It does not turn away a page written to send the header: the
 Skipper answers every origin's preflight, because the page that shows it
 is served from elsewhere. Which pages may send an open write is card
 `skipper-open-writes-from-pages`. A panel or a script that is no browser
