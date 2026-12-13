@@ -11,7 +11,10 @@
 //! entry it already has, wherever that is in the list, so panels that
 //! write the same values every cycle take one entry each. And refusals
 //! are kept apart from what was written ([`KEPT`], [`KEPT_REFUSED`]): no
-//! number of refused requests pushes out a write that went through.
+//! number of refused requests pushes out a write that went through. And
+//! when a kind is full, the entry that goes is the oldest of the address
+//! that holds the most of them: a controller that writes a changing value
+//! every cycle uses up its own rows, and the one write from a panel stays.
 //!
 //! An entry holds no text: the shared values it reaches are indices into
 //! the map's shares, named when the list is read. The map cannot change
@@ -68,6 +71,9 @@ pub struct Attempt {
     /// the two masks of an FC 22. The first `data_len` hold.
     pub data: [u16; DATA],
     pub data_len: u8,
+    /// FNV-1a over the whole request after its header, so two requests
+    /// that differ past the values kept are not taken for one.
+    pub digest: u32,
     /// The exception it was answered with; `None` when it was written.
     pub refused: Option<u8>,
 }
@@ -172,6 +178,9 @@ pub fn attempt(shares: &[Share], request: &[u8], reply: &[u8]) -> Option<Attempt
         more,
         data,
         data_len,
+        digest: pdu.iter().fold(0x811c_9dc5_u32, |h, b| {
+            (h ^ u32::from(*b)).wrapping_mul(0x0100_0193)
+        }),
         refused,
     })
 }
@@ -246,7 +255,8 @@ impl WriteLog {
 
     /// Takes an attempt in. One this peer already made, with the same
     /// values and the same result, counts up on its entry, which becomes
-    /// the newest.
+    /// the newest. A new one in a full list takes the place of the oldest
+    /// entry of the address that holds the most.
     pub fn push(&mut self, uptime_ms: u64, peer: Option<[u8; 4]>, attempt: Attempt) {
         let (ring, kept) = if attempt.refused.is_some() {
             (&mut self.refused, KEPT_REFUSED)
@@ -262,7 +272,15 @@ impl WriteLog {
             return;
         }
         if ring.len() == kept {
-            ring.pop_front();
+            // The oldest entry of the address that holds the most; among
+            // addresses that hold as many, of the one unseen longest.
+            let most = ring
+                .iter()
+                .enumerate()
+                .map(|(at, e)| (ring.iter().filter(|o| o.peer == e.peer).count(), at))
+                .max_by_key(|(held, at)| (*held, core::cmp::Reverse(*at)))
+                .map_or(0, |(_, at)| at);
+            ring.remove(most);
         }
         self.made += 1;
         ring.push_back(Entry {

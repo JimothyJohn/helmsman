@@ -1407,11 +1407,12 @@ become, in the share's format (true or false, a whole number, a real),
 or null where the request carried only part of the share, a coil word
 that is neither on nor off, masks (FC 22), or more than the log keeps.
 `data` is the request's first eight values as it sent them: register
-words, coils as 1 or 0. A refused entry shows what was asked for, which
+words, the coils of an FC 15 as 1 or 0, the word of an FC 5 (65280 for
+on), the two masks of an FC 22. A refused entry shows what was asked for, which
 is how a write of 999 to a value limited to 500 reads in the list.
 
 Both routes are open reads. The list is in memory and begins again at
-every start; nothing of it is on flash. Three rules decide what it still
+every start; nothing of it is on flash. Four rules decide what it still
 holds on a busy or a hostile network:
 
 - the same request (function, address, count and values) from the same
@@ -1420,16 +1421,22 @@ holds on a busy or a hostile network:
   the same values every cycle take one entry each, however many panels
   and tags alternate;
 - a different value is a different entry, so a setpoint changed twice
-  from one panel is two rows, each with its time;
+  from one panel is two rows, each with its time. The whole request is
+  compared, also past the eight values the entry shows;
 - what was written and what was refused are kept apart, 64 entries of
   the first and 32 of the second. No number of refused requests pushes
-  out a write that went through.
+  out a write that went through;
+- when one of the two is full, the entry that goes is the oldest of the
+  address that holds the most entries there (among addresses that hold as
+  many, of the one unseen longest). A controller that writes a changing
+  value every cycle, a speed or a counter, uses up its own rows and
+  leaves the one write a panel made at 14:02 in the list.
 
-What it does not hold: more than 64 distinct writes. A panel that writes
-a value that changes every cycle (a counter, a ramp) fills the written
-half in 64 cycles, and so does anyone on the network who sends 64
-different valid writes; `dropped` says how many entries went. Keeping
-the log on flash or sending it to a box is not built.
+What it does not hold: more than 64 distinct writes in all, or the
+older writes of an address that made many. Someone who sends distinct
+valid writes from many forged addresses can still push entries out;
+`dropped` says how many went. Keeping the log on flash or sending it to
+a box is not built.
 
 A request for no registers, or one cut before its count, is listed with
 a count of 0 and no names; one cut before its address is not listed.
