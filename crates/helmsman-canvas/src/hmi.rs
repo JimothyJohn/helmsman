@@ -400,36 +400,6 @@ impl Hmi {
                 }
             }
             PCall::Register(name) => {
-                // The answer to a change already given up on: the oldest
-                // such for this value. It says nothing of a change sent
-                // since, which keeps its own wait; when it did go through,
-                // and nothing else is on its way for this value, the line
-                // says so in place of "not known".
-                //
-                // Past [`LOST_HELD`] the value takes a second try with the
-                // first still unanswered. The first answer after that is
-                // read as the second try's, and the given-up change stays
-                // on the list for the other one.
-                let mine = self.sending.as_deref() == Some(name.as_str());
-                let late = self
-                    .lost
-                    .iter()
-                    .position(|(n, at)| n == name && !(mine && now - at >= LOST_HELD));
-                if let Some(at) = late {
-                    self.lost.remove(at);
-                    if (200..300).contains(&a.status) && self.sending.as_deref() != Some(name.as_str()) {
-                        self.outcome = Some(Outcome {
-                            name: name.clone(),
-                            text: format!("{name} was changed."),
-                            bad: false,
-                            at: now,
-                        });
-                    }
-                    self.asked = None;
-                    return;
-                }
-                self.sending = None;
-                self.sent = None;
                 let (text, bad) = match a.status {
                     200..=299 => (format!("{name} was changed."), false),
                     0 => (
@@ -464,6 +434,36 @@ impl Hmi {
                         true,
                     ),
                 };
+                // The answer to a change already given up on: the oldest
+                // such for this value. It says nothing of a change sent
+                // since, which keeps its own wait; when nothing else is on
+                // its way for this value, what the Skipper said takes the
+                // place of "not known".
+                //
+                // Past [`LOST_HELD`] the value takes a second try with the
+                // first still unanswered. The first answer after that is
+                // read as the second try's, and the given-up change stays
+                // on the list for the other one.
+                let mine = self.sending.as_deref() == Some(name.as_str());
+                let late = self
+                    .lost
+                    .iter()
+                    .position(|(n, at)| n == name && !(mine && now - at >= LOST_HELD));
+                if let Some(at) = late {
+                    self.lost.remove(at);
+                    if a.status != 0 && !mine {
+                        self.outcome = Some(Outcome {
+                            name: name.clone(),
+                            text,
+                            bad,
+                            at: now,
+                        });
+                    }
+                    self.asked = None;
+                    return;
+                }
+                self.sending = None;
+                self.sent = None;
                 self.outcome = Some(Outcome {
                     name: name.clone(),
                     text,
@@ -589,6 +589,13 @@ impl Hmi {
                         }
                         if self.sending.as_deref() == Some(row.name.as_str()) {
                             ui.label(RichText::new("Sending\u{2026}").size(small).color(t.muted));
+                        }
+                        if held {
+                            ui.label(
+                                RichText::new("Waiting for the Skipper's answer to the last change.")
+                                    .size(small)
+                                    .color(t.muted),
+                            );
                         }
                     }
                 })
