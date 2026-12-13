@@ -1263,6 +1263,7 @@ fn the_json_is_newest_first_with_the_fields_the_doc_names() {
         "unix_ms",
         "peer",
         "function",
+        "by",
         "table",
         "address",
         "count",
@@ -1280,6 +1281,8 @@ fn the_json_is_newest_first_with_the_fields_the_doc_names() {
         let mut keys: Vec<_> = e.as_object().unwrap().keys().map(String::as_str).collect();
         keys.sort_unstable();
         assert_eq!(keys, want, "{e}");
+        // docs/EDGE.md, "The write log": a Modbus write has `by` "modbus".
+        assert_eq!(e["by"], "modbus", "{e}");
         assert_eq!(e["unix_ms"], Json::Null, "no clock set: {e}");
         assert_eq!(
             e["names"].as_array().unwrap().len(),

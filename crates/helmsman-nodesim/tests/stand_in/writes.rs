@@ -1,6 +1,7 @@
 //! The write log's routes (docs/EDGE.md, "The write log"): `GET /writes`
 //! and `GET /api/writes` are open reads. The stand-in serves no Modbus, so
-//! it answers both with an empty list, as the doc says of it.
+//! it lists only the writes that came over its API (share_writes.rs), and
+//! before any it answers both with an empty list, as the doc says of it.
 
 use serde_json::json;
 

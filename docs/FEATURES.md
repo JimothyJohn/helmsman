@@ -829,8 +829,10 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
     it) and, under `outputs`, what is known for each device: `answered`,
     `sent` (nothing says it arrived), `not_sent`, `link_down` or
     `no_outputs`. None of these says that a machine has stopped moving.
-  - A Stop with the token stops what is loaded, whatever name it is sent
-    to, and its answer names that program. With no program it is a 404
+  - A Stop needs no token (Nick, 2026-12-13: Stop open, Run guarded):
+    with none, a wrong one, or on a Skipper that has none set, it stops
+    what is loaded, whatever name it is sent to, and its answer names that
+    program. Run and Restart still need the token (401 without it). With no program it is a 404
     that claims no stop, and still calls off a first deploy on its way.
     Run and Restart need the program's own name.
   - A Stop is always taken, also while the Skipper saves, updates or is
@@ -903,7 +905,8 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
 - **An HMI reads the Skipper, and changes only what the I/O list lets
   it** (Nick, 2026-12-13; docs/EDGE.md "Guarding what an HMI may change,
   and the register list"). Skipper routes, `GET /registers`,
-  `GET /api/registers` and `GET /api/registers.csv`: the table above is
+  `GET /api/registers`, `GET /api/registers.csv` and
+  `PUT /api/registers/{name}`: the table above is
   held to the box's route list, so a Skipper's routes are written here, as
   `GET /api/node` and `POST /api/deploy` are. Journey: put `share` lines in
   the Skipper's I/O list, with options after the address
@@ -919,7 +922,10 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   `/api/registers.csv` is the same list to import (a header row, CRLF line
   ends, a field quoted when it holds a comma or a quote) and
   `/api/registers` is it as JSON with `modbus_port` (502, or null while
-  nothing is shared). The page gives the word order of a 32-bit value
+  nothing is shared), and for each value `value`, what it holds now, and
+  `write`: `open`, `token` for a locked value the program takes as an
+  input, or null for one that is only read (an `ir` or `di`, or not an
+  input of the loaded program). The page gives the word order of a 32-bit value
   (high word first, low first for an `sw` format) and the exceptions a
   refused write answers with; when the saved I/O list does not read, it
   says so and that nothing was changed, where an empty list says it shares
@@ -927,19 +933,32 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   access, as the list does. From an HMI on the plant network: a write to
   `recipe` (FC 6 or 16) answers exception 02 and changes nothing, while
   the program's own writes to it show as it runs. A locked share the
-  program takes as an input has no writer yet: it reads 0 until a
-  signed-in write exists (docs/EDGE.md). A `fill_weight` of 500 is taken and 500.1 answers exception 03; an FC 16
+  program takes as an input reads 0 until it is written over the API
+  with the Skipper's token (below). A `fill_weight` of 500 is taken and 500.1 answers exception 03; an FC 16
   with one value out of its limits writes none of its values. A list
   without the options reads as it did; a bad option (`locked` on a `di` or
   an `ir`, a limit on a bool, `min=` not below `max=`, a word or key the
   line does not know, a unit that is empty, over 16 characters or not
   printable) is refused with its line number. The box keeps the
-  options as written when it saves the list. Not covered: none of this
+  options as written when it saves the list. From a screen that is no
+  Modbus master (a phone, a web panel), `PUT
+  http://SKIPPER/api/registers/fill_weight` with `{"value": 120.5}` and no sign-in answers 200 `{"name":
+  "fill_weight", "written": true}`, and the program reads it on its next
+  scan (also one written while it is stopped, when it runs). The same
+  guards hold: 999 is a 422 that names the limits, `level` (an `ir`) or
+  a value the program does not take is a 409, a name the list does not
+  share is a 404, and a body that is not `{"value": ...}` of the value's
+  kind or does not fit its format (a 1.5 or a 65536 for a `u16`, 1e60
+  for a real) is a 400, never wrapped. `recipe`, locked, takes the write
+  only with the Skipper's token as a bearer: without it, or with a wrong
+  one, 401; on a Skipper with no token set, 403. Every refusal says what
+  was refused and ends "Nothing was changed.". Not covered: none of this
   has run on a board or against a real HMI. Tests: helmsman-nodecore
   `tests/share_options.rs`, `tests/share_write_props.rs`,
   `tests/registers.rs`; helmsman-io `tests/node_share_guards.rs` (the
   box's own Modbus client against the Skipper's server) and
-  `tests/text.rs`.
+  `tests/text.rs`; helmsman-nodesim `tests/stand_in/share_writes.rs`
+  (the write over the API, end to end).
 - **The Skipper keeps a log of every Modbus write, written or refused**
   (docs/EDGE.md, "The write log"). Skipper routes, `GET /writes` and
   `GET /api/writes`, both open reads; `/registers` links to `/writes`
@@ -976,12 +995,18 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   `values` side by side and `data`, the first eight values as sent).
   Reads leave nothing. A Skipper that has seen no write says nothing has
   tried to change a shared value since it started; the list starts empty
-  at every start. helmsman-nodesim serves no Modbus and answers both
-  with an empty list. Not covered: nothing of it has run on a board or
+  at every start. A write over `PUT /api/registers/{name}` is listed
+  too, written or refused (not a 404 or a 400), with `function` 0, `by`
+  `api` (a Modbus write has `modbus`), the caller's address, the value
+  asked for, and for a refusal `why` and no exception; the page says
+  `web` under Function. A locked value asked for again and again without
+  the token is one row counting `Times`, and no number of such refusals
+  pushes out a write. helmsman-nodesim serves no Modbus and lists the
+  writes that came over its API. Not covered: nothing of it has run on a board or
   against a real HMI; the P4 server's pushing of each answer into the
   log, and the peer it reads at accept, are not reached by a host test.
   Tests: helmsman-nodecore `tests/write_log.rs`; helmsman-nodesim
-  `tests/stand_in/writes.rs`.
+  `tests/stand_in/writes.rs` and `tests/stand_in/share_writes.rs`.
 - **Run on a mismatch asks first.** With that line up, Run on the toolbar
   and its key (Space) send nothing: a question (`skipper run ask`) names
   the project and the Skipper's program and offers Deploy (`skipper run

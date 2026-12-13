@@ -228,7 +228,9 @@ fn writes() -> Vec<(&'static str, &'static str, String)> {
                 "base_io_map_sha256": sha256(MAP),
             })),
         ),
-        ("POST", "/api/modules/press/stop", String::new()),
+        // No Stop: it needs no token (docs/EDGE.md, "A write over the
+        // Skipper's own API"; Nick, 2026-12-13: Stop open, Run guarded),
+        // which share_writes.rs holds.
         ("POST", "/api/modules/press/run", String::new()),
         ("POST", "/api/modules/press/restart", String::new()),
         ("PUT", "/api/signals/go", put(json!({ "value": true }))),
@@ -300,8 +302,9 @@ fn every_write_needs_the_token() {
     nothing_changed(&sim, "running");
 }
 
-/// router.rs:121-127: a node with no token takes no write on its API, not
-/// even with an empty one. Round 3: it boots stopped, and with no token
+/// router.rs:121-127: a node with no token takes no write on its API that
+/// needs one, not even with an empty one (a Stop and a shared value
+/// need none: share_writes.rs). Round 3: it boots stopped, and with no token
 /// nothing on the API can start it.
 ///
 /// UNSAFE, as the firmware: its page's forms are let through
