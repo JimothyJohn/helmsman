@@ -88,7 +88,9 @@ Apply under the change. <kbd>Enter</kbd> with nothing typed does what the
 arrow does, so a change takes three presses of one key: <kbd>Enter</kbd>
 sends the instruction, <kbd>Enter</kbd> takes the first answer when
 Helmsman asks a question, and <kbd>Enter</kbd> applies and deploys.
-In the simulation the program runs at once. On a box the press opens
+In the simulation the program runs at once. With nothing to send, answer
+or deploy, <kbd>Enter</kbd> in the simulation stops the program, as the
+Stop button does. On a box the press opens
 **What changes on the machine**, and one more <kbd>Enter</kbd> there, or
 its Deploy button, sends it; <kbd>Esc</kbd> cancels and sends nothing.
 A key that is held down never deploys, and neither does the press that

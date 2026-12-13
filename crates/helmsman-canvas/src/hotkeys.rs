@@ -613,9 +613,10 @@ pub fn markdown() -> String {
          not run or stop | |\n",
     );
     out.push_str(
-        "| Enter | In the simulation, with nothing open and no field or button picked: stop the \
-         program, as the Stop button does (every value back to its initial one, the clock to zero). \
-         Enter never starts it. In the Describe tab Enter still sends, answers or deploys first | |\n",
+        "| Enter | In the simulation, with no menu or dialog open and no field or button selected: \
+         stop the program, as the Stop button does (every value back to its initial one, the clock \
+         to zero). Enter never starts it. In the Describe tab, an Enter that sends, answers or \
+         deploys does only that | |\n",
     );
     out.push_str("| Alt ↑ | Up one level in the diagram | |\n");
     out.push_str(
