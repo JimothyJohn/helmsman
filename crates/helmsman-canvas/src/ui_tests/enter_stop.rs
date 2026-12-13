@@ -726,24 +726,30 @@ mod describe {
             } else {
                 super::keyboard_nowhere(&mut h);
             }
+            assert!(sim(&mut h).instruct.draft.is_empty(), "{what}: the box is blank");
+            assert_eq!(run_state(&h), RunState::Running, "{what}: running before");
             tap(&mut h);
             h.wait(0.3);
-            let deployed = the_running_source(&mut h) == latched();
-            if keyboard_in_field {
-                assert!(deployed, "{what}: Enter deployed the held change");
-            }
-            if deployed {
-                assert!(
-                    sim(&mut h).instruct.pending.is_none(),
-                    "{what}: nothing is held once deployed"
-                );
-                assert_eq!(
-                    run_state(&h),
-                    RunState::Running,
-                    "{what}: the Enter that deployed also stopped"
-                );
-                assert!(super::clock(&h) > 0, "{what}: the clock was reset by a stop");
-            }
+            // With a change to deploy the Enter deploys it, focused or not
+            // (FEATURES.md, "Enter for the deployment": "the next Enter in
+            // the empty box applies it ... and deploys it"; docs/help/agent.md:
+            // only "with nothing to send, answer or deploy" does Enter stop).
+            assert_eq!(
+                the_running_source(&mut h),
+                latched(),
+                "{what}: the Enter deployed the held change ({:?})",
+                sim(&mut h).instruct.outcome
+            );
+            assert!(
+                sim(&mut h).instruct.pending.is_none(),
+                "{what}: nothing is held once deployed"
+            );
+            assert_eq!(
+                run_state(&h),
+                RunState::Running,
+                "{what}: the Enter that deployed also stopped"
+            );
+            assert!(super::clock(&h) > 0, "{what}: the clock was reset by a stop");
         }
     }
 
@@ -785,7 +791,13 @@ fn stops_over(h: &mut Harness, frames: Vec<Vec<Event>>) -> usize {
 #[test]
 fn a_held_enter_stops_once_and_its_repeats_never_stop_again() {
     // The press, then a second of key-downs as the platforms report a held
-    // key (some flagged as repeats, some not, no release), then the release.
+    // key, then the release. egui marks every key-down after the first as a
+    // repeat while the key is down (whatever flag the platform sent), so
+    // what this pins is that the program sees one press for the hold: the
+    // stop happens once, and once Run runs it again, the hold's further
+    // key-downs and its release never stop it a second time. A key-down
+    // egui does report as new while the key was never let go (after a
+    // window blur) is `an_enter_held_through_a_window_blur_is_not_a_new_press`.
     let mut h = running_page();
     let mut frames = vec![vec![enter(true, false)]];
     for k in 0..60 {
