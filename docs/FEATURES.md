@@ -949,7 +949,11 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   a value the program does not take is a 409, a name the list does not
   share is a 404, and a body that is not `{"value": ...}` of the value's
   kind or does not fit its format (a 1.5 or a 65536 for a `u16`, 1e60
-  for a real) is a 400, never wrapped. `recipe`, locked, takes the write
+  for a real) is a 400, never wrapped. A whole number may be sent as
+  `12`, `12.0` or `1.2e1`; `12.5`, or `-1.0` for an unsigned value, is a
+  400 that gives the range. The name is matched whatever its case and is
+  not percent-decoded; a body that repeats `value` is read as its last;
+  one longer than the Skipper reads is a 413, not logged. `recipe`, locked, takes the write
   only with the Skipper's token as a bearer: without it, or with a wrong
   one, 401; on a Skipper with no token set, 403. Every refusal says what
   was refused and ends "Nothing was changed.". Not covered: none of this
@@ -1000,7 +1004,7 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   `api` (a Modbus write has `modbus`), the caller's address, the value
   asked for, and for a refusal `why` and no exception; the page says
   `web` under Function. A locked value asked for again and again without
-  the token is one row counting `Times`, and no number of such refusals
+  the token is one row for each value it asks for, counting `Times`, and no number of such refusals
   pushes out a write. helmsman-nodesim serves no Modbus and lists the
   writes that came over its API. Not covered: nothing of it has run on a board or
   against a real HMI; the P4 server's pushing of each answer into the
@@ -1108,7 +1112,10 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   Stop on a box page signs the header out (Sign in, top right, shown and
   uncovered) and the alarm says in one sentence that the session ended
   and to sign in (top right), without a chain of colons; on a Skipper page it says to enter its token under Sign in
-  (top right), as the deploy message does, and never "the box". Either
+  (top right), as the deploy message does, and never "the box". Only a
+  Skipper with firmware from before 2026-12-13 answers a Stop that way:
+  a current one takes a Stop with no token (docs/EDGE.md, "A write over
+  the Skipper's own API"). Either
   way the Stop is still not confirmed. Tests: `stop_press_tests` (V5).
 - **The Stop tooltips say what the machine is.** On a Skipper page the
   Stop tooltips (Run/Stop showing Stop, and `stop`, on the Editor and the

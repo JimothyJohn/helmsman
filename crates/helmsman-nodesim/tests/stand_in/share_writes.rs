@@ -35,6 +35,8 @@ share i32sw       int  hr:46:i32sw
 share tenth       real hr:48:f32 max=0.1
 share s16out      int  hr:52:i16
 share i32out      int  hr:54:i32
+share s16free     int  hr:56:i16
+share u16free     int  hr:57
 share runout      bool coil:1
 share notused     int  hr:60
 ";
@@ -53,6 +55,8 @@ VAR_INPUT
   u32v : UDINT;
   i32v : DINT;
   i32sw : DINT;
+  s16free : INT;
+  u16free : UINT;
   tenth : REAL;
 END_VAR
 VAR_OUTPUT
@@ -587,34 +591,30 @@ fn a_hostile_body_is_400_and_neither_written_nor_logged() {
     );
     let r = try_raw(sim.api, &raw).expect("a reply to a body that is not UTF-8");
     refused(&r, 400, "not UTF-8");
-    // Far larger than any value: refused before it is read as one.
+    // Longer than the Skipper reads: 413, before it looks at the name
+    // (docs/EDGE.md), and not logged.
     let big = format!("{{\"value\":{}}}", "1".repeat(100_000));
-    let r = try_raw(
-        sim.api,
-        &request(
-            "PUT",
-            "/api/registers/fill_weight",
-            None,
-            Some("application/json"),
-            big.as_bytes(),
-        ),
-    );
-    if let Some(r) = r {
-        assert!(
-            (400..500).contains(&r.status),
-            "a 100 kB body: {} {}",
-            r.status,
-            r.text()
-        );
+    for name in ["fill_weight", "nothing"] {
+        let r = try_raw(
+            sim.api,
+            &request(
+                "PUT",
+                &format!("/api/registers/{name}"),
+                None,
+                Some("application/json"),
+                big.as_bytes(),
+            ),
+        )
+        .unwrap_or_else(|| panic!("no reply to a 100 kB body to {name}"));
+        assert_eq!(r.status, 413, "a 100 kB body to {name}: {}", r.text());
     }
-    assert_eq!(still(&log(&sim)), before, "a 400 is not logged");
+    assert_eq!(still(&log(&sim)), before, "a 400 and a 413 are not logged");
     as_set_up(&sim, "after the hostile bodies");
 }
 
 /// A name that is not one the map shares, spelled oddly: answered, never
-/// written, never logged (a 404 names nothing to change). A name in other
-/// case either finds the share or is a 404; whichever, the reply says so
-/// truthfully.
+/// written, never logged (a 404 names nothing to change). docs/EDGE.md:
+/// the name is matched without regard to case and is not percent-decoded.
 #[test]
 fn an_odd_name_is_answered_and_writes_nothing() {
     let sim = fill().start_running();
@@ -660,18 +660,37 @@ fn an_odd_name_is_answered_and_writes_nothing() {
     );
     as_set_up(&sim, "after the odd names");
 
-    let r = put(&sim, "FILL_WEIGHT", &value(140), None);
-    match r.status {
-        200 => {
-            written(&r, "fill_weight");
-            wait_held(&sim, "fill_weight", 140.0);
-        }
-        404 => {
-            refused(&r, 404, "FILL_WEIGHT");
-            as_set_up(&sim, "FILL_WEIGHT refused");
-        }
-        _ => panic!("FILL_WEIGHT: {} {}", r.status, r.text()),
+    // Not percent-decoded (docs/EDGE.md): a 404, even for a name that
+    // decodes to a share's.
+    for name in ["fill%5Fweight", "%66ill_weight", "recipe%5F"] {
+        refused(&put(&sim, name, &value(140), Some(TOKEN)), 404, name);
     }
+    as_set_up(&sim, "after the percent-encoded names");
+    assert_eq!(still(&log(&sim)), before);
+
+    // Matched without regard to case, as the map binds it.
+    for (name, v, level) in [("FILL_WEIGHT", 140, 280.0), ("Fill_Weight", 150, 300.0)] {
+        let r = put(&sim, name, &value(v), None);
+        assert_eq!(r.status, 200, "{name}: {}", r.text());
+        let j = r.json();
+        assert!(
+            j["name"]
+                .as_str()
+                .is_some_and(|n| n.eq_ignore_ascii_case("fill_weight")),
+            "{name}: {j}"
+        );
+        assert_eq!(j["written"], true, "{name}: {j}");
+        wait_held(&sim, "fill_weight", f64::from(v));
+        wait_held(&sim, "level", level);
+    }
+    refused(
+        &put(&sim, "RECIPE", &value(9), None),
+        401,
+        "RECIPE, no token: still locked",
+    );
+    let r = put(&sim, "ReCiPe", &value(9), Some(TOKEN));
+    assert_eq!(r.status, 200, "ReCiPe: {}", r.text());
+    wait_held(&sim, "speed", 10);
 }
 
 /// A write and a refusal over the API in the log: `function` 0, `by`
@@ -785,6 +804,180 @@ fn a_repeated_locked_attempt_is_one_row() {
         "{l:?}"
     );
     assert_eq!(held(&sim, "recipe"), json!(0));
+
+    // docs/EDGE.md: one row for an address and a value; a different
+    // value is a different row, and a repeat counts on its own row. The
+    // order of rows seen in one millisecond is write_log.rs's
+    // `a_repeat_in_the_same_millisecond_still_becomes_the_newest`.
+    for v in [8, 9, 8, 7] {
+        refused(&put(&sim, "recipe", &value(v), None), 401, &v.to_string());
+    }
+    let l = log(&sim);
+    let mut rows: Vec<_> = l
+        .iter()
+        .map(|e| (e["values"][0].as_i64(), e["times"].as_u64()))
+        .collect();
+    rows.sort_unstable();
+    assert_eq!(
+        rows,
+        [(Some(7), Some(7)), (Some(8), Some(2)), (Some(9), Some(1))],
+        "{l:?}"
+    );
+}
+
+/// docs/EDGE.md: a body that repeats `value` is read as its last, for
+/// what is written, what is refused and what the log shows.
+#[test]
+fn a_repeated_value_key_is_read_as_its_last() {
+    let sim = fill().start_running();
+    let r = put(&sim, "fill_weight", r#"{"value":100,"value":200}"#, None);
+    written(&r, "fill_weight");
+    wait_held(&sim, "fill_weight", 200.0);
+    wait_held(&sim, "level", 400.0);
+    let r = put(&sim, "fill_weight", r#"{"value":"x","value":300}"#, None);
+    written(&r, "fill_weight");
+    wait_held(&sim, "fill_weight", 300.0);
+    refused(
+        &put(&sim, "fill_weight", r#"{"value":300,"value":"x"}"#, None),
+        400,
+        "last is a string",
+    );
+    refused(
+        &put(&sim, "fill_weight", r#"{"value":250,"value":999}"#, None),
+        422,
+        "last is outside",
+    );
+    refused(
+        &put(&sim, "fill_weight", r#"{"value":999,"value":250,"x":1}"#, None),
+        400,
+        "an extra key",
+    );
+    sim.wait_scans(3);
+    assert_eq!(held(&sim, "fill_weight"), json!(300.0));
+    let l = log(&sim);
+    let values: Vec<_> = l
+        .iter()
+        .map(|e| (e["values"][0].clone(), e["result"].clone()))
+        .collect();
+    assert_eq!(
+        values,
+        [
+            (json!(999.0), json!("refused")),
+            (json!(300.0), json!("written")),
+            (json!(200.0), json!("written")),
+        ],
+        "{l:?}"
+    );
+}
+
+/// docs/EDGE.md: a whole number may be sent as `12`, `12.0` or `1.2e1`.
+/// In each integer format, a whole float at the format's edges is the
+/// whole number; one that is not whole or does not fit is a 400 naming
+/// the format's range, never rounded or wrapped; one outside `min=` and
+/// `max=` is a 422 as its integer would be.
+#[test]
+fn a_whole_number_may_be_sent_as_a_float_in_each_int_format() {
+    let sim = fill().start_running();
+    // (share, sent, Some(held after) for a 200, else the status)
+    let cases: &[(&str, &str, Result<i64, u16>)] = &[
+        ("u16free", "7.0", Ok(7)),
+        ("u16free", "7e0", Ok(7)),
+        ("u16free", "0.7e1", Ok(7)),
+        ("u16free", "65535.0", Ok(65535)),
+        ("u16free", "6.5535e4", Ok(65535)),
+        ("u16free", "-0.0", Ok(0)),
+        ("u16free", "0.0", Ok(0)),
+        ("u16free", "65536.0", Err(400)),
+        ("u16free", "-1.0", Err(400)),
+        ("u16free", "7.5", Err(400)),
+        ("u16free", "1e300", Err(400)),
+        ("u16free", "0.5", Err(400)),
+        ("u16free", "65535.5", Err(400)),
+        ("s16free", "-32768.0", Ok(-32768)),
+        ("s16free", "32767.0", Ok(32767)),
+        ("s16free", "-3.2768e4", Ok(-32768)),
+        ("s16free", "-1.0", Ok(-1)),
+        ("s16free", "-0.0", Ok(0)),
+        ("s16free", "-32769.0", Err(400)),
+        ("s16free", "32768.0", Err(400)),
+        ("s16free", "-1.5", Err(400)),
+        ("s16free", "-1e300", Err(400)),
+        ("s16", "-100.0", Ok(-100)),
+        ("s16", "1e2", Ok(100)),
+        ("s16", "101.0", Err(422)),
+        ("s16", "-101.0", Err(422)),
+        ("i32sw", "-2147483648.0", Ok(-2_147_483_648)),
+        ("i32sw", "2147483647.0", Ok(2_147_483_647)),
+        ("i32sw", "65538.0", Ok(65538)),
+        ("i32sw", "-0.0", Ok(0)),
+        ("i32sw", "2147483648.0", Err(400)),
+        ("i32sw", "-2147483649.0", Err(400)),
+        ("i32sw", "0.1", Err(400)),
+        ("i32v", "-70000.0", Ok(-70000)),
+        ("i32v", "7e4", Ok(70000)),
+        ("i32v", "70001.0", Err(422)),
+        ("i32v", "-7.0001e4", Err(422)),
+        ("i32v", "69999.5", Err(400)),
+        ("u32v", "4294967295.0", Ok(4_294_967_295)),
+        ("u32v", "4.294967295e9", Ok(4_294_967_295)),
+        ("u32v", "-0.0", Ok(0)),
+        ("u32v", "4294967296.0", Err(400)),
+        ("u32v", "-1.0", Err(400)),
+        ("u32v", "1e300", Err(400)),
+    ];
+    for (name, sent, want) in cases {
+        let before = held(&sim, name);
+        let body = format!("{{\"value\":{sent}}}");
+        let r = put(&sim, name, &body, None);
+        let what = format!("{name} = {sent}");
+        match want {
+            Ok(v) => {
+                written(&r, name);
+                wait_held(&sim, name, *v);
+                let now = held(&sim, name);
+                assert!(
+                    now.is_i64() || now.is_u64(),
+                    "{what}: held as a whole number: {now}"
+                );
+            }
+            Err(status) => {
+                let e = refused(&r, *status, &what);
+                if *status == 400 {
+                    assert!(e.contains("whole number"), "{what}: {e:?}");
+                }
+                sim.wait_scans(2);
+                assert_eq!(held(&sim, name), before, "{what}: changed");
+            }
+        }
+    }
+    // The program reads the whole number: i32sw drives i32out, s16
+    // drives s16out.
+    written(&put(&sim, "i32sw", r#"{"value":-1.0}"#, None), "i32sw");
+    written(&put(&sim, "s16", r#"{"value":-2.0}"#, None), "s16");
+    wait_held(&sim, "i32out", -1);
+    wait_held(&sim, "s16out", -2);
+    // The log shows a whole number, and the words a client would send.
+    let l = log(&sim);
+    let e = l
+        .iter()
+        .find(|e| e["names"] == json!(["i32sw"]) && e["result"] == "written")
+        .unwrap_or_else(|| panic!("{l:?}"));
+    assert_eq!(
+        (&e["values"], &e["data"]),
+        (&json!([-1]), &json!([65535, 65535])),
+        "{e}"
+    );
+    // A bool and a real are as before.
+    refused(
+        &put(&sim, "run_cmd", r#"{"value":1.0}"#, None),
+        400,
+        "1.0 for a bool",
+    );
+    written(
+        &put(&sim, "fill_weight", r#"{"value":7.5e1}"#, None),
+        "fill_weight",
+    );
+    wait_held(&sim, "fill_weight", 75.0);
 }
 
 /// A 404 and a 400 name no value to change: the log is as it was. Every
