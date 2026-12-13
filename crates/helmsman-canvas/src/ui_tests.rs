@@ -2228,8 +2228,7 @@ END_PROGRAM",
                 "back, forward, clock, deploy: {back:?} {forward:?} {clock:?} {deploy:?}"
             );
             assert!(
-                back.left() >= field.left() - 1.0
-                    && (deploy.right() - field.right()).abs() <= 4.0,
+                back.left() >= field.left() - 1.0 && (deploy.right() - field.right()).abs() <= 4.0,
                 "inside the box's width, Deploy at its right end: {back:?} {deploy:?} in {field:?}"
             );
         }
