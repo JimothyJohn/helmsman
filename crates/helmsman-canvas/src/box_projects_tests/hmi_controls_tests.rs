@@ -2645,3 +2645,179 @@ fn r6_the_first_tries_late_answer_after_the_hold_is_never_shown_as_the_seconds()
         "after the first's late answer: {t3}"
     );
 }
+
+// ---- Round 7 (2026-12-13): a late refusal is shown, and a held value
+// says what it waits for ----
+
+/// What the Skipper says to a `fill_weight` outside its limits (captured
+/// from helmsman-nodesim, 422).
+const OUTSIDE: &str =
+    r#"{"error":"fill_weight takes 50 to 500 g; the value sent is outside that. Nothing was changed."}"#;
+
+const WAITING: &str = "Waiting for the Skipper's answer to the last change.";
+
+/// The held writes of `name`, answered now with `status` and `body`, as
+/// the Skipper (or the way back) gave them.
+fn answer_held(r: &mut Rig, name: &str, status: u16, body: &str) {
+    let (mine, rest): (Vec<PReq>, Vec<PReq>) = std::mem::take(&mut r.held)
+        .into_iter()
+        .partition(|q| matches!(&q.call, PCall::Register(n) if n == name));
+    r.held = rest;
+    assert!(!mine.is_empty(), "setup: no held write of {name}");
+    for q in mine {
+        r.late.push((
+            q.call,
+            Answer {
+                status,
+                retry_after: None,
+                body: body.into(),
+            },
+        ));
+    }
+}
+
+/// `name` set to `typed` with Yes, held, and given up on at 10 s.
+fn given_up_set(name: &str, typed: &str, token: bool) -> Rig {
+    let mut r = Rig::new(DESK, true);
+    if !token {
+        // The browser keeps a token the Skipper no longer takes.
+        r.token = Some("not-the-token".into());
+    }
+    r.type_in(name, typed);
+    r.tap(&format!("hmi act {name}"));
+    assert!(r.asking(), "setup: {name} asks");
+    r.writes = Net::Hang;
+    r.yes();
+    let t = r.sent.last().expect("sent").0;
+    while r.time < t + 10.5 {
+        r.frame(vec![]);
+    }
+    assert!(
+        row(&mut r, name).contains(&format!("not known whether {name} was changed")),
+        "setup: given up: {}",
+        row(&mut r, name)
+    );
+    r
+}
+
+#[test]
+fn r7_a_late_real_answer_replaces_the_not_known_line_with_what_the_skipper_said() {
+    // A 401: the token is refused.
+    let mut r = given_up_set("recipe", "7", false);
+    r.release_held();
+    r.wait(0.5);
+    let t = row(&mut r, "recipe");
+    assert!(
+        t.contains("recipe is locked. Changing it takes the Skipper's token")
+            && t.contains("Nothing was changed."),
+        "a late 401: {t}"
+    );
+    assert!(
+        !t.contains("not known whether recipe was changed"),
+        "a late 401 kept not known: {t}"
+    );
+    assert_eq!(
+        r.sk.value("recipe"),
+        serde_json::json!(0),
+        "setup: the Skipper refused it"
+    );
+    // A 422 with the Skipper's own words.
+    let mut r = given_up_set("fill_weight", "120.5", true);
+    answer_held(&mut r, "fill_weight", 422, OUTSIDE);
+    r.wait(0.5);
+    let t = row(&mut r, "fill_weight");
+    assert!(
+        t.contains("fill_weight takes 50 to 500 g; the value sent is outside that. Nothing was changed."),
+        "a late 422: {t}"
+    );
+    assert!(
+        !t.contains("not known whether fill_weight was changed"),
+        "a late 422 kept not known: {t}"
+    );
+    // A 200.
+    let mut r = given_up_set("fill_weight", "120.5", true);
+    r.release_held();
+    r.wait(0.5);
+    let t = row(&mut r, "fill_weight");
+    assert!(t.contains("fill_weight was changed."), "a late 200: {t}");
+    assert!(!t.contains("not known"), "a late 200 kept not known: {t}");
+}
+
+#[test]
+fn r7_a_late_no_answer_keeps_the_not_known_line() {
+    let mut r = given_up_set("fill_weight", "120.5", true);
+    drop_writes(&mut r, "fill_weight");
+    r.wait(0.5);
+    let t = row(&mut r, "fill_weight");
+    assert!(
+        t.contains("not known whether fill_weight was changed"),
+        "a late status 0: {t}"
+    );
+    assert!(!says_nothing_changed(&t), "{t}");
+}
+
+#[test]
+fn r7_a_phone_woken_after_yes_ends_on_the_refusal() {
+    let mut r = Rig::new(PHONE, true);
+    r.token = Some("not-the-token".into());
+    r.type_in("recipe", "7");
+    r.tap("hmi act recipe");
+    r.writes = Net::Hang;
+    r.yes();
+    assert_eq!(r.sent.len(), 1, "setup: {:?}", r.sent);
+    // The phone sleeps; the Skipper's refusal waits in the queue, and the
+    // first frame back is 30 s later.
+    let q = r.held.pop().expect("held");
+    let a = r.to_skipper(&q);
+    assert_eq!(a.status, 401, "setup: the Skipper refuses: {}", a.body);
+    r.late.push((q.call, a));
+    r.time += 30.0;
+    r.frame(vec![]);
+    r.wait(0.3);
+    let t = row(&mut r, "recipe");
+    assert!(
+        t.contains("recipe is locked. Changing it takes the Skipper's token"),
+        "woken after Yes, the row ends on: {t}"
+    );
+    assert!(
+        !t.contains("not known whether recipe was changed"),
+        "woken after Yes: {t}"
+    );
+}
+
+#[test]
+fn r7_a_held_value_says_what_it_waits_for_until_the_hold_ends() {
+    // Ended by the answer.
+    let mut r = given_up_set("fill_weight", "120.5", true);
+    r.wait(1.0);
+    let t = row(&mut r, "fill_weight");
+    assert!(t.contains(WAITING), "held after the give-up: {t}");
+    assert!(
+        !row(&mut r, "run_cmd").contains(WAITING),
+        "run_cmd is not held: {}",
+        row(&mut r, "run_cmd")
+    );
+    drop_writes(&mut r, "fill_weight");
+    r.wait(0.5);
+    let t = row(&mut r, "fill_weight");
+    assert!(
+        !t.contains(WAITING),
+        "the answer came, and the row still waits: {t}"
+    );
+    // Ended by the 10 s.
+    let mut r = given_up_set("fill_weight", "120.5", true);
+    let t0 = r.time;
+    r.wait(1.0);
+    assert!(row(&mut r, "fill_weight").contains(WAITING), "setup");
+    while r.time < t0 + 10.5 {
+        r.frame(vec![]);
+    }
+    let t = row(&mut r, "fill_weight");
+    assert!(
+        !t.contains(WAITING),
+        "10 s after the give-up the row still waits: {t}"
+    );
+    r.type_in("fill_weight", "130");
+    r.tap("hmi act fill_weight");
+    assert!(r.asking(), "the hold is over, and Set does not ask: {t}");
+}

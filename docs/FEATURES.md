@@ -1464,9 +1464,13 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   answer never ends the wait of a change sent since (which keeps its
   "Sending…", its controls off and its own 10 s), and when it says the
   value was changed and nothing else is on its way for that value, the
-  line says so. Until that answer comes, or 10 s after the give-up at
-  the latest, that value's control takes no tap or key (other values'
-  controls work), so a second try is never confused with the first: its
+  line says so; when it is the Skipper's refusal (a 401's locked words,
+  a 409 or 422 in the Skipper's own words) the line says that instead,
+  and a late no-answer leaves "not known". A phone that sleeps after
+  Yes ends on the refusal it finds queued. Until that answer comes, or
+  10 s after the give-up at the latest, that value's control takes no
+  tap or key (other values' controls work) and its row says "Waiting
+  for the Skipper's answer to the last change.", so a second try is never confused with the first: its
   200 reads "{name} was changed." and the first's late answer is never
   shown as its result; an answer to the latest change replaces its line with
   what happened. A refused
