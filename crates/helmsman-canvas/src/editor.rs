@@ -2123,8 +2123,8 @@ pub fn st_editor(
                 };
                 // A tooltip would sit over the code under the pointer while
                 // the engineer types; the pane's tab button has one.
-                crate::complete::before(ui, id, &mut *text);
-                let out = egui::TextEdit::multiline(&mut *text) // tip: exempt
+                let took = crate::complete::before(ui, id, &mut *text);
+                let mut out = egui::TextEdit::multiline(&mut *text) // tip: exempt
                     .id(id)
                     .code_editor()
                     .desired_width(desired)
@@ -2133,7 +2133,12 @@ pub fn st_editor(
                     .lock_focus(true)
                     .layouter(&mut layouter)
                     .show(ui);
-                crate::complete::after(ui, id, &out, text, &chrome.names, crate::complete::Side::Below);
+                // A name the list took is an edit, as typing it would be.
+                if crate::complete::after(ui, id, &out, text, &chrome.names, crate::complete::Side::Below)
+                    || took
+                {
+                    out.response.response.mark_changed();
+                }
                 // The gutter was laid out a frame behind a change of width.
                 if wrap_on
                     && ui

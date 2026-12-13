@@ -3177,6 +3177,24 @@ impl PlaygroundView {
                 .filter(|(f, _)| f.to_ascii_lowercase().ends_with(".st"))
                 .map(|(f, t)| (f.as_str(), t.as_str())),
         );
+        // The I/O points as the program spells them: one pass over the
+        // source, kept until the source changes, not one per point a frame.
+        let hash = {
+            use std::hash::{Hash as _, Hasher as _};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            self.session.src.hash(&mut h);
+            h.finish()
+        };
+        let key = egui::Id::unique("complete-io-spellings");
+        type Spelled = std::sync::Arc<std::collections::HashMap<String, String>>;
+        let spelled: Spelled = match ctx.data(|d| d.get_temp::<(u64, Spelled)>(key)) {
+            Some((was, m)) if was == hash => m,
+            _ => {
+                let m: Spelled = std::sync::Arc::new(crate::complete::spellings(&self.session.src));
+                ctx.data_mut(|d| d.insert_temp(key, (hash, m.clone())));
+                m
+            }
+        };
         names.extend(
             self.session
                 .inputs()
@@ -3188,7 +3206,11 @@ impl PlaygroundView {
                     } else {
                         "output"
                     };
-                    crate::complete::Name::new(crate::phrasing::spelled(&self.session.src, &p.name), dir)
+                    let name = spelled
+                        .get(&p.name.to_ascii_lowercase())
+                        .cloned()
+                        .unwrap_or_else(|| p.name.clone());
+                    crate::complete::Name::new(name, dir)
                 }),
         );
         if *chrome.names != names {

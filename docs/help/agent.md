@@ -60,7 +60,7 @@ or output another way ("green lamp" for `GreenLamp`, or `StratPB` for
 in. None of this is sent anywhere.
 
 As you type a name, the box offers the names of your project that contain
-what you have typed, anywhere in them, in a list under the cursor: the
+what you have typed, anywhere in them, in a list over the cursor: the
 inputs, the outputs, the variables and the blocks, each with what it is.
 <kbd>Tab</kbd> puts the highlighted one in place of the word (so does a
 click on a name), <kbd>Up</kbd> and <kbd>Down</kbd> choose, and

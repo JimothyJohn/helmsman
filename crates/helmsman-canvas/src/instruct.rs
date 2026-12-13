@@ -3922,7 +3922,8 @@ pub(crate) fn chat_box_sized(
         // The box's id as the last frame drew it: the list keys off it.
         let field = ui.data(|d| d.get_temp::<egui::Id>(egui::Id::unique(("complete-field", id_salt))));
         if let Some(id) = field.filter(|_| !names.is_empty()) {
-            crate::complete::before(ui, id, draft);
+            // The draft is read as it stands: no edit to mark.
+            let _took = crate::complete::before(ui, id, draft);
         }
         let e = egui::TextEdit::multiline(draft) // tip: exempt, `.tip(tip)` on its output below
             .id_salt(id_salt)
@@ -3955,7 +3956,7 @@ pub(crate) fn chat_box_sized(
     if !names.is_empty() {
         let id = out.response.id;
         ui.data_mut(|d| d.insert_temp(egui::Id::unique(("complete-field", id_salt)), id));
-        crate::complete::after(ui, id, &out, draft, names, crate::complete::Side::Above);
+        let _took = crate::complete::after(ui, id, &out, draft, names, crate::complete::Side::Above);
     }
     ui.data_mut(|d| d.insert_temp(egui::Id::unique("agent-instruction-rows"), out.galley.rows.len()));
     let mut send = false;
@@ -4920,7 +4921,7 @@ fn box_ui(
         .as_ref()
         .is_some_and(|o| matches!(o.kind, Kind::Refused | Kind::Failed));
     let tip = format!(
-        "Enter sends; Shift+Enter starts a new line and goes on with a list (- , * or 1. ); Tab indents. \
+        "Enter sends; Shift+Enter starts a new line and goes on with a list (- , * or 1. ); Tab indents, or takes the highlighted name while a list of names shows. \
          The Up arrow in the empty box brings back the last message you sent.\n\
          Say what {target} should do: it is checked before anything is written."
     );

@@ -1,7 +1,8 @@
 //! Names as you type (Nick, 2026-12-13): the word before the cursor, once
 //! it is two characters long, is looked for inside the names of the open
 //! project, anywhere in them and not only at their start, and the ones
-//! that hold it drop down under the cursor. Tab or Enter takes the
+//! that hold it show in a list beside the caret (over it in the Describe
+//! box, under it in the editor) while the word is typed. Tab takes the
 //! highlighted one (so does a click on a row), Up and Down move, Esc closes
 //! it; Enter keeps its own meaning and only closes the list.
 //! It serves two fields: the Describe tab's instruction box and the Code
@@ -203,10 +204,47 @@ pub fn names_of_source(src: &str) -> Option<Vec<Name>> {
         pou_names(p, &mut out);
     }
     // The parser holds names in capitals: offer each as the source spells it.
+    let spelled = spellings(src);
     for n in &mut out {
-        n.name = crate::phrasing::spelled(src, &n.name);
+        if let Some(s) = spelled.get(&n.name.to_ascii_lowercase()) {
+            n.name.clone_from(s);
+        }
     }
     Some(out)
+}
+
+/// Every identifier in `src` by its lower-case form, as first spelled
+/// outside comments and strings: one pass, for any number of names.
+#[must_use]
+pub fn spellings(src: &str) -> std::collections::HashMap<String, String> {
+    let mut out = std::collections::HashMap::new();
+    let b = src.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        let rest = &src[i..];
+        if rest.starts_with("(*") {
+            i += rest.find("*)").map_or(rest.len(), |e| e + 2);
+        } else if rest.starts_with("//") {
+            i += rest.find('\n').unwrap_or(rest.len());
+        } else if b[i] == b'\'' || b[i] == b'"' {
+            let q = b[i];
+            i += 1 + src[i + 1..]
+                .bytes()
+                .position(|c| c == q)
+                .map_or(src.len() - i - 1, |e| e + 1);
+        } else if b[i].is_ascii_alphabetic() || b[i] == b'_' {
+            let n = rest
+                .bytes()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == b'_')
+                .count();
+            out.entry(rest[..n].to_ascii_lowercase())
+                .or_insert_with(|| rest[..n].to_string());
+            i += n;
+        } else {
+            i += rest.chars().next().map_or(1, char::len_utf8);
+        }
+    }
+    out
 }
 
 /// The names of a project's files, `(file name, text)`. A file that does
@@ -337,16 +375,20 @@ fn take(ctx: &egui::Context, id: Id, text: &mut dyn TextBuffer, word: &Word, nam
 /// the list (the field keeps the keyboard), Tab takes the highlighted
 /// name. Enter is never taken: it reaches the field as it always did and
 /// closes the list. Keys with a modifier are never taken. With the list
-/// closed, nothing is touched.
-pub fn before(ui: &egui::Ui, id: Id, text: &mut dyn TextBuffer) {
+/// closed, nothing is touched. Says whether it took a name: the text
+/// changed outside the field, which the caller marks as an edit.
+pub fn before(ui: &egui::Ui, id: Id, text: &mut dyn TextBuffer) -> bool {
     let ctx = ui.ctx();
+    if !text.is_mutable() {
+        return false;
+    }
     let Some(mut mem) = ctx.data(|d| d.get_temp::<Mem>(mem_key(id))) else {
-        return;
+        return false;
     };
     keep_focus(ui, id, &mut mem);
     let Some((word, rows)) = mem.open.clone() else {
         ctx.data_mut(|d| d.insert_temp(mem_key(id), mem));
-        return;
+        return false;
     };
     // The text moved under the list (another writer): it is stale.
     let now: String = text
@@ -360,10 +402,11 @@ pub fn before(ui: &egui::Ui, id: Id, text: &mut dyn TextBuffer) {
     if !held || now != word.text {
         mem.open = None;
         ctx.data_mut(|d| d.insert_temp(mem_key(id), mem));
-        return;
+        return false;
     }
     let last = rows.len().saturating_sub(1);
     mem.picked = mem.picked.min(last);
+    let mut took = false;
     if take_key(ui, Key::ArrowDown) {
         mem.picked = if mem.picked >= last { 0 } else { mem.picked + 1 };
     }
@@ -379,6 +422,7 @@ pub fn before(ui: &egui::Ui, id: Id, text: &mut dyn TextBuffer) {
     } else if take_key(ui, Key::Tab) {
         let name = rows[mem.picked].name.clone();
         take(ctx, id, text, &word, &name, &mut mem);
+        took = true;
     } else if pressed(ui, Key::Enter) {
         // Enter is never the list's: it does what it does without one,
         // and the list closes.
@@ -386,12 +430,17 @@ pub fn before(ui: &egui::Ui, id: Id, text: &mut dyn TextBuffer) {
         mem.open = None;
     }
     ctx.data_mut(|d| d.insert_temp(mem_key(id), mem));
+    took
 }
 
 /// After the text field `id` showed, `out` its output: works out the word
-/// at the cursor, and draws the list under the cursor on a layer above
-/// the panels. A click on a row takes it and keeps the keyboard in the
-/// field.
+/// at the cursor, and draws the list beside the caret on a layer above
+/// the panels. The list opens only on a frame the text changed (typing),
+/// and stays while the same word is typed on; a caret moved by an arrow
+/// or a click opens nothing. No list with the caret inside a name (an
+/// identifier character after it: taking a name there would leave half a
+/// word) or in a read-only field. A click on a row takes it and keeps the
+/// keyboard in the field. Says whether a name was taken, as [`before`].
 pub fn after(
     ui: &egui::Ui,
     id: Id,
@@ -399,7 +448,7 @@ pub fn after(
     text: &mut dyn TextBuffer,
     names: &[Name],
     side: Side,
-) {
+) -> bool {
     let ctx = ui.ctx();
     let mut mem = ctx.data(|d| d.get_temp::<Mem>(mem_key(id))).unwrap_or_default();
     keep_focus(ui, id, &mut mem);
@@ -411,10 +460,15 @@ pub fn after(
         .is_some_and(|(r, p)| r.contains(p))
         && ui.input(|i| i.pointer.any_down() || i.pointer.any_click());
     let focused = out.response.has_focus() || over;
-    let range = out.cursor_range.filter(|r| r.primary == r.secondary);
+    let range = out
+        .cursor_range
+        .filter(|r| r.primary == r.secondary && text.is_mutable());
+    let typed = out.response.changed();
     let word = range
         .filter(|_| focused)
-        .and_then(|r| word_at(text.as_str(), r.primary.index.0));
+        .filter(|r| !text.as_str().chars().nth(r.primary.index.0).is_some_and(ident))
+        .and_then(|r| word_at(text.as_str(), r.primary.index.0))
+        .filter(|w| typed || mem.open.as_ref().is_some_and(|(o, _)| o.start == w.start));
     let word = word.filter(|w| {
         let dismissed = mem
             .dismissed
@@ -437,7 +491,7 @@ pub fn after(
             d.insert_temp(mem_key(id), mem);
             d.insert_temp::<Option<Id>>(flag_key(), None);
         });
-        return;
+        return false;
     };
     if mem
         .open
@@ -464,13 +518,14 @@ pub fn after(
             d.insert_temp(mem_key(id), mem);
             d.insert_temp::<Option<Id>>(flag_key(), None);
         });
-        return;
+        return true;
     }
     mem.open = Some((word, rows));
     ctx.data_mut(|d| {
         d.insert_temp(mem_key(id), mem);
         d.insert_temp(flag_key(), Some(id));
     });
+    false
 }
 
 /// Draws the rows on a layer above the panels, just under the caret (over
