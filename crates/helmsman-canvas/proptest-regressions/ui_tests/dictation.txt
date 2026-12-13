@@ -1,0 +1,9 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc c227d8db4f84a7aa3d119bee773d632634e03c0f07eebf7a7b139e7c7d9a473b # shrinks to acts = [Tell(Support(Ready, "")), Press, Tell(Support(None, ""))]
+cc 55564eec2a1cd3ba9062e02a946369d3a75a1b5f8d8b3a419d6b16c063e5da0b # shrinks to acts = [Tell(Heard { settled: "\u{b3c}\u{2028}a", hearing: "" })]
+cc 1248bc10e7b2cb8780488107dafa828a034600d2d8332804cc6eba5795706d04 # shrinks to acts = [Tell(Support(Ready, "")), Press, Tell(Heard { settled: "", hearing: "𐭸\u{2028}!" })]

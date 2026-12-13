@@ -439,6 +439,58 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   Tests: `ui_tests::steer_notes`, `ui_tests::steer_notes_lost`,
   `box_projects_tests::steer_notes_tests`,
   `box_projects_tests::steer_notes_lost_tests`.
+- **Speak instead of typing** (docs/UI.md "Speak instead of typing",
+  Nick 2026-12-12; docs/help/agent.md "You can also say it."). Describe
+  tab, page or box, in a browser that recognises speech on the device
+  itself: the microphone (`agent microphone`) is the first button at the
+  left of the row. A press listens (a red ring breathes round it), the
+  next stops. What is said is typed at the end of the box, after a
+  space, as one line; the words the recogniser may still change are
+  replaced as it settles on them, never typed twice, and what the
+  engineer typed or edited meanwhile stays: unsettled words are taken
+  back only where they were put, so the same words typed by hand or
+  put in the box by an arrow are never removed. Speaking sends nothing,
+  line breaks heard included: Send or Enter does, and stops the
+  listening, as does a note sent while the Agent works; words heard
+  after that do not land in the emptied box. A question card that
+  waits for its answer stops the listening and the microphone is off
+  (no click, no Tab) until it is answered. Tab onto the microphone then
+  Enter or Space toggles it and never sends, deploys a held change or
+  answers. Where the page has the speech API the button is drawn and
+  nothing is asked of the browser until the first press (never at
+  load): that press asks, the button off meanwhile, a second press
+  starting nothing. The answer goes on with it: it listens with no
+  second press; or, where the speech pack is not installed, it
+  downloads it, the button off, and the next press listens (a
+  download that fails says so and changes nothing); or, where the
+  browser cannot recognise speech on the device, the microphone goes
+  and the tab says so once. An answer that comes after Send, a cut or
+  a question that took the box opens nothing, nor does one that comes
+  after the wait ran out: no answer in 15 s, or no pack in 5 minutes,
+  says it timed out on the problem line and gives the button back
+  (before then the button stays off and nothing is said). A start
+  refused with `service-not-allowed` asks the browser again at the
+  next press. A press that ends in no words (microphone refused, none
+  found, nothing heard, pack not downloaded, speech not available)
+  says why, that nothing was added or sent and what to check (for a
+  pack: the connection, and that the browser was not told to refuse
+  the download): on a red line of its own above the answer (`agent
+  microphone problem`), in the button's tip, and once in Messages as
+  an error, page and box alike. The answer on show, its offers and a
+  held checked change stay exactly as they were (Show Changes there,
+  Apply still applies it); no instruction is marked as failed; an open
+  question card says what it said; a run under way is not ended or
+  changed. The line goes at the next press and at Send. The microphone
+  closes when the Describe tab is not on show (another tab, a collapsed
+  pane), a press waiting for the browser's answer is dropped the same
+  way, and words reported meanwhile do not land. A browser without the
+  means for on-device recognition (no `processLocally`, or a page that
+  is not a secure context) gets no microphone and the row is as
+  before. With the row at its fullest (page and box: clock, arrows,
+  microphone, Send or Deploy) the panels keep their default width.
+  Tests: `ui_tests::dictation` (the browser's reports injected, into
+  the tab's own pass; the wasm half, `SpeechRecognition` itself, is
+  not reached by the native suite and has no automated test).
 - **Show Changes.** `agent show changes` with a change held: the Code tab
   shows the proposed file read-only (`st proposed`, `changes code note`)
   and the canvas the proposed diagram under the banner "Proposed change,
