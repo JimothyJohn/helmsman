@@ -1418,6 +1418,18 @@ reach the Skipper can stop the machine (Nick, 2026-12-13: Stop open, Run
 guarded). `run` and `restart` take the token as before. A Stop is saved
 and survives a restart ("A Stop survives any restart"), so a machine
 somebody stopped stays stopped until the engineer runs it.
+A Stop also calls off a Run, a Restart or a first deploy that is still
+under way, as it always has; now anyone can send it.
+
+A request with no token that a browser sends from a web page (it names
+the page's `Origin`) is acted on only when it carries the header
+Helmsman's own page sends, `X-Helmsman-Request: 1`; without it the answer
+is 403 and nothing is changed. That turns away a form or a link on some
+other page. It does not turn away a page written to send the header: the
+Skipper answers every origin's preflight, because the page that shows it
+is served from elsewhere. Which pages may send an open write is card
+`skipper-open-writes-from-pages`. A panel or a script that is no browser
+sends no `Origin` and needs no header.
 
 **The write log.** Every Modbus write request the Skipper answers goes
 into a list it keeps, refused or written (FC 5, 6, 15 and 16, and FC 22

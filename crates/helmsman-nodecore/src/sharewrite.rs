@@ -35,10 +35,14 @@ pub struct Decided {
 fn slot(share: &Share, body: &[u8]) -> Result<[u8; 4], String> {
     let name = &share.name;
     let Ok(Json::Object(mut obj)) = serde_json::from_slice::<Json>(body) else {
-        return Err(String::from("want {\"value\": ...}"));
+        return Err(String::from(
+            "the request's body must be {\"value\": ...}, with true, false or a number as the value",
+        ));
     };
     let (1, Some(v)) = (obj.len(), obj.remove("value")) else {
-        return Err(String::from("want {\"value\": ...} and nothing else"));
+        return Err(String::from(
+            "the request's body must be {\"value\": ...} and nothing else, with true, false or a number as the value",
+        ));
     };
     let mut raw = [0u8; 4];
     match (share.ty, share.fmt, v) {
@@ -69,7 +73,9 @@ fn slot(share: &Share, body: &[u8]) -> Result<[u8; 4], String> {
                     Some(Fmt::U32) => (0, i64::from(u32::MAX)),
                     _ => (0, i64::from(u16::MAX)),
                 };
-                return Err(alloc::format!("{name} is a whole number from {least} to {most}"));
+                return Err(alloc::format!(
+                    "{name} takes a whole number from {least} to {most}, and the value sent is not one"
+                ));
             };
             raw = bytes;
             // A 16-bit slot holds two bytes; the rest stays 0 as the
