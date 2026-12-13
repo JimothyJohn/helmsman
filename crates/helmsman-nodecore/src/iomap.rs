@@ -1446,6 +1446,31 @@ fn share_token(ty: Ty, token: &str, n: usize) -> Result<(Table, u16, Option<Fmt>
     Ok((table, addr, fmt, swapped))
 }
 
+/// Whether a share's words after its address say `locked`. Any word that
+/// is neither that nor one of the display options is refused.
+fn share_locked(name: &str, options: &[&str], n: usize) -> Result<bool, Bad> {
+    let mut locked = false;
+    for word in options {
+        if *word == "locked" {
+            if core::mem::replace(&mut locked, true) {
+                return Err(bad(n, alloc::format!("{name}: locked is written twice")));
+            }
+        } else if !word.split_once('=').is_some_and(|(k, _)| {
+            // A key nobody knows is refused, not skipped: a limit spelt
+            // wrong would leave the value unguarded and say nothing.
+            matches!(k, "unit" | "min" | "max" | "warn" | "alarm" | "decimals")
+        }) {
+            return Err(bad(
+                n,
+                alloc::format!(
+                    "{name}: {word:?}: want share NAME bool|int|real TABLE:ADDR[:FMT] and after it only locked, unit=, min=, max=, warn=, alarm= or decimals="
+                ),
+            ));
+        }
+    }
+    Ok(locked)
+}
+
 /// One `share` line, checked against the lines before it.
 fn share_line(t: &[&str], n: usize, taken: &Taken) -> Result<Share, Bad> {
     let [_, name, type_word, address_word, options @ ..] = t else {
@@ -1508,21 +1533,7 @@ fn share_line(t: &[&str], n: usize, taken: &Taken) -> Result<Share, Bad> {
             ),
         ));
     }
-    let mut locked = false;
-    for word in options {
-        if *word == "locked" {
-            if core::mem::replace(&mut locked, true) {
-                return Err(bad(n, alloc::format!("{name}: locked is written twice")));
-            }
-        } else if !word.contains('=') {
-            return Err(bad(
-                n,
-                alloc::format!(
-                    "{name}: {word:?}: after its address a share takes locked, unit=, min=, max=, warn=, alarm= and decimals="
-                ),
-            ));
-        }
-    }
+    let locked = share_locked(name, options, n)?;
     if locked && !matches!(table, Table::Coil | Table::Holding) {
         return Err(bad(
             n,

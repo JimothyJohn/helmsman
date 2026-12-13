@@ -388,7 +388,14 @@ fn within(share: &Share, raw: [u8; 4]) -> bool {
     let bits = u32::from_le_bytes(raw);
     let low = u16::from_le_bytes([raw[0], raw[1]]);
     let value = match share.fmt {
-        Some(Fmt::F32) => f64::from(f32::from_bits(bits)),
+        // A real is judged as the f32 it is: `max=0.1` lets through the
+        // f32 nearest 0.1, which as an f64 lies a hair above it.
+        #[allow(clippy::cast_possible_truncation)]
+        Some(Fmt::F32) => {
+            let v = f32::from_bits(bits);
+            return share.show.min.is_none_or(|min| v >= min as f32)
+                && share.show.max.is_none_or(|max| v <= max as f32);
+        }
         Some(Fmt::U32) => f64::from(bits),
         Some(Fmt::I32) => f64::from(i32::from_le_bytes(raw)),
         Some(Fmt::I16) => f64::from(i16::from_le_bytes([raw[0], raw[1]])),
