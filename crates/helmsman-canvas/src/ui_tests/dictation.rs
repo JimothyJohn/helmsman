@@ -1338,3 +1338,545 @@ fn a_second_press_while_the_question_is_out_starts_nothing() {
     let _ = d.poll(&mut text, &ctx);
     assert_eq!(d.phase(), Phase::Listening);
 }
+
+// ---- 11. Through the tab's own pass (round 3) ----
+//
+// docs/UI.md "Speak instead of typing", as rewritten 2026-12-13: a press
+// that ends in no words says why on a red line of its own above the
+// answer (`agent microphone problem`), which stays as it was with its
+// offers, in the button's tip and in Messages; the line goes at the next
+// press or Send; a wait that runs out says it timed out; the unsettled
+// words are taken back only where they were put; the microphone closes
+// when the Describe tab is not on show. These tests hand the browser's
+// reports to the tab's own pass (`crate::dictate::report`).
+
+const PROBLEM: &str = "agent microphone problem";
+
+/// Empties this thread's queue of browser reports, so that nothing a
+/// test before left behind reaches this one.
+fn drain() {
+    let ctx = eframe::egui::Context::default();
+    let _ = Dictation::default().poll(&mut String::new(), &ctx);
+}
+
+/// The browser reports `ev`; the tab takes it in on its next passes.
+fn report(h: &mut Harness, ev: Ev) {
+    crate::dictate::report(ev);
+    h.frame(vec![]);
+    h.frame(vec![]);
+}
+
+/// The playground page, the browser able to listen, through the tab.
+fn page_reported_ready() -> Harness {
+    drain();
+    let mut h = page();
+    report(&mut h, ready());
+    h.wait(0.2);
+    assert!(h.has(MIC));
+    h
+}
+
+/// Clicks the microphone and the browser says it listens, through the tab.
+fn listen_reported(h: &mut Harness) {
+    h.press(MIC);
+    report(h, Ev::Started);
+    assert_eq!(ins(h).dictation.phase(), Phase::Listening);
+}
+
+/// Advances the page's clock by `secs` at once, then a few frames.
+fn later_by(h: &mut Harness, secs: f64) {
+    h.time += secs;
+    h.wait(0.1);
+}
+
+fn latched_answer() -> String {
+    let latched = LAMP.replace("lamp := start;", "lamp := start OR lamp;");
+    format!("Why: the lamp latches.\n\n```st\n{latched}```\n\n{}", latches())
+}
+
+/// The page with a checked change held (the answer on show), the
+/// browser able to listen.
+fn held_page() -> Harness {
+    let mut h = page_reported_ready();
+    type_and_send(&mut h, "make the lamp latch");
+    reply(sim(&mut h), &latched_answer());
+    h.wait(1.0);
+    assert!(
+        ins(&h).pending.is_some() && h.has("agent show changes"),
+        "a checked change is held: {}",
+        screen_text(&h)
+    );
+    h
+}
+
+/// The errors in the page's Messages that contain `needle`.
+fn errors_with(log: &crate::messages::Log, needle: &str) -> usize {
+    log.iter()
+        .filter(|m| m.level == crate::messages::Level::Error && m.full().contains(needle))
+        .count()
+}
+
+/// The four ways a press ends in no words, from a held change's page:
+/// how to get there, and a few words of what it says.
+#[derive(Clone, Copy, Debug)]
+enum Ends {
+    Refused,
+    Silence,
+    NoPack,
+    NoRecognition,
+}
+
+fn end_in_no_words(h: &mut Harness, how: Ends) {
+    match how {
+        Ends::Refused | Ends::Silence => {
+            listen_reported(h);
+            let code = if matches!(how, Ends::Refused) {
+                "not-allowed"
+            } else {
+                "no-speech"
+            };
+            report(h, Ev::Failed(code.into()));
+        }
+        Ends::NoPack => {
+            report(h, Ev::Support(Support::Download, "en-US".into()));
+            h.press(MIC);
+            report(h, Ev::Prepared(false));
+        }
+        Ends::NoRecognition => {
+            report(h, ask());
+            h.press(MIC);
+            report(h, Ev::Support(Support::None, String::new()));
+        }
+    }
+    h.wait(0.3);
+}
+
+// -- 1. typed words are never taken back --
+
+#[test]
+fn a_stray_word_deleted_by_hand_takes_no_typed_word_with_it() {
+    let mut h = page_reported_ready();
+    type_in(&mut h, "start the motor");
+    listen_reported(&mut h);
+    report(&mut h, heard("", "the"));
+    assert_eq!(draft(&h), "start the motor the");
+    // The engineer deletes the stray word.
+    sim(&mut h).instruct.draft = "start the motor".into();
+    h.frame(vec![]);
+    report(&mut h, heard("", "the conveyor"));
+    let d = draft(&h);
+    assert!(d.starts_with("start the motor"), "every typed word stays: {d:?}");
+    assert!(d.ends_with("the conveyor"), "the new words at the end: {d:?}");
+    assert_eq!(d, "start the motor the conveyor");
+    report(&mut h, heard("the conveyor belt", ""));
+    assert_eq!(draft(&h), "start the motor the conveyor belt");
+}
+
+#[test]
+fn an_old_prompt_put_in_the_box_by_an_arrow_keeps_its_words() {
+    let mut h = held_page();
+    h.apply_by_arrow();
+    h.wait(0.5);
+    assert!(h.has("agent back"), "the arrows: {}", screen_text(&h));
+    listen_reported(&mut h);
+    report(&mut h, heard("", "make the"));
+    assert_eq!(draft(&h), "make the");
+    h.press("agent back");
+    h.wait(0.3);
+    let prompt = draft(&h);
+    assert!(
+        prompt.contains("make the lamp latch"),
+        "the arrow put the old prompt in the box: {prompt:?}"
+    );
+    report(&mut h, heard("", "make the lamp blink"));
+    let d = draft(&h);
+    assert!(
+        d.contains("make the lamp latch"),
+        "the old prompt's words stay: {d:?}"
+    );
+    assert!(d.ends_with("make the lamp blink"), "{d:?}");
+    assert_eq!(requests(&mut h), 1, "nothing sent");
+}
+
+// -- 2. a failure leaves the answer alone --
+
+#[test]
+fn a_failure_with_a_change_held_leaves_the_change_and_shows_its_own_line() {
+    for how in [Ends::Refused, Ends::Silence, Ends::NoPack, Ends::NoRecognition] {
+        let mut h = held_page();
+        let outcome = ins(&h).outcome.clone();
+        let pending = ins(&h).pending.is_some();
+        let errors = sim(&mut h).log.errors();
+        end_in_no_words(&mut h, how);
+        let v = ins(&h);
+        assert_eq!(v.outcome, outcome, "{how:?}: the answer on show as it was");
+        assert_eq!(v.pending.is_some(), pending, "{how:?}: the change still held");
+        assert!(
+            v.outcome
+                .as_ref()
+                .is_none_or(|o| o.kind != crate::instruct::Kind::Failed),
+            "{how:?}: no instruction marked as failed"
+        );
+        assert!(h.has("agent show changes"), "{how:?}: Show Changes still there");
+        assert!(
+            h.has(PROBLEM),
+            "{how:?}: the reason on a line of its own: {}",
+            screen_text(&h)
+        );
+        let line = super::too_big_steps::text_of(&h, PROBLEM).to_lowercase();
+        assert!(
+            line.contains("nothing was added") || line.contains("nothing was heard"),
+            "{how:?}: the line says why: {line}"
+        );
+        let answer = ["agent pending", "agent result", "agent answer area"]
+            .into_iter()
+            .find_map(|k| h.app.chrome.rect(k))
+            .expect("the answer");
+        assert!(
+            h.rect(PROBLEM).bottom() <= answer.top() + 1.0,
+            "{how:?}: above the answer: {:?} {answer:?}",
+            h.rect(PROBLEM)
+        );
+        h.wait(1.0);
+        let log = &sim(&mut h).log;
+        assert_eq!(log.errors(), errors + 1, "{how:?}: one error in Messages");
+        let said = super::too_big_steps::text_of(&h, PROBLEM);
+        let first: String = said.chars().take(30).collect();
+        assert_eq!(
+            errors_with(&sim(&mut h).log, &first),
+            1,
+            "{how:?}: the same reason in Messages, once: {first:?}"
+        );
+        // Apply still applies it.
+        let versions = super::too_big_steps::versions(&mut h);
+        if h.has("agent deploy") {
+            h.apply_by_arrow();
+        } else {
+            h.press("agent apply");
+        }
+        h.wait(0.5);
+        assert_eq!(
+            super::too_big_steps::versions(&mut h),
+            versions + 1,
+            "{how:?}: Apply still applies the held change"
+        );
+        assert!(
+            super::too_big_steps::main_st(&h).contains("lamp := start OR lamp;"),
+            "{how:?}: the change written"
+        );
+    }
+}
+
+#[test]
+fn the_line_goes_at_the_next_press_and_at_send() {
+    let mut h = held_page();
+    end_in_no_words(&mut h, Ends::Refused);
+    assert!(h.has(PROBLEM));
+    h.press(MIC);
+    h.wait(0.2);
+    assert!(!h.has(PROBLEM), "the next press takes the line away");
+    report(&mut h, Ev::Failed("not-allowed".into()));
+    h.wait(0.2);
+    assert!(h.has(PROBLEM), "a new failure, a new line");
+    type_and_send(&mut h, "make the lamp blink");
+    h.wait(0.3);
+    assert!(!h.has(PROBLEM), "Send takes the line away");
+}
+
+#[test]
+fn a_failure_with_nothing_under_way_and_no_answer_shows_its_line_and_messages_once() {
+    let mut h = page_reported_ready();
+    let errors = sim(&mut h).log.errors();
+    end_in_no_words(&mut h, Ends::Refused);
+    assert!(h.has(PROBLEM), "{}", screen_text(&h));
+    assert!(ins(&h).outcome.is_none(), "no instruction outcome made up");
+    h.wait(1.0);
+    assert_eq!(sim(&mut h).log.errors(), errors + 1, "one error in Messages");
+    // Other messages come and go meanwhile: the reason is still told once.
+    let said = super::too_big_steps::text_of(&h, PROBLEM);
+    let first: String = said.chars().take(30).collect();
+    for k in 0..3 {
+        let t = h.time;
+        sim(&mut h).log.info(t, format!("something else happened ({k})"));
+        h.wait(0.3);
+    }
+    assert_eq!(
+        errors_with(&sim(&mut h).log, &first),
+        1,
+        "the reason reaches Messages once, not once a pass: {first:?}"
+    );
+}
+
+#[test]
+fn a_failure_on_the_box_page_reaches_messages_once() {
+    drain();
+    let mut h = box_page();
+    report(&mut h, ready());
+    h.wait(0.2);
+    let errors = h.app.boxv.as_ref().unwrap().log.errors();
+    h.press(MIC);
+    report(&mut h, Ev::Started);
+    report(&mut h, Ev::Failed("not-allowed".into()));
+    h.wait(1.0);
+    assert!(h.has(PROBLEM), "the line on the box page too");
+    let log = &h.app.boxv.as_ref().unwrap().log;
+    assert_eq!(log.errors(), errors + 1, "one error in the box page's Messages");
+    assert_eq!(errors_with(log, "microphone"), 1, "it names the microphone");
+}
+
+#[test]
+fn a_failure_with_a_question_card_open_leaves_the_card_saying_what_it_said() {
+    drain();
+    let mut h = asking_page();
+    type_and_send(&mut h, "Keep the lamp on once start was pressed.");
+    h.wait(0.2);
+    question_arrives(&mut h);
+    // The run ends with a checked change held; the card stays.
+    reply(sim(&mut h), &latched_answer());
+    h.wait(1.0);
+    assert!(sim(&mut h).card.is_some(), "the card stays after the run");
+    assert!(!ins(&h).busy(), "the run ended");
+    report(&mut h, ready());
+    h.wait(0.2);
+    let card = super::too_big_steps::text_of(&h, "agent card");
+    let outcome = ins(&h).outcome.clone();
+    end_in_no_words(&mut h, Ends::Refused);
+    let after = super::too_big_steps::text_of(&h, "agent card");
+    assert_eq!(after, card, "the card says what it said");
+    assert!(
+        !after.to_lowercase().contains("not made"),
+        "the card does not claim the change was not made: {after}"
+    );
+    assert_eq!(ins(&h).outcome, outcome, "the answer as it was");
+}
+
+// -- 3. the microphone closes when the tab is not on show --
+
+/// Another tab of the same pane on show instead of Describe: the I/O tab
+/// docked beside it and clicked.
+fn away_from_describe(h: &mut Harness) {
+    h.app.chrome.dock(crate::editor::Pane::Io, true);
+    h.wait(0.2);
+    h.press("tab io");
+    h.wait(0.3);
+    assert!(!h.has("agent instruction"), "the Describe tab is not on show");
+}
+
+#[test]
+fn another_tab_or_a_collapsed_pane_closes_the_microphone_and_drops_its_words() {
+    for collapse in [false, true] {
+        let mut h = page_reported_ready();
+        type_in(&mut h, "make the lamp");
+        listen_reported(&mut h);
+        report(&mut h, heard("", "blink"));
+        if collapse {
+            h.app.chrome.right = false;
+        } else {
+            away_from_describe(&mut h);
+        }
+        h.wait(0.3);
+        assert!(
+            !h.has("agent instruction"),
+            "collapse={collapse}: the tab is not on show"
+        );
+        assert!(
+            !ins(&h).dictation.listening(),
+            "collapse={collapse}: the microphone closed"
+        );
+        crate::dictate::report(heard("stray words", "more"));
+        h.wait(0.3);
+        if collapse {
+            h.app.chrome.right = true;
+            h.wait(0.2);
+            if !h.has("agent instruction") {
+                h.press("tab claude");
+            }
+        } else {
+            h.press("tab claude");
+        }
+        h.wait(0.3);
+        assert!(h.has("agent instruction"));
+        let d = draft(&h);
+        assert!(
+            !d.contains("stray"),
+            "collapse={collapse}: nothing landed meanwhile: {d:?}"
+        );
+        assert!(
+            !ins(&h).dictation.listening(),
+            "collapse={collapse}: still shut on return"
+        );
+    }
+}
+
+#[test]
+fn a_press_waiting_for_the_answer_is_dropped_when_the_tab_goes() {
+    drain();
+    let mut h = page();
+    report(&mut h, ask());
+    h.wait(0.2);
+    h.press(MIC);
+    assert_eq!(ins(&h).dictation.phase(), Phase::Preparing);
+    away_from_describe(&mut h);
+    crate::dictate::report(ready());
+    h.wait(0.3);
+    h.press("tab claude");
+    h.wait(0.3);
+    assert!(
+        !ins(&h).dictation.listening(),
+        "the answer came while the tab was away: nothing opens"
+    );
+    assert_ne!(
+        ins(&h).dictation.phase(),
+        Phase::Preparing,
+        "the button is not left off"
+    );
+}
+
+// -- 4. a wait that runs out --
+
+#[test]
+fn no_answer_to_the_first_press_in_15_s_says_it_timed_out_and_gives_the_button_back() {
+    drain();
+    let mut h = page();
+    report(&mut h, ask());
+    h.wait(0.2);
+    let errors = sim(&mut h).log.errors();
+    h.press(MIC);
+    later_by(&mut h, 14.0);
+    assert_eq!(
+        ins(&h).dictation.phase(),
+        Phase::Preparing,
+        "before the limit: still off"
+    );
+    assert!(!h.has(PROBLEM), "before the limit nothing is said");
+    assert_eq!(sim(&mut h).log.errors(), errors);
+    later_by(&mut h, 1.5);
+    assert_eq!(ins(&h).dictation.phase(), Phase::Idle, "the button is back");
+    assert!(h.has(PROBLEM), "it says so");
+    let line = super::too_big_steps::text_of(&h, PROBLEM).to_lowercase();
+    assert!(line.contains("timed out"), "it says it timed out: {line}");
+    // An answer after the limit opens nothing.
+    report(&mut h, ready());
+    h.wait(0.3);
+    assert!(!ins(&h).dictation.listening(), "a late answer opens nothing");
+    assert!(keyboard_onto_mic(&mut h), "the button is on again");
+}
+
+#[test]
+fn a_pack_not_ready_in_5_minutes_says_it_timed_out_and_gives_the_button_back() {
+    drain();
+    let mut h = page();
+    report(&mut h, Ev::Support(Support::Download, "en-US".into()));
+    h.wait(0.2);
+    h.press(MIC);
+    later_by(&mut h, 290.0);
+    assert_eq!(
+        ins(&h).dictation.phase(),
+        Phase::Preparing,
+        "before the limit: still off"
+    );
+    assert!(!h.has(PROBLEM), "before the limit nothing is said");
+    later_by(&mut h, 15.0);
+    assert_eq!(ins(&h).dictation.phase(), Phase::Idle, "the button is back");
+    let line = super::too_big_steps::text_of(&h, PROBLEM).to_lowercase();
+    assert!(line.contains("timed out"), "it says it timed out: {line}");
+    report(&mut h, Ev::Prepared(true));
+    h.wait(0.3);
+    assert!(!ins(&h).dictation.listening(), "a late answer opens nothing");
+}
+
+// -- 5. a start refused for want of the service asks again --
+
+#[test]
+fn a_start_refused_with_service_not_allowed_asks_again_at_the_next_press() {
+    let mut h = page_reported_ready();
+    h.press(MIC);
+    assert_eq!(ins(&h).dictation.phase(), Phase::Starting);
+    report(&mut h, Ev::Failed("service-not-allowed".into()));
+    h.wait(0.2);
+    assert!(!ins(&h).dictation.listening());
+    h.press(MIC);
+    assert_eq!(
+        ins(&h).dictation.phase(),
+        Phase::Preparing,
+        "the next press asks the browser again instead of starting"
+    );
+}
+
+// -- 6. the pack sentence --
+
+#[test]
+fn the_pack_not_downloaded_says_nothing_was_added_and_both_things_to_check() {
+    let mut h = page_reported_ready();
+    report(&mut h, Ev::Support(Support::Download, "en-US".into()));
+    h.press(MIC);
+    let said = tell(&mut h, Ev::Prepared(false)).expect("it says why");
+    let low = said.to_lowercase();
+    assert!(low.contains("nothing was added"), "{said}");
+    assert!(low.contains("check"), "{said}");
+    assert!(low.contains("connection"), "the connection: {said}");
+    assert!(
+        low.contains("refuse the download") || low.contains("download was refused"),
+        "and that the browser was not told to refuse it: {said}"
+    );
+}
+
+// -- the box page's fullest row --
+
+#[test]
+fn the_box_pages_fullest_row_with_the_microphone_keeps_the_panes_default_width() {
+    use crate::history_ui::RevisionRow;
+    drain();
+    let mut h = box_page();
+    let row_of = |n| RevisionRow {
+        n,
+        at_ms: 0,
+        by: "alice".into(),
+        what: format!("Described: step {n}"),
+        page: true,
+        about: Some(format!("the lamp latches until stop, step {n}")),
+    };
+    h.app.boxv.as_mut().unwrap().projects.history = vec![row_of(1), row_of(2), row_of(3)];
+    h.wait(0.3);
+    type_in_box(&mut h, "make the lamp latch");
+    h.wait(0.3);
+    let left = h.rect("left");
+    report(&mut h, ready());
+    h.wait(0.5);
+    let cells = row(&h);
+    let keys: Vec<&str> = cells.iter().map(|(k, _)| k.as_str()).collect();
+    for k in [MIC, "agent versions", "agent back"] {
+        assert!(keys.contains(&k), "{k} in the row: {keys:?}");
+    }
+    assert!(
+        keys.contains(&"agent send") || keys.contains(&"agent deploy"),
+        "Send or Deploy at its end: {keys:?}"
+    );
+    for state in ["shown", "listening"] {
+        if state == "listening" {
+            h.press(MIC);
+            report(&mut h, Ev::Started);
+            assert!(box_ins(&mut h).dictation.listening());
+            h.wait(0.5);
+        }
+        assert!(
+            (h.rect("left").right() - left.right()).abs() <= 1.0,
+            "{state}: the pane kept its default width: {left:?} now {:?}",
+            h.rect("left")
+        );
+        let field = h.rect("agent instruction");
+        let cells = row(&h);
+        for (i, (a, ra)) in cells.iter().enumerate() {
+            assert!(
+                ra.left() >= field.left() - 1.0 && ra.right() <= field.right() + 1.0,
+                "{state}: {a} {ra:?} inside the box's width {field:?}"
+            );
+            for (b, rb) in &cells[i + 1..] {
+                assert!(
+                    ra.intersect(*rb).width() <= 1.0,
+                    "{state}: {a} {ra:?} overlaps {b} {rb:?}"
+                );
+            }
+        }
+    }
+}
