@@ -304,7 +304,7 @@ fn every_write_needs_the_token() {
 
 /// router.rs:121-127: a node with no token takes no write on its API that
 /// needs one, not even with an empty one (a Stop and a shared value
-/// need none: share_writes.rs). Round 3: it boots stopped, and with no token
+/// need none: `share_writes.rs`). Round 3: it boots stopped, and with no token
 /// nothing on the API can start it.
 ///
 /// UNSAFE, as the firmware: its page's forms are let through

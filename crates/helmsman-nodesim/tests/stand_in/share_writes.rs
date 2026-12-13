@@ -861,7 +861,7 @@ fn api_refusals_cannot_push_out_written_entries() {
 /// Two writers at once, each its own values: every write answered 200,
 /// every one listed, none lost, and the value is one of them. Two, not
 /// more: the Skipper serves four connections at a time and gives a fifth
-/// no reply (hostile.rs), and a writer's last connection may still hold
+/// no reply (`hostile.rs`), and a writer's last connection may still hold
 /// its place for a moment after its reply.
 #[test]
 fn writers_at_once_lose_no_write_and_no_row() {
