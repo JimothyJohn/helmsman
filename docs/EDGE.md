@@ -1393,8 +1393,8 @@ still in the buffer when its connection is reset is listed under it;
 `peer` is null (the page says "unknown") only if the connection never
 gave one.
 
-- `GET /writes`: a page to read, newest first (linked from `/registers`,
-  and back);
+- `GET /writes`: a page to read, newest first (it links to `/registers`,
+  which links back once the map shares a value);
 - `GET /api/writes`: the same as JSON: `uptime_ms`, `kept`,
   `kept_refused`, `dropped`, and `writes`, each with `seq`, `uptime_ms`,
   `unix_ms` (null until the Skipper's clock was set, `PUT /api/time`),

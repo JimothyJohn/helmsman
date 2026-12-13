@@ -488,6 +488,14 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
 
 ## Needs your hands
 
+- [ ] **press-5 does not answer on the bench: power or link** — on 2026-12-13 the Skipper at 192.168.33.56 gave no ARP reply from the Studio (nothing at 192.168.3.56 or 192.168.127.250 either) while the E1213 (.33.60) and the MDrive (.33.1) on the same switch answered. The write log (`hmi-write-log`) and the share guards have only run in host tests; their first run on a board waits on this. The Espressif board on USB that day (`/dev/cu.usbmodem83201`, serial B8:1F:3F:D0:DF:4C) is not press-5 and was left alone.
+  needs: press-5 powered and linked; then say so, or just leave it up
+  result: the session updates it over the network (no cable; it says what changes first) and reads, writes and gets refused over Modbus TCP from the Studio with `scratch/hmi-bench/modbus.py`
+  est: 10min
+  id: press-5-unreachable
+  asked: 2026-12-13
+  by: claude-session
+
 - [ ] **Speak into the Describe box once, with a real microphone** — the microphone button (feat/voice-dictation, 2026-12-12) types what you say into the Describe box, recognised on the device only. Its rules are tested natively, but the browser's half (Web Speech API with `processLocally`) has never run against a real recogniser: no headless browser here has one. Open the playground (or a box page) in a current desktop browser on a machine with a microphone. If no microphone button shows at the left of the row under the box, that browser cannot recognise speech on the device and the answer is which browser it was. If it shows: press it (the first press may download a speech pack, then press again), allow the microphone, say an instruction, watch the words land, press it again, Send.
   needs: a browser with on-device speech recognition and a microphone (the Studio over SSH has neither)
   note: the review (2026-12-13) read on MDN that `available()` and `install()` default to quality `command` (short phrases) while continuous speech is `dictation`; not changed blind. If dictation reads poorly at this first listen, ask for `quality: "dictation"` in both calls (dictate.rs, `browser`).
