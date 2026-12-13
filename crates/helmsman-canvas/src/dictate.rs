@@ -176,6 +176,11 @@ impl Dictation {
     pub fn apply(&mut self, draft: &mut String, event: Event) -> Option<String> {
         match event {
             Event::Support(support, lang) => {
+                // No button to stop it with: it does not stay open.
+                if support == Support::None {
+                    self.cut();
+                    self.phase = Phase::Idle;
+                }
                 self.support = support;
                 self.lang = clean(&lang);
                 None
@@ -265,11 +270,18 @@ fn add(draft: &mut String, words: &str) {
 }
 
 /// What a recogniser said as one line of plain words: no control
-/// characters, no space at either end.
+/// characters or line separators, no space at either end.
 fn clean(words: &str) -> String {
     words
         .chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
+        .map(|c| {
+            // The line and paragraph separators are lines too.
+            if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') {
+                ' '
+            } else {
+                c
+            }
+        })
         .collect::<String>()
         .trim()
         .to_string()
