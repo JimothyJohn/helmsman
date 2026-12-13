@@ -1008,12 +1008,15 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   as the whole name, so a new program moves without a click. A push
   button name (`start`, `stop`, `reset`, `push`, `pb`, `button`, `btn`,
   `pulse`, `ack`, `trigger`, `jog` and their `_` forms), a sensor
-  (`part_ready`), an explicit `:= FALSE` and every non-BOOL input stay
+  (`part_ready`), a permissive word beside a feedback, fault or negating
+  word (`run_fb`, `run_fault`, `run_ok`, `auto_disable`), an explicit `:= FALSE` and every non-BOOL input stay
   as before. Stop and Restart do not reset an input, so a user's off
   stays off, and a hot deploy carries a user-set value over by name and
-  type. Requirement tests and boxes are unaffected. Tests:
+  type; an input the user never set takes the new build's start value
+  on a deploy or a load. Requirement tests and boxes are unaffected. Tests:
   `playground_tests` (`a_bool_input_that_reads_as_a_run_permissive_starts_on`
-  and its neighbours), `ui_tests::io_cards::a_run_input_starts_on_so_a_new_program_moves_without_a_click`.
+  and its neighbours, `a_permissive_word_next_to_a_feedback_fault_or_negating_word_starts_off`,
+  `an_untouched_permissive_takes_the_new_builds_start_value_on_deploy_and_load`), `ui_tests::io_cards::a_run_input_starts_on_so_a_new_program_moves_without_a_click`.
 - **Simulated is one entry in the Devices tab** (Nick, 2026-12-05: "All
   of the simulated variables should be under their own Simulated device
   so that they can be organized easier"; docs/UI.md). Devices tab
