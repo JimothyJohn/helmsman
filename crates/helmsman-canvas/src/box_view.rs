@@ -181,6 +181,8 @@ pub struct BoxView {
     pub node_token: bool,
     /// The page watches a node by address (`?box=`): Deploy sends there.
     pub watches_node: bool,
+    /// The Monitor's controls over the watched Skipper's shared values.
+    pub hmi: crate::hmi::Hmi,
     /// The Agent's last answer was written and has not been deployed: the
     /// Agent tab's Deploy pulses.
     pub(crate) agent_pending: bool,
@@ -484,6 +486,7 @@ impl BoxView {
             psent: Vec::new(),
             node_token: false,
             watches_node: false,
+            hmi: crate::hmi::Hmi::default(),
             clock: crate::skipper_clock::SkipperClock::default(),
             agent_pending: false,
             fresh: None,
@@ -536,6 +539,10 @@ impl BoxView {
         for r in self.clock.step(now, self.watches_node) {
             self.projects.enqueue(r);
         }
+        let controls = self.watches_node && self.state.monitor();
+        for r in self.hmi.step(now, controls) {
+            self.projects.enqueue(r);
+        }
         self.on_box.step(self.session.as_ref());
         for m in msgs {
             self.state.apply(m, now);
@@ -578,6 +585,7 @@ impl BoxView {
                         .node_info(&a, now, crate::sim_projects::wall_ms(), self.node_token);
                 }
                 PCall::SetTime => self.clock.time_set(&a),
+                call @ (PCall::Registers | PCall::Register(_)) => self.hmi.answer(&call, &a, now),
                 PCall::NodeSource(m, seq) => self.run_read_got(&m, seq, a.status, &a.body),
                 PCall::NodeMap(op) => self.devices_ui.node_map.answer(op, a.status, &a.body),
                 PCall::DesignProject(name) => self.design_project_answer(&name, &a),

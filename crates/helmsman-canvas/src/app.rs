@@ -865,8 +865,13 @@ impl App {
                 let k = (area.width() / 1100.0).min(area.height() / 650.0).clamp(1.0, 3.5);
                 b.skipper_line(ui, &mut self.chrome, 12.0 * k + 3.0, Rect::NOTHING);
                 crate::editor::bottom(ui, &mut self.chrome, b);
+                // Lent for the frame: the controls are the box view's,
+                // which carries their traffic.
+                self.monitor.controls = Some(std::mem::take(&mut b.hmi));
+                self.monitor.token = b.node_token;
                 self.monitor
                     .show(ui, &b.state, &mut self.chrome, engineer, t, &map);
+                b.hmi = self.monitor.controls.take().unwrap_or_default();
             }
             (Screen::Monitor, Source::Sim) => {
                 let s = self.sim.get_or_insert_with(PlaygroundView::new);
