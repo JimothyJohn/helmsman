@@ -3880,3 +3880,68 @@ fn a_requirement_test_result_does_not_depend_on_the_simulations_default() {
     scans(&mut s, 3);
     assert_eq!(s.value("motor"), Some(b(true)));
 }
+
+/// A permissive word beside a feedback, fault or negating word is a
+/// sensor or an inhibit, not a permissive: it starts off. Real case:
+/// `run_fb`, the motor's running feedback (fixtures/design/bottling-line-2.md).
+#[test]
+fn a_permissive_word_next_to_a_feedback_fault_or_negating_word_starts_off() {
+    for name in [
+        "run_fb",
+        "run_feedback",
+        "run_fault",
+        "run_flt",
+        "run_fail",
+        "run_alarm",
+        "run_trip",
+        "run_status",
+        "run_sts",
+        "run_inhibit",
+        "enable_fb",
+        "auto_disable",
+        "run_block",
+        "run_ok",
+        "pump_run_fb",
+        "fb_run",
+    ] {
+        assert_eq!(start_value(&format!("{name} : BOOL;"), name), b(false), "{name}");
+    }
+    // The permissives themselves still start on.
+    for name in ["pump_run", "run_pump", "auto_mode", "enable"] {
+        assert_eq!(start_value(&format!("{name} : BOOL;"), name), b(true), "{name}");
+    }
+}
+
+/// An input the user never set takes the new build's start value, not the
+/// automatic TRUE the old build gave it.
+#[test]
+fn an_untouched_permissive_takes_the_new_builds_start_value_on_deploy_and_load() {
+    let on = "PROGRAM p\nVAR_INPUT enable : BOOL; END_VAR\nVAR_OUTPUT q : BOOL; END_VAR\nq := enable;\nEND_PROGRAM\n";
+    let off = on.replace("enable : BOOL;", "enable : BOOL := FALSE;");
+    for how in ["deploy", "set_source", "load"] {
+        let mut s = Session::new(on);
+        assert_eq!(s.value("enable"), Some(b(true)), "{how}: starts on");
+        scans(&mut s, 2);
+        match how {
+            "deploy" => assert!(s.deploy(&off).is_some()),
+            "set_source" => assert!(s.set_source(&off)),
+            _ => assert!(s.load(&off)),
+        }
+        assert_eq!(
+            s.value("enable"),
+            Some(b(false)),
+            "{how}: the new build says FALSE"
+        );
+        let p = s.inputs().find(|p| p.name == "ENABLE").expect("on the panel");
+        assert_eq!(p.value, b(false), "{how}: and so does the panel");
+    }
+    // A value the user set is still carried.
+    let mut s = Session::new(on);
+    assert!(s.set_input("enable", b(true)));
+    assert!(s.deploy(&off).is_some());
+    assert_eq!(
+        s.value("enable"),
+        Some(b(true)),
+        "a user-set value is carried by name"
+    );
+}
