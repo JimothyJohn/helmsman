@@ -2099,3 +2099,255 @@ fn r3_focus_and_text_stay_in_a_field_when_a_row_above_it_goes() {
         r.question()
     );
 }
+
+// ---- Round 4 (2026-12-13): the answers sit below where the control was,
+// and a late answer is not the next change's ----
+
+/// The page with `run_cmd` on at the Skipper and Turn off drawn.
+fn with_run_cmd_on(size: Vec2) -> Rig {
+    let mut r = Rig::new(size, true);
+    let (s, b) =
+        r.sk.call("PUT", "/api/registers/run_cmd", None, br#"{"value": true}"#);
+    assert_eq!(s, 200, "setup: {b}");
+    r.until("the page reads run_cmd on", 4.0, |r| {
+        r.app
+            .boxv
+            .as_ref()
+            .unwrap()
+            .hmi
+            .rows
+            .iter()
+            .any(|row| row.name == "run_cmd" && row.value == Some(crate::hmi::Val::Bool(true)))
+    });
+    r.frame(vec![]);
+    assert!(
+        row(&mut r, "run_cmd").contains("Turn off"),
+        "setup: {}",
+        row(&mut r, "run_cmd")
+    );
+    r
+}
+
+/// The writable controls of the fixture, each as the page to start from,
+/// its act key and what to type first.
+/// A control to try: what it is, its act key, and what to type first.
+type Writable = (&'static str, &'static str, Option<(&'static str, &'static str)>);
+
+fn writable() -> Vec<Writable> {
+    vec![
+        ("Set sp", "hmi act sp", Some(("sp", "5"))),
+        (
+            "Set fill_weight",
+            "hmi act fill_weight",
+            Some(("fill_weight", "120.5")),
+        ),
+        ("Set recipe", "hmi act recipe", Some(("recipe", "7"))),
+        ("Turn on", "hmi act run_cmd", None),
+        ("Turn off", "hmi act run_cmd", None),
+    ]
+}
+
+fn start(size: Vec2, what: &str, typed: Option<(&str, &str)>) -> Rig {
+    let mut r = if what == "Turn off" {
+        with_run_cmd_on(size)
+    } else {
+        Rig::new(size, true)
+    };
+    if let Some((name, v)) = typed {
+        r.type_in(name, v);
+    }
+    r
+}
+
+#[test]
+fn r4_slow_repeated_taps_where_the_control_was_never_answer() {
+    let mut bad = Vec::new();
+    for size in [PHONE, DESK] {
+        for (what, act, typed) in writable() {
+            if what == "Set fill_weight" || what == "Set recipe" {
+                continue; // sp is the short-named number
+            }
+            for n in [3, 5] {
+                for gap in [0.31, 0.7] {
+                    let mut r = start(size, what, typed);
+                    let at = r.reveal(act);
+                    taps_at(&mut r, at, n, gap);
+                    r.wait(1.0);
+                    let how = format!("{n} taps {gap} s apart on {what} at {} pt", size.x);
+                    if !r.sent.is_empty() {
+                        bad.push(format!("{how} sent {:?}", r.sent));
+                    } else if !r.asking() {
+                        bad.push(format!("{how} answered the question (it closed)"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+#[test]
+fn r4_yes_is_never_where_the_control_was() {
+    let mut bad = Vec::new();
+    for size in [PHONE, DESK] {
+        for (what, act, typed) in writable() {
+            let mut r = start(size, what, typed);
+            let at = r.reveal(act);
+            r.frame(vec![Event::PointerMoved(at)]);
+            let was = r.rect(act);
+            for pressed in [true, false] {
+                r.frame(vec![Event::PointerButton {
+                    pos: at,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                }]);
+            }
+            if !r.asking() {
+                r.frame(vec![]);
+            }
+            assert!(r.asking(), "setup: {what} at {} pt asks: {:?}", size.x, r.keys());
+            for k in ["hmi yes", "hmi no"] {
+                let o = r.rect(k).intersect(was);
+                if o.width() > 0.0 && o.height() > 0.0 {
+                    bad.push(format!(
+                        "{what} at {} pt: {k} {:?} overlaps where the control was {was:?}",
+                        size.x,
+                        r.rect(k)
+                    ));
+                }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+#[test]
+fn r4_after_set_at_the_bottom_of_the_view_the_answers_come_into_view_by_themselves() {
+    let mut bad = Vec::new();
+    for size in [PHONE, DESK] {
+        for (what, act, typed) in writable() {
+            let mut r = start(size, what, typed);
+            // Scrolled down just far enough: the control sits at the
+            // bottom of what the page shows.
+            r.reveal(act);
+            let gap = r.view().bottom() - r.rect(act).bottom();
+            if gap > 120.0 {
+                bad.push(format!(
+                    "setup: {what} at {} pt is {gap} pt above the bottom",
+                    size.x
+                ));
+                continue;
+            }
+            let at = r.rect(act).center();
+            taps_at(&mut r, at, 1, 0.0);
+            r.wait(0.5);
+            assert!(r.asking(), "setup: {what} asks");
+            let view = r.view();
+            for k in ["hmi yes", "hmi no"] {
+                if !view.contains_rect(r.rect(k)) {
+                    bad.push(format!(
+                        "{what} at {} pt: {k} {:?} is outside the view {view:?} with no scroll by the person",
+                        size.x,
+                        r.rect(k)
+                    ));
+                }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+/// The held writes of `name`, answered now: by the Skipper (`real`), or
+/// lost on the way back after the Skipper took them.
+fn release_writes(r: &mut Rig, name: &str, real: bool) {
+    let (mine, rest): (Vec<PReq>, Vec<PReq>) = std::mem::take(&mut r.held)
+        .into_iter()
+        .partition(|q| matches!(&q.call, PCall::Register(n) if n == name));
+    r.held = rest;
+    assert!(!mine.is_empty(), "setup: no held write of {name}");
+    for q in mine {
+        let a = r.to_skipper(&q);
+        let a = if real {
+            a
+        } else {
+            Answer {
+                status: 0,
+                retry_after: None,
+                body: NO_ANSWER.into(),
+            }
+        };
+        r.late.push((q.call, a));
+    }
+}
+
+#[test]
+fn r4_a_late_answer_to_a_change_given_up_on_is_not_the_next_changes() {
+    for real in [false, true] {
+        let mut r = asked_run_cmd(PHONE);
+        r.writes = Net::Hang;
+        r.yes();
+        let t_a = r.sent.last().expect("A sent").0;
+        while r.time < t_a + 12.0 {
+            r.frame(vec![]);
+        }
+        assert!(
+            r.said().contains("did not answer in 10 seconds"),
+            "setup: A given up: {}",
+            r.said()
+        );
+        r.type_in("fill_weight", "120.5");
+        r.tap("hmi act fill_weight");
+        r.yes();
+        let t_b = r.sent.last().unwrap().0;
+        assert_eq!(r.sent.len(), 2, "setup: {:?}", r.sent);
+        r.wait(0.5);
+        // A's answer arrives now.
+        release_writes(&mut r, "run_cmd", real);
+        r.wait(0.5);
+        let how = if real { "A's 200" } else { "A's lost answer" };
+        assert!(
+            r.said().contains("Sending"),
+            "after {how}, B is no longer Sending…: {}",
+            r.said()
+        );
+        r.tap("hmi act run_cmd");
+        assert!(
+            !r.asking(),
+            "after {how}, the controls are on while B is on its way"
+        );
+        if real {
+            let t = row(&mut r, "run_cmd");
+            assert!(
+                t.contains("run_cmd was changed."),
+                "after {how}: run_cmd's line is {t}"
+            );
+        }
+        // B keeps its own wait.
+        while r.time < t_b + 9.0 {
+            r.frame(vec![]);
+        }
+        assert!(
+            r.said().contains("Sending"),
+            "{how}: 9 s after B, not Sending…: {}",
+            r.said()
+        );
+        while r.time < t_b + 11.0 {
+            r.frame(vec![]);
+        }
+        let t = row(&mut r, "fill_weight");
+        assert!(
+            t.contains("The Skipper did not answer in 10 seconds, so it is not known whether fill_weight was changed."),
+            "{how}: 11 s after B: {t}"
+        );
+        // Then B's own answer: the truth.
+        release_writes(&mut r, "fill_weight", true);
+        r.wait(0.5);
+        let t = row(&mut r, "fill_weight");
+        assert!(
+            t.contains("fill_weight was changed."),
+            "{how}: after B's answer: {t}"
+        );
+        assert_eq!(r.sk.value("fill_weight").as_f64(), Some(120.5));
+    }
+}

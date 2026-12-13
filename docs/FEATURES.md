@@ -1438,7 +1438,11 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   has been up 0.6 s, so a double or triple tap on Set or Turn on never
   answers its own question; Cancel (`hmi no`) works at once and sends
   nothing, and the question closes by itself after 30 s and sends
-  nothing. A Turn on or off question closes when the value changes under
+  nothing. The question's words take the control's place, at least as
+  tall as it was, and Yes and Cancel are on the line below, so a tap
+  repeated where Set or Turn on was, at any pace, never lands on Yes;
+  when that line is past the bottom of the screen it comes into view by
+  itself. A Turn on or off question closes when the value changes under
   it; a number's does not. The number sent is the one the question
   shows: typed with more places than the value's `decimals`, it is
   rounded to them first (120.57 asks "Set fill_weight to 120.6 g?" and
@@ -1455,8 +1459,13 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   change still unanswered after 10 s ("Sending…", the controls off until
   then) is given up: "The Skipper did not answer in 10 seconds, so it is
   not known whether {name} was changed. Check its value here before you
-  try again.", the controls come back and the list is read again; an
-  answer arriving later replaces that line with what happened. A refused
+  try again.", the controls come back and the list is read again. A
+  change given up on is remembered until its own answer comes: that
+  answer never ends the wait of a change sent since (which keeps its
+  "Sending…", its controls off and its own 10 s), and when it says the
+  value was changed and nothing else is on its way for that value, the
+  line says so; an answer to the latest change replaces its line with
+  what happened. A refused
   token says the value is locked and to enter the token under Sign in;
   any other 4xx shows the Skipper's own words; any other status says
   "The Skipper answered with an error (HTTP {status}), so it is not
