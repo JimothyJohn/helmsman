@@ -605,6 +605,10 @@ The canvas must feel alive and professionally built. The theme basics stay
   or presses it, or takes a typed number (written on Enter). On a Pi, the same click **forces** the input, for an
   engineer only: the block shows FORCED in the warning colour, a banner
   lists every force with "release all", and forces end on logout or deploy.
+  In the simulation a BOOL input named like a run permissive (`run`, `enable`,
+  `en`, `auto`, `ready`, `permit`, `allow`, or with one of them as a `_` part)
+  starts on when its declaration gives no initial value (2026-12-13); `:= FALSE`
+  keeps it off, and the push-button names (`start`, `stop`) are never on.
 
 ## Show Changes (Nick, 2026-11-27)
 

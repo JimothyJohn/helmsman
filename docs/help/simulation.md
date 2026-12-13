@@ -35,6 +35,13 @@ there and the Log says so.
 One program runs in the page at a time. Opening or deploying another
 stops the one before.
 
+## Inputs
+
+A switch named like a run permissive, such as `run`, `enable`, `auto` or
+`ready`, starts on in the simulation when the program gives it no
+initial value, so a new program moves without a click. Give it
+`:= FALSE` to start it off. Start and stop stay push buttons that you press.
+
 ## Breakpoints
 
 Pick a block in the diagram and press <kbd>Shift</kbd> <kbd>F9</kbd> (or
