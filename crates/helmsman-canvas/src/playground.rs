@@ -325,6 +325,13 @@ fn momentary(name: &str) -> bool {
     .any(|w| n == *w || n.starts_with(&format!("{w}_")) || n.ends_with(&format!("_{w}")))
 }
 
+/// `_` parts that make a name a feedback, fault or negating signal
+/// (`run_fb`, `run_fault`, `auto_disable`): never a run permissive.
+const SENSING: [&str; 15] = [
+    "fb", "feedback", "fault", "flt", "fail", "alarm", "trip", "status", "sts", "inhibit", "disable",
+    "disabled", "block", "blocked", "ok",
+];
+
 /// Names that read as a run permissive: a toggle that lets the program
 /// run, which starts on in the simulation (Nick, 2026-12-13) so a new
 /// program moves without a click. Start and stop are push buttons and
@@ -335,12 +342,6 @@ fn permissive(name: &str) -> bool {
         return false;
     }
     let n = name.to_ascii_lowercase();
-    // A feedback, fault or negating part makes it a sensor or an inhibit
-    // (`run_fb`, `run_fault`, `auto_disable`), which starts off.
-    const SENSING: [&str; 15] = [
-        "fb", "feedback", "fault", "flt", "fail", "alarm", "trip", "status", "sts", "inhibit", "disable",
-        "disabled", "block", "blocked", "ok",
-    ];
     if n.split('_').any(|part| SENSING.contains(&part)) {
         return false;
     }
