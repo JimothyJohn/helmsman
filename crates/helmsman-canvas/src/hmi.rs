@@ -228,6 +228,30 @@ pub struct Ask {
     at: f64,
     /// It has been drawn once, and brought into view then.
     seen: bool,
+    /// How tall the control it took the place of was drawn.
+    tall: f32,
+    /// Where across the screen the button that opened it was.
+    across: egui::Rangef,
+}
+
+/// Where Yes and Cancel start on a line `row` wide, clear of `was`, the
+/// span of the button that opened the question: both right of it, else
+/// one each side, else both left. A line too narrow for any of those
+/// keeps them at the right, a line below where the button was.
+fn places(row: egui::Rangef, was: egui::Rangef, yes: f32, no: f32, gap: f32) -> (f32, f32) {
+    let right = row.max - (was.max + gap).max(row.min);
+    let left = (was.min - gap).min(row.max) - row.min;
+    if yes + gap + no <= right {
+        (row.max - yes, row.max - yes - gap - no)
+    } else if yes <= right && no <= left {
+        (row.max - yes, row.min)
+    } else if no <= right && yes <= left {
+        (row.min, row.max - no)
+    } else if yes + gap + no <= left {
+        (row.min + no + gap, row.min)
+    } else {
+        (row.max - yes, row.max - yes - gap - no)
+    }
 }
 
 /// What the last change came to, for the line in its row.
@@ -432,7 +456,7 @@ impl Hmi {
         self.rows.iter().any(|r| r.write != Write::No)
     }
 
-    fn open(&mut self, row: &Row, value: Json, text: String, yes: &'static str, now: f64) {
+    fn open(&mut self, row: &Row, value: Json, text: String, yes: &'static str, now: f64, was: egui::Rect) {
         self.wants.remove(&row.name);
         self.ask = Some(Ask {
             name: row.name.clone(),
@@ -442,6 +466,8 @@ impl Hmi {
             from: row.value,
             at: now,
             seen: false,
+            tall: was.height(),
+            across: was.x_range(),
         });
     }
 
@@ -549,50 +575,79 @@ impl Hmi {
         let t = theme(ui);
         let size = (18.0 * k).max(MIN_TEXT);
         let Some(q) = self.ask.clone() else { return };
-        // The question takes the place of the control, at least as tall
-        // as it was, and its answers go on the line below: no tap meant
-        // for Set or Turn on, however often repeated, lands on Yes.
-        ui.allocate_ui_with_layout(
-            egui::vec2(ui.available_width(), TAP * k),
-            egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true),
-            |ui| {
-                ui.set_min_height(TAP * k);
-                ui.label(RichText::new(&q.text).size(size).color(t.fg));
-            },
-        );
-        let answers = ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 10.0 * k;
-            let tall = egui::vec2(0.0, TAP * k);
-            // Yes takes no press until the question has been up a
-            // moment: by tap or by key, the press that opened it and the
-            // one after a double tap are not an answer.
-            let left = YES_AFTER - (now - q.at);
-            if left > 0.0 {
-                ui.ctx()
-                    .request_repaint_after(std::time::Duration::from_secs_f64(left));
-            }
-            let yes = ui
-                .add_enabled(
-                    left <= 0.0,
-                    egui::Button::new(RichText::new(q.yes).size(size)).min_size(tall),
-                )
-                .tip("Sends the change to the Skipper. It is listed there with this screen's address.");
-            chrome.hit("hmi yes", yes.rect);
-            let no = ui
-                .add(egui::Button::new(RichText::new("Cancel").size(size)).min_size(tall))
-                .tip("Leaves the value as it is.");
-            chrome.hit("hmi no", no.rect);
-            if yes.clicked() {
-                self.send(now);
-            } else if no.clicked() {
-                self.ask = None;
-            }
+        // The question takes the place of the control, as tall as it
+        // was drawn, and its answers go on the line below: Yes is not
+        // where Set or Turn on was.
+        let was = q.tall.max(TAP * k);
+        let top = ui.cursor().top();
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(&q.text).size(size).color(t.fg));
         });
+        // Measured, not assumed: the answers start no higher than the
+        // control's lower edge was.
+        let short = top + was - ui.cursor().top();
+        if short > 0.0 {
+            ui.add_space(short);
+        }
+        // Neither answer is drawn across from the button that opened the
+        // question either: a tap repeated there lands on nothing, however
+        // the page has scrolled under it.
+        let pad = ui.spacing().button_padding.x * 2.0;
+        let wide = |ui: &egui::Ui, text: &str| {
+            egui::WidgetText::from(RichText::new(text).size(size))
+                .into_galley(
+                    ui,
+                    Some(egui::TextWrapMode::Extend),
+                    f32::INFINITY,
+                    egui::TextStyle::Button,
+                )
+                .size()
+                .x
+                + pad
+        };
+        let (yes_w, no_w) = (wide(ui, q.yes), wide(ui, "Cancel"));
+        let gap = 10.0 * k;
+        let (row, _) =
+            ui.allocate_exact_size(egui::vec2(ui.available_width(), TAP * k), egui::Sense::hover());
+        let (yes_x, no_x) = places(row.x_range(), q.across, yes_w, no_w, gap);
+        let at = |x: f32, w: f32| egui::Rect::from_min_size(egui::pos2(x, row.top()), egui::vec2(w, TAP * k));
+        // Yes takes no press until the question has been up a moment: by
+        // tap or by key, the press that opened it and the one after a
+        // double tap are not an answer.
+        let left = YES_AFTER - (now - q.at);
+        if left > 0.0 {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_secs_f64(left));
+        }
+        let yes_at = at(yes_x, yes_w);
+        let yes = ui
+            .scope_builder(egui::UiBuilder::new().max_rect(yes_at), |ui| {
+                ui.add_enabled(
+                    left <= 0.0,
+                    egui::Button::new(RichText::new(q.yes).size(size)).min_size(yes_at.size()),
+                )
+            })
+            .inner
+            .tip("Sends the change to the Skipper. It is listed there with this screen's address.");
+        chrome.hit("hmi yes", yes.rect);
+        let no_at = at(no_x, no_w);
+        let no = ui
+            .scope_builder(egui::UiBuilder::new().max_rect(no_at), |ui| {
+                ui.add(egui::Button::new(RichText::new("Cancel").size(size)).min_size(no_at.size()))
+            })
+            .inner
+            .tip("Leaves the value as it is.");
+        chrome.hit("hmi no", no.rect);
+        if yes.clicked() {
+            self.send(now);
+        } else if no.clicked() {
+            self.ask = None;
+        }
         // The answers are a line lower than the control was: on a screen
         // where that is past the edge, they come into view by themselves.
         if let Some(q) = self.ask.as_mut().filter(|q| !q.seen) {
             q.seen = true;
-            answers.response.scroll_to_me(None);
+            ui.scroll_to_rect(row.expand(12.0 * k), None);
         }
     }
 
@@ -617,11 +672,12 @@ impl Hmi {
                 .tip("Asks first; nothing changes until you answer.");
             chrome.hit(format!("hmi act {name}"), b.rect);
             if b.clicked() {
-                self.open(row, json!(!on), format!("Turn {name} {to}?"), yes, now);
+                self.open(row, json!(!on), format!("Turn {name} {to}?"), yes, now, b.rect);
             }
             return;
         }
         let mut set = false;
+        let mut was = egui::Rect::NOTHING;
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 10.0 * k;
             let draft = self.drafts.entry(name.clone()).or_default();
@@ -647,12 +703,20 @@ impl Hmi {
                 .tip("Asks first; nothing changes until you answer.");
             chrome.hit(format!("hmi act {name}"), b.rect);
             set |= b.clicked();
+            was = b.rect;
         });
         if set {
             let text = self.drafts.get(name).cloned().unwrap_or_default();
             match row.typed(&text) {
                 Ok((value, shown)) => {
-                    self.open(row, value, format!("Set {name} to {shown}?"), "Yes, set it", now);
+                    self.open(
+                        row,
+                        value,
+                        format!("Set {name} to {shown}?"),
+                        "Yes, set it",
+                        now,
+                        was,
+                    );
                 }
                 Err(want) => {
                     self.wants.insert(name.clone(), want);
