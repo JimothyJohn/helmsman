@@ -2746,9 +2746,19 @@ Nick, 2026-12-13: "build out the skipper registry and io map easily so that an H
 - [ ] **HMI 3: the Monitor is the HMI** — controls generated from the catalogue (a button for a command bit, a field with its limits for a setpoint, a confirm step), the engineer picks, orders and names what shows, the layout saved with the project so every phone gets it; "share this value" in the map editor picks the next free address.
   depends: hmi-json-writes
   result: an operator runs the machine from a phone with no panel on it
+  note: 2026-12-13 the first slice is built (feat/hmi-monitor-controls, crates/helmsman-canvas/src/hmi.rs): a Controls section on the Monitor of a page that watches a Skipper, every value it may change (a locked one only with the Skipper's token), a question before each change whose Yes waits 0.6 s, a list that goes old after 5 s and a change given up on after 10 s. Driven in a headless browser against helmsman-nodesim, not on a phone and not against a board. Not built: picking, ordering and naming what shows, saved with the project; "share this value"; where the Controls sit (at desk size they are below the signals and need a scroll); an open Stop on the Monitor for someone not signed in; the box's side (`hmi-box-open-controls`).
   est: 20h
   difficulty: high
   id: hmi-monitor-controls
+  asked: 2026-12-13
+  by: claude-session
+
+- [ ] **A Skipper serves four connections, and each open page holds one** — the P4 takes 4 HTTP connections at a time (`server::CONNECTIONS`) and a page's values stream keeps one open for good (docs/EDGE.md). With the Monitor as the HMI, three phones leave one connection for every read and write of all three, and a fourth phone gets nothing: its Controls say the values are old. The browser smoke already shows requests refused for want of a connection on the stand-in (12 on 2026-12-13). Measure what a P4 can hold, then raise the count or have a page give its stream up when it is not on show, and make a page that cannot get a connection say that is why.
+  depends: hmi-monitor-controls
+  result: the number of phones a Skipper serves as HMIs is known, written down and enough for a machine with several operators
+  est: 6h
+  difficulty: med
+  id: skipper-connections-for-phones
   asked: 2026-12-13
   by: claude-session
 

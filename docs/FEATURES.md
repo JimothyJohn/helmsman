@@ -1536,6 +1536,80 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   the same rules against replies shaped after docs/accounts-protocol.md,
   run in CI); in the browser, `scripts/playground-accounts-smoke.py`.
 
+- **The Monitor changes a Skipper's shared values, asking first**
+  (card `hmi-monitor-controls`, Nick 2026-12-13: a phone on the plant
+  network in place of a physical HMI). Journey: put the `share` lines of
+  the HMI row above in a Skipper's I/O list (`fill_weight` 50 to 500 g,
+  `run_cmd` a coil, `recipe` locked) with a program that takes them as
+  inputs, and open the page on the Skipper (`?box=ORIGIN&monitor`) on a
+  phone. While the Monitor shows the Skipper, the page reads `GET
+  /api/registers` about once a second, and never off the Monitor or on a
+  box that is not a Skipper. Under Controls, a value the Skipper lets the
+  page write (`write` `open`, or `token` with the token held) is a row
+  (`hmi {name}`): a BOOL has Turn on or Turn off (`hmi act {name}`), a
+  number a field (`hmi field {name}`) and Set (`hmi act {name}`). A value
+  the program writes, or one of a kind other than BOOL, INT and REAL, is
+  no control. Nothing is sent by a tap or a key on
+  them: each asks ("Turn run_cmd on?", "Set fill_weight to 120.5 g?"),
+  and only Yes (`hmi yes`) sends `PUT /api/registers/{name}` with the
+  value asked about, once. Yes takes no tap or key until the question
+  has been up 0.6 s, so a double or triple tap on Set or Turn on never
+  answers its own question; Cancel (`hmi no`) works at once and sends
+  nothing, and the question closes by itself after 30 s and sends
+  nothing. The question's words take the control's place, at least as
+  tall as it was, and Yes and Cancel are on the line below, so a tap
+  repeated where Set or Turn on was, at any pace, never lands on Yes;
+  when that line is past the bottom of the screen it comes into view by
+  itself. A Turn on or off question closes when the value changes under
+  it; a number's does not. The number sent is the one the question
+  shows: typed with more places than the value's `decimals`, it is
+  rounded to them first (120.57 asks "Set fill_weight to 120.6 g?" and
+  sends 120.6), and without `decimals` it is the 32-bit value's shortest
+  text; the limits are judged on that number. A number outside the
+  row's limits, not a number, or one 32 bits cannot hold is refused on
+  the page ("Enter a number from 50.0 to 500.0 g.") and nothing is sent;
+  the line goes when the field's text changes. Without
+  the token, a locked value says "The engineer changes this, signed in
+  with the Skipper's token (Sign in, top right)." and offers no way to
+  change it. The answer is drawn in the value's row: "{name} was
+  changed."; no answer says the Skipper did not answer and that it is
+  not known whether the value changed, never that nothing changed. A
+  change still unanswered after 10 s ("Sending…", the controls off until
+  then) is given up: "The Skipper did not answer in 10 seconds, so it is
+  not known whether {name} was changed. Check its value here before you
+  try again.", the controls come back and the list is read again. A
+  change given up on is remembered until its own answer comes: that
+  answer never ends the wait of a change sent since (which keeps its
+  "Sending…", its controls off and its own 10 s), and when it says the
+  value was changed and nothing else is on its way for that value, the
+  line says so; when it is the Skipper's refusal (a 401's locked words,
+  a 409 or 422 in the Skipper's own words) the line says that instead,
+  and a late no-answer leaves "not known". A phone that sleeps after
+  Yes ends on the refusal it finds queued. Until that answer comes, or
+  10 s after the give-up at the latest, that value's control takes no
+  tap or key (other values' controls work) and its row says "Waiting
+  for the Skipper's answer to the last change.", so a second try is never confused with the first: its
+  200 reads "{name} was changed." and the first's late answer is never
+  shown as its result; an answer to the latest change replaces its line with
+  what happened. A refused
+  token says the value is locked and to enter the token under Sign in;
+  any other 4xx shows the Skipper's own words; any other status says
+  "The Skipper answered with an error (HTTP {status}), so it is not
+  known whether {name} was changed. Check its value here before you try
+  again." One tap or
+  key press never both asks and answers, and Tab with Enter or Space
+  reaches every button. The rows fit a 390 pt phone and the desk, with
+  taps of 44 pt and text of 16 pt, and leave the side panels their
+  width. Registers that stop arriving are asked for again within 15 s,
+  and an old value never looks live: when the Skipper stops answering,
+  or its register list was last answered more than 5 s ago, the Controls
+  say the values are old, an open question closes and nothing is sent;
+  they come back once the list is answered again. Leaving the Monitor
+  drops the list: back on it, no Controls show until a list is
+  answered. A field keeps its focus and text when a row above it comes
+  or goes. Not covered: light mode, and a real phone against a board. Tests: `box_projects_tests::hmi_controls_tests`
+  (the page against a running `helmsman-nodesim`).
+
 ## The Account page (the site)
 
 A page of the site (docs/account/, reached from the Account entry of the

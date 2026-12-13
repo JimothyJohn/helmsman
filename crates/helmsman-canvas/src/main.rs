@@ -92,6 +92,7 @@ mod glyph_lib;
 mod glyphs;
 mod help;
 mod history_ui;
+mod hmi;
 mod hotkeys;
 mod icons;
 mod install_review;

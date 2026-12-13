@@ -11115,3 +11115,8 @@ mod simulated_device_tests;
 // ---- Enter stops only the simulation, not a box (Nick, 2026-12-12) ----
 
 mod enter_stop_tests;
+
+// ---- The Monitor's controls over a Skipper's shared values (Nick,
+// 2026-12-13) ----
+
+mod hmi_controls_tests;

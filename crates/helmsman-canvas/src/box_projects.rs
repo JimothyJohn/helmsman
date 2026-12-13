@@ -140,6 +140,12 @@ pub enum PCall {
     /// `PUT /api/signals/{name}`: a placeholder (`sim`) input set, on the
     /// watched box or Skipper.
     SetSim(String),
+    /// `GET /api/registers` of the watched Skipper: the values it shares
+    /// (the Monitor's controls, `hmi.rs`).
+    Registers,
+    /// `PUT /api/registers/{name}` to the watched Skipper: one shared
+    /// value changed from the Monitor.
+    Register(String),
     /// `GET /api/node` of the watched Skipper: its uptime and wall time.
     NodeInfo,
     /// `PUT /api/time` to the watched Skipper: the browser's time.
@@ -260,6 +266,8 @@ impl PCall {
                 | Self::NodeRecheck
                 | Self::NodeListAfter(_)
                 | Self::SetSim(_)
+                | Self::Registers
+                | Self::Register(_)
                 | Self::NodeInfo
                 | Self::SetTime
         )
@@ -4018,6 +4026,8 @@ impl BoxProjects {
             | PCall::DropPaneLayout(_)
             | PCall::NodeMap(_)
             | PCall::NodeInfo
+            | PCall::Registers
+            | PCall::Register(_)
             | PCall::NodeSource(..)
             | PCall::Control(..)
             | PCall::SetTime
