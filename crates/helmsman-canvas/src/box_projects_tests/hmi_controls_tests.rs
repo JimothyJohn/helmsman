@@ -309,6 +309,8 @@ struct Rig {
     others: Vec<String>,
     /// The values stream stays open and says nothing.
     quiet: bool,
+    /// The page time of every register read the Skipper answered.
+    answered: Vec<f64>,
 }
 
 impl Rig {
@@ -370,6 +372,7 @@ impl Rig {
             heard: 0.0,
             others: Vec::new(),
             quiet: false,
+            answered: Vec::new(),
         };
         r.frame(vec![]);
         r.frame(vec![]);
@@ -459,6 +462,9 @@ impl Rig {
             let a = match q.call {
                 PCall::Registers => {
                     self.read_times.push(now);
+                    if self.reads == Net::Up {
+                        self.answered.push(now);
+                    }
                     self.over(self.reads, q)
                 }
                 PCall::Register(_) => {
@@ -703,16 +709,19 @@ impl Rig {
         }
     }
 
-    /// The hit key whose rect holds the focused widget, if any.
+    /// The hit key that is the focused widget itself (its rect, within
+    /// half a point), if any. A widget whose centre merely lies inside a
+    /// hit is another widget: a control under the bottom panel shares
+    /// its screen area with that panel's buttons.
     fn focused(&self) -> Option<String> {
         let id = self.ctx.memory(egui::Memory::focused)?;
         let r = self.ctx.read_response(id)?.rect;
+        let near = |a: Rect, b: Rect| (a.min - b.min).length() <= 0.5 && (a.max - b.max).length() <= 0.5;
         self.app
             .chrome
             .hits
             .iter()
-            .filter(|(k, h)| k.starts_with("hmi") && h.expand(1.0).contains(r.center()))
-            .min_by(|a, b| a.1.area().total_cmp(&b.1.area()))
+            .find(|(k, h)| k.starts_with("hmi") && near(*h, r))
             .map(|(k, _)| k.clone())
     }
 
@@ -1505,15 +1514,16 @@ fn controls_text(r: &Rig) -> String {
         .map_or_else(String::new, |k| all[k..].to_string())
 }
 
-/// Whether the Controls section says its values are not current.
+/// Whether the page says the controls' values are not current. Read off
+/// the whole page, since the line saying so may sit above the rows in
+/// view; the live setups check it is not said of live values.
 fn says_old(r: &Rig) -> bool {
-    let t = controls_text(r).to_lowercase();
+    let t = r.said().to_lowercase();
     [
-        "old",
+        "values are old",
         "not current",
         "out of date",
         "not been read",
-        "last read",
         "stale",
     ]
     .iter()
@@ -1584,4 +1594,91 @@ fn h8_with_the_whole_skipper_silent_the_controls_say_old_and_send_nothing() {
     );
     let sent = try_turn_on(&mut r);
     assert_eq!(sent, Vec::new(), "a silent Skipper's old value was written");
+}
+
+/// The page with its register list last answered at the returned page
+/// time, and no read answered after it (each one hangs).
+fn last_answered(size: Vec2) -> (Rig, f64) {
+    let mut r = Rig::new(size, true);
+    r.wait(1.5);
+    let n = r.answered.len();
+    r.until("a fresh answer", 3.0, |r| r.answered.len() > n);
+    r.reads = Net::Hang;
+    let t = *r.answered.last().unwrap();
+    (r, t)
+}
+
+/// Frames until page time `t`.
+fn wait_until(r: &mut Rig, t: f64) {
+    while r.time < t {
+        r.frame(vec![]);
+    }
+}
+
+#[test]
+fn h8_a_list_answered_4_s_ago_is_live_and_6_s_ago_is_old_and_sends_nothing() {
+    let (mut r, t) = last_answered(PHONE);
+    wait_until(&mut r, t + 4.0);
+    r.reveal("hmi fill_weight");
+    assert!(
+        !says_old(&r),
+        "a list answered 4 s ago is called old: {}",
+        controls_text(&r)
+    );
+    r.tap("hmi act run_cmd");
+    assert!(
+        r.asking(),
+        "4 s after the last answer Turn on does not ask: {}",
+        controls_text(&r)
+    );
+    r.tap("hmi no");
+    wait_until(&mut r, t + 6.0);
+    r.reveal("hmi fill_weight");
+    assert!(
+        says_old(&r),
+        "a list answered 6 s ago is not called old: {}",
+        controls_text(&r)
+    );
+    let sent = try_turn_on(&mut r);
+    assert!(!r.asking(), "Turn on on an old list asked");
+    assert_eq!(sent, Vec::new(), "an old list's Turn on wrote");
+    assert_eq!(r.sk.value("run_cmd"), Json::Bool(false));
+}
+
+#[test]
+fn h8_an_open_question_closes_when_the_list_goes_old_and_sends_nothing() {
+    let (mut r, t) = last_answered(DESK);
+    r.tap("hmi act run_cmd");
+    assert!(r.asking(), "setup");
+    wait_until(&mut r, t + 6.5);
+    assert!(
+        !r.asking(),
+        "the question stayed up over an old list: {}",
+        controls_text(&r)
+    );
+    r.wait(1.0);
+    assert_eq!(r.sent, Vec::new(), "the question closed by the old list wrote");
+    assert_eq!(r.sk.value("run_cmd"), Json::Bool(false));
+}
+
+#[test]
+fn h8_controls_come_back_when_the_list_is_answered_again() {
+    let (mut r, t) = last_answered(PHONE);
+    wait_until(&mut r, t + 8.0);
+    r.reveal("hmi fill_weight");
+    assert!(says_old(&r), "setup: {}", controls_text(&r));
+    r.reads = Net::Up;
+    // The hung read is asked again within 15 s of being sent.
+    r.until("the list is current again", 17.0, |r| !says_old(r));
+    r.tap("hmi act run_cmd");
+    assert!(
+        r.asking(),
+        "a current list again, and Turn on does not ask: {}",
+        controls_text(&r)
+    );
+    r.tap("hmi yes");
+    r.until("run_cmd is on at the Skipper", 5.0, |r| {
+        r.sk.value("run_cmd") == Json::Bool(true)
+    });
+    assert_eq!(r.sent.len(), 1, "{:?}", r.sent);
 }
