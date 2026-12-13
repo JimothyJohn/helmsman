@@ -96,12 +96,6 @@ so.</p>
 
 <p>One program runs in the page at a time. Opening or deploying another
 stops the one before.</p>
-<h2 id="inputs">Inputs</h2>
-<p>A switch named like a run permissive, such as <code>run</code>,
-<code>enable</code>, <code>auto</code> or <code>ready</code>, starts on
-in the simulation when the program gives it no initial value, so a new
-program moves without a click. Give it <code>:= FALSE</code> to start it
-off. Start and stop stay push buttons that you press.</p>
 <h2 id="breakpoints">Breakpoints</h2>
 <p>Pick a block in the diagram and press <kbd>Shift</kbd> <kbd>F9</kbd>
 (or <strong>Edit › Breakpoint</strong>): a red dot marks it. The next
@@ -142,14 +136,18 @@ name, so <code>slew</code> does not find the <code>slew</code> inside
 <code>slews</code>; press it to find text wherever it occurs.
 <kbd>Esc</kbd> closes the box and leaves the match selected in the
 editor. It works the same on a box's code.</p>
-<h2 id="inputs-1">Inputs</h2>
+<h2 id="inputs">Inputs</h2>
 <p>Every input of the program has a control: on the diagram, where the
 program reads it, or in the I/O panel for the ones the diagram does not
 show.</p>
 <ul>
 <li>A BOOL input the program reads once in a while is a
 <strong>switch</strong>: click to flip. It shows TRUE in green, FALSE in
-red.</li>
+red. A switch named like a run permissive, such as <code>run</code>,
+<code>enable</code> or <code>auto</code>, starts on when the program
+gives it no initial value, so a new program moves without a click;
+<code>:= FALSE</code> starts it off. A name with a feedback or fault
+part, such as <code>run_fb</code>, is a signal and starts off.</li>
 <li>A BOOL input the program reads as a button (<code>start_pb</code>,
 <code>stop_pb</code>, <code>ack_pb</code>) is a <strong>push
 button</strong>: on while you hold it.</li>
