@@ -123,12 +123,23 @@ fn put(sim: &Sim, name: &str, body: &str, token: Option<&str>) -> Reply {
 /// The same, with an `Authorization` header as written (or none).
 #[track_caller]
 fn put_auth(sim: &Sim, name: &str, body: &str, auth: &str) -> Reply {
+    send(sim, "PUT", &format!("/api/registers/{name}"), auth, body)
+}
+
+/// A request with `head` (whole header lines, each ending CRLF) as
+/// written, and a JSON body.
+#[track_caller]
+fn send(sim: &Sim, method: &str, path: &str, head: &str, body: &str) -> Reply {
     let raw = format!(
-        "PUT /api/registers/{name} HTTP/1.1\r\nHost: skipper\r\n{auth}Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+        "{method} {path} HTTP/1.1\r\nHost: skipper\r\n{head}Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
         body.len()
     );
-    try_raw(sim.api, raw.as_bytes())
-        .unwrap_or_else(|| panic!("no reply to PUT {name} with {auth:?}; it said:\n{}", sim.said()))
+    try_raw(sim.api, raw.as_bytes()).unwrap_or_else(|| {
+        panic!(
+            "no reply to {method} {path} with {head:?}; it said:\n{}",
+            sim.said()
+        )
+    })
 }
 
 /// `{"value": v}`.
@@ -581,6 +592,12 @@ fn a_hostile_body_is_400_and_neither_written_nor_logged() {
         let token = (*name == "recipe").then_some(TOKEN);
         refused(&put(&sim, name, body, token), 400, &format!("{name} {body:?}"));
     }
+    // What the engineer is told: the shape the body must have.
+    let e = refused(&put(&sim, "fill_weight", "{}", None), 400, "{}");
+    assert!(
+        e.contains(r#"{"value": ...}"#) && e.contains("true, false or a number"),
+        "{e:?}"
+    );
     // Not UTF-8.
     let raw = request(
         "PUT",
@@ -806,22 +823,23 @@ fn a_repeated_locked_attempt_is_one_row() {
     assert_eq!(held(&sim, "recipe"), json!(0));
 
     // docs/EDGE.md: one row for an address and a value; a different
-    // value is a different row, and a repeat counts on its own row. The
-    // order of rows seen in one millisecond is write_log.rs's
-    // `a_repeat_in_the_same_millisecond_still_becomes_the_newest`.
+    // value is a different row, and a repeat counts on its own row and
+    // becomes the newest. These come within a millisecond or two of each
+    // other, which write_log.rs's
+    // `a_repeat_in_the_same_millisecond_still_becomes_the_newest` holds
+    // without the timing.
     for v in [8, 9, 8, 7] {
         refused(&put(&sim, "recipe", &value(v), None), 401, &v.to_string());
     }
     let l = log(&sim);
-    let mut rows: Vec<_> = l
+    let rows: Vec<_> = l
         .iter()
         .map(|e| (e["values"][0].as_i64(), e["times"].as_u64()))
         .collect();
-    rows.sort_unstable();
     assert_eq!(
         rows,
         [(Some(7), Some(7)), (Some(8), Some(2)), (Some(9), Some(1))],
-        "{l:?}"
+        "newest first, a repeat the newest even within one millisecond: {l:?}"
     );
 }
 
@@ -870,16 +888,10 @@ fn a_repeated_value_key_is_read_as_its_last() {
     );
 }
 
-/// docs/EDGE.md: a whole number may be sent as `12`, `12.0` or `1.2e1`.
-/// In each integer format, a whole float at the format's edges is the
-/// whole number; one that is not whole or does not fit is a 400 naming
-/// the format's range, never rounded or wrapped; one outside `min=` and
-/// `max=` is a 422 as its integer would be.
-#[test]
-fn a_whole_number_may_be_sent_as_a_float_in_each_int_format() {
-    let sim = fill().start_running();
-    // (share, sent, Some(held after) for a 200, else the status)
-    let cases: &[(&str, &str, Result<i64, u16>)] = &[
+/// For [`a_whole_number_may_be_sent_as_a_float_in_each_int_format`]:
+/// (share, sent, `Ok(held after)` for a 200, else `Err(status)`).
+fn whole_float_cases() -> &'static [(&'static str, &'static str, Result<i64, u16>)] {
+    &[
         ("u16free", "7.0", Ok(7)),
         ("u16free", "7e0", Ok(7)),
         ("u16free", "0.7e1", Ok(7)),
@@ -924,7 +936,18 @@ fn a_whole_number_may_be_sent_as_a_float_in_each_int_format() {
         ("u32v", "4294967296.0", Err(400)),
         ("u32v", "-1.0", Err(400)),
         ("u32v", "1e300", Err(400)),
-    ];
+    ]
+}
+
+/// docs/EDGE.md: a whole number may be sent as `12`, `12.0` or `1.2e1`.
+/// In each integer format, a whole float at the format's edges is the
+/// whole number; one that is not whole or does not fit is a 400 naming
+/// the format's range, never rounded or wrapped; one outside `min=` and
+/// `max=` is a 422 as its integer would be.
+#[test]
+fn a_whole_number_may_be_sent_as_a_float_in_each_int_format() {
+    let sim = fill().start_running();
+    let cases = whole_float_cases();
     for (name, sent, want) in cases {
         let before = held(&sim, name);
         let body = format!("{{\"value\":{sent}}}");
@@ -949,6 +972,21 @@ fn a_whole_number_may_be_sent_as_a_float_in_each_int_format() {
                 assert_eq!(held(&sim, name), before, "{what}: changed");
             }
         }
+    }
+    // A refusal gives the share's name and its format's range.
+    for (name, sent, range) in [
+        ("u16free", "7.5", "0 to 65535"),
+        ("s16free", "-1.5", "-32768 to 32767"),
+        ("i32sw", "0.5", "-2147483648 to 2147483647"),
+        ("u32v", "-1.0", "0 to 4294967295"),
+    ] {
+        let e = refused(
+            &put(&sim, name, &format!("{{\"value\":{sent}}}"), None),
+            400,
+            name,
+        );
+        let want = format!("{name} takes a whole number from {range}");
+        assert!(e.contains(&want), "{e:?} lacks {want:?}");
     }
     // The program reads the whole number: i32sw drives i32out, s16
     // drives s16out.
@@ -1124,6 +1162,20 @@ fn the_register_list_says_what_each_value_holds_and_how_it_is_written() {
     wait_held(&sim, "run_cmd", true);
     written(&put(&sim, "recipe", &value(65535), Some(TOKEN)), "recipe");
     wait_held(&sim, "recipe", 65535);
+    // A real reads as the shortest text of its f32, as the write log
+    // shows it: 60.1 reads 60.1, not the f32 widened (60.099998474121094).
+    for (name, v) in [
+        ("fill_weight", 60.1),
+        ("tenth", 0.1),
+        ("tenth", -3.4e38),
+        ("fill_weight", 123.456),
+    ] {
+        written(&put(&sim, name, &value(v), None), name);
+        wait_held(&sim, name, v);
+        assert_eq!(held(&sim, name), json!(v), "{name}: the shortest text");
+        let l = log(&sim);
+        assert_eq!(l[0]["values"], json!([v]), "{name}: as the log shows it");
+    }
 
     // A program that takes none of them: nothing is written any more.
     let r = sim.deploy("bare", BARE);
@@ -1186,4 +1238,187 @@ fn a_stop_needs_no_token_and_run_and_restart_still_do() {
     }
     assert_eq!(sim.boots(), before, "no restart");
     assert_eq!(log(&sim), Vec::<Value>::new());
+}
+
+// ------------------------------------------------- a request from a page
+
+/// What a browser adds to a request a page on another site sends: its
+/// `Origin`, in each way it can be written. None carries the header
+/// Helmsman's own page sends, nor a valid token.
+const FOREIGN: [&str; 8] = [
+    "Origin: http://evil.example\r\n",
+    "Origin: null\r\n",
+    "Origin: \r\n",
+    "origin: http://evil.example\r\n",
+    "ORIGIN: http://evil.example\r\n",
+    "Origin: http://evil.example\r\nX-Helmsman: 1\r\n",
+    "Origin: http://evil.example\r\nX-Helmsman-Requests: 1\r\n",
+    "Origin: http://evil.example\r\nAuthorization: Bearer tok-7f3a91c3\r\n",
+];
+
+/// docs/EDGE.md (after the open Stop): a request with no token that names
+/// a page's `Origin` is acted on only with `X-Helmsman-Request: 1`; else
+/// 403 and nothing is changed. Asserts the 403.
+#[track_caller]
+fn turned_away(r: &Reply, what: &str) {
+    refused(r, 403, what);
+}
+
+/// A Stop from another page with no token is 403 and the program runs
+/// on; with Helmsman's header, the token, or no `Origin` it stops.
+#[test]
+fn a_tokenless_stop_from_another_page_is_turned_away_and_the_program_runs_on() {
+    let sim = fill().start_running();
+    for head in FOREIGN {
+        for name in ["fill", "nobody"] {
+            let r = send(&sim, "POST", &format!("/api/modules/{name}/stop"), head, "");
+            turned_away(&r, &format!("stop {name} with {head:?}"));
+        }
+    }
+    let before = sim.scans();
+    sim.wait_scans(10);
+    let s = sim.state();
+    assert_eq!(s["run"], "running", "{s}");
+    assert!(sim.scans() >= before + 10, "it scans on");
+    assert_eq!(sim.stopped(), Value::Null, "no stop recorded");
+
+    for head in [
+        "Origin: http://evil.example\r\nX-Helmsman-Request: 1\r\n",
+        "Origin: null\r\nx-helmsman-request: 1\r\n",
+        "ORIGIN: http://evil.example\r\nX-HELMSMAN-REQUEST: 1\r\n",
+        "Origin: http://evil.example\r\nAuthorization: Bearer tok-7f3a91c2\r\n",
+        "Origin: http://evil.example\r\nAuthorization: Bearer wrong\r\nX-Helmsman-Request: 1\r\n",
+        "",
+        "Authorization: Bearer wrong\r\n",
+    ] {
+        let r = send(&sim, "POST", "/api/modules/fill/stop", head, "");
+        assert_eq!(r.status, 200, "{head:?}: {}", r.text());
+        sim.wait_run("stopped");
+        sim.run("fill");
+    }
+}
+
+/// Run and Restart are as they were: the token, whatever the `Origin`.
+#[test]
+fn run_and_restart_from_a_page_still_take_the_token() {
+    let sim = fill().start();
+    for action in ["run", "restart"] {
+        for head in [
+            "Origin: http://evil.example\r\n",
+            "Origin: http://evil.example\r\nX-Helmsman-Request: 1\r\n",
+        ] {
+            let r = send(&sim, "POST", &format!("/api/modules/fill/{action}"), head, "");
+            assert_eq!(r.status, 401, "{action} {head:?}: {}", r.text());
+        }
+    }
+    assert_eq!(sim.state()["run"], "stopped");
+    let tok = format!("Origin: http://evil.example\r\nAuthorization: Bearer {TOKEN}\r\n");
+    for action in ["run", "restart"] {
+        let r = send(&sim, "POST", &format!("/api/modules/fill/{action}"), &tok, "");
+        assert_eq!(r.status, 200, "{action}: {}", r.text());
+        sim.wait_run("running");
+    }
+}
+
+/// A write from another page with no token is 403 and writes nothing,
+/// to an open value or a locked one, with a body that would be taken or
+/// not, to a name that is shared or not. Helmsman's header or the token
+/// lets it through to the guards a write always meets.
+#[test]
+fn a_tokenless_write_from_another_page_is_turned_away() {
+    let sim = fill().start_running();
+    set_up(&sim);
+    for head in FOREIGN {
+        for (name, body) in [
+            ("fill_weight", value(130)),
+            ("run_cmd", value(true)),
+            ("recipe", value(9)),
+            ("fill_weight", value(999)),
+        ] {
+            turned_away(
+                &put_auth(&sim, name, &body, head),
+                &format!("{name} {body} {head:?}"),
+            );
+        }
+        for (name, body) in [("fill_weight", "x"), ("nothing", r#"{"value":1}"#)] {
+            let r = put_auth(&sim, name, body, head);
+            assert!(
+                matches!(r.status, 400 | 403 | 404),
+                "{name} {body} {head:?}: {} {}",
+                r.status,
+                r.text()
+            );
+        }
+    }
+    as_set_up(&sim, "after the writes from another page");
+
+    let page = "Origin: http://evil.example\r\nX-Helmsman-Request: 1\r\n";
+    written(&put_auth(&sim, "fill_weight", &value(130), page), "fill_weight");
+    wait_held(&sim, "level", 260.0);
+    refused(
+        &put_auth(&sim, "fill_weight", &value(999), page),
+        422,
+        "outside, with the header",
+    );
+    refused(
+        &put_auth(&sim, "recipe", &value(9), page),
+        401,
+        "locked, with the header and no token",
+    );
+    let tok = format!("Origin: http://evil.example\r\nAuthorization: Bearer {TOKEN}\r\n");
+    written(&put_auth(&sim, "fill_weight", &value(140), &tok), "fill_weight");
+    written(&put_auth(&sim, "recipe", &value(9), &tok), "recipe");
+    wait_held(&sim, "speed", 10);
+    wait_held(&sim, "level", 280.0);
+}
+
+/// The guard is for what changes something: the reads stay open from any
+/// page, and every origin's preflight is answered, `X-Helmsman-Request`
+/// among the headers it allows (docs/EDGE.md).
+#[test]
+fn reads_and_preflights_from_a_page_are_answered() {
+    let sim = fill().start_running();
+    for path in [
+        "/api/registers",
+        "/api/writes",
+        "/registers",
+        "/writes",
+        "/api/node",
+    ] {
+        let r = send(&sim, "GET", path, "Origin: http://evil.example\r\n", "");
+        assert_eq!(r.status, 200, "{path}: {}", r.text());
+    }
+    for path in ["/api/registers/fill_weight", "/api/modules/fill/stop"] {
+        let r = send(
+            &sim,
+            "OPTIONS",
+            path,
+            "Origin: http://evil.example\r\nAccess-Control-Request-Method: PUT\r\nAccess-Control-Request-Headers: x-helmsman-request\r\n",
+            "",
+        );
+        assert_eq!(r.status, 204, "{path}: {}", r.text());
+        assert_eq!(r.header("access-control-allow-origin"), Some("*"), "{}", r.head);
+        let allowed = r
+            .header("access-control-allow-headers")
+            .unwrap_or("")
+            .to_lowercase();
+        assert!(allowed.contains("x-helmsman-request"), "{}", r.head);
+    }
+}
+
+/// A Skipper whose saved I/O list does not read shares nothing: a write
+/// is refused with what to check, "Nothing was changed.", and not a fault
+/// of the Skipper's (no 5xx).
+#[test]
+fn a_write_to_a_skipper_whose_list_does_not_read_is_refused() {
+    let sim = Start::with(crate::fixtures::MAP_BAD, ("fill", FILL)).start();
+    for (name, body) in [
+        ("guard", value(true)),
+        ("fill_weight", value(100)),
+        ("x", "x".into()),
+    ] {
+        let e = refused(&put(&sim, name, &body, Some(TOKEN)), 409, name);
+        assert!(e.to_lowercase().contains("list"), "says what to check: {e:?}");
+    }
+    assert_eq!(sim.get("/api/registers")["registers"], json!([]));
 }

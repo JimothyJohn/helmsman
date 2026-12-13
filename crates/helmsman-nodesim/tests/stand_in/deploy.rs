@@ -195,6 +195,12 @@ fn a_refused_deploy_to_a_faulted_program_runs_nothing() {
     let sim = Start::with(MAP, ("press", PRESS)).start_running();
     sim.set("trip", true);
     sim.wait_run("faulted");
+    // A deploy taken before the fault's stop has been written is called
+    // off by it (409, "a Stop came first"), as in
+    // `a_deploy_after_a_fault_leaves_off_an_output_that_no_program_drives`:
+    // wait for the stop to be saved. Without this it failed 2 runs in 4
+    // on a loaded machine (2026-12-13).
+    sim.wait_stopped("fault", true);
     sim.set("trip", false);
     let scans = sim.scans();
     let j = sim.deploy("press", BROKEN).expect(422);

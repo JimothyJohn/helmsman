@@ -832,7 +832,12 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   - A Stop needs no token (Nick, 2026-12-13: Stop open, Run guarded):
     with none, a wrong one, or on a Skipper that has none set, it stops
     what is loaded, whatever name it is sent to, and its answer names that
-    program. Run and Restart still need the token (401 without it). With no program it is a 404
+    program, and it calls off a Run, a Restart or a first deploy still
+    under way. Run and Restart still need the token (401 without it). A
+    Stop with no token sent by a web page (it names the page's `Origin`)
+    is taken only with the header Helmsman's page sends
+    (`X-Helmsman-Request: 1`); a form or link on another page is a 403,
+    and the program runs on. With no program it is a 404
     that claims no stop, and still calls off a first deploy on its way.
     Run and Restart need the program's own name.
   - A Stop is always taken, also while the Skipper saves, updates or is
@@ -953,7 +958,12 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   `12`, `12.0` or `1.2e1`; `12.5`, or `-1.0` for an unsigned value, is a
   400 that gives the range. The name is matched whatever its case and is
   not percent-decoded; a body that repeats `value` is read as its last;
-  one longer than the Skipper reads is a 413, not logged. `recipe`, locked, takes the write
+  one longer than the Skipper reads is a 413, not logged. A write with no
+  token from another web page (an `Origin` and no `X-Helmsman-Request`
+  header) is a 403 and writes nothing; with the header or the token it
+  meets the guards above. A real reads back in the list as written
+  (60.1 reads 60.1). With a saved list that does not read, a write is a
+  409 that says to check the list. `recipe`, locked, takes the write
   only with the Skipper's token as a bearer: without it, or with a wrong
   one, 401; on a Skipper with no token set, 403. Every refusal says what
   was refused and ends "Nothing was changed.". Not covered: none of this
