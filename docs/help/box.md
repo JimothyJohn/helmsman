@@ -1,5 +1,8 @@
 # On a box
 
+There is no downloadable release yet. Until there is, the playground is the
+way to try Helmsman; this page describes what a box does once one is running.
+
 A box is a controller on the machine's network. It serves this app
 itself: open its address in a browser and the Editor shows what it is
 running, with the real inputs and outputs.
