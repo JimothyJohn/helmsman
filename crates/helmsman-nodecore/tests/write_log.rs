@@ -1303,7 +1303,7 @@ fn the_json_is_newest_first_with_the_fields_the_doc_names() {
     assert_eq!(
         w[1],
         json!({
-            "seq": 3, "uptime_ms": 3_000, "unix_ms": null, "peer": "255.255.255.255", "function": 16,
+            "seq": 3, "uptime_ms": 3_000, "unix_ms": null, "peer": "255.255.255.255", "function": 16, "by": "modbus",
             "table": "hr", "address": 20, "count": 2, "names": ["fill_weight"], "values": [999.0],
             "more": 0, "data": [hi, lo], "result": "refused", "exception": 3,
             "why": writelog::why(3), "times": 1,
