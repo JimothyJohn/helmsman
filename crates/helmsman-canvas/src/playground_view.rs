@@ -4027,6 +4027,9 @@ impl PlaygroundView {
     pub fn tick(&mut self, ctx: &egui::Context) {
         self.note_program();
         self.notice_problems(ctx.input(|i| i.time));
+        if let Some(why) = self.instruct.dictation.tick(ctx) {
+            self.log.error(ctx.input(|i| i.time), why);
+        }
         if !self.proxy_asked {
             self.proxy_asked = true;
             self.link.check_proxy(ctx);

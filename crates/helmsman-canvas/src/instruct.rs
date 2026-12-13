@@ -4547,6 +4547,7 @@ pub fn ui(ui: &mut egui::Ui, chrome: &mut crate::editor::Chrome, s: &mut Instruc
         // What was said is sent as it stands; words that come after it
         // would land in the emptied box.
         s.dictation.cut();
+        s.dictation.forget();
     }
     act
 }
@@ -4561,19 +4562,15 @@ fn question_waits(s: &Instruct, v: &View) -> bool {
 
 /// What the microphone heard since the last pass goes into the box
 /// ([`crate::dictate`]). While a question has the box nothing is
-/// listened for. A press that ended in no words says why where a failed
-/// instruction would, unless one is under way: then the button's tip
-/// has it.
+/// listened for. A press that ended in no words says why on a line of its
+/// own above the answer ([`answer_area`]), which stays as it was: the
+/// microphone failing is no outcome of an instruction. The page puts the
+/// same line in its Messages ([`crate::dictate::Dictation::tick`]).
 fn dictation_pass(ui: &egui::Ui, s: &mut Instruct, v: &View) {
     if question_waits(s, v) {
         s.dictation.cut();
     }
-    let raised = s.dictation.poll(&mut s.draft, ui.ctx());
-    if let Some(why) = raised
-        && !s.under_way()
-    {
-        s.failed(&why);
-    }
+    s.dictation.poll(&mut s.draft, ui.ctx());
 }
 
 /// What the input of a pass says, read before egui touches it and before
@@ -5459,6 +5456,19 @@ fn answer_area(
 
     let t = crate::theme::theme(ui);
     let mut act = None;
+    // Why the microphone's last press ended in no words, until the next
+    // press or Send; what is under it is untouched.
+    if let Some(why) = s.dictation.problem() {
+        let r = ui
+            .add(
+                egui::Label::new(RichText::new(why).color(t.ink(RED)))
+                    .wrap()
+                    .selectable(true),
+            )
+            .tip("The microphone: nothing was sent, and the answer below is as it was.");
+        chrome.hit("agent microphone problem", r.rect);
+        ui.add_space(8.0);
+    }
     // The green arrow beside the box applies the held change: no Apply
     // of its own under it (Nick, 2026-12-05).
     // Only while it shows: with other text typed the button is Send, and

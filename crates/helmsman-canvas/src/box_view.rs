@@ -768,6 +768,9 @@ impl BoxView {
         self.deploy_after_save();
         self.design_settle(ctx);
         self.watch(now);
+        if let Some(why) = self.instruct.dictation.tick(ctx) {
+            self.log.error(now, why);
+        }
     }
 
     #[cfg(target_arch = "wasm32")]

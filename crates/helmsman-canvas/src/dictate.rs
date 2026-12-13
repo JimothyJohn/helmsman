@@ -76,6 +76,8 @@ pub struct Dictation {
     lang: String,
     /// The words at the box's end the recogniser may still change.
     hearing: String,
+    /// Where in the box they begin.
+    hearing_at: usize,
     /// Why the last press did not end in words, until the next press.
     problem: Option<String>,
     /// The browser's means have been looked at.
@@ -84,6 +86,22 @@ pub struct Dictation {
     checking: bool,
     /// The browser said it can: carry on with the press that asked.
     go_on: bool,
+    /// When the wait of [`Phase::Preparing`] began, in ms of the page's time.
+    since_ms: u64,
+    /// The pass the tab last drew the microphone in ([`Dictation::tick`]).
+    drawn: u64,
+    /// A problem newly raised, until the page has put it in its Messages.
+    said: Option<String>,
+}
+
+/// The browser has this long to say what it can do.
+const ASK_MS: u64 = 15_000;
+/// A speech pack has this long to arrive.
+const PACK_MS: u64 = 300_000;
+
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+fn now_ms(ctx: &eframe::egui::Context) -> u64 {
+    (ctx.input(|i| i.time).max(0.0) * 1000.0) as u64
 }
 
 impl Dictation {
@@ -146,6 +164,7 @@ impl Dictation {
             self.asked = true;
             browser::ask_support(ctx);
         }
+        self.drawn = ctx.cumulative_frame_nr();
         let mut raised = None;
         for event in browser::take_events() {
             raised = self.apply(draft, event).or(raised);
@@ -153,7 +172,60 @@ impl Dictation {
         if std::mem::take(&mut self.go_on) {
             self.press(ctx);
         }
+        if self.phase == Phase::Preparing {
+            raised = self.waited(now_ms(ctx)).or(raised);
+            ctx.request_repaint_after(std::time::Duration::from_secs(1));
+        }
+        if raised.is_some() {
+            self.said.clone_from(&raised);
+        }
         raised
+    }
+
+    /// A wait that ran out says so: the button comes back, and an answer
+    /// that still comes is kept and opens nothing.
+    fn waited(&mut self, now: u64) -> Option<String> {
+        let waited = now.saturating_sub(self.since_ms);
+        if self.checking && waited >= ASK_MS {
+            self.checking = false;
+            self.phase = Phase::Idle;
+            return self.raise(
+                "The browser did not say within 15 seconds whether it can recognise speech on this device: the \
+                 wait timed out. The microphone was not opened and nothing was added to the box. Press the \
+                 microphone to ask again, or type the instruction.",
+            );
+        }
+        if !self.checking && waited >= PACK_MS {
+            self.phase = Phase::Idle;
+            return self.raise(
+                "The browser's speech pack was not ready after 5 minutes: the wait timed out, and the download \
+                 may still be going. The microphone was not opened and nothing was added to the box. Press the \
+                 microphone to look again, or type the instruction.",
+            );
+        }
+        None
+    }
+
+    /// Once a pass, from the page, whether the tab is drawn or not. A
+    /// microphone whose tab is not on show does not stay open: nothing
+    /// would say it listens. Hands over a problem newly raised, once, for
+    /// the page's Messages.
+    pub fn tick(&mut self, ctx: &eframe::egui::Context) -> Option<String> {
+        if ctx.cumulative_frame_nr() > self.drawn + 1 {
+            self.cut();
+        }
+        self.said.take()
+    }
+
+    /// Why the last press ended in no words, until the next press or Send.
+    #[must_use]
+    pub fn problem(&self) -> Option<&str> {
+        self.problem.as_deref()
+    }
+
+    /// The box was sent: what went wrong before it is history.
+    pub fn forget(&mut self) {
+        self.problem = None;
     }
 
     /// The button was pressed: listen, stop listening, or fetch the
@@ -165,12 +237,14 @@ impl Dictation {
             (Phase::Idle, Support::Ask) => {
                 self.problem = None;
                 self.phase = Phase::Preparing;
+                self.since_ms = now_ms(ctx);
                 self.checking = true;
                 browser::ask_languages(ctx);
             }
             (Phase::Idle, Support::Download) => {
                 self.problem = None;
                 self.phase = Phase::Preparing;
+                self.since_ms = now_ms(ctx);
                 browser::prepare(ctx, &self.lang);
             }
             (Phase::Idle, Support::Ready) => {
@@ -237,7 +311,8 @@ impl Dictation {
                 } else {
                     self.raise(
                         "The browser's speech pack was not downloaded, so the microphone is not ready and nothing \
-                         was heard. Check the connection, then press the microphone again.",
+                         was heard. Nothing was added to the box. Check the connection, and that the browser was \
+                         not told to refuse the download, then press the microphone again.",
                     )
                 }
             }
@@ -272,6 +347,10 @@ impl Dictation {
                 if code == "aborted" || !was {
                     return None;
                 }
+                if code == "service-not-allowed" && self.support == Support::Ready {
+                    // The pack may be gone: the next press asks again.
+                    self.support = Support::Ask;
+                }
                 self.raise(&refusal(&code))
             }
         }
@@ -283,19 +362,25 @@ impl Dictation {
     }
 
     /// The unsettled words last put at the box's end are taken back (where
-    /// they still stand), then the settled ones and the new unsettled ones
+    /// they still stand where they were put), then the settled ones and the new unsettled ones
     /// are added.
     fn heard(&mut self, draft: &mut String, settled: &str, hearing: &str) {
-        if !self.hearing.is_empty()
-            && let Some(at) = draft.rfind(&self.hearing)
-        {
-            draft.replace_range(at..at + self.hearing.len(), "");
+        // Only where they were put, or at the box's end when an edit
+        // before them moved them: the same words anywhere else are the
+        // engineer's own.
+        let to = self.hearing_at + self.hearing.len();
+        if self.hearing.is_empty() {
+        } else if draft.get(self.hearing_at..to) == Some(self.hearing.as_str()) {
+            draft.replace_range(self.hearing_at..to, "");
+        } else if draft.ends_with(&self.hearing) {
+            draft.truncate(draft.len() - self.hearing.len());
         }
         self.hearing.clear();
         add(draft, settled);
         let before = draft.len();
         add(draft, hearing);
         self.hearing = draft[before..].to_string();
+        self.hearing_at = before;
     }
 }
 
@@ -362,14 +447,37 @@ fn refusal(code: &str) -> String {
     }
 }
 
+/// A browser's report, for a test of the tab ([`browser::report`]).
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[allow(dead_code)] // the tab's tests call it
+pub fn report(event: Event) {
+    browser::report(event);
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 mod browser {
-    //! No browser: nothing ever reports support.
+    //! No browser: nothing ever reports support. A test stands in for
+    //! one with [`report`].
     use eframe::egui;
+
+    #[cfg(test)]
+    thread_local! {
+        static EVENTS: std::cell::RefCell<Vec<super::Event>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    /// A report as the browser would make it, taken in by the next
+    /// [`super::Dictation::poll`] on this thread.
+    #[cfg(test)]
+    pub fn report(event: super::Event) {
+        EVENTS.with(|e| e.borrow_mut().push(event));
+    }
 
     pub fn ask_support(_ctx: &egui::Context) {}
     pub fn ask_languages(_ctx: &egui::Context) {}
     pub fn take_events() -> Vec<super::Event> {
+        #[cfg(test)]
+        return EVENTS.with(|e| std::mem::take(&mut *e.borrow_mut()));
+        #[cfg(not(test))]
         Vec::new()
     }
     pub fn prepare(_ctx: &egui::Context, _lang: &str) {}

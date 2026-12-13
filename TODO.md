@@ -482,6 +482,7 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
 
 - [ ] **Speak into the Describe box once, with a real microphone** — the microphone button (feat/voice-dictation, 2026-12-12) types what you say into the Describe box, recognised on the device only. Its rules are tested natively, but the browser's half (Web Speech API with `processLocally`) has never run against a real recogniser: no headless browser here has one. Open the playground (or a box page) in a current desktop browser on a machine with a microphone. If no microphone button shows at the left of the row under the box, that browser cannot recognise speech on the device and the answer is which browser it was. If it shows: press it (the first press may download a speech pack, then press again), allow the microphone, say an instruction, watch the words land, press it again, Send.
   needs: a browser with on-device speech recognition and a microphone (the Studio over SSH has neither)
+  note: the review (2026-12-13) read on MDN that `available()` and `install()` default to quality `command` (short phrases) while continuous speech is `dictation`; not changed blind. If dictation reads poorly at this first listen, ask for `quality: "dictation"` in both calls (dictate.rs, `browser`).
   result: which browsers show the button, and that words spoken land in the box; docs/SOURCES.md "Web Speech API" loses its "not established" lines
   est: 0.25h
   id: voice-dictation-first-listen

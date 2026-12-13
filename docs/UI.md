@@ -653,8 +653,16 @@ staged and slowly implemented specs.
   has no pack loses the microphone and says so once. A press that ends in no words
   says why in plain words (microphone refused, none found, nothing
   heard, pack not downloaded), that nothing was added or sent, and what
-  to check: as a failed instruction's line when nothing is under way,
-  in the button's tip otherwise. Reading the Agent's questions aloud is
+  to check: on a red line of its own above the answer, which stays as
+  it was with its offers (a microphone that failed is no outcome of an
+  instruction), in the button's tip, and in Messages; the line goes at
+  the next press or Send. A wait that runs out says it timed out and
+  gives the button back: 15 s for the browser's answer, 5 minutes for
+  a pack. The words the recogniser may still change are taken back only
+  where they were put (or at the box's end when an edit before them
+  moved them), so the same words typed elsewhere are never removed. The
+  microphone closes when the Describe tab is not on show, since nothing
+  would say that it listens. Reading the Agent's questions aloud is
   a later card (TODO.md `describe-read-aloud`).
 - **Enter for the instruction, Enter for the answer, Enter for the
   deployment** (Nick, 2026-12-03: "Buttery smooth"). **One button** sits
