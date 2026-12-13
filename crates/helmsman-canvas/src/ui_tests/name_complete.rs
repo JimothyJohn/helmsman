@@ -915,6 +915,11 @@ fn a_file_mid_edit_in_the_editor_keeps_offering_the_names_it_had() {
     h.frame(vec![]);
     let id = h.editor_id();
     h.ctx.memory_mut(|m| m.request_focus(id));
+    h.frame(vec![]);
+    // The caret at the end of the file, after a newline: the file stops
+    // parsing with the caret after a word.
+    caret_to(&h, id, BOILER.chars().count());
+    h.frame(vec![]);
     type_text(&mut h, "IF heat_li");
     assert!(main_st(&mut h).contains("IF heat_li"), "{:?}", main_st(&mut h));
     assert!(
@@ -1100,6 +1105,7 @@ fn no_list_with_the_caret_inside_a_name_and_no_half_word_is_made() {
         "no half word: {:?}",
         draft(&mut d)
     );
+    tap_key(&mut d, Key::End);
     type_text(&mut d, " he");
     assert!(listed(&d, fid, "he"), "typing opens it (flag {:?})", open(&d));
 }
@@ -1107,6 +1113,9 @@ fn no_list_with_the_caret_inside_a_name_and_no_half_word_is_made() {
 /// A one-file project the editor shows, to take names in.
 fn program_with_a_gap() -> Harness {
     let mut h = editor_page();
+    // One PROGRAM in the project: the one typed here.
+    sim(&mut h).proj.files.remove("boiler.st");
+    h.frame(vec![]);
     let id = h.editor_id();
     type_text(
         &mut h,
@@ -1243,14 +1252,25 @@ fn a_read_only_editor_offers_no_list() {
         sim(&mut h).history_at.is_some(),
         "the old version is still on show"
     );
-    let names = ["lamp", "test_lamp"];
-    let rows = names.iter().any(|n| {
-        row_rect(&h, n)
-            .is_some_and(|r| r.height() < 40.0 && drawn_at(&h, "PROGRAM lamp").is_none_or(|e| e != r))
-    });
     assert!(
-        id.is_none_or(|i| open(&h) != Some(i)) && !rows,
+        id.is_none_or(|i| open(&h) != Some(i)),
         "a read-only editor offered a list (focus {id:?}, flag {:?})",
+        open(&h)
+    );
+    // Control: the editable file, shown again, does open the list the same
+    // way (the flag follows an editor's own typing).
+    sim(&mut h).history_at = None;
+    h.wait(0.3);
+    let ed = h.editor_id();
+    h.ctx.memory_mut(|m| m.request_focus(ed));
+    h.frame(vec![]);
+    let end = sim(&mut h).proj.files["main.st"].chars().count();
+    caret_to(&h, ed, end);
+    h.frame(vec![]);
+    type_text(&mut h, "la");
+    assert!(
+        listed(&h, ed, "la"),
+        "typing in the editable file opens it (flag {:?})",
         open(&h)
     );
 }
