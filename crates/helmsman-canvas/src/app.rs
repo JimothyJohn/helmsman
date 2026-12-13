@@ -273,6 +273,10 @@ pub struct App {
     /// Whether Run/Stop showed Stop when Space went down: the question it
     /// asks is the one asked then, however long the key is held.
     space_stops: bool,
+    /// Enter was seen going down and not yet seen coming up, a blur
+    /// between them included: its next key-down is no new press
+    /// ([`Self::enter_key`]).
+    enter_held: bool,
     /// The side pane (`true`: right) the pointer was over when Space was
     /// pressed: its release snaps that pane's width and does not run.
     space_over: Option<bool>,
@@ -500,6 +504,7 @@ impl App {
             confirm_keys: ConfirmKeys::default(),
             run_ask: None,
             space_stops: false,
+            enter_held: false,
             space_over: None,
             snap_from: None,
             run_armed: false,
@@ -652,6 +657,11 @@ impl App {
         // and Enter come in one frame, so the P after it opened Proposals
         // (the tester's find, 2026-11-26).
         let typing = ctx.egui_wants_keyboard_input();
+        // A menu, popup or question open as the frame began owns its Enter.
+        let covered = egui::Popup::is_any_open(&ctx)
+            || ctx.any_popup_open()
+            || ctx.memory(|m| m.top_modal_layer().is_some())
+            || self.sim.as_ref().is_some_and(|s| s.dmenu.is_open());
         hotkeys::swallow_text(&ctx);
         glyphs::set_hotkeys(&ctx, self.chrome.hotkeys);
         let now = ctx.input(|i| i.time);
@@ -937,6 +947,7 @@ impl App {
             }
         }
         self.space_key(&ctx);
+        self.enter_key(&ctx, typing || covered);
         self.tour_ui(&ctx);
         self.box_popup(&ctx, now);
         self.confirm_ui(&ctx, now);
@@ -997,6 +1008,56 @@ impl App {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// Enter (Nick, 2026-12-12: "Pressing enter should stop the
+    /// program"): in the simulation, a new plain Enter is the Stop glyph
+    /// (Shift+F8), and it never starts anything. It is not the program's
+    /// when something else has it: a field or button that had the keyboard
+    /// as the frame began (`taken`, with a menu, popup, question or the
+    /// diagram's menu open then), one open now, or the Describe tab, which consumes the Enter
+    /// that answers a question or deploys ([`crate::instruct`]) before
+    /// this runs. A box is untouched: Space asks there.
+    fn enter_key(&mut self, ctx: &egui::Context, taken: bool) {
+        // Every frame, taken or not, so the key's state is known: a press
+        // is new only when the key was seen coming up since the last one.
+        // A key held through a blur stays held (no key-up was seen), so
+        // the key-down it sends on the way back is not a press.
+        let mut fresh = false;
+        ctx.input(|i| {
+            for e in &i.events {
+                if let egui::Event::Key {
+                    key: egui::Key::Enter,
+                    pressed,
+                    repeat,
+                    modifiers,
+                    ..
+                } = e
+                {
+                    fresh |= *pressed && !repeat && modifiers.is_none() && !self.enter_held;
+                    self.enter_held = *pressed;
+                }
+            }
+        });
+        if !fresh
+            || taken
+            || self.source != Source::Sim
+            || self.screen == Screen::Proposals
+            || ctx.egui_wants_keyboard_input()
+            || egui::Popup::is_any_open(ctx)
+            || ctx.any_popup_open()
+            || ctx.memory(|m| m.top_modal_layer().is_some())
+        {
+            return;
+        }
+        let Some(s) = self.sim.as_ref() else { return };
+        // The diagram's own menu is an area of its own, not an egui popup.
+        if s.dmenu.is_open() {
+            return;
+        }
+        if s.session.build.is_some() && s.session.state() != crate::playground::RunState::Stopped {
+            self.act(Action::Stop, ctx);
         }
     }
 
