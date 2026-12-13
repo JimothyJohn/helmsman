@@ -613,3 +613,74 @@ fn a_request_with_a_locked_value_and_one_out_of_range_writes_nothing() {
     assert!(ask(&mut bank, &m, &pdu::write_registers(0, &[1, 9]).unwrap()).is_err());
     assert_eq!(bank.image, before);
 }
+
+/// A real's limits are judged as the f32 it is (decided 2026-12-13):
+/// `max=0.1` lets through the f32 nearest 0.1, which as an f64 lies a hair
+/// above 0.1, and `min=0.7` the f32 nearest 0.7, a hair below; the next
+/// f32 past either end is refused, and so are NaN and the infinities. In
+/// both word orders, by FC 16.
+#[test]
+fn a_reals_limits_are_judged_as_the_f32_it_is() {
+    let f = f32::to_bits;
+    for fmt in ["f32", "f32sw"] {
+        let words = |x: u32| if fmt == "f32" { hi_lo(x) } else { lo_hi(x) };
+        let text = format!(
+            "share hi real hr:0:{fmt} min=-1 max=0.1\nshare lo real hr:2:{fmt} min=0.7 max=1\nshare both real hr:4:{fmt} min=0.1 max=0.7\n"
+        );
+        let (m, mut bank) = node(&text, &["hi", "lo", "both"]);
+        // The limits as written, and the f32 nearest each: the two cases
+        // where an f64 comparison would refuse what the engineer wrote.
+        assert!(f64::from(0.1f32) > 0.1 && f64::from(0.7f32) < 0.7);
+        for (addr, bits, ok, what) in [
+            (0u16, f(0.1), true, "0.1 at max=0.1"),
+            (0, f(0.1) + 1, false, "the next f32 above max=0.1"),
+            (0, f(-1.0), true, "-1 at min=-1"),
+            (0, f(-1.0) + 1, false, "the next f32 below min=-1"),
+            (2, f(0.7), true, "0.7 at min=0.7"),
+            (2, f(0.7) - 1, false, "the next f32 below min=0.7"),
+            (2, f(1.0), true, "1 at max=1"),
+            (2, f(1.0) + 1, false, "the next f32 above max=1"),
+            (4, f(0.1), true, "0.1 at min=0.1"),
+            (4, f(0.7), true, "0.7 at max=0.7"),
+            (4, f(0.1) - 1, false, "the next f32 below min=0.1"),
+            (4, f(0.7) + 1, false, "the next f32 above max=0.7"),
+            (4, f(f32::NAN), false, "NaN"),
+            (4, f(f32::INFINITY), false, "+inf"),
+            (4, f(f32::NEG_INFINITY), false, "-inf"),
+            (0, f(f32::NEG_INFINITY), false, "-inf at min=-1"),
+        ] {
+            let what = format!("{fmt} {what}");
+            let w = pdu::write_registers(addr, &words(bits)).unwrap();
+            if ok {
+                taken(&mut bank, &m, &w, &what);
+                assert_eq!(
+                    regs(0x03, addr, 2, &mut bank, &m),
+                    words(bits),
+                    "{what}: read back"
+                );
+            } else {
+                refused(&mut bank, &m, &w, &DATA_VALUE, &what);
+            }
+        }
+        // All three at their limits in one request, and one past them.
+        let mut all = Vec::new();
+        for x in [0.1f32, 0.7, 0.1] {
+            all.extend(words(f(x)));
+        }
+        taken(
+            &mut bank,
+            &m,
+            &pdu::write_registers(0, &all).unwrap(),
+            &format!("{fmt} all at the limits"),
+        );
+        let mut past = all.clone();
+        past[4..].copy_from_slice(&words(f(0.7) + 1));
+        refused(
+            &mut bank,
+            &m,
+            &pdu::write_registers(0, &past).unwrap(),
+            &DATA_VALUE,
+            &format!("{fmt} one past its limit"),
+        );
+    }
+}
