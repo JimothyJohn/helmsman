@@ -1430,20 +1430,38 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   page write (`write` `open`, or `token` with the token held) is a row
   (`hmi {name}`): a BOOL has Turn on or Turn off (`hmi act {name}`), a
   number a field (`hmi field {name}`) and Set (`hmi act {name}`). A value
-  the program writes is no control. Nothing is sent by a tap or a key on
+  the program writes, or one of a kind other than BOOL, INT and REAL, is
+  no control. Nothing is sent by a tap or a key on
   them: each asks ("Turn run_cmd on?", "Set fill_weight to 120.5 g?"),
   and only Yes (`hmi yes`) sends `PUT /api/registers/{name}` with the
-  value asked about, once; Cancel (`hmi no`) sends nothing, and the
-  question closes by itself after 30 s and sends nothing. A number
-  outside the row's limits or not a number is refused on the page
-  ("Enter a number from 50.0 to 500.0 g.") and nothing is sent. Without
+  value asked about, once. Yes takes no tap or key until the question
+  has been up 0.6 s, so a double or triple tap on Set or Turn on never
+  answers its own question; Cancel (`hmi no`) works at once and sends
+  nothing, and the question closes by itself after 30 s and sends
+  nothing. A Turn on or off question closes when the value changes under
+  it; a number's does not. The number sent is the one the question
+  shows: typed with more places than the value's `decimals`, it is
+  rounded to them first (120.57 asks "Set fill_weight to 120.6 g?" and
+  sends 120.6), and without `decimals` it is the 32-bit value's shortest
+  text; the limits are judged on that number. A number outside the
+  row's limits, not a number, or one 32 bits cannot hold is refused on
+  the page ("Enter a number from 50.0 to 500.0 g.") and nothing is sent;
+  the line goes when the field's text changes. Without
   the token, a locked value says "The engineer changes this, signed in
   with the Skipper's token (Sign in, top right)." and offers no way to
   change it. The answer is drawn in the value's row: "{name} was
   changed."; no answer says the Skipper did not answer and that it is
-  not known whether the value changed, never that nothing changed; a
-  refused token says the value is locked and to enter the token under
-  Sign in; any other refusal shows the Skipper's own words. One tap or
+  not known whether the value changed, never that nothing changed. A
+  change still unanswered after 10 s ("Sending…", the controls off until
+  then) is given up: "The Skipper did not answer in 10 seconds, so it is
+  not known whether {name} was changed. Check its value here before you
+  try again.", the controls come back and the list is read again; an
+  answer arriving later replaces that line with what happened. A refused
+  token says the value is locked and to enter the token under Sign in;
+  any other 4xx shows the Skipper's own words; any other status says
+  "The Skipper answered with an error (HTTP {status}), so it is not
+  known whether {name} was changed. Check its value here before you try
+  again." One tap or
   key press never both asks and answers, and Tab with Enter or Space
   reaches every button. The rows fit a 390 pt phone and the desk, with
   taps of 44 pt and text of 16 pt, and leave the side panels their
@@ -1451,8 +1469,10 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   and an old value never looks live: when the Skipper stops answering,
   or its register list was last answered more than 5 s ago, the Controls
   say the values are old, an open question closes and nothing is sent;
-  they come back once the list is answered again. Not covered: light mode, and a real
-  phone against a board. Tests: `box_projects_tests::hmi_controls_tests`
+  they come back once the list is answered again. Leaving the Monitor
+  drops the list: back on it, no Controls show until a list is
+  answered. A field keeps its focus and text when a row above it comes
+  or goes. Not covered: light mode, and a real phone against a board. Tests: `box_projects_tests::hmi_controls_tests`
   (the page against a running `helmsman-nodesim`).
 
 ## The Account page (the site)
