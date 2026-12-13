@@ -651,14 +651,113 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   Deploy is off. Deploy in the simulation is unchanged, with no sheet.
   Tests: `box_projects_tests` (`every_way_to_deploy_*`, `cancel_while_*`,
   `deploy_on_the_sheet_*`, `the_sheet_names_*`).
+- **Devices on a Skipper's page keep the project's names.** A page a box
+  served, watching a Skipper, with a project open. With no io.map in the
+  project the Devices tab shows the Skipper's list; the first edit there
+  (a device renamed with its pencil, `edit device <name>`, or added from
+  the blank space's New device…; a point renamed, removed, or added with
+  + Add I/O) makes io.map from that list with the edit applied: the
+  Skipper's devices and their points, without its `sim` placeholders or
+  their header (a new project does not inherit another program's
+  placeholders; the ports nothing backs get theirs at deploy). An io.map
+  that is there but empty is the user's and stays so. Deploy and an
+  applied Describe change never write the Skipper's names over the
+  project's io.map: the map sent to the Skipper uses the project's
+  device and point names where a project device is one of the Skipper's
+  devices (the same device, as "A deploy to a Skipper never reaches
+  another device's point" below says) or a project point is on a Skipper
+  point's channel (the Skipper's other points on that device go under
+  the project's device name), and the deploy is not refused for it or
+  told to use the Skipper's name. Where the project's name for one of
+  the Skipper's devices is the Skipper's name for another, the deploy is
+  refused (the same feature). A project point on a channel the unit does
+  not have is refused by name; one on a Skipper device's channel the
+  Skipper lists no point for is as that feature says. A project point is
+  the Skipper's point of that name only on the same device, direction
+  and channel (a `ch:` one by its profile); anywhere else the deploy is
+  refused naming both, also when a rename in the same map would free the
+  name. A `sim` point of the project under the name of a real point on
+  the Skipper's list now (input or output, in any case, one an earlier
+  deploy added too, and a name this deploy's renames would free) is
+  refused, naming the point and the Skipper's device and channel: rename
+  it, or delete its line to use the real one. A placeholder the program
+  no longer uses is taken out first and refuses nothing. The Skipper's
+  own `sim` points stop nothing. Names apart only in case go under one
+  spelling. A device of the project with a Skipper device's name at
+  another address is refused, as that feature says.
+- **A deploy to a Skipper sends what was replayed, or nothing.** A page
+  a box served, watching a Skipper. Deploy fixes the project, its
+  program, the map to send and the Skipper list that map was made from
+  when it starts, and nothing goes to the Skipper (no map check, no map,
+  no program) before its list has been read and the box has replayed
+  exactly that, whether or not the box's policy wants a replay. The
+  replay (`POST /api/projects/{p}/replay`) always has the map to be sent
+  as `io_map`, with no io.map in the project too, used for that replay
+  alone and never stored. The real inputs a module reads that the
+  recording lacks, or has as another type or role, are simulated at
+  FALSE, 0 or 0.0. A recorded value counts only where the box's running
+  map has that point on a real device which gave it a value and nobody
+  forced it in the recording. The 201 gives `io_map_sha256`, the hash of
+  the map replayed (`null` with none), `stand_ins`, the inputs
+  simulated, `recorded_inputs`, those that used the recording (each
+  sorted, `[]` for none), and `every_module_ran` (each one scanned at
+  least once). Nothing is sent unless it is a 201 of that map in which
+  every module ran and none faulted; a fault is named with its module
+  and every simulated input, and a box whose answer lacks one of these
+  needs updating. The sheet (`deploy sheet replay`) names the inputs
+  "simulated at 0 or FALSE", says that conditions needing them at
+  another value may not have run, and names the inputs that used the
+  box's recording. A Skipper never gets project.settings: a project that
+  sets a parameter of its program is refused before anything is sent,
+  naming the parameters (put the value in the program, under `VAR`; a
+  `VAR_INPUT` would get a placeholder at 0). Other settings stop
+  nothing, and the sheet gives the Skipper's scan time and the replay's
+  when they differ. The sheet says when the Skipper's I/O list changes,
+  its own placeholders dropped among the changes, and "The box already
+  runs this program" never turns Deploy off for a Skipper. Until the new
+  I/O list is saved on the Skipper, any edit or save of the open project
+  (typed, or applied from Describe; typed back too) stops the deploy,
+  which says the project changed; another project opened, the page
+  started over or the Skipper's list read as changed ends it with the
+  reason, at once for the first two. Once the list is saved the program
+  replayed with it still goes. The list is saved only when it differs
+  from the Skipper's, and a late answer from another deploy drives
+  nothing. With no `io_map` a replay is as it was (an input the
+  recording lacks holds its module). A project replay's body is empty,
+  `{}`, `{"replay": null}` (or a number, which does nothing) or a string
+  `io_map`; anything else is 400, as any `io_map` is to a proposal's or
+  a snapshot's replay. A replay with any stand-in is never evidence for
+  a deploy or rollback on the box (428), though its content id is the
+  same. The audit line of a replay on a given map has its hash and none
+  of its text. A box deploy (no Skipper) is unchanged. Tests:
+  `skipper_map_tests`, `box_projects_tests::skipper_names`,
+  `box_projects_tests::skipper_frozen_tests`, `node_api_tests`,
+  helmsman-plc `tests/projects.rs` (`*replay*`).
+- **+ Add I/O from the device library.** A device whose map line names
+  a library entry (by its EtherNet/IP identity, `cip=VENDOR:PRODUCT:...`,
+  or by `device:STEM` with its profile in the project) lists that entry's
+  named points under + Add I/O (`add io <device>`, `io add <channel>`),
+  with "N more available" on its row; only a device nothing knows asks
+  for an address (`io custom point`). Tests:
+  `box_projects_tests::skipper_names::a_device_the_library_knows_*`,
+  `ui_tests::device_io`.
+- **Rename a point with its pencil.** Each point row in the Devices tab
+  has a pencil (`rename point <name>`), enabled whenever the project can
+  be written (as a double click and the menu's Rename are, even on a row
+  whose device pencil is greyed), that opens the rename question a double
+  click opens (`rename form`); where the project cannot be written it is
+  greyed and its tooltip says why. A name typed with spaces is saved with
+  `_`. The pane keeps its default width. Tests: `ui_tests::device_rename`.
 - **A deploy to a Skipper never reaches another device's point** (card
   `skipper-wrong-unit`, 2026-11-30). On a Skipper's page, Deploy and Deploy
   on the sheet compare the project's io.map with the Skipper's I/O list
   before anything goes to the Skipper. A device is its transport, host,
   port and unit (or EtherNet/IP connection), defaults filled in, numbers
   compared as numbers; a profile's device is what its profile resolves to.
-  - An exact match is looked for first: that device merges as before, and
-    "(the same channel): use X, not Y" names a point of that very device.
+  - An exact match is looked for first: that device merges under the
+    project's names (the feature above; until 2026-12-12 it merged under
+    the Skipper's names, with "(the same channel): use X, not Y"), and
+    nothing says to use the Skipper's name for a point.
     A device with no exact match, at the host of a Skipper's device, or
     under its name (whenever it has lines in the project, used by the
     program or not, or its address is not known), is refused before
@@ -704,12 +803,15 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
     exception: no answer right after this deploy's own list save (the
     Skipper restarting) is read again. When the Skipper then never
     answers, the deploy ends and says the new I/O list was saved and the
-    new program was not sent, so the Skipper's stored program runs on the
-    new list. A later deploy compares for itself and never goes on an
+    new program was not sent, so the Skipper has its stored program on
+    the new list, stopped (a Skipper never starts its program by itself,
+    below). A later deploy compares for itself and never goes on an
     earlier one's comparison.
   - A point left out and kept in io.map keeps its device line with it:
     the io.map saved still loads, means the same devices, and deploying
-    it again goes as the first time did.
+    it again ends as the first time did: the same io.map and Skipper
+    list, the program sent again, and no list sent when the Skipper
+    already has the one the first deploy sent.
   - The program sent is the program checked: an edit in the editor or a
     Describe Apply while the deploy is under way is never sent unchecked
     (the deploy sends the program it checked, or stops and says the
@@ -733,7 +835,7 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
     not read io.map nothing goes to the Skipper.
   - The bench (press-5's list of 2026-11-30, with or without its two
     placeholder lines, and with the drive named `motor` at its address)
-    deploys as it did.
+    deploys as it did, the drive named `motor` going under that name.
   Tests: `skipper_map_tests` (the merge, and the property
   `any_merge_not_refused_*`),
   `box_projects_tests::skipper_running_tests::wrong_device_tests` (the page;

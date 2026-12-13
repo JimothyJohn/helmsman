@@ -228,6 +228,24 @@ pub fn is_engineer(s: Option<&Session>) -> Result<(), String> {
     }
 }
 
+/// The Skipper's map as a project's first io.map takes it: its real devices
+/// and their points, not the simulated placeholders (`device sim`, its
+/// points and their comment).
+fn without_sim(map: &str) -> String {
+    let mut out = String::new();
+    for l in map.lines() {
+        let one = helmsman_project::iomap::skim(l.split('#').next().unwrap_or(""));
+        let sim = one.devices.first().is_some_and(|d| d.name == "sim")
+            || one.signals.first().is_some_and(|p| p.device == "sim")
+            || l.trim() == crate::placeholders::HEADER;
+        if !sim {
+            out.push_str(l);
+            out.push('\n');
+        }
+    }
+    out
+}
+
 impl BoxView {
     /// The map the Devices and I/O tabs show, and where it is from: the
     /// open project's own when it has one (what Add edits), else the map
@@ -558,6 +576,7 @@ impl BoxView {
                     self.projects.scanned(found);
                 }
                 PCall::Library => self.devices_ui.library_answer(a.status, &a.body),
+                PCall::LibraryOf(v, p) => self.devices_ui.library_of_answer((v, p), a.status, &a.body),
                 PCall::Wired(wired) => self.devices_ui.wired_answer(&wired, a.status, &a.body),
                 PCall::Wiring(device) => self.devices_ui.wiring_answer(&device, a.status, &a.body),
                 PCall::FindWired => {
@@ -898,19 +917,12 @@ impl BoxView {
                 .projects
                 .for_skipper()
                 .unwrap_or_else(|| crate::skipper_map::for_skipper(None, n, &|_| None, &|_| None));
-            // The same point under the project's other name: the program
-            // must use the Skipper's (Nick, 2026-11-24: the Agent kept a
-            // 40-character name for the MDrive's `enabled`).
-            let same: Vec<String> = made
-                .same
-                .iter()
-                .map(|(p, sp)| format!("\n- {}.", crate::skipper_map::same_words(p, sp)))
-                .collect();
             // What the project's I/O list has that cannot go to this
             // Skipper: the program must not be moved onto the Skipper's
-            // points to get round it.
-            let same = if made.refused.is_empty() {
-                same.concat()
+            // points to get round it. The project's names are what a
+            // deploy sends, so nothing here asks for the Skipper's.
+            let refused = if made.refused.is_empty() {
+                String::new()
             } else {
                 format!(
                     "\n- The project's I/O list cannot go to this Skipper as it is. {}. Leave the program's names as they are.",
@@ -920,8 +932,9 @@ impl BoxView {
             format!(
                 "The Skipper's I/O list. The program's VAR_INPUTs and VAR_OUTPUTs bind to its `in` and `out` points by name: use these names for what they are. A VAR_INPUT or VAR_OUTPUT with no point here is fine: the page adds a placeholder (`sim`) point for it, set from the I/O tab, so do not write io.map lines for it. A Skipper takes names of at most {} characters: keep every VAR_INPUT and VAR_OUTPUT name that short.{}\n{}",
                 crate::skipper_map::NAME_MAX,
-                same,
-                made.map.trim()
+                refused,
+                // A refused merge is no list: the Skipper's own, as it has it.
+                if made.refused.is_empty() { made.map.trim() } else { n.trim() }
             )
         });
         let env = crate::instruct::Env {
@@ -2505,7 +2518,7 @@ impl BoxView {
     /// `old` renamed to `new` in the open project, saved on the box in
     /// every file with one History entry.
     pub fn rename_everywhere(&mut self, old: &str, new: &str) {
-        let files: crate::scope::Files = self.loaded_files().into_iter().collect();
+        let files: crate::scope::Files = self.rename_files().into_iter().collect();
         let plan = match crate::offers::plan(&files, old, new) {
             Ok(p) => p,
             Err(why) => {
@@ -2679,29 +2692,17 @@ impl BoxView {
         self.devices_ui.wire_it_ui(&ui.ctx().clone(), chrome);
         if let Some(crate::devices::DeviceAct::Remove(names)) =
             self.devices_ui.remove_ui(&ui.ctx().clone(), chrome)
-            && let Some(b) = self
-                .projects
-                .open
-                .as_mut()
-                .and_then(|o| o.bufs.get_mut(helmsman_project::IO_MAP))
-                .filter(|b| b.loaded)
         {
-            b.text = crate::device_form::remove_signals(&b.text, &names);
+            self.edit_io_map(|t| crate::device_form::remove_signals(t, &names));
         }
         if self.devices_ui.renaming.is_some() {
-            let files = self.loaded_files();
+            let files = self.rename_files();
             self.devices_ui.plan_rename(&files);
         }
         if let Some(crate::devices::DeviceAct::Delete(name)) =
             self.devices_ui.delete_ui(&ui.ctx().clone(), chrome)
-            && let Some(b) = self
-                .projects
-                .open
-                .as_mut()
-                .and_then(|o| o.bufs.get_mut(helmsman_project::IO_MAP))
-                .filter(|b| b.loaded)
         {
-            b.text = crate::device_form::remove_device(&b.text, &name);
+            self.edit_io_map(|t| crate::device_form::remove_device(t, &name));
         }
         if let Some(crate::devices::DeviceAct::Rename(plan)) =
             self.devices_ui.rename_ui(&ui.ctx().clone(), chrome)
@@ -2896,13 +2897,7 @@ impl BoxView {
             }
             b.text = src;
         }
-        match o.bufs.get_mut(helmsman_project::IO_MAP) {
-            Some(b) if b.loaded => b.text = crate::device_form::apply_map(&b.text, w),
-            Some(_) => {}
-            None => self
-                .projects
-                .new_file_with(helmsman_project::IO_MAP, &crate::device_form::apply_map("", w)),
-        }
+        self.edit_io_map(|t| crate::device_form::apply_map(t, w));
         Ok(())
     }
 
@@ -3006,12 +3001,45 @@ impl BoxView {
     }
 
     fn add_device_line(&mut self, line: &str) {
+        self.edit_io_map(|t| crate::devices::appended(t, line));
+    }
+
+    /// The project's io.map edited by `f`. A project with no io.map starts
+    /// it from the map the Devices tab shows (the Skipper's), with the
+    /// edit applied, so the first edit does not drop what was shown.
+    fn edit_io_map(&mut self, f: impl FnOnce(&str) -> String) {
+        let shown = self
+            .state
+            .io_map
+            .clone()
+            .filter(|_| self.state.io_map_node)
+            .map(|t| without_sim(&t))
+            .unwrap_or_default();
         let Some(o) = &mut self.projects.open else { return };
         match o.bufs.get_mut(helmsman_project::IO_MAP) {
-            Some(b) if b.loaded => b.text = crate::devices::appended(&b.text, line),
+            Some(b) if b.loaded => b.text = f(&b.text),
             Some(_) => {}
-            None => self.projects.new_file_with(helmsman_project::IO_MAP, line),
+            None => {
+                let text = f(&shown);
+                self.projects.start_file(helmsman_project::IO_MAP, &text);
+            }
         }
+    }
+
+    /// The files a rename reads: the loaded ones, and the map the Devices
+    /// tab shows as `io.map` while the project has none of its own.
+    fn rename_files(&self) -> Vec<(String, String)> {
+        let mut files = self.loaded_files();
+        if let Some(shown) = self.state.io_map.as_ref().filter(|_| self.state.io_map_node)
+            && self
+                .projects
+                .open
+                .as_ref()
+                .is_some_and(|o| !o.bufs.contains_key(helmsman_project::IO_MAP))
+        {
+            files.push((helmsman_project::IO_MAP.to_string(), without_sim(shown)));
+        }
+        files
     }
 
     /// Whether the running module may be edited and deployed here: on a
@@ -3348,9 +3376,9 @@ impl BoxView {
             ui.add(
                 egui::Label::new(
                     RichText::new(if self.projects.map_saved {
-                        "The Skipper has the new I/O list and is running its earlier program on it. Fix what this names and deploy again."
+                        "The Skipper has the new I/O list, and its earlier program is stopped on it. Fix what this names and deploy again."
                     } else {
-                        "The Skipper still runs what it ran before. Fix what this names and deploy again."
+                        "Fix what this names and deploy again."
                     })
                     .color(t.fg),
                 )
@@ -4518,6 +4546,9 @@ impl Body for BoxView {
         }
         if let Some(wired) = wanted {
             self.projects.wired(&wired);
+        }
+        if let Some((vendor, product)) = self.devices_ui.library_wanted() {
+            self.projects.library_of(vendor, product);
         }
         if let Some((device, query)) = self.devices_ui.wiring_wanted() {
             self.projects.wiring(&device, &query);

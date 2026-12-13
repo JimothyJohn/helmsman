@@ -322,7 +322,7 @@ fn several_devices_in_mixed_states_and_numeric_points_read_as_a_boxs_do() {
 }
 
 /// What the page sends for an edited module, as the node's router reads it.
-fn routed(q: &crate::box_projects::PReq, token: &str) -> helmsman_nodecore::router::Outcome {
+pub(crate) fn routed(q: &crate::box_projects::PReq, token: &str) -> helmsman_nodecore::router::Outcome {
     use helmsman_nodecore::http::{Read, parse};
     let settings = Settings {
         token: "bench-token-2026".into(),
@@ -405,8 +405,14 @@ fn an_edited_module_reaches_the_skippers_router_and_becomes_what_runs() {
     assert_eq!(p.module.as_ref().unwrap().text, NEW);
 }
 
-/// A program the Skipper will not compile is refused with its lines, the
-/// old one keeps running, and the edits stay in the editor to fix.
+/// A program that will not compile is refused with its lines, and the
+/// edits stay in the editor to fix. The module editor's deploy is a
+/// `PUT /api/modules/{name}`, a route only a Skipper has (a box's route
+/// list has no module PUT), so this page with no projects is a Skipper's
+/// own, and its refusal is the firmware's plain one: "for a node that was
+/// stopped already: its program stays stopped" (helmsman-nodecore,
+/// `deploy_refused`). The page says that, never that the old version
+/// keeps running. A box's answer to the same PUT is below.
 #[test]
 fn a_refused_module_keeps_the_edits_and_says_why() {
     use crate::box_projects::{Answer, BoxProjects, Deploy, PCall};
@@ -429,7 +435,9 @@ fn a_refused_module_keeps_the_edits_and_says_why() {
     let Deploy::Failed(why) = &p.deploy else {
         panic!("{:?}", p.deploy)
     };
-    assert!(why.contains("old version keeps running"), "{why}");
+    let low = why.to_lowercase();
+    assert!(low.contains("stays stopped"), "{why}");
+    assert!(!low.contains("keeps running"), "{why}");
     assert!(why.contains("2:9: expected an expression"), "{why}");
     let m = p.module.as_ref().unwrap();
     assert!(m.dirty(), "the edits stay");
@@ -497,17 +505,177 @@ fn check_answer(body: &serde_json::Value) -> crate::box_projects::Answer {
     }
 }
 
+/// The SHA-256 of `text` as lower-case hex (FIPS 180-4), for the canvas's
+/// tests, which have no crate for it.
+pub(crate) fn sha256(text: &str) -> String {
+    use std::fmt::Write as _;
+    // The fractional parts of the first 64 primes' cube roots and the
+    // first eight's square roots, worked out with integers.
+    fn root(p: u128, cube: bool) -> u32 {
+        let (mut lo, mut hi) = (0u128, 1u128 << 36);
+        let target = if cube { p << 96 } else { p << 64 };
+        while hi - lo > 1 {
+            let mid = u128::midpoint(lo, hi);
+            let power = if cube { mid * mid * mid } else { mid * mid };
+            if power <= target {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        u32::try_from(lo & 0xffff_ffff).unwrap()
+    }
+    let primes: Vec<u128> = (2..312).filter(|n| (2..*n).all(|d| n % d != 0)).collect();
+    let k: Vec<u32> = primes.iter().take(64).map(|p| root(*p, true)).collect();
+    let mut h: Vec<u32> = primes.iter().take(8).map(|p| root(*p, false)).collect();
+    let mut data = text.as_bytes().to_vec();
+    let bits = u64::try_from(data.len()).unwrap() * 8;
+    data.push(0x80);
+    while data.len() % 64 != 56 {
+        data.push(0);
+    }
+    data.extend_from_slice(&bits.to_be_bytes());
+    for block in data.chunks(64) {
+        let mut w: Vec<u32> = block
+            .chunks(4)
+            .map(|c| u32::from_be_bytes(c.try_into().unwrap()))
+            .collect();
+        for t in 16..64 {
+            let (x, y) = (w[t - 15], w[t - 2]);
+            let s0 = x.rotate_right(7) ^ x.rotate_right(18) ^ (x >> 3);
+            let s1 = y.rotate_right(17) ^ y.rotate_right(19) ^ (y >> 10);
+            w.push(w[t - 16].wrapping_add(s0).wrapping_add(w[t - 7]).wrapping_add(s1));
+        }
+        let mut v = h.clone();
+        for t in 0..64 {
+            let s1 = v[4].rotate_right(6) ^ v[4].rotate_right(11) ^ v[4].rotate_right(25);
+            let ch = (v[4] & v[5]) ^ (!v[4] & v[6]);
+            let t1 = v[7]
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(k[t])
+                .wrapping_add(w[t]);
+            let s0 = v[0].rotate_right(2) ^ v[0].rotate_right(13) ^ v[0].rotate_right(22);
+            let maj = (v[0] & v[1]) ^ (v[0] & v[2]) ^ (v[1] & v[2]);
+            v.rotate_right(1);
+            v[4] = v[4].wrapping_add(t1);
+            v[0] = t1.wrapping_add(s0.wrapping_add(maj));
+        }
+        for (a, b) in h.iter_mut().zip(v) {
+            *a = a.wrapping_add(b);
+        }
+    }
+    h.iter().fold(String::new(), |mut out, x| {
+        let _ = write!(out, "{x:08x}");
+        out
+    })
+}
+
+#[test]
+fn the_tests_sha256_is_fips_180_4s() {
+    for (text, want) in [
+        (
+            "",
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+        ),
+        (
+            "abc",
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+        ),
+        (
+            "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq",
+            "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1",
+        ),
+    ] {
+        assert_eq!(sha256(text), want, "{text:?}");
+    }
+}
+
+/// A project on the page that deploys to the Skipper whose list is `list`.
+fn to_skipper(files: &[(&str, &str)], list: &str) -> crate::box_projects::BoxProjects {
+    let mut p = crate::box_projects::BoxProjects::default();
+    p.available = Some(true);
+    p.open = Some(opened(files));
+    p.to_node = true;
+    p.node_map = Some(list.into());
+    p
+}
+
+/// A box's 201 to the replay `q`: of the list it was given, on recorded
+/// values, every module run and no fault.
+fn replayed(q: &crate::box_projects::PReq) -> crate::box_projects::Answer {
+    let body: serde_json::Value = serde_json::from_slice(q.body.as_deref().unwrap()).unwrap();
+    let hash = body["io_map"].as_str().map(sha256);
+    answer(
+        201,
+        &serde_json::json!({"replay": 7, "io_map_sha256": hash, "stand_ins": [],
+            "recorded_inputs": [],
+            "every_module_ran": true, "faults": []}),
+    )
+}
+
+/// `p`'s deploy from its start, the box answering as it does (`check` to
+/// its check, `replay` to its replay) and each read of the Skipper's list
+/// (`GET /api/io_map`, before each write) answered as a Skipper with the
+/// list `list` answers it, until the page asks the Skipper for anything
+/// else or nothing more: what it asks the Skipper, and how many replays it
+/// asked for. The box's calls are the box's.
+fn deployed(
+    p: &mut crate::box_projects::BoxProjects,
+    list: &str,
+    check: &serde_json::Value,
+    replay: impl Fn(&crate::box_projects::PReq) -> crate::box_projects::Answer,
+) -> (Vec<crate::box_projects::PReq>, usize) {
+    let mut v = view();
+    v.io_map = list.into();
+    let read = api::io_map(&v);
+    let mut replays = 0;
+    let first = press_deploy(p);
+    p.answer(first.call, &check_answer(check));
+    for _ in 0..40 {
+        let (node, own): (Vec<_>, Vec<_>) = p.poll().into_iter().partition(|q| q.call.on_node());
+        let (reads, node): (Vec<_>, Vec<_>) = node
+            .into_iter()
+            .partition(|q| q.method == "GET" && q.url == "/api/io_map");
+        let read_any = !reads.is_empty();
+        for q in reads {
+            p.answer(q.call, &answer(200, &read));
+        }
+        if !node.is_empty() || (own.is_empty() && !read_any) {
+            assert!(own.is_empty(), "the box is asked with the Skipper: {own:?}");
+            return (node, replays);
+        }
+        for q in own {
+            let a = match q.url.rsplit('/').next() {
+                Some("check") => check_answer(check),
+                Some("replay") => {
+                    replays += 1;
+                    replay(&q)
+                }
+                Some(file) if q.method == "PUT" => {
+                    check_answer(&serde_json::json!({"name": file, "version": "v2", "bytes": 1}))
+                }
+                _ => answer(404, &serde_json::json!({"error": "not here"})),
+            };
+            p.answer(q.call, &a);
+        }
+    }
+    panic!("the deploy never stopped: {:?}", p.deploy);
+}
+
 /// Deploy pressed on `p` (round 2, R1: a deploy writes to a Skipper only
 /// after comparing the Skipper's list itself, so no test enters a deploy
-/// part-way): the box's check of the project is what it asks first.
-fn press_deploy(p: &mut crate::box_projects::BoxProjects) {
+/// part-way): the box's check of the project is what it asks first, and
+/// alone. That request, for its answer.
+fn press_deploy(p: &mut crate::box_projects::BoxProjects) -> crate::box_projects::PReq {
     p.deploy();
-    let reqs = p.poll();
+    let mut reqs = p.poll();
     assert_eq!(reqs.len(), 1, "the box's check first: {reqs:?}");
-    assert_eq!(
-        reqs[0].call,
-        crate::box_projects::PCall::Check("skipper_drive".into())
+    assert!(
+        matches!(&reqs[0].call, crate::box_projects::PCall::Check(n, ..) if n == "skipper_drive"),
+        "the box's check first: {reqs:?}"
     );
+    reqs.remove(0)
 }
 
 /// What `p` asks now, with each read of the Skipper's list (`GET
@@ -550,73 +718,61 @@ const TEST: &str = "PROGRAM test_drive\nEND_PROGRAM\n";
 /// Nick 2026-11-24 (the agent on a Skipper page): a page a box served
 /// deploys the checked project to the Skipper it watches: the program and
 /// its function blocks as one source, never the requirement tests or the
-/// map, under the program's name, which the Skipper's router takes.
+/// map, under the program's name, which the Skipper's router takes. It is
+/// replayed on the box first, whether or not the box's policy asks for
+/// one (2026-11-29).
 #[test]
 fn a_checked_project_goes_to_the_watched_skipper_as_one_program() {
-    use crate::box_projects::{BoxProjects, PCall};
     use helmsman_nodecore::router::{Effect, Outcome};
-    let mut p = BoxProjects::default();
-    p.available = Some(true);
-    p.open = Some(opened(&[
-        ("main.st", NEW),
-        ("ramp.st", FB),
-        ("test_drive.st", TEST),
-        ("io.map", "device drive enip-io 192.168.33.1\n"),
-    ]));
-    p.to_node = true;
-    // The Skipper runs this I/O list already: only the program goes.
-    p.node_map = Some("device drive enip-io 192.168.33.1\n".into());
-    press_deploy(&mut p);
-    p.answer(
-        PCall::Check("skipper_drive".into()),
-        &check_answer(&serde_json::json!({
-            "ok": true, "held": [], "diagnostics": [], "warnings": [],
-            "modules": [{"name": "drive", "file": "main.st"}],
-            "approval": {"needs": {"replay": true}}
-        })),
-    );
-    // The box's policy asks a replay for this change: it runs first, on
-    // the box, and nothing has gone to the Skipper yet (Nick, 2026-11-24).
-    let reqs = p.poll();
-    assert_eq!(reqs.len(), 1, "{reqs:?}");
-    assert_eq!(reqs[0].call, PCall::Replay("skipper_drive".into()));
-    assert!(!reqs[0].call.on_node());
-    p.answer(
-        PCall::Replay("skipper_drive".into()),
-        &crate::box_projects::Answer {
-            status: 201,
-            retry_after: None,
-            body: r#"{"replay": 7}"#.into(),
-        },
-    );
-    let reqs = reads_answered(&mut p, "device drive enip-io 192.168.33.1\n");
-    assert_eq!(reqs.len(), 1, "the program, and no box deploy: {reqs:?}");
-    let q = &reqs[0];
-    assert!(q.call.on_node());
-    assert_eq!((q.method, q.url.as_str()), ("PUT", "/api/modules/drive"));
-    let Outcome::Effect(Effect::Deploy { name, source }) = routed(q, "bench-token-2026") else {
-        panic!("the Skipper's router did not take it")
-    };
-    assert_eq!(name, "drive");
-    assert!(
-        source.contains("slew := 5000;") && source.contains("FUNCTION_BLOCK ramp"),
-        "{source}"
-    );
-    assert!(
-        !source.contains("test_drive"),
-        "requirement tests stay on the box: {source}"
-    );
-    assert!(
-        !source.contains("enip-io"),
-        "the map is not program text: {source}"
-    );
+    for wants in [true, false] {
+        let mut p = to_skipper(
+            &[
+                ("main.st", NEW),
+                ("ramp.st", FB),
+                ("test_drive.st", TEST),
+                ("io.map", MAP_NOW),
+            ],
+            MAP_NOW,
+        );
+        // The Skipper runs this I/O list already: only the program goes.
+        let (reqs, replays) = deployed(
+            &mut p,
+            MAP_NOW,
+            &serde_json::json!({
+                "ok": true, "held": [], "diagnostics": [], "warnings": [],
+                "modules": [{"name": "drive", "file": "main.st"}],
+                "approval": {"needs": {"replay": wants}}
+            }),
+            replayed,
+        );
+        assert_eq!(replays, 1, "replayed first; the policy asks: {wants}");
+        assert_eq!(reqs.len(), 1, "the program, and no box deploy: {reqs:?}");
+        let q = &reqs[0];
+        assert_eq!((q.method, q.url.as_str()), ("PUT", "/api/modules/drive"));
+        let Outcome::Effect(Effect::Deploy { name, source }) = routed(q, "bench-token-2026") else {
+            panic!("the Skipper's router did not take it")
+        };
+        assert_eq!(name, "drive");
+        assert!(
+            source.contains("slew := 5000;") && source.contains("FUNCTION_BLOCK ramp"),
+            "{source}"
+        );
+        assert!(
+            !source.contains("test_drive"),
+            "requirement tests stay on the box: {source}"
+        );
+        assert!(
+            !source.contains("enip-io"),
+            "the map is not program text: {source}"
+        );
+    }
 }
 
 /// What the box's lint holds is not sent; nor is a project of two programs
 /// (a Skipper runs one); nothing reaches the Skipper either way.
 #[test]
 fn a_held_or_two_program_project_is_not_sent_to_a_skipper() {
-    use crate::box_projects::{BoxProjects, Deploy, PCall};
+    use crate::box_projects::Deploy;
     for (body, says) in [
         (
             serde_json::json!({"ok": true, "held": ["main.st:3:5: tick (TON) is called inside an IF"],
@@ -629,14 +785,9 @@ fn a_held_or_two_program_project_is_not_sent_to_a_skipper() {
             "runs one program",
         ),
     ] {
-        let mut p = BoxProjects::default();
-        p.available = Some(true);
-        p.open = Some(opened(&[("main.st", NEW)]));
-        p.to_node = true;
-        p.node_map = Some(MAP_NOW.into());
-        press_deploy(&mut p);
-        p.answer(PCall::Check("skipper_drive".into()), &check_answer(&body));
-        assert_eq!(p.poll().len(), 0);
+        let mut p = to_skipper(&[("main.st", NEW), ("io.map", MAP_NOW)], MAP_NOW);
+        let (sent, _) = deployed(&mut p, MAP_NOW, &body, replayed);
+        assert_eq!(sent.len(), 0, "{sent:?}");
         let Deploy::Failed(why) = &p.deploy else {
             panic!("{:?}", p.deploy)
         };
@@ -671,35 +822,22 @@ fn a_skipper_refusing_the_token_leaves_the_box_session_alone() {
     assert!(p.module.as_ref().unwrap().dirty(), "the edits stay");
     // Only the watched node's calls go there; the box's stay at home.
     assert!(PCall::DeployModule("x".into()).on_node());
-    assert!(!PCall::Check("x".into()).on_node());
     assert!(!PCall::List.on_node());
 }
 
 /// A replay the box could not run stops a Skipper deploy: nothing is sent.
 #[test]
 fn a_replay_that_did_not_run_sends_nothing_to_the_skipper() {
-    use crate::box_projects::{Answer, BoxProjects, Deploy, PCall};
-    let mut p = BoxProjects::default();
-    p.available = Some(true);
-    p.open = Some(opened(&[("main.st", NEW)]));
-    p.to_node = true;
-    p.node_map = Some(MAP_NOW.into());
-    press_deploy(&mut p);
-    p.answer(
-        PCall::Check("skipper_drive".into()),
-        &check_answer(&serde_json::json!({"ok": true, "held": [],
-            "modules": [{"name": "drive"}], "approval": {"needs": {"replay": true}}})),
+    use crate::box_projects::Deploy;
+    let mut p = to_skipper(&[("main.st", NEW), ("io.map", MAP_NOW)], MAP_NOW);
+    let (sent, replays) = deployed(
+        &mut p,
+        MAP_NOW,
+        &serde_json::json!({"ok": true, "held": [],
+            "modules": [{"name": "drive"}], "approval": {"needs": {"replay": true}}}),
+        |_| answer(422, &serde_json::json!({"error": "the replay faulted"})),
     );
-    assert_eq!(p.poll().len(), 1, "the replay");
-    p.answer(
-        PCall::Replay("skipper_drive".into()),
-        &Answer {
-            status: 422,
-            retry_after: None,
-            body: r#"{"error":"the replay faulted"}"#.into(),
-        },
-    );
-    assert_eq!(p.poll().len(), 0);
+    assert_eq!((sent.len(), replays), (0, 1), "{sent:?}");
     let Deploy::Failed(why) = &p.deploy else {
         panic!("{:?}", p.deploy)
     };
@@ -754,22 +892,20 @@ fn answer(status: u16, body: &serde_json::Value) -> crate::box_projects::Answer 
     }
 }
 
-/// A project whose I/O list differs from the Skipper's, checked on the box.
-fn checked_with_new_map() -> crate::box_projects::BoxProjects {
-    use crate::box_projects::{BoxProjects, PCall};
-    let mut p = BoxProjects::default();
-    p.available = Some(true);
-    p.open = Some(opened(&[("main.st", NEW), ("io.map", MAP_NEW)]));
-    p.to_node = true;
-    p.node_map = Some(MAP_NOW.into());
+/// A project whose I/O list differs from the Skipper's, checked and
+/// replayed on the box at page time 10 s; what it then asks the Skipper.
+fn checked_with_new_map() -> (crate::box_projects::BoxProjects, Vec<crate::box_projects::PReq>) {
+    let mut p = to_skipper(&[("main.st", NEW), ("io.map", MAP_NEW)], MAP_NOW);
     p.tick(10.0);
-    press_deploy(&mut p);
-    p.answer(
-        PCall::Check("skipper_drive".into()),
-        &check_answer(&serde_json::json!({"ok": true, "held": [],
-            "modules": [{"name": "drive"}], "approval": {"needs": {}}})),
+    let (reqs, replays) = deployed(
+        &mut p,
+        MAP_NOW,
+        &serde_json::json!({"ok": true, "held": [],
+            "modules": [{"name": "drive"}], "approval": {"needs": {"replay": true}}}),
+        replayed,
     );
-    p
+    assert_eq!(replays, 1, "{:?}", p.deploy);
+    (p, reqs)
 }
 
 /// Nick 2026-11-24: the Agent's change to the I/O list never reached the
@@ -779,10 +915,10 @@ fn checked_with_new_map() -> crate::box_projects::BoxProjects {
 /// restarting).
 #[test]
 fn a_changed_io_list_is_checked_and_saved_on_the_skipper_before_the_program() {
-    use crate::box_projects::{Deploy, MapStep, PCall};
+    use crate::box_projects::Deploy;
     use helmsman_nodecore::router::{Effect, Outcome};
-    let mut p = checked_with_new_map();
-    let reqs = reads_answered(&mut p, MAP_NOW);
+    // Each answer is given to the call the page made.
+    let (mut p, reqs) = checked_with_new_map();
     assert_eq!(reqs.len(), 1, "the map first, no program yet: {reqs:?}");
     assert_eq!(
         (reqs[0].method, reqs[0].url.as_str()),
@@ -795,7 +931,7 @@ fn a_changed_io_list_is_checked_and_saved_on_the_skipper_before_the_program() {
     }
     assert!(p.deploy.busy());
     p.answer(
-        PCall::NodeMapSend(MapStep::Check),
+        reqs[0].call.clone(),
         &answer(202, &serde_json::json!({"checking": true})),
     );
     p.tick(10.5);
@@ -807,13 +943,13 @@ fn a_changed_io_list_is_checked_and_saved_on_the_skipper_before_the_program() {
         ("GET", "/api/io_map/check")
     );
     p.answer(
-        PCall::NodeMapSend(MapStep::Poll),
+        reqs[0].call.clone(),
         &answer(200, &serde_json::json!({"state": "running", "text": MAP_NEW})),
     );
     p.tick(12.2);
-    let _ = p.poll();
+    let reqs = p.poll();
     p.answer(
-        PCall::NodeMapSend(MapStep::Poll),
+        reqs[0].call.clone(),
         &answer(200, &serde_json::json!({"state": "done", "may_save": true, "passed": true, "text": MAP_NEW,
             "devices": [{"name": "moxa", "address": "192.168.33.60:502", "state": "answered", "error": null}]})),
     );
@@ -823,7 +959,7 @@ fn a_changed_io_list_is_checked_and_saved_on_the_skipper_before_the_program() {
     let body: serde_json::Value = serde_json::from_slice(reqs[0].body.as_deref().unwrap()).unwrap();
     assert_eq!(body["text"], MAP_NEW);
     p.answer(
-        PCall::NodeMapSend(MapStep::Save),
+        reqs[0].call.clone(),
         &answer(200, &serde_json::json!({"saved": true, "restarting": true})),
     );
     p.tick(15.0);
@@ -835,10 +971,7 @@ fn a_changed_io_list_is_checked_and_saved_on_the_skipper_before_the_program() {
         ("PUT", "/api/modules/drive")
     );
     // Not up yet: tried again shortly.
-    p.answer(
-        PCall::DeployModule("drive".into()),
-        &answer(0, &serde_json::json!(null)),
-    );
+    p.answer(reqs[0].call.clone(), &answer(0, &serde_json::json!(null)));
     assert!(p.deploy.busy());
     p.tick(22.4);
     let reqs = reads_answered(&mut p, MAP_NEW);
@@ -848,7 +981,7 @@ fn a_changed_io_list_is_checked_and_saved_on_the_skipper_before_the_program() {
     );
     let ok = helmsman_nodecore::router::deployed("drive", NEW.len());
     p.answer(
-        PCall::DeployModule("drive".into()),
+        reqs[0].call.clone(),
         &answer(ok.status, &serde_json::from_slice(&ok.body).unwrap()),
     );
     assert!(matches!(p.deploy, Deploy::Done(_)), "{:?}", p.deploy);
@@ -858,17 +991,13 @@ fn a_changed_io_list_is_checked_and_saved_on_the_skipper_before_the_program() {
 /// saved, no program is sent, and the page names the device and why.
 #[test]
 fn a_device_that_does_not_answer_stops_the_deploy_and_is_named() {
-    use crate::box_projects::{Deploy, MapStep, PCall};
-    let mut p = checked_with_new_map();
-    let _ = reads_answered(&mut p, MAP_NOW);
-    p.answer(
-        PCall::NodeMapSend(MapStep::Check),
-        &answer(202, &serde_json::json!({})),
-    );
+    use crate::box_projects::Deploy;
+    let (mut p, reqs) = checked_with_new_map();
+    p.answer(reqs[0].call.clone(), &answer(202, &serde_json::json!({})));
     p.tick(11.1);
-    let _ = p.poll();
+    let reqs = p.poll();
     p.answer(
-        PCall::NodeMapSend(MapStep::Poll),
+        reqs[0].call.clone(),
         &answer(200, &serde_json::json!({"state": "done", "may_save": false, "passed": false, "text": MAP_NEW,
             "devices": [
                 {"name": "drive", "address": "192.168.33.1:44818", "state": "answered", "error": null},
@@ -891,18 +1020,15 @@ fn a_device_that_does_not_answer_stops_the_deploy_and_is_named() {
 /// The Skipper already runs the project's I/O list: only the program goes.
 #[test]
 fn an_unchanged_io_list_is_not_sent_again() {
-    let mut p = crate::box_projects::BoxProjects::default();
-    p.available = Some(true);
-    p.open = Some(opened(&[("main.st", NEW), ("io.map", MAP_NOW)]));
-    p.to_node = true;
-    p.node_map = Some(format!("{MAP_NOW}\n"));
-    press_deploy(&mut p);
-    p.answer(
-        crate::box_projects::PCall::Check("skipper_drive".into()),
-        &check_answer(&serde_json::json!({"ok": true, "held": [],
-            "modules": [{"name": "drive"}], "approval": {"needs": {}}})),
+    let mut p = to_skipper(&[("main.st", NEW), ("io.map", MAP_NOW)], &format!("{MAP_NOW}\n"));
+    let (reqs, replays) = deployed(
+        &mut p,
+        &format!("{MAP_NOW}\n"),
+        &serde_json::json!({"ok": true, "held": [],
+            "modules": [{"name": "drive"}], "approval": {"needs": {"replay": true}}}),
+        replayed,
     );
-    let reqs = reads_answered(&mut p, &format!("{MAP_NOW}\n"));
+    assert_eq!(replays, 1, "{:?}", p.deploy);
     assert_eq!(reqs.len(), 1, "{reqs:?}");
     assert_eq!(
         (reqs[0].method, reqs[0].url.as_str()),
@@ -915,24 +1041,22 @@ fn an_unchanged_io_list_is_not_sent_again() {
 /// For a Skipper the page says it in plain words and sends nothing.
 #[test]
 fn a_replay_refused_for_a_port_without_a_signal_says_so_plainly() {
-    use crate::box_projects::{BoxProjects, Deploy, PCall};
-    let mut p = BoxProjects::default();
-    p.available = Some(true);
-    p.open = Some(opened(&[("main.st", NEW)]));
-    p.to_node = true;
-    p.node_map = Some(MAP_NOW.into());
-    press_deploy(&mut p);
-    p.answer(
-        PCall::Check("skipper_drive".into()),
-        &check_answer(&serde_json::json!({"ok": true, "held": [],
-            "modules": [{"name": "drive"}], "approval": {"needs": {"replay": true}}})),
+    use crate::box_projects::Deploy;
+    let mut p = to_skipper(&[("main.st", NEW), ("io.map", MAP_NOW)], MAP_NOW);
+    let (sent, _) = deployed(
+        &mut p,
+        MAP_NOW,
+        &serde_json::json!({"ok": true, "held": [],
+            "modules": [{"name": "drive"}], "approval": {"needs": {"replay": true}}}),
+        |_| {
+            answer(
+                422,
+                &serde_json::json!({"changed": false,
+                    "error": "the replay cannot run: modules do not fit together: drive: port SEEN: no signal of that name"}),
+            )
+        },
     );
-    let _ = p.poll();
-    p.answer(
-        PCall::Replay("skipper_drive".into()),
-        &answer(422, &serde_json::json!({"changed": false,
-            "error": "the replay cannot run: modules do not fit together: drive: port SEEN: no signal of that name"})),
-    );
+    assert_eq!(sent.len(), 0, "{sent:?}");
     let Deploy::Failed(why) = &p.deploy else {
         panic!("{:?}", p.deploy)
     };
@@ -1071,4 +1195,219 @@ fn an_answer_that_is_not_a_200_leaves_keeps_stop_as_it_was() {
     assert!(answer(&mut clock, 503, String::new()));
     let _ = clock.step(1.0, false);
     assert!(!clock.keeps_stop(), "the watch ended");
+}
+
+/// What the page says when a module deploy is refused with `reply`, on a
+/// page that deploys to a Skipper (`to_node`) or not, and whether the edits
+/// stayed in the editor.
+fn refused_module(to_node: bool, reply: &helmsman_nodecore::http::Response) -> (String, bool) {
+    use crate::box_projects::{Answer, BoxProjects, Deploy, PCall};
+    let mut p = BoxProjects::default();
+    p.available = Some(false);
+    p.to_node = to_node;
+    p.track_module("drive", OLD);
+    p.module.as_mut().unwrap().text = "PROGRAM drive\nslew := ;\nEND_PROGRAM\n".into();
+    p.deploy_module();
+    let _ = p.poll();
+    p.answer(
+        PCall::DeployModule("drive".into()),
+        &Answer {
+            status: reply.status,
+            retry_after: None,
+            body: String::from_utf8(reply.body.clone()).unwrap(),
+        },
+    );
+    let Deploy::Failed(why) = &p.deploy else {
+        panic!("refused: {:?}", p.deploy)
+    };
+    (why.clone(), p.module.as_ref().unwrap().dirty())
+}
+
+/// K2 after #761 (docs/EDGE.md, "A program that does not compile"): a
+/// Skipper that refuses a program says what became of the one it had, and
+/// the page says that, never that the old version keeps running. A
+/// stopped Skipper's program stays stopped; a running one's was stopped
+/// for a new list, or started again from its beginning; one that could
+/// not be loaded again leaves no program.
+#[test]
+fn a_skipper_refusing_a_module_is_reported_as_the_skipper_says() {
+    use helmsman_nodecore::router::{deploy_refused, deploy_refused_after, deploy_refused_unloaded};
+    let errs = vec!["2:9: expected an expression".to_string()];
+    for (what, reply, words) in [
+        ("a stopped Skipper", deploy_refused(&errs), &["stopped"][..]),
+        (
+            "stopped for a new list",
+            deploy_refused_after("drive", &errs, "stopped"),
+            &["stopped"][..],
+        ),
+        (
+            "started again",
+            deploy_refused_after("drive", &errs, "running"),
+            &["running", "beginning"][..],
+        ),
+        (
+            "nothing loaded again",
+            deploy_refused_unloaded(&errs),
+            &["not deployed (no program is loaded on the skipper now"][..],
+        ),
+    ] {
+        let (why, dirty) = refused_module(true, &reply);
+        let low = why.to_lowercase();
+        assert!(!low.contains("keeps running"), "{what}: {why}");
+        for w in words {
+            assert!(low.contains(w), "{what}: says {w}: {why}");
+        }
+        assert!(why.contains("2:9: expected an expression"), "{what}: {why}");
+        assert!(dirty, "{what}: the edits stay");
+        if what == "nothing loaded again" {
+            assert!(!low.contains("program is stopped"), "{what}: {why}");
+        }
+    }
+}
+
+/// R-4 (review of the salvage, round 3). The module editor's deploy only
+/// ever reaches a Skipper (a box has no module PUT), so every failure of
+/// it is a Skipper's, and none says the old version keeps running: each
+/// says what the Skipper's router means by it (helmsman-nodecore
+/// router.rs, `refusal`, `deploy_source`, `not_finished`, `cancelled`).
+/// A 503: nothing was changed, try again when it is back or done. The
+/// 409 for an unusable list: nothing was changed and the stored list
+/// cannot run, so nothing starts. A 400: nothing was changed. A 504: it
+/// may still happen. A Stop that came first: the program is stopped.
+#[test]
+fn every_module_refusal_a_skipper_gives_says_what_the_skipper_means() {
+    use helmsman_nodecore::http::Response;
+    use helmsman_nodecore::router::{cancelled, not_finished, refused};
+    use helmsman_nodecore::sequence::Refused;
+    let cases: Vec<(&str, Response, &[&str])> = vec![
+        (
+            "busy",
+            refused(Refused::Busy),
+            &["nothing was changed", "try again"],
+        ),
+        (
+            "restarting",
+            refused(Refused::Restarting),
+            &["nothing was changed", "try again"],
+        ),
+        (
+            "updating",
+            refused(Refused::Updating),
+            &["nothing was changed", "try again"],
+        ),
+        (
+            "list unusable",
+            refused(Refused::MapUnusable),
+            &["nothing was changed", "nothing starts"],
+        ),
+        (
+            "not JSON",
+            Response::error(400, "body is not JSON"),
+            &["nothing was changed"],
+        ),
+        (
+            "bad name",
+            Response::error(400, "module name: letters, digits, '_' and '-', up to 32"),
+            &["nothing was changed"],
+        ),
+        ("not in time", not_finished("deploy"), &["may still happen"]),
+        ("a Stop first", cancelled("deploy"), &["stopped"]),
+    ];
+    for (what, reply, words) in &cases {
+        for to_node in [false, true] {
+            let (why, dirty) = refused_module(to_node, reply);
+            let low = why.to_lowercase();
+            assert!(
+                !low.contains("keeps running"),
+                "{what} ({}), to_node {to_node}: {why}",
+                reply.status
+            );
+            for w in *words {
+                assert!(
+                    low.contains(w),
+                    "{what} ({}), to_node {to_node}: says {w:?}: {why}",
+                    reply.status
+                );
+            }
+            assert!(dirty, "{what}: the edits stay");
+        }
+    }
+}
+
+/// N4 (review round 2). A 503 to a module deploy whose words are not the
+/// busy refusal's, nor restarting nor updating (older firmware: "the scan
+/// loop did not take the program in time", after which the program may
+/// still run later), shows the Skipper's own words and never claims that
+/// nothing was changed.
+#[test]
+fn an_unknown_503_to_a_module_deploy_shows_the_skippers_words_and_claims_nothing() {
+    let words = "the scan loop did not take the program in time";
+    let reply = helmsman_nodecore::http::Response::error(503, words);
+    for to_node in [false, true] {
+        let (why, dirty) = refused_module(to_node, &reply);
+        let low = why.to_lowercase();
+        assert!(
+            why.contains(words),
+            "to_node {to_node}: the Skipper's words: {why}"
+        );
+        assert!(!low.contains("nothing was changed"), "to_node {to_node}: {why}");
+        assert!(
+            !low.contains("busy"),
+            "to_node {to_node}: not the busy refusal: {why}"
+        );
+        assert!(!low.contains("keeps running"), "to_node {to_node}: {why}");
+        assert!(dirty, "to_node {to_node}: the edits stay");
+    }
+}
+
+/// A box has no module PUT: it answers the editor's deploy with its own
+/// error (`{"error": "method not allowed"}`, 405, as its router answers
+/// any method a path does not take). Nothing was changed on the box, so
+/// the page says the deploy did not happen with the box's words, and
+/// never speaks of a Skipper or of a program stopped.
+#[test]
+fn a_box_answering_the_module_deploy_is_never_taken_for_a_skipper() {
+    for (status, words) in [(405, "method not allowed"), (404, "no such resource")] {
+        let reply = helmsman_nodecore::http::Response::json(status, &serde_json::json!({ "error": words }));
+        for to_node in [false, true] {
+            let (why, dirty) = refused_module(to_node, &reply);
+            let low = why.to_lowercase();
+            if !to_node {
+                assert!(!low.contains("skipper"), "{status}: a box's page: {why}");
+            }
+            assert!(!low.contains("stopped"), "{status}, to_node {to_node}: {why}");
+            assert!(
+                why.contains(words),
+                "{status}, to_node {to_node}: the box's words: {why}"
+            );
+            assert!(low.contains("not deployed"), "{status}, to_node {to_node}: {why}");
+            assert!(dirty, "{status}: the edits stay");
+        }
+    }
+}
+
+/// Whatever the page takes itself to be, a refusal whose reply says the
+/// program is stopped is never reported as the old version running: on a
+/// Skipper's own page (the module editor, no projects) the page set no
+/// `to_node`, and "the old version keeps running" beside the Skipper's
+/// "stays stopped" tells the engineer the opposite of what happened.
+#[test]
+fn a_refusal_whose_reply_says_stopped_is_never_called_running() {
+    use helmsman_nodecore::router::{deploy_refused_after, deploy_refused_unloaded};
+    let errs = vec!["2:9: expected an expression".to_string()];
+    for (what, reply) in [
+        (
+            "stopped for a new list",
+            deploy_refused_after("drive", &errs, "stopped"),
+        ),
+        ("nothing loaded again", deploy_refused_unloaded(&errs)),
+    ] {
+        for to_node in [false, true] {
+            let (why, _) = refused_module(to_node, &reply);
+            assert!(
+                !why.to_lowercase().contains("keeps running"),
+                "{what}, to_node {to_node}: {why}"
+            );
+        }
+    }
 }

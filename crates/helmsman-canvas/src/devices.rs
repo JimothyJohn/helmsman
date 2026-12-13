@@ -1106,6 +1106,9 @@ pub struct DevicesUi {
     /// The project's device profiles and the channels each lists
     /// ([`DevicesUi::set_profiles`], each frame).
     pub profiles: crate::device_io::Profiles,
+    /// What the library said of each identity (vendor, product) a map
+    /// device has, or a scan gave its address.
+    pub library: BTreeMap<(u16, u16), crate::device_io::Library>,
     /// The project has a program a new variable can be declared in: the
     /// view fills it in each frame with `program`.
     pub can_declare: bool,
@@ -1278,6 +1281,9 @@ fn glyph_row(
             }
             r.on_hover_text(crate::glyph_lib::tip(g));
         }
+        // The room the row really leaves it (a pencil may keep some): a
+        // snap shows it whole.
+        crate::editor::snap_wants(ui, text.clone(), ui.available_width());
         ui.add(egui::Label::new(text).truncate().sense(Sense::click()))
     })
     .inner
@@ -1510,18 +1516,57 @@ impl DevicesUi {
                 };
                 let glyph =
                     crate::glyph_lib::for_point(&p.signal, p.dir == "in", p.ty.eq_ignore_ascii_case("bool"));
-                let r = glyph_row(
-                    ui,
-                    Some((glyph, color)),
-                    match p.value {
-                        Some(Value::Bool(b)) => Some(b),
-                        _ => None,
-                    },
-                    RichText::new(text).color(color),
-                    22.0,
-                );
+                let on = match p.value {
+                    Some(Value::Bool(b)) => Some(b),
+                    _ => None,
+                };
+                // The pencil as on the device's row: drawn when the device
+                // is declared and the point has its io.map line, enabled
+                // when the project can be written (as the double-click and
+                // the menu's Rename are), laid out from the right edge
+                // first so the pane does not widen.
+                let (r, pencil) = ui
+                    .horizontal(|ui| {
+                        let row = |ui: &mut egui::Ui| {
+                            let h = ui.spacing().interact_size.y;
+                            ui.allocate_ui_with_layout(
+                                Vec2::new(ui.available_width(), h),
+                                egui::Layout::left_to_right(egui::Align::Center),
+                                |ui| {
+                                    glyph_row(
+                                        ui,
+                                        Some((glyph, color)),
+                                        on,
+                                        RichText::new(text.as_str()).color(color),
+                                        22.0,
+                                    )
+                                },
+                            )
+                            .inner
+                        };
+                        if !(declared && line) {
+                            return (row(ui), false);
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let e = crate::glyphs::button_sized(
+                                ui,
+                                crate::glyphs::Icon::Edit,
+                                crate::glyphs::ROW,
+                                write.is_ok(),
+                                false,
+                                write.as_ref().err().map_or(
+                                    "Rename: opens the name of this input or output, in io.map and in the program.",
+                                    String::as_str,
+                                ),
+                            );
+                            chrome.hit(format!("rename point {}", p.signal), e.rect);
+                            (row(ui), e.clicked())
+                        })
+                        .inner
+                    })
+                    .inner;
                 chrome.hit(format!("point {}", p.signal), r.rect);
-                if line && write.is_ok() && r.double_clicked() {
+                if line && write.is_ok() && (r.double_clicked() || pencil) {
                     self.renaming = Some((p.signal.clone(), p.signal.clone()));
                 }
                 let (mut renamed, mut pick) = (false, false);

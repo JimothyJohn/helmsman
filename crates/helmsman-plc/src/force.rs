@@ -323,6 +323,7 @@ impl Reader {
             self.set = Arc::clone(&p);
             self.seen = g;
         }
+        table.clear_forced();
         apply(&self.set, inputs, table);
     }
 }
@@ -333,7 +334,7 @@ pub fn apply(set: &[Force], inputs: &mut [u8], table: &mut SignalTable) {
         match &f.point {
             Point::Signal(name) => {
                 if let Some(i) = table.index(name) {
-                    table.set_input(i, Some(f.value));
+                    table.force_input(i, Some(f.value));
                 }
             }
             Point::Address(a) => a.write(inputs, f.value),

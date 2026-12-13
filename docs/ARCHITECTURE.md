@@ -1888,7 +1888,37 @@ and `api/approve.rs` (the apply path); contracts in `tests/policy.rs` and
   another map or calendar runs against its own (`replay::propose_change`):
   a signal the recording lacks is missing there, its readers held, and
   the evidence's `reload` says which (`unrecorded`, `complete`, `note`).
-  The ids hash the map and calendar, so evidence binds to them too. An apply that
+  The ids hash the map and calendar, so evidence binds to them too.
+  `POST /api/projects/{p}/replay` takes an empty body or an object with
+  `io_map` (a map text replayed in place of the project's stored `io.map`
+  for that one replay, held to what a stored file may be, never stored)
+  and `replay`; anything else is 400, text a stored file may not hold 422,
+  and a proposal's or rollback's replay refuses an `io_map` (400). Its 201
+  gives `io_map_sha256`, the SHA-256 of the map text replayed (the given
+  one, else the project's own; `null`: it has none), and the audit line
+  of a replay on a given map carries that hash, never the text.
+  With a given map (a Skipper's) the replay runs the program on
+  stand-ins (`replay::replay_standing_in`): a real input a module reads
+  that the box has no recording of (absent, another type or role, never
+  answered, a `sim` on the box, or forced while recorded: `Recorder`
+  keeps when a force held a channel, in preallocated slots, so the scan
+  allocates and waits for nothing) is read as FALSE, 0 or the type's zero
+  for the whole replay, so the module runs. The 201 lists them
+  (`stand_ins`), the inputs fed from the recording (`recorded_inputs`)
+  and whether every module had a real scan (`every_module_ran`). A replay
+  with stand-ins is kept as such (`Evidence::stand_ins`) and is never
+  evidence: a deploy, apply or rollback citing it is refused (428), even
+  though its content id is the same as a replay without them.
+  A deploy to a Skipper (`box_projects.rs`) fixes what it sends when it
+  starts: the program, the map made from the Skipper's list, and that list
+  (`Frozen`). Every check, replay and map step carries the deploy's
+  number, and an answer of another deploy, or one already taken, drives
+  nothing. It always replays, on that map, and goes on only when the
+  201's `io_map_sha256` is that map's SHA-256, the replay says what ran
+  and on what, every module ran and none faulted. An edit or save of the
+  project before the Skipper has the map, another project, a start over
+  or a changed Skipper list ends it at once; once the map is saved the
+  replayed program goes. An apply that
   needs one names it (`"replay": N`) and is refused (428) unless its base
   is exactly what runs and its content exactly the target, over at least
   `min-replay`: an old replay, or one of other content, never counts.
