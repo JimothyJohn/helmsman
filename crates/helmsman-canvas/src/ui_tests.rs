@@ -2136,31 +2136,33 @@ END_PROGRAM",
         assert!(h.drew("Done: it says why the lamp is on."));
         assert!(!h.has("agent details"), "nothing to look up");
         assert!(h.has("agent back") && h.has("agent forward"));
-        // Nick, 2026-11-23: the clock on the left, the arrows between, all
-        // inside the box's width. Nick, 2026-12-03 (docs/UI.md "Enter for
-        // the instruction, Enter for the answer, Enter for the deployment"):
-        // Deploy went right of Send. Nick, 2026-12-05 ("even having
-        // 2 to me is tacky"): one button at the row's right end; with the
-        // change applied and running, nothing waits, so it is Send.
+        // Nick, 2026-11-23: the arrows and the clock, all inside the box's
+        // width. Nick, 2026-12-03 (docs/UI.md "Enter for the instruction,
+        // Enter for the answer, Enter for the deployment"): Deploy went
+        // right of Send. Nick, 2026-12-05 ("even having 2 to me is
+        // tacky"): one button at the row's right end; with the change
+        // applied and running, nothing waits, so it is Send. Nick,
+        // 2026-12-12 ("so that you don't have 2 right arrows right next to
+        // each other"): the clock after the arrows, before the end button.
         {
             assert!(!h.has("agent deploy"), "the change runs: no arrow beside Send");
-            let [clock, back, forward, send, field] = [
-                "agent versions",
+            let [back, forward, clock, send, field] = [
                 "agent back",
                 "agent forward",
+                "agent versions",
                 "agent send",
                 "agent instruction",
             ]
             .map(|k| h.rect(k));
             assert!(
-                clock.right() <= back.left() + 1.0
-                    && back.right() <= forward.left() + 1.0
-                    && forward.right() <= send.left() + 1.0,
-                "clock, back, forward, send: {clock:?} {back:?} {forward:?} {send:?}"
+                back.right() <= forward.left() + 1.0
+                    && forward.right() <= clock.left() + 1.0
+                    && clock.right() <= send.left() + 1.0,
+                "back, forward, clock, send: {back:?} {forward:?} {clock:?} {send:?}"
             );
             assert!(
-                clock.left() >= field.left() - 1.0 && send.right() <= field.right() + 1.0,
-                "inside the box's width: {clock:?} {send:?} in {field:?}"
+                back.left() >= field.left() - 1.0 && send.right() <= field.right() + 1.0,
+                "inside the box's width: {back:?} {send:?} in {field:?}"
             );
             assert!(
                 (send.right() - field.right()).abs() <= 4.0,
@@ -2207,6 +2209,30 @@ END_PROGRAM",
         h.wait(0.2);
         let main = |h: &Harness| h.app.sim.as_ref().unwrap().proj.files["main.st"].clone();
         assert_eq!(main(&h), new, "held until Apply");
+        // Nick, 2026-12-12: with a change waiting the end button is the
+        // green Deploy arrow, and Forward never sits beside it: the clock
+        // lies between them, all of it inside the box's width.
+        {
+            let [back, forward, clock, deploy, field] = [
+                "agent back",
+                "agent forward",
+                "agent versions",
+                "agent deploy",
+                "agent instruction",
+            ]
+            .map(|k| h.rect(k));
+            assert!(
+                back.right() <= forward.left() + 1.0
+                    && forward.right() <= clock.left() + 1.0
+                    && clock.right() <= deploy.left() + 1.0,
+                "back, forward, clock, deploy: {back:?} {forward:?} {clock:?} {deploy:?}"
+            );
+            assert!(
+                back.left() >= field.left() - 1.0
+                    && (deploy.right() - field.right()).abs() <= 4.0,
+                "inside the box's width, Deploy at its right end: {back:?} {deploy:?} in {field:?}"
+            );
+        }
         h.apply_by_arrow();
         h.wait(0.2);
         assert_eq!(main(&h), newer);
@@ -2659,6 +2685,19 @@ END_PROGRAM",
             h.app.sim.as_mut().unwrap().instruct.outcome = Some(o);
             h.wait(0.2);
             assert!(h.has(key), "{key}");
+            if key == "agent undo" {
+                // Nick, 2026-12-12: Undo, then the clock, then the one
+                // button at the row's right end.
+                let end = ["agent send", "agent deploy", "agent stop"]
+                    .into_iter()
+                    .find(|k| h.has(k))
+                    .expect("one button at the row's end");
+                let [undo, clock, last] = ["agent undo", "agent versions", end].map(|k| h.rect(k));
+                assert!(
+                    undo.right() <= clock.left() + 1.0 && clock.right() <= last.left() + 1.0,
+                    "undo, clock, {end}: {undo:?} {clock:?} {last:?}"
+                );
+            }
             assert!((h.rect("left").right() - left.right()).abs() <= 8.0, "{key}");
             assert!((right.left() - h.rect("right").left()).abs() <= 8.0, "{key}");
         }
