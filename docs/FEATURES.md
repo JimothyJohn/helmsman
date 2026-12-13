@@ -1034,6 +1034,24 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   pane to that row either on one line or wrapped, depending on how wide
   the pane was. Tests:
   `ui_tests::space_snap`, `box_projects_tests::space_snap_tests`.
+- **Enter stops the simulation** (Nick, 2026-12-12: "Pressing enter
+  should stop the program", the playground run; docs/help/keyboard.md).
+  In the simulation, on the Editor or the Monitor, with the program
+  running or paused and nothing else holding the keyboard, a new plain
+  Enter (no modifier, not a repeat) does what the Stop glyph (Shift+F8)
+  does: the run ends, every value goes back to its initial one, the
+  clock to zero. Enter never starts the program: stopped, it stays
+  stopped. Ctrl/⌘ Enter is still Run or Pause and Ctrl/⌘ Shift Enter
+  still Deploy; Shift or Alt Enter stops nothing. A field with the
+  keyboard (Describe's, the code editor, Find, the start state, a name
+  prompt) keeps Enter, also in the frame Enter makes it let the keyboard
+  go; a button reached with Tab takes Enter as its click and nothing
+  more; an open menu (the page's, the diagram's, a project's) or dialog
+  keeps it too. Describe's Enter that sends, answers a question or
+  deploys a held change does only that. A held Enter stops once, and one
+  held through the window losing and regaining focus is no new press. On
+  a box Enter stops nothing, asks nothing and sends nothing. Tests:
+  `ui_tests::enter_stop`, `box_projects_tests::enter_stop_tests`.
 - **Simulated is one entry in the Devices tab** (Nick, 2026-12-05: "All
   of the simulated variables should be under their own Simulated device
   so that they can be organized easier"; docs/UI.md). Devices tab

@@ -612,6 +612,12 @@ pub fn markdown() -> String {
          been up half a second, Esc cancels). Space held while you drag pans the diagram and does \
          not run or stop | |\n",
     );
+    out.push_str(
+        "| Enter | In the simulation, with no menu or dialog open and no field or button selected: \
+         stop the program, as the Stop button does (every value back to its initial one, the clock \
+         to zero). Enter never starts it. In the Describe tab, an Enter that sends, answers or \
+         deploys does only that | |\n",
+    );
     out.push_str("| Alt ↑ | Up one level in the diagram | |\n");
     out.push_str(
         "| . , | The next or the previous function block call, IF, CASE or loop on the diagram, \
