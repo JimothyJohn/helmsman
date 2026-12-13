@@ -58,6 +58,7 @@ mod chat_about;
 mod chat_about_tests;
 mod claude;
 mod commit;
+mod complete;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod debugger_tests;
 mod deploy_sheet;

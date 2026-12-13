@@ -1267,6 +1267,37 @@ impl BoxView {
         }
     }
 
+    /// The names of the open project for the lists that finish a word as it
+    /// is typed ([`crate::complete`]): what its files declare, then the
+    /// box's signals (its I/O map's points).
+    fn project_names(&self, ctx: &egui::Context, chrome: &mut Chrome) {
+        let mut names = crate::complete::names_of_files(
+            ctx,
+            self.projects
+                .open
+                .iter()
+                .flat_map(|o| o.bufs.iter())
+                .filter(|(f, b)| {
+                    b.loaded
+                        && f.to_ascii_lowercase().ends_with(".st")
+                        && !helmsman_project::agent::is_agent_file(f)
+                })
+                .map(|(f, b)| (f.as_str(), b.text.as_str())),
+        );
+        names.extend(self.state.signals.iter().map(|s| {
+            let kind = match (s.dir.as_str(), &s.unit) {
+                ("in", Some(u)) => format!("input, {u}"),
+                ("in", None) => "input".to_string(),
+                (_, Some(u)) => format!("output, {u}"),
+                (_, None) => "output".to_string(),
+            };
+            crate::complete::Name::new(&s.name, kind)
+        }));
+        if *chrome.names != names {
+            chrome.names = std::sync::Arc::new(names);
+        }
+    }
+
     /// How the box runs a project's tests: its image sizes, as it reported
     /// them, else the page's.
     fn agent_sizes(&self) -> helmsman_iec::ImageSizes {
@@ -2654,6 +2685,7 @@ impl BoxView {
     pub fn show(&mut self, ui: &mut egui::Ui, chrome: &mut Chrome) {
         self.tick(&ui.ctx().clone());
         self.agent_marks(chrome);
+        self.project_names(ui.ctx(), chrome);
         editor::show(ui, chrome, self);
         if self.devices_ui.take_import() {
             #[cfg(target_arch = "wasm32")]

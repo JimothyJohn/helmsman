@@ -8375,6 +8375,7 @@ mod layouts;
 mod make_it_stick;
 mod menu_glyph_centre;
 mod multi_select;
+mod name_complete;
 mod outputs;
 mod proposal;
 mod ribbon;

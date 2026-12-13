@@ -3166,6 +3166,59 @@ impl PlaygroundView {
         }
     }
 
+    /// The names of the open project for the lists that finish a word as it
+    /// is typed ([`crate::complete`]): what its files declare, then the
+    /// program's inputs and outputs.
+    fn project_names(&self, ctx: &egui::Context, chrome: &mut Chrome) {
+        type Spelled = std::sync::Arc<std::collections::HashMap<String, String>>;
+        let mut names = crate::complete::names_of_files(
+            ctx,
+            self.proj
+                .files
+                .iter()
+                .filter(|(f, _)| f.to_ascii_lowercase().ends_with(".st"))
+                .map(|(f, t)| (f.as_str(), t.as_str())),
+        );
+        // The I/O points as the program spells them: one pass over the
+        // source, kept until the source changes, not one per point a frame.
+        let hash = {
+            use std::hash::{Hash as _, Hasher as _};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            self.session.src.hash(&mut h);
+            h.finish()
+        };
+        let key = egui::Id::unique("complete-io-spellings");
+        let spelled: Spelled = match ctx.data(|d| d.get_temp::<(u64, Spelled)>(key)) {
+            Some((was, m)) if was == hash => m,
+            _ => {
+                let m: Spelled = std::sync::Arc::new(crate::complete::spellings(&self.session.src));
+                ctx.data_mut(|d| d.insert_temp(key, (hash, m.clone())));
+                m
+            }
+        };
+        names.extend(
+            self.session
+                .inputs()
+                .chain(self.session.outputs())
+                .filter(|p| !p.name.starts_with('%'))
+                .map(|p| {
+                    let dir = if p.dir == crate::playground::Dir::In {
+                        "input"
+                    } else {
+                        "output"
+                    };
+                    let name = spelled
+                        .get(&p.name.to_ascii_lowercase())
+                        .cloned()
+                        .unwrap_or_else(|| p.name.clone());
+                    crate::complete::Name::new(name, dir)
+                }),
+        );
+        if *chrome.names != names {
+            chrome.names = std::sync::Arc::new(names);
+        }
+    }
+
     /// [`Self::reload`], then running if it builds: a change is seen
     /// working on the canvas at once.
     fn reload_running(&mut self) {
@@ -3695,6 +3748,7 @@ impl PlaygroundView {
     pub fn show(&mut self, ui: &mut egui::Ui, chrome: &mut Chrome) {
         self.tick(&ui.ctx().clone());
         self.agent_marks(chrome);
+        self.project_names(ui.ctx(), chrome);
         editor::show(ui, chrome, self);
         if self.devices_ui.take_import() {
             #[cfg(target_arch = "wasm32")]
