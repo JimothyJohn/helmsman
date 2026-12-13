@@ -427,9 +427,13 @@ The canvas must feel alive and professionally built. The theme basics stay
   **Names as you type** (Nick, 2026-12-13, `crate::complete`; the Code
   tab's editor has the same): the word before the caret, from two
   characters, is looked for inside the names of the open project and the
-  I/O (anywhere in a name, not only its start, any case); up to eight drop
-  down under the caret and follow it, exact match first, then those that
-  start with it, then the rest, each with its kind (`BOOL input`, `TON`).
+  I/O (anywhere in a name, not only its start, any case); up to eight show
+  over the caret (under it when there is no room above; under it in the
+  editor) and follow it, exact match first, then those that start with
+  it, then the rest, each with its kind (`BOOL input`, `TON`), in the
+  spelling the program declares. The list opens only while typing, never
+  with the caret inside a name and never in a read-only editor; a name
+  taken in the editor is an edit like any other.
   The list is drawn on its own layer, so a panel never widens for it. Up and Down
   choose, Tab or a click puts the name in place of the word, Esc closes it
   until the word changes (the field keeps the keyboard). Enter is never
