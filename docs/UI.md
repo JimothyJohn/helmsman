@@ -412,7 +412,7 @@ The canvas must feel alive and professionally built. The theme basics stay
   a failure leaves it open, and one more click or Enter sends the
   instruction with the answer. No example prompts in the empty tab (he found them
   confusing). The output can be selected. The arrows restore the prompt and the output of the step
-  shown and log nothing; the clock beside them turns the answer area into
+  shown and log nothing; the clock after them turns the answer area into
   the searchable list of versions. No "Stop and reset" checkbox: a
   described change runs at once in the simulation unless View › Reset
   after a described change is on. Shift
