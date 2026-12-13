@@ -629,6 +629,29 @@ staged and slowly implemented specs.
   brings a new change to hold; after Stop, a failed request, a refused
   answer or a reply that is only words, it is still pending and the reply
   is shown. A pending change lives in the page; a reload drops it.
+- **Speak instead of typing** (Nick, 2026-12-12: "simply describe
+  what's happening"; `crate::dictate`). Where the browser recognises
+  speech on the device itself, a microphone is the first button at the
+  left of the Describe tab's row. A press listens (a red ring breathes
+  round the button while the microphone is open), the next press stops.
+  The words are typed at the end of the box as they are heard, the ones
+  the recogniser may still change replaced as it settles on them; the
+  box can be edited meanwhile. Speaking sends nothing: Send or Enter
+  does, as for typed text, and that stops the listening (so does a note
+  sent while the Agent works, and a question that takes the box, whose
+  answer comes first). On-device only (Nick, the same day): the
+  recogniser is asked for with `processLocally`, and a browser that
+  cannot promise it (no `SpeechRecognition.available`, no
+  `processLocally`, a page that is not a secure context such as a
+  Skipper's, no speech pack for the browser's language or for en-US)
+  gets no microphone and no word about one. Where the speech pack is
+  not installed yet, the first press downloads it (the button is off
+  meanwhile) and the next one listens. A press that ends in no words
+  says why in plain words (microphone refused, none found, nothing
+  heard, pack not downloaded), that nothing was added or sent, and what
+  to check: as a failed instruction's line when nothing is under way,
+  in the button's tip otherwise. Reading the Agent's questions aloud is
+  a later card (TODO.md `describe-read-aloud`).
 - **Enter for the instruction, Enter for the answer, Enter for the
   deployment** (Nick, 2026-12-03: "Buttery smooth"). **One button** sits
   at the right end of the Describe tab's row (Nick, 2026-12-05: "even

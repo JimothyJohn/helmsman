@@ -8,6 +8,15 @@ no conversation to read through.
 
 <img src="img/agent-tab.png" alt="The Describe tab: the instruction box and Send." width="300">
 
+You can also say it. In a browser that recognises speech on the device
+itself, a microphone sits at the left of the row under the box. Press it and
+speak: your words are typed into the box as you say them, and a red ring
+shows the microphone is open. Press it again to stop, correct anything it
+misheard, and press **Send** as usual. Nothing is sent by speaking, and no
+audio leaves your device. The first press may download the browser's speech
+pack once. Browsers that would send your voice elsewhere to be recognised
+get no microphone button.
+
 The lower half of the tab is the answer. While it works it shows one
 line, how long the instruction has been running and the most it should take
 (up to 30 seconds for a short file, a few minutes for a long one or for
