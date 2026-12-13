@@ -103,6 +103,10 @@ const DESK: Vec2 = Vec2::new(1400.0, 1000.0);
 /// once.
 const LIMIT: Duration = Duration::from_secs(60);
 
+/// Longest a wait for a page-time condition may take on the machine's
+/// clock.
+const UNTIL_WALL: Duration = Duration::from_secs(600);
+
 // ---- the Skipper ----
 
 /// `helmsman-nodesim`, running until dropped (its stdin is kept: it exits
@@ -151,7 +155,17 @@ impl Skipper {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("hmi.map"), MAP).unwrap();
         std::fs::write(dir.join("fill.st"), FILL).unwrap();
-        let mut child = Command::new(nodesim())
+        // `HMI_SLOW_SKIPPER=1` (macOS) runs the stand-in at background
+        // priority, as a loaded CI runner does: its scans run late and the
+        // Monitor's health card grows a line above the controls.
+        let mut cmd = if std::env::var_os("HMI_SLOW_SKIPPER").is_some() {
+            let mut c = Command::new("/usr/sbin/taskpolicy");
+            c.args(["-c", "background"]).arg(nodesim());
+            c
+        } else {
+            Command::new(nodesim())
+        };
+        let mut child = cmd
             .args(["--listen", "127.0.0.1:0", "--token", TOKEN, "--io-map"])
             .arg(dir.join("hmi.map"))
             .arg("--program")
@@ -575,13 +589,22 @@ impl Rig {
     #[track_caller]
     fn until(&mut self, what: &str, secs: f64, mut ok: impl FnMut(&Self) -> bool) {
         let end = self.time + secs;
-        let wall = Instant::now() + LIMIT;
+        // Page time is what the contract counts; the machine's clock only
+        // bounds a hang. A slow machine (a loaded CI runner) spends seconds
+        // per page second waiting for the stand-in's values, so the wall
+        // bound is generous and is reported apart.
+        let wall = Instant::now() + UNTIL_WALL;
         while !ok(self) {
             assert!(
-                self.time < end && Instant::now() < wall,
+                self.time < end,
                 "{what}: not within {secs} s of page time; on screen: {:?}\n{}",
                 self.keys(),
                 self.texts().join(" | ")
+            );
+            assert!(
+                Instant::now() < wall,
+                "{what}: the machine took over {UNTIL_WALL:?} for {:.1} s of page time (a hang, not a finding)",
+                secs - (end - self.time)
             );
             self.frame(vec![]);
         }
@@ -715,8 +738,20 @@ impl Rig {
         shown.center()
     }
 
+    /// Taps `key` once the page has stopped moving under it: a page that
+    /// is still scrolling (the answers bringing themselves into view)
+    /// carries a button away from where it was a frame ago, and a person
+    /// aims at where it is.
     fn tap(&mut self, key: &str) {
-        let at = self.reveal(key);
+        let mut at = self.reveal(key);
+        for _ in 0..60 {
+            let before = self.rect(key);
+            self.frame(vec![]);
+            if self.rect(key) == before {
+                break;
+            }
+            at = self.reveal(key);
+        }
         let button = |pressed| Event::PointerButton {
             pos: at,
             button: PointerButton::Primary,
@@ -829,6 +864,9 @@ fn path_of(url: &str) -> String {
 /// The words drawn in `name`'s row (scrolled into sight first), with the
 /// answer to its last change if the page drew that apart.
 fn row(r: &mut Rig, name: &str) -> String {
+    // A frame first: what the last frame drew is from before the answers
+    // it carried.
+    r.frame(vec![]);
     let key = format!("hmi {name}");
     r.reveal(&key);
     let mut t = r.text_in(&key);
@@ -837,6 +875,47 @@ fn row(r: &mut Rig, name: &str) -> String {
         t.push_str(&r.text_in("hmi outcome"));
     }
     t
+}
+
+/// Every value's row, each scrolled into sight in turn, joined: what the
+/// Controls say anywhere, read the way a person reads a page taller than
+/// the screen.
+fn rows_text(r: &mut Rig) -> String {
+    let names: Vec<String> = r
+        .app
+        .chrome
+        .hits
+        .iter()
+        .filter_map(|(k, _)| k.strip_prefix("hmi "))
+        .filter(|k| {
+            !["act ", "field ", "yes", "no", "outcome"]
+                .iter()
+                .any(|p| k.starts_with(p))
+        })
+        .map(str::to_string)
+        .collect();
+    names.iter().map(|n| row(r, n)).collect::<Vec<_>>().join(" | ")
+}
+
+/// The line about the last change as the page holds it (to wait on; what
+/// a person sees is read with [`row`]).
+fn outcome_now(r: &Rig) -> String {
+    r.app
+        .boxv
+        .as_ref()
+        .and_then(|b| b.hmi.outcome.as_ref())
+        .map(|o| o.text.clone())
+        .unwrap_or_default()
+}
+
+/// What the page holds as `name`'s value, in the words it shows.
+fn shown_now(r: &Rig, name: &str) -> String {
+    r.app
+        .boxv
+        .as_ref()
+        .and_then(|b| b.hmi.rows.iter().find(|row| row.name == name))
+        .map(crate::hmi::Row::shown)
+        .unwrap_or_default()
 }
 
 /// Whether `text` claims that nothing was changed.
@@ -963,9 +1042,14 @@ fn h2_turn_on_asks_and_only_yes_sends_one_write() {
     );
     assert_eq!(r.sk.value("run_cmd"), Json::Bool(true), "the Skipper took it");
     assert!(!r.asking(), "the question closed");
-    r.until("the answer is drawn", 3.0, |r| {
-        r.said().contains("run_cmd was changed.")
+    r.until("the answer is in", 3.0, |r| {
+        outcome_now(r).contains("run_cmd was changed.")
     });
+    let t = row(&mut r, "run_cmd");
+    assert!(
+        t.contains("run_cmd was changed."),
+        "the answer is not in the row: {t}"
+    );
 }
 
 #[test]
@@ -1023,8 +1107,13 @@ fn h2_no_sends_nothing_and_turn_off_asks_too() {
     r.tap("hmi act run_cmd");
     r.yes();
     r.until("run_cmd reads on", 5.0, |r| {
-        r.sk.value("run_cmd") == Json::Bool(true) && r.said().contains("Turn off")
+        r.sk.value("run_cmd") == Json::Bool(true) && shown_now(r, "run_cmd") == "on"
     });
+    assert!(
+        row(&mut r, "run_cmd").contains("Turn off"),
+        "{}",
+        row(&mut r, "run_cmd")
+    );
     let from = r.sent.len();
     r.tap("hmi act run_cmd");
     assert!(r.question().contains("Turn run_cmd off?"), "{:?}", r.question());
@@ -1126,10 +1215,12 @@ fn h3_a_number_outside_the_limits_or_not_a_number_is_refused_on_the_page() {
             !r.asking(),
             "{typed:?} into fill_weight (50..500 g) was asked about"
         );
+        // Read off the row, scrolled into sight: what the page draws
+        // under the bottom panel is not on the page.
+        let t = row(&mut r, "fill_weight");
         assert!(
-            r.said().contains("Enter a number from 50.0 to 500.0 g."),
-            "{typed:?}: no refusal on the page: {}",
-            row(&mut r, "fill_weight")
+            t.contains("Enter a number from 50.0 to 500.0 g."),
+            "{typed:?}: no refusal in the row: {t}"
         );
         assert_eq!(r.sent, Vec::new(), "{typed:?} was sent");
     }
@@ -1190,9 +1281,14 @@ fn h4_with_the_token_a_locked_value_is_set_like_an_open_one() {
         r.sk.value("recipe") == serde_json::json!(7)
     });
     assert_eq!(r.sent.len(), 1, "{:?}", r.sent);
-    r.until("the answer is drawn", 3.0, |r| {
-        r.said().contains("recipe was changed.")
+    r.until("the answer is in", 3.0, |r| {
+        outcome_now(r).contains("recipe was changed.")
     });
+    let t = row(&mut r, "recipe");
+    assert!(
+        t.contains("recipe was changed."),
+        "the answer is not in the row: {t}"
+    );
 }
 
 // ---- H5. the answer, in the row ----
@@ -1839,7 +1935,8 @@ fn r3_cancel_works_at_once() {
     let mut r = Rig::new(PHONE, true);
     let t0 = ask_by_tap(&mut r, "hmi act run_cmd");
     r.tap("hmi no");
-    assert!(r.time - t0 < 0.3, "setup: Cancel tapped at {} s", r.time - t0);
+    // Before Yes would take a press.
+    assert!(r.time - t0 < 0.55, "setup: Cancel tapped at {} s", r.time - t0);
     assert!(
         !r.asking(),
         "Cancel {} s after the question did not close it",
@@ -1858,7 +1955,8 @@ fn r3_a_change_unanswered_for_10_s_is_given_up_and_a_late_answer_tells_the_truth
     while r.time < t0 + 9.0 {
         r.frame(vec![]);
     }
-    assert!(r.said().contains("Sending"), "9 s in, not Sending…: {}", r.said());
+    let t = row(&mut r, "run_cmd");
+    assert!(t.contains("Sending"), "9 s in, not Sending…: {t}");
     r.type_in("fill_weight", "120.5");
     r.tap("hmi act fill_weight");
     assert!(!r.asking(), "9 s into an unanswered change, Set asked");
@@ -1978,7 +2076,9 @@ fn r3_turn_on_closes_when_someone_else_turns_it_on_and_set_stays() {
     let (s, b) =
         r.sk.call("PUT", "/api/registers/fill_weight", None, br#"{"value": 200}"#);
     assert_eq!(s, 200, "setup: {b}");
-    r.until("the page reads 200 g", 4.0, |r| r.said().contains("200.0 g"));
+    r.until("the page reads 200 g", 4.0, |r| {
+        shown_now(r, "fill_weight").contains("200.0")
+    });
     assert!(r.asking(), "Set's question closed when fill_weight moved");
     r.yes();
     r.wait(0.3);
@@ -2060,7 +2160,8 @@ fn r3_the_refusal_line_goes_when_the_field_changes() {
     let mut r = Rig::new(DESK, true);
     r.type_in("fill_weight", "999");
     r.tap("hmi act fill_weight");
-    assert!(r.said().contains("Enter a number from 50.0 to 500.0 g."), "setup");
+    let t = row(&mut r, "fill_weight");
+    assert!(t.contains("Enter a number from 50.0 to 500.0 g."), "setup: {t}");
     r.tap("hmi field fill_weight");
     r.frame(vec![Event::Key {
         key: egui::Key::Backspace,
@@ -2071,10 +2172,10 @@ fn r3_the_refusal_line_goes_when_the_field_changes() {
     }]);
     r.frame(vec![]);
     r.frame(vec![]);
+    let t = row(&mut r, "fill_weight");
     assert!(
-        !r.said().contains("Enter a number from 50.0 to 500.0 g."),
-        "the refusal stayed after the field changed: {}",
-        row(&mut r, "fill_weight")
+        t.contains("fill_weight") && !t.contains("Enter a number from 50.0 to 500.0 g."),
+        "the refusal stayed after the field changed: {t}"
     );
 }
 
@@ -2297,10 +2398,10 @@ fn r4_a_late_answer_to_a_change_given_up_on_is_not_the_next_changes() {
         while r.time < t_a + 12.0 {
             r.frame(vec![]);
         }
+        let t = row(&mut r, "run_cmd");
         assert!(
-            r.said().contains("did not answer in 10 seconds"),
-            "setup: A given up: {}",
-            r.said()
+            t.contains("did not answer in 10 seconds"),
+            "setup: A given up: {t}"
         );
         r.type_in("fill_weight", "120.5");
         r.tap("hmi act fill_weight");
@@ -2312,11 +2413,8 @@ fn r4_a_late_answer_to_a_change_given_up_on_is_not_the_next_changes() {
         release_writes(&mut r, "run_cmd", real);
         r.wait(0.5);
         let how = if real { "A's 200" } else { "A's lost answer" };
-        assert!(
-            r.said().contains("Sending"),
-            "after {how}, B is no longer Sending…: {}",
-            r.said()
-        );
+        let t = row(&mut r, "fill_weight");
+        assert!(t.contains("Sending"), "after {how}, B is no longer Sending…: {t}");
         r.tap("hmi act run_cmd");
         assert!(
             !r.asking(),
@@ -2333,11 +2431,8 @@ fn r4_a_late_answer_to_a_change_given_up_on_is_not_the_next_changes() {
         while r.time < t_b + 9.0 {
             r.frame(vec![]);
         }
-        assert!(
-            r.said().contains("Sending"),
-            "{how}: 9 s after B, not Sending…: {}",
-            r.said()
-        );
+        let t = row(&mut r, "fill_weight");
+        assert!(t.contains("Sending"), "{how}: 9 s after B, not Sending…: {t}");
         while r.time < t_b + 11.0 {
             r.frame(vec![]);
         }
@@ -2532,10 +2627,10 @@ fn given_up_run_cmd() -> (Rig, f64) {
     while r.time < t + 10.5 {
         r.frame(vec![]);
     }
+    let line = row(&mut r, "run_cmd");
     assert!(
-        r.said().contains("did not answer in 10 seconds"),
-        "setup: given up: {}",
-        r.said()
+        line.contains("did not answer in 10 seconds"),
+        "setup: given up: {line}"
     );
     r.writes = Net::Up;
     (r, t)
@@ -2586,10 +2681,10 @@ fn r6_after_a_give_up_that_value_takes_no_press_until_its_answer_and_others_do()
     assert_eq!(r.sk.value("run_cmd"), Json::Bool(true));
     let t2 = row(&mut r, "run_cmd");
     assert!(t2.contains("run_cmd was changed."), "the second try's 200: {t2}");
+    let all = rows_text(&mut r);
     assert!(
-        !r.said().contains("Sending"),
-        "still Sending… after the second try's 200: {}",
-        r.said()
+        !all.contains("Sending"),
+        "still Sending… after the second try's 200: {all}"
     );
 }
 
@@ -2622,10 +2717,10 @@ fn r6_a_second_try_after_the_hold_is_reported_as_its_own() {
         t2.contains("run_cmd was changed."),
         "the second try's 200 is not its own: {t2}"
     );
+    let all = rows_text(&mut r);
     assert!(
-        !r.said().contains("Sending"),
-        "still Sending… after the second try's 200: {}",
-        r.said()
+        !all.contains("Sending"),
+        "still Sending… after the second try's 200: {all}"
     );
 }
 
