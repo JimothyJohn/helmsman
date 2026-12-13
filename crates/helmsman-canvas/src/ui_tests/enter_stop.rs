@@ -493,7 +493,11 @@ fn enter_with_the_diagrams_menu_open_stops_nothing() {
     h.right_click(at);
     h.frame(vec![]);
     assert!(sim(&mut h).dmenu.is_open(), "the diagram's menu is open");
-    assert_eq!(run_state(&h), RunState::Running, "the right click stopped nothing");
+    assert_eq!(
+        run_state(&h),
+        RunState::Running,
+        "the right click stopped nothing"
+    );
     h.frame(vec![enter(true, false)]);
     let open_then = sim(&mut h).dmenu.is_open();
     h.frame(vec![enter(false, false)]);
