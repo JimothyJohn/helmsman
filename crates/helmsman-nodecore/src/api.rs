@@ -268,6 +268,14 @@ pub fn registers_page(view: &NodeView) -> String {
          table{border-collapse:collapse}th,td{border:1px solid #999;padding:.3rem .6rem;text-align:left}\
          </style></head><body><h1>Shared values</h1>",
     );
+    if rows.is_empty() && !view.io_map.trim().is_empty() && crate::iomap::parse(&view.io_map).is_err() {
+        body.push_str(
+            "<p>The shared values cannot be listed: this Skipper's I/O list does not read as one, so nothing \
+             of it is shown here. Nothing was changed. Save the I/O list again from Helmsman, which names the \
+             line that is wrong.</p></body></html>",
+        );
+        return body;
+    }
     if rows.is_empty() {
         body.push_str(
             "<p>This Skipper shares no values yet. A <code>share</code> line in its I/O list puts a value \
@@ -279,8 +287,10 @@ pub fn registers_page(view: &NodeView) -> String {
         &mut body,
         format_args!(
             "<p>Modbus TCP, port {}, any unit id. Addresses start at 0, as a request carries them; the number \
-             is the address plus one, as some tools count. A 32-bit value takes two registers and is written \
-             whole. A value marked locked can be read and is never written from here. \
+             is the address plus one, as some tools count. A 32-bit value takes two registers, the high word \
+             first (the low word first where the format ends in sw), and is written whole. A write below Min \
+             or above Max is refused with exception 03 and nothing of that request is written. A value marked \
+             locked can be read; a write to it over Modbus is refused with exception 02. \
              <a href=\"/api/registers.csv\">Download as CSV</a>.</p>\
              <table><tr><th>Name</th><th>Table</th><th>Address</th><th>Number</th><th>Count</th><th>Type</th>\
              <th>Format</th><th>Unit</th><th>Min</th><th>Max</th><th>Access</th><th>Read with</th>\
@@ -531,15 +541,19 @@ pub fn io_map(view: &NodeView) -> Json {
     } else {
         json!(crate::modbus_server::PORT)
     };
+    // As the register list says it: a locked share is not `read/write`
+    // to anyone on the Modbus port, whatever the program takes.
+    let listed = registers(view);
     j["shares"] = Json::Array(
         view.shares
             .iter()
             .map(|s| {
+                let locked = listed.iter().any(|r| r.name == s.name && r.access == "locked");
                 json!({
                     "name": s.name,
                     "type": s.ty,
                     "address": s.address,
-                    "access": if s.writable { "read/write" } else { "read" },
+                    "access": if locked { "locked" } else if s.writable { "read/write" } else { "read" },
                     "bound": s.bound,
                     "value": value(s.value),
                 })

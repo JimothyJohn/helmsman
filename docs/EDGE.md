@@ -1344,14 +1344,25 @@ the line is refused). A map written before these options reads as it did.
 
 - a `locked` share answers exception 02 to every write, as a read-only
   address does, and reads as usual. Modbus has no sign-in, so the node
-  cannot tell the engineer from anyone else on that port; a locked value
-  is changed by the program or by a deploy;
+  cannot tell the engineer from anyone else on that port. A locked value
+  the program writes (a `VAR_OUTPUT`) changes as the program runs. A
+  locked value the program takes as an input has no writer yet: it stays
+  0 until the signed-in write route exists (TODO.md `hmi-json-writes`),
+  so until then `locked` on an input reserves the address and holds the
+  value at 0;
 - a value below `min=` or above `max=` answers exception 03 (illegal data
   value, App §7) and nothing of the request is written, the other values
   of an FC 16 included: a request is all or nothing.
 
 The limits are judged on the value in the share's format (an `i16` of
-0xFFFF is -1). A bool has no limits.
+0xFFFF is -1; a real as the f32 it is, so `max=0.1` takes a write of
+0.1). A bool has no limits. The limits guard writes only: a shared input
+reads 0 from power-up until something writes it, whatever its `min=`, so
+a program that must not run on 0 checks for it. An option the Skipper
+does not know, or a unit it cannot show, refuses the line; the box keeps
+a share's options as written and the Skipper judges them when the list
+is saved or deployed. `GET /api/io_map` says `locked` for a locked
+share's `access`, as the register list does.
 
 **The register list.** What an HMI tool or its engineer needs to reach the
 shared values, from the map and the running program:

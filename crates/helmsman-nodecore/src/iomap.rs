@@ -1455,6 +1455,17 @@ fn share_locked(name: &str, options: &[&str], n: usize) -> Result<bool, Bad> {
             if core::mem::replace(&mut locked, true) {
                 return Err(bad(n, alloc::format!("{name}: locked is written twice")));
             }
+        } else if let Some(unit) = word.strip_prefix("unit=")
+            && !((1..=16).contains(&unit.len()) && unit.bytes().all(|b| b.is_ascii_graphic() && b != b'#'))
+        {
+            // On a point a unit that cannot be shown is dropped, as it
+            // always was; a share line is new and says so.
+            return Err(bad(
+                n,
+                alloc::format!(
+                    "{name}: unit={unit}: a unit is 1 to 16 printable characters with no space and no '#'"
+                ),
+            ));
         } else if !word.split_once('=').is_some_and(|(k, _)| {
             // A key nobody knows is refused, not skipped: a limit spelt
             // wrong would leave the value unguarded and say nothing.
