@@ -59,6 +59,16 @@ for its name and key.
 
 <img src="img/glyphs.png" alt="The glyph strip: the state and clock, pause, stop, step, restart, then save, upload and download." width="485">
 
+## Names as you type
+
+In the Code tab, once you have typed two letters of a name, a list under
+the cursor shows the names of the project that contain them, anywhere in
+the name: the variables, the blocks and their types, and the points of
+the I/O map. <kbd>Tab</kbd> or <kbd>Enter</kbd> takes the highlighted
+one in place of what you typed, <kbd>Up</kbd> and <kbd>Down</kbd> choose,
+<kbd>Esc</kbd> closes the list, and a click takes a name. The Describe
+tab does the same. While the list is closed, Tab and Enter work as usual.
+
 ## The diagram
 
 The diagram is the program, drawn from its Structured Text and lit from

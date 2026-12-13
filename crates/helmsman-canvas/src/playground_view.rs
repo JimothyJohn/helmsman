@@ -3165,6 +3165,37 @@ impl PlaygroundView {
         }
     }
 
+    /// The names of the open project for the lists that finish a word as it
+    /// is typed ([`crate::complete`]): what its files declare, then the
+    /// program's inputs and outputs.
+    fn project_names(&self, ctx: &egui::Context, chrome: &mut Chrome) {
+        let mut names = crate::complete::names_of_files(
+            ctx,
+            self.proj
+                .files
+                .iter()
+                .filter(|(f, _)| f.to_ascii_lowercase().ends_with(".st"))
+                .map(|(f, t)| (f.as_str(), t.as_str())),
+        );
+        names.extend(
+            self.session
+                .inputs()
+                .chain(self.session.outputs())
+                .filter(|p| !p.name.starts_with('%'))
+                .map(|p| {
+                    let dir = if p.dir == crate::playground::Dir::In {
+                        "input"
+                    } else {
+                        "output"
+                    };
+                    crate::complete::Name::new(crate::phrasing::spelled(&self.session.src, &p.name), dir)
+                }),
+        );
+        if *chrome.names != names {
+            chrome.names = std::sync::Arc::new(names);
+        }
+    }
+
     /// [`Self::reload`], then running if it builds: a change is seen
     /// working on the canvas at once.
     fn reload_running(&mut self) {
@@ -3694,6 +3725,7 @@ impl PlaygroundView {
     pub fn show(&mut self, ui: &mut egui::Ui, chrome: &mut Chrome) {
         self.tick(&ui.ctx().clone());
         self.agent_marks(chrome);
+        self.project_names(ui.ctx(), chrome);
         editor::show(ui, chrome, self);
         if self.devices_ui.take_import() {
             #[cfg(target_arch = "wasm32")]

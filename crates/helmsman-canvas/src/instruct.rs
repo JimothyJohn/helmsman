@@ -3901,7 +3901,7 @@ pub(crate) fn chat_box(
     hint: String,
     tip: String,
 ) -> (egui::Response, bool) {
-    chat_box_sized(ui, draft, id_salt, hint, tip, None)
+    chat_box_sized(ui, draft, id_salt, hint, tip, None, &[])
 }
 
 /// [`chat_box`], `height` points tall when given (it scrolls past that),
@@ -3913,11 +3913,17 @@ pub(crate) fn chat_box_sized(
     hint: String,
     tip: String,
     height: Option<f32>,
+    names: &[crate::complete::Name],
 ) -> (egui::Response, bool) {
     use egui::TextBuffer as _;
     use egui::text::{CCursor, CCursorRange, CharIndex};
 
     let edit = |draft: &mut String, ui: &mut egui::Ui| {
+        // The box's id as the last frame drew it: the list keys off it.
+        let field = ui.data(|d| d.get_temp::<egui::Id>(egui::Id::unique(("complete-field", id_salt))));
+        if let Some(id) = field.filter(|_| !names.is_empty()) {
+            crate::complete::before(ui, id, draft);
+        }
         let e = egui::TextEdit::multiline(draft) // tip: exempt, `.tip(tip)` on its output below
             .id_salt(id_salt)
             .hint_text(hint)
@@ -3946,6 +3952,11 @@ pub(crate) fn chat_box_sized(
         None => edit(draft, ui),
     }
     .tip(tip);
+    if !names.is_empty() {
+        let id = out.response.id;
+        ui.data_mut(|d| d.insert_temp(egui::Id::unique(("complete-field", id_salt)), id));
+        crate::complete::after(ui, id, &out, draft, names);
+    }
     ui.data_mut(|d| d.insert_temp(egui::Id::unique("agent-instruction-rows"), out.galley.rows.len()));
     let mut send = false;
     if out.response.has_focus() {
@@ -4724,6 +4735,10 @@ fn enter_pick(ui: &egui::Ui, s: &Instruct, v: &View) -> Option<usize> {
         return None;
     }
     let field = ctx.data(|d| d.get_temp::<egui::Id>(egui::Id::unique("agent-field-id")));
+    // A list of names is open under the caret: Enter takes a name there.
+    if field.is_some() && crate::complete::open_field(ctx) == field {
+        return None;
+    }
     // The box holds nothing, or only the instruction put back after a run
     // that ended, untouched: that Enter is the answer's. Any other text is
     // the engineer's, and Enter in the box sends it.
@@ -4812,6 +4827,10 @@ fn enter_deploy(ui: &egui::Ui, s: &Instruct, v: &View) -> Option<Act> {
         return None;
     }
     let field = ctx.data(|d| d.get_temp::<egui::Id>(egui::Id::unique("agent-field-id")));
+    // A list of names is open under the caret: Enter takes a name there.
+    if field.is_some() && crate::complete::open_field(ctx) == field {
+        return None;
+    }
     let text_ok = s.box_blank();
     let ours = match watch.focus {
         None => text_ok,
@@ -4953,15 +4972,16 @@ fn box_ui(
     } else {
         tip
     };
+    let names = chrome.names.clone();
     let (field, enter) = {
         let mut sent = s.run.as_ref().map(|r| r.instruction.clone()).unwrap_or_default();
         let out = ui
             .add_enabled_ui(!waits, |ui| {
                 if waits {
                     chrome.focus_describe = false;
-                    chat_box_sized(ui, &mut sent, "agent-instruction", hint, tip, height)
+                    chat_box_sized(ui, &mut sent, "agent-instruction", hint, tip, height, &[])
                 } else {
-                    chat_box_sized(ui, &mut s.draft, "agent-instruction", hint, tip, height)
+                    chat_box_sized(ui, &mut s.draft, "agent-instruction", hint, tip, height, &names)
                 }
             })
             .inner;

@@ -265,6 +265,9 @@ pub struct Chrome {
     /// set by the workspace each frame; drawn only while the editor's text
     /// is what the Agent wrote ([`crate::agent_marks`]).
     pub st_marks: Option<crate::agent_marks::StMarks>,
+    /// The names of the open project, set by the workspace each frame, for
+    /// the lists that finish a word as it is typed ([`crate::complete`]).
+    pub names: crate::complete::Names,
     /// Word wrap in the Code tab: long lines wrap at the pane's width
     /// (on, the default) or run on behind a sideways scroll bar (Nick,
     /// 2026-11-08). The toggle sits in the Code header.
@@ -364,6 +367,7 @@ impl Default for Chrome {
             glyph_strip: Rect::NOTHING,
             find: None,
             st_marks: None,
+            names: crate::complete::Names::default(),
             wrap: true,
             history: false,
             colors: Vec::new(),
@@ -2119,7 +2123,8 @@ pub fn st_editor(
                 };
                 // A tooltip would sit over the code under the pointer while
                 // the engineer types; the pane's tab button has one.
-                let out = egui::TextEdit::multiline(text) // tip: exempt
+                crate::complete::before(ui, id, &mut *text);
+                let out = egui::TextEdit::multiline(&mut *text) // tip: exempt
                     .id(id)
                     .code_editor()
                     .desired_width(desired)
@@ -2128,6 +2133,7 @@ pub fn st_editor(
                     .lock_focus(true)
                     .layouter(&mut layouter)
                     .show(ui);
+                crate::complete::after(ui, id, &out, text, &chrome.names);
                 // The gutter was laid out a frame behind a change of width.
                 if wrap_on
                     && ui
