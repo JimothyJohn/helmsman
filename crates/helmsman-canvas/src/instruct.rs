@@ -1087,6 +1087,7 @@ impl Instruct {
             return false;
         }
         self.draft = text.to_string();
+        self.dictation.settle();
         // The arrows through the revisions may still replace it.
         self.stepped = Some(text.to_string());
         true
@@ -1297,6 +1298,7 @@ impl Instruct {
             return false;
         }
         self.draft.clear();
+        self.dictation.settle();
         let old = notes_envelope(&self.notes);
         let base = self.about.strip_suffix(&old).unwrap_or(&self.about).len();
         self.about.truncate(base);
@@ -1712,6 +1714,7 @@ impl Instruct {
         } else {
             draft
         };
+        self.dictation.settle();
         Ok(ask)
     }
 
@@ -2880,6 +2883,7 @@ impl Instruct {
             self.held = Some((std::mem::take(&mut self.draft), self.outcome.take()));
         }
         self.draft.clone_from(&prompt);
+        self.dictation.settle();
         self.stepped = Some(prompt);
         let mut o = Outcome::new(
             Kind::Applied,
@@ -2900,6 +2904,7 @@ impl Instruct {
     pub fn leave_steps(&mut self) {
         if let Some((draft, outcome)) = self.held.take() {
             self.draft = draft;
+            self.dictation.settle();
             self.outcome = outcome;
             self.stepped = None;
         }
@@ -5952,6 +5957,7 @@ fn fixes_ui(
             chrome.hit(format!("phrase fix {k}"), b.rect);
             if b.clicked() {
                 s.draft = crate::phrasing::apply(&s.draft, f);
+                s.dictation.settle();
             }
         });
     }
@@ -5984,6 +5990,7 @@ fn fixes_ui(
                             to: name.clone(),
                         },
                     );
+                    s.dictation.settle();
                 }
             }
         });

@@ -255,6 +255,13 @@ impl Dictation {
         }
     }
 
+    /// The box's text was put there by something other than typing (an
+    /// old prompt, a suggested wording): the words the recogniser might
+    /// still change are no longer in it to take back.
+    pub fn settle(&mut self) {
+        self.hearing.clear();
+    }
+
     /// Stops listening at once and takes no more words: the box's text
     /// was sent, or the box is not the engineer's to fill just now. Words
     /// the recogniser had not settled on stay as they are.
