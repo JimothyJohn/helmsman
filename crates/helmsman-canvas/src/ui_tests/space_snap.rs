@@ -1664,6 +1664,30 @@ fn the_describe_tabs_send_row_is_whole_after_a_snap_from_any_start() {
                     "right={right} from {took}: {key} {r:?} is cut by the pane's edge ({lo}..{hi})"
                 );
             }
+            // The clock is no longer the row's leftmost (Nick, 2026-12-12:
+            // it follows the arrows), so every button in the Send row is
+            // probed, whichever of them shows.
+            let send = h.rect("agent send");
+            let row: Vec<(String, egui::Rect)> = h
+                .app
+                .chrome
+                .hits
+                .iter()
+                .filter(|(k, r)| {
+                    k.starts_with("agent ")
+                        && *k != "agent instruction"
+                        && r.center().y > send.top()
+                        && r.center().y < send.bottom()
+                })
+                .cloned()
+                .collect();
+            assert!(row.len() >= 2, "right={right} from {took}: the Send row: {row:?}");
+            for (key, r) in &row {
+                assert!(
+                    r.left() >= lo - 0.5 && r.right() <= hi + 0.5,
+                    "right={right} from {took}: {key} {r:?} is cut by the pane's edge ({lo}..{hi})"
+                );
+            }
             let (v, s) = (h.rect("agent versions"), h.rect("agent send"));
             assert!(
                 v.right() <= s.left() + 0.5,

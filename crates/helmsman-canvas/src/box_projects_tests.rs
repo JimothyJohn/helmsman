@@ -9380,3 +9380,7 @@ mod wait_line_tests;
 // 2026-12-05) ----
 
 mod simulated_device_tests;
+
+// ---- Enter stops only the simulation, not a box (Nick, 2026-12-12) ----
+
+mod enter_stop_tests;
