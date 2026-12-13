@@ -84,6 +84,19 @@ it has no row above and no journey: the box's side of it is the rows it
 uses (`deploy`, `health`, `history`, `projects`). The canvas's own tests
 walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
 
+- **Names as you type** (Nick, 2026-12-13). Describe tab: click the box
+  and type two or more letters of a name in the project (`he` for
+  `heater`, `lim` for `heat_limit`): a list of the names that hold those
+  letters anywhere, in any case, drops under the caret and follows it as
+  you type (up to 8 rows, the exact name first, then the ones that start
+  with it). Up and Down move the highlight, Tab or Enter put the
+  highlighted name in place of the typed word with the caret after it, Esc
+  closes the list until the word changes, a click on a row takes it. While
+  the list is open its Enter sends nothing, answers no question and
+  deploys no held change. The Code tab's editor does the same: its Enter
+  adds no line and its Tab no indent while the list is open. Neither
+  list widens a side panel.
+
 - **A described change is held.** Describe tab, type an instruction,
   Send (Enter). A checked answer is not written: the tab shows the
   pending change (`agent pending`), its size in blocks and lines (`agent
