@@ -962,10 +962,16 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   with the same values from the same address and with the same result
   is one row wherever it is, counted under `Times` and moved to the top,
   so any number of panels writing the same values every cycle keep one
-  row each; a value changed twice is two rows. Written and refused rows
-  are kept apart, the last 64 and 32: no flood of refusals pushes out a
-  write. 64 different writes do fill it, and the page then says older
-  rows have gone. `/api/writes` is the same as JSON (`uptime_ms`,
+  row each; a value changed twice is two rows, and so are two requests
+  that differ only past the eight values a row shows. Written and
+  refused rows are kept apart, 64 and 32: no flood of refusals pushes
+  out a write. When a half is full, a new row takes the place of the
+  oldest row of the address that holds the most there (a tie goes
+  against the address whose oldest row is oldest; connections with no
+  address count as one), so a controller writing a changing speed every
+  cycle for hours leaves a panel's one `fill_weight = 480 g` row in the
+  list. Distinct writes from many addresses do push rows out, and the
+  page then says older rows have gone. `/api/writes` is the same as JSON (`uptime_ms`,
   `kept`, `kept_refused`, `dropped`, `writes`, each with `names` and
   `values` side by side and `data`, the first eight values as sent).
   Reads leave nothing. A Skipper that has seen no write says nothing has

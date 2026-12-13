@@ -895,6 +895,9 @@ fn att(address: u16, value: u16, refused: Option<u8>) -> Attempt {
         more: 0,
         data,
         data_len: 1,
+        // A stand-in for the digest of an FC 6 of `value` at `address`: the
+        // request is those two words.
+        digest: u32::from(address) << 16 | u32::from(value),
         refused,
     }
 }
@@ -1147,8 +1150,10 @@ fn panels_and_tags_written_every_cycle_take_one_entry_each() {
     assert_eq!(log.dropped(), 0);
 }
 
-/// 65 distinct writes drop exactly one: the one longest unseen, so a
-/// repeat refreshes an entry and it is not the next to go.
+/// From one address, which then holds every row: 65 distinct writes drop
+/// exactly one, the one longest unseen, so a repeat refreshes an entry
+/// and it is not the next to go. (Round 4: with several addresses the
+/// one that holds the most loses first; see the tests below.)
 #[test]
 fn the_written_entry_longest_unseen_goes_first() {
     let mut log = WriteLog::new();
@@ -2126,4 +2131,376 @@ fn the_page_gives_utc_once_the_clock_is_set_and_time_ago_before() {
     // The JSON keeps the number.
     let j = writelog::json(&log, &[], 9_500, Some(1_765_600_000_000));
     assert_eq!(j["writes"][0]["unix_ms"], 1_765_600_002_500_u64, "{j}");
+}
+
+// ---------------------------------------------------------------- round 4
+//
+// docs/EDGE.md as of 2a9e892a: when a half is full, the entry that goes
+// is the oldest of the address that holds the most entries there; among
+// addresses that hold as many, of the one whose oldest entry was unseen
+// longest. A connection with no address counts as one address. The whole
+// request is compared, also past the eight values the entry shows.
+
+const SPEED_MAP: &str = "\
+share fill_weight real hr:20:f32 unit=g min=50 max=500 decimals=1
+share line_speed  int  hr:60
+";
+
+const PANEL: Option<[u8; 4]> = Some([10, 0, 0, 9]);
+const CONTROLLER: Option<[u8; 4]> = Some([10, 0, 0, 5]);
+
+/// The case the rule exists for: a controller writes a changing
+/// `line_speed` every cycle for thousands of cycles; a panel wrote
+/// `fill_weight` before and once in the middle. Both of the panel's rows
+/// are still there at the end, with their values and times.
+#[test]
+fn a_controllers_changing_value_does_not_push_out_a_panels_writes() {
+    let shares = iomap::parse(SPEED_MAP).unwrap().shares;
+    let bank = open_bank();
+    let fill = |x: f32| logged(&shares, &bank, &pdu::write_registers(20, &f32_words(x)).unwrap());
+    let mut log = WriteLog::new();
+    log.push(0, PANEL, fill(480.0));
+    for cycle in 0..5_000u16 {
+        let t = 10 + u64::from(cycle) * 10;
+        if cycle == 2_500 {
+            log.push(t - 5, PANEL, fill(490.0));
+        }
+        let a = logged(&shares, &bank, &pdu::write_single(6, 60, cycle));
+        assert_eq!(a.refused, None);
+        log.push(t, CONTROLLER, a);
+    }
+    let e = log.newest_first();
+    assert_eq!(e.len(), KEPT);
+    assert_eq!(log.dropped(), 5_002 - KEPT as u64);
+    let panel: Vec<_> = e
+        .iter()
+        .filter(|e| e.peer == PANEL)
+        .map(|e| (writelog::asked(&e.attempt, &shares[0]), e.uptime_ms))
+        .collect();
+    assert_eq!(
+        panel,
+        [(Some(Asked::Real(490.0)), 25_005), (Some(Asked::Real(480.0)), 0)],
+        "the panel's rows"
+    );
+    let speeds: Vec<u16> = e
+        .iter()
+        .filter(|e| e.peer == CONTROLLER)
+        .map(|e| e.attempt.data()[0])
+        .collect();
+    assert_eq!(
+        speeds,
+        (4_938..5_000).rev().collect::<Vec<u16>>(),
+        "the controller keeps its newest"
+    );
+    let j = writelog::json(&log, &shares, 60_000, None);
+    let rows: Vec<_> = j["writes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|w| w["peer"] == "10.0.0.9")
+        .map(|w| (w["values"].clone(), w["uptime_ms"].clone()))
+        .collect();
+    assert_eq!(
+        rows,
+        [(json!([490.0]), json!(25_005)), (json!([480.0]), json!(0))],
+        "{j}"
+    );
+}
+
+// The log takes a peer as `Option`; this helper always has one.
+#[allow(clippy::unnecessary_wraps)]
+fn peer(n: u8) -> Option<[u8; 4]> {
+    Some([10, 0, 0, n])
+}
+
+fn held(log: &WriteLog, p: Option<[u8; 4]>) -> Vec<u16> {
+    let mut a: Vec<u16> = log
+        .newest_first()
+        .iter()
+        .filter(|e| e.peer == p)
+        .map(|e| e.attempt.address)
+        .collect();
+    a.sort_unstable();
+    a
+}
+
+/// Three writers of 40, 16 and 8 rows; the second then writes 30 new
+/// ones. Each new row takes the oldest of whoever holds the most: the
+/// first loses 13 (down to 27 while the second reaches 29), then the
+/// second pays for its own; the third is never touched.
+#[test]
+fn three_writers_of_unequal_volume() {
+    let (a, b, c) = (peer(1), peer(2), peer(3));
+    let mut log = WriteLog::new();
+    let mut t = 0;
+    let mut put = |log: &mut WriteLog, p, address| {
+        log.push(t, p, att(address, 0, None));
+        t += 1;
+    };
+    for i in 0..40 {
+        put(&mut log, a, i);
+    }
+    for i in 0..16 {
+        put(&mut log, b, 100 + i);
+    }
+    for i in 0..8 {
+        put(&mut log, c, 200 + i);
+    }
+    for i in 0..30 {
+        put(&mut log, b, 116 + i);
+    }
+    assert_eq!(held(&log, a), (13..40).collect::<Vec<u16>>());
+    assert_eq!(held(&log, b), (117..146).collect::<Vec<u16>>());
+    assert_eq!(held(&log, c), (200..208).collect::<Vec<u16>>());
+    assert_eq!(log.dropped(), 30);
+}
+
+/// A peer sending thousands of distinct valid writes cannot push out
+/// another's rows while it holds more than they do.
+#[test]
+fn a_flood_of_distinct_writes_from_one_address_spares_the_others() {
+    let mut log = WriteLog::new();
+    for i in 0..3 {
+        log.push(u64::from(i), peer(1), att(i, 7, None));
+    }
+    for i in 0..2 {
+        log.push(10 + u64::from(i), peer(2), att(50 + i, 7, None));
+    }
+    for i in 0..5_000u16 {
+        log.push(100 + u64::from(i), peer(66), att(i % 300, i, None));
+    }
+    assert_eq!(held(&log, peer(1)), [0, 1, 2]);
+    assert_eq!(held(&log, peer(2)), [50, 51]);
+    assert_eq!(log.newest_first().len(), KEPT);
+    assert_eq!(log.dropped(), 5_000 - 59);
+    // The same in the refused half.
+    let mut log = WriteLog::new();
+    log.push(0, PANEL, att(9, 9, Some(2)));
+    for i in 0..1_000u16 {
+        log.push(1 + u64::from(i), peer(66), att(1_000 + i, 0, Some(2)));
+    }
+    assert_eq!(held(&log, PANEL), [9]);
+    assert_eq!(log.dropped(), 1_000 - 31);
+}
+
+/// The doc's admitted limit: distinct writes from many addresses do push
+/// entries out, the longest unseen first.
+#[test]
+fn distinct_writes_from_many_addresses_do_push_out() {
+    let mut log = WriteLog::new();
+    for i in 0..100u8 {
+        log.push(u64::from(i), peer(i), att(u16::from(i), 0, None));
+    }
+    assert_eq!(log.dropped(), 36);
+    let mut kept: Vec<u16> = addresses(&log);
+    kept.sort_unstable();
+    assert_eq!(kept, (36..100).collect::<Vec<u16>>());
+}
+
+/// Connections with no address are one address between them, so a burst
+/// of them pays for itself.
+#[test]
+fn no_address_counts_as_one_address() {
+    let mut log = WriteLog::new();
+    for i in 0..10 {
+        log.push(u64::from(i), peer(1), att(i, 0, None));
+    }
+    for i in 0..154u16 {
+        log.push(100 + u64::from(i), None, att(1_000 + i, 0, None));
+    }
+    assert_eq!(held(&log, peer(1)), (0..10).collect::<Vec<u16>>());
+    assert_eq!(held(&log, None), (1_100..1_154).collect::<Vec<u16>>());
+}
+
+/// Among addresses that hold as many, the one whose oldest entry was
+/// unseen longest loses it: A's first row (t 0) goes, not B's, though A
+/// wrote last.
+#[test]
+fn a_tie_goes_against_the_address_whose_oldest_row_is_oldest() {
+    let (a, b) = (peer(1), peer(2));
+    let mut log = WriteLog::new();
+    log.push(0, a, att(0, 0, None));
+    for i in 0..32 {
+        log.push(1 + u64::from(i), b, att(100 + i, 0, None));
+    }
+    for i in 1..32 {
+        log.push(40 + u64::from(i), a, att(i, 0, None));
+    }
+    log.push(100, peer(3), att(500, 0, None));
+    assert_eq!(held(&log, a), (1..32).collect::<Vec<u16>>(), "A's oldest went");
+    assert_eq!(held(&log, b).len(), 32);
+}
+
+/// The whole request is compared: requests that differ only past the
+/// eight values an entry shows are two entries; another transaction or
+/// unit id is the same request.
+#[test]
+fn the_whole_request_is_compared() {
+    let shares = shares();
+    let bank = open_bank();
+    let mut words: Vec<u16> = (1..=10).collect();
+    let first = logged(&shares, &bank, &pdu::write_registers(100, &words).unwrap());
+    words[9] = 99;
+    let second = logged(&shares, &bank, &pdu::write_registers(100, &words).unwrap());
+    assert_eq!(first.data(), second.data(), "the eight shown are the same");
+    let mut log = WriteLog::new();
+    log.push(1, PEER, first);
+    log.push(2, PEER, second);
+    assert_eq!(log.newest_first().len(), 2, "the tenth register differs");
+    // The same bytes under other transaction and unit ids: one entry.
+    let p = pdu::write_registers(100, &words).unwrap();
+    for (tid, unit) in [(1u16, 1u8), (2, 1), (3, 7), (0xFFFF, 0)] {
+        let req = mbap::frame(tid, unit, &p).unwrap();
+        let reply = modbus_server::serve(&shares, &bank, &req).unwrap().frame;
+        log.push(
+            3 + u64::from(tid),
+            PEER,
+            writelog::attempt(&shares, &req, &reply).unwrap(),
+        );
+    }
+    let e = log.newest_first();
+    assert_eq!(e.len(), 2, "{e:?}");
+    assert_eq!(e[0].times, 5);
+    // Coils past the eighth.
+    let mut bits = [true; 12];
+    let c1 = logged(&shares, &bank, &pdu::write_coils(100, &bits).unwrap());
+    bits[11] = false;
+    let c2 = logged(&shares, &bank, &pdu::write_coils(100, &bits).unwrap());
+    let mut log = WriteLog::new();
+    log.push(1, PEER, c1);
+    log.push(2, PEER, c2);
+    assert_eq!(log.newest_first().len(), 2, "the twelfth coil differs");
+    // FC 23 with the same write half and another read range.
+    let r1 = logged(&shares, &bank, &[0x17, 0, 1, 0, 1, 0, 50, 0, 1, 2, 0, 5]);
+    let r2 = logged(&shares, &bank, &[0x17, 0, 2, 0, 1, 0, 50, 0, 1, 2, 0, 5]);
+    let mut log = WriteLog::new();
+    log.push(1, PEER, r1);
+    log.push(2, PEER, r2);
+    assert_eq!(log.newest_first().len(), 2, "another read range");
+    // The digest is not served.
+    let j = writelog::json(&log, &shares, 3, None);
+    assert!(j["writes"][0].get("digest").is_none(), "{j}");
+}
+
+/// The rules written out by hand, against which the log is run: merge
+/// anywhere, written and refused apart, and the oldest entry of the
+/// address holding the most (ties: the one whose oldest is oldest) goes.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct Row {
+    peer: Option<[u8; 4]>,
+    address: u16,
+    value: u16,
+    refused: Option<u8>,
+    times: u32,
+    last: u64,
+    seq: u64,
+}
+
+#[derive(Default)]
+struct Model {
+    halves: [Vec<Row>; 2],
+    made: u64,
+}
+
+impl Model {
+    fn push(&mut self, t: u64, peer: Option<[u8; 4]>, address: u16, value: u16, refused: Option<u8>) {
+        let (half, cap) = if refused.is_some() {
+            (1, KEPT_REFUSED)
+        } else {
+            (0, KEPT)
+        };
+        let rows = &mut self.halves[half];
+        if let Some(r) = rows
+            .iter_mut()
+            .find(|r| r.peer == peer && r.address == address && r.value == value && r.refused == refused)
+        {
+            r.times += 1;
+            r.last = t;
+            return;
+        }
+        if rows.len() == cap {
+            let count = |p: Option<[u8; 4]>| rows.iter().filter(|r| r.peer == p).count();
+            let oldest =
+                |p: Option<[u8; 4]>| rows.iter().filter(|r| r.peer == p).map(|r| r.last).min().unwrap();
+            let most = rows.iter().map(|r| count(r.peer)).max().unwrap();
+            let victim = rows
+                .iter()
+                .map(|r| r.peer)
+                .filter(|&p| count(p) == most)
+                .min_by_key(|&p| oldest(p))
+                .unwrap();
+            let at = rows
+                .iter()
+                .enumerate()
+                .filter(|(_, r)| r.peer == victim)
+                .min_by_key(|(_, r)| r.last)
+                .unwrap()
+                .0;
+            rows.remove(at);
+        }
+        self.made += 1;
+        rows.push(Row {
+            peer,
+            address,
+            value,
+            refused,
+            times: 1,
+            last: t,
+            seq: self.made,
+        });
+    }
+
+    fn rows(&self) -> Vec<Row> {
+        let mut all: Vec<Row> = self.halves.iter().flatten().cloned().collect();
+        all.sort();
+        all
+    }
+}
+
+fn log_rows(log: &WriteLog) -> Vec<Row> {
+    let mut all: Vec<Row> = log
+        .newest_first()
+        .iter()
+        .map(|e| Row {
+            peer: e.peer,
+            address: e.attempt.address,
+            value: e.attempt.data()[0],
+            refused: e.attempt.refused,
+            times: e.times,
+            last: e.uptime_ms,
+            seq: e.seq,
+        })
+        .collect();
+    all.sort();
+    all
+}
+
+fn op() -> impl Strategy<Value = (Option<[u8; 4]>, u16, u16, bool)> {
+    let who = prop_oneof![
+        6 => Just(Some([10, 0, 0, 1])),
+        3 => Just(Some([10, 0, 0, 2])),
+        1 => Just(Some([10, 0, 0, 3])),
+        1 => Just(None),
+    ];
+    (who, 0u16..40, 0u16..4, prop::bool::weighted(0.3))
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 300, ..ProptestConfig::default() })]
+
+    /// Any sequence of writes and refusals from a few addresses leaves
+    /// the log holding what the rules, written out by hand, hold.
+    #[test]
+    fn the_log_holds_what_the_four_rules_hold(ops in prop::collection::vec(op(), 0..700)) {
+        let mut log = WriteLog::new();
+        let mut model = Model::default();
+        for (t, (p, address, value, refused)) in ops.into_iter().enumerate() {
+            let t = t as u64;
+            let refused = refused.then_some(2);
+            log.push(t, p, att(address, value, refused));
+            model.push(t, p, address, value, refused);
+            prop_assert_eq!(log_rows(&log), model.rows(), "after {} pushes", t + 1);
+            prop_assert_eq!(log.dropped(), model.made - model.rows().len() as u64);
+        }
+    }
 }
