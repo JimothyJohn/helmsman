@@ -301,3 +301,42 @@ fn a_comment_after_the_options_is_a_comment() {
     assert!(s.locked);
     assert_eq!(s.show.max, Some(9.0));
 }
+
+/// A unit a share cannot show refuses the line (docs/EDGE.md, round 3 of
+/// the review): empty, over 16 characters, or not printable ASCII. On a
+/// point such a unit is still dropped without a word, as it always was.
+#[test]
+fn a_share_unit_that_cannot_be_shown_is_refused_and_a_points_is_still_dropped() {
+    refused(&[
+        ("share v int hr:0 unit=", "unit"),
+        ("share v bool di:0 unit=", "unit"),
+        ("share v bool coil:0 locked unit=", "unit"),
+        ("share v int hr:0 unit=abcdefghijklmnopq", "abcdefghijklmnopq"),
+        (
+            "share v real ir:0:f32 min=0 unit=abcdefghijklmnopqrstuvwxyz",
+            "unit",
+        ),
+        ("share v int hr:0 unit=m\u{1}", "unit"),
+        ("share v int hr:0 unit=m\u{7f}", "unit"),
+    ]);
+    assert_eq!(
+        one("share v int hr:0 unit=abcdefghijklmnop").unit.as_deref(),
+        Some("abcdefghijklmnop")
+    );
+    assert_eq!(
+        one("share v bool di:0 unit=~!$%^&*()").unit.as_deref(),
+        Some("~!$%^&*()")
+    );
+    for unit in ["", "abcdefghijklmnopq", "m\u{1}"] {
+        let text = format!(
+            "device rio modbus-tcp 192.168.3.60\nin p int rio hr:0 unit={unit}\nout q bool rio coil:0 unit={unit}\n"
+        );
+        let m =
+            iomap::parse(&text).unwrap_or_else(|e| panic!("{text:?}: a point's unit refused the line: {e}"));
+        assert!(
+            m.points.iter().all(|p| p.unit.is_none()),
+            "{text:?}: {:?}",
+            m.points
+        );
+    }
+}

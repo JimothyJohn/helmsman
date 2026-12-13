@@ -576,3 +576,107 @@ fn a_query_string_does_not_change_the_list() {
     let q = body(&reply("GET", "/api/registers.csv?x=1", "", &full()));
     assert_eq!(plain, q);
 }
+
+// ---- round 3: what the page says, and `/api/io_map`'s access (docs/EDGE.md) ----
+
+fn page(v: &NodeView) -> String {
+    let r = reply("GET", "/registers", "", v);
+    assert_eq!(r.status, 200);
+    body(&r).to_lowercase()
+}
+
+#[test]
+fn a_page_for_a_list_that_does_not_read_says_so_and_that_nothing_changed() {
+    for text in [
+        "share a int hr:0 bogus\n",
+        "share a int hr:0 maxx=5\n",
+        "share a int hr:0\nshare a int hr:1\n",
+        "share a int hr:0 unit=\n",
+        "device rio modbus-tcp nowhere\n",
+    ] {
+        let p = page(&view(text, &[], &[]));
+        assert!(
+            p.contains("does not read") || p.contains("cannot be read"),
+            "{text:?}: {p}"
+        );
+        assert!(p.contains("nothing was changed"), "{text:?}: {p}");
+        assert!(
+            !p.contains("no values yet"),
+            "{text:?}: says nothing is shared: {p}"
+        );
+        assert!(!p.contains("<td"), "{text:?}: {p}");
+    }
+    // An empty list (the factory list's), or one that shares nothing, is
+    // not a list that does not read. (A list of comments alone is no list
+    // on a node: it does not read, and the page says so.)
+    for text in [
+        "",
+        "  \n",
+        "device rio modbus-tcp 192.168.3.60\nin estop bool rio di:0\n",
+    ] {
+        let p = page(&view(text, &[], &[]));
+        assert!(p.contains("no values yet"), "{text:?}: {p}");
+        assert!(!p.contains("nothing was changed"), "{text:?}: {p}");
+        assert!(
+            !p.contains("does not read") && !p.contains("cannot be read"),
+            "{text:?}: {p}"
+        );
+    }
+}
+
+#[test]
+fn the_page_states_the_word_order_and_what_a_refused_write_answers() {
+    let p = page(&full());
+    for phrase in [
+        "high word first",
+        "low word first",
+        "sw",
+        "exception 03",
+        "exception 02",
+        "min",
+        "max",
+        "locked",
+    ] {
+        assert!(p.contains(phrase), "{phrase:?} missing: {p}");
+    }
+    // The 03 sentence says nothing of the request is written.
+    let at = p.find("exception 03").unwrap();
+    let around = &p[at.saturating_sub(120)..(at + 120).min(p.len())];
+    assert!(around.contains("nothing"), "{around}");
+    assert!(!p.contains("no values yet"), "{p}");
+}
+
+#[test]
+fn the_io_map_says_locked_for_a_locked_share_as_the_register_list_does() {
+    let text = "share a int hr:0\nshare b int hr:2 locked\nshare c int hr:3\nshare d bool coil:0 locked\nshare e int hr:4 locked\nshare f bool di:0\n";
+    // a, b and d are inputs of the program; e is locked and its output.
+    let v = view(text, &["a", "b", "d"], &[]);
+    let r = reply("GET", "/api/io_map", "", &v);
+    assert_eq!(r.status, 200);
+    let j: Json = serde_json::from_slice(&r.body).unwrap();
+    let access: Vec<(&str, &str)> = j["shares"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{j}"))
+        .iter()
+        .map(|s| (s["name"].as_str().unwrap(), s["access"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        access,
+        [
+            ("a", "read/write"),
+            ("b", "locked"),
+            ("c", "read"),
+            ("d", "locked"),
+            ("e", "locked"),
+            ("f", "read"),
+        ],
+        "{j}"
+    );
+    // And the register list agrees, row by row.
+    let list: Vec<(String, &str)> = api::registers(&v)
+        .into_iter()
+        .map(|r| (r.name, r.access))
+        .collect();
+    let io: Vec<(String, &str)> = access.iter().map(|(n, a)| ((*n).to_string(), *a)).collect();
+    assert_eq!(list, io);
+}
