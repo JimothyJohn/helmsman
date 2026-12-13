@@ -5032,8 +5032,9 @@ fn box_ui(
 
 /// One row, left to right (Nick, 2026-11-23): the arrows through the
 /// revisions (or Undo), the clock of the versions' index (after the
-/// arrows since 2026-12-12), and at the row's right end Send, or Stop while an answer is under way, with
-/// Deploy in green at its right when the owner has one (Nick, 2026-12-03).
+/// arrows since 2026-12-12), and at the row's right end Send, or Stop
+/// while an answer is under way, with Deploy in green at its right when
+/// the owner has one (Nick, 2026-12-03).
 fn buttons_ui(
     ui: &mut egui::Ui,
     chrome: &mut crate::editor::Chrome,
