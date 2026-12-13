@@ -7,8 +7,8 @@
 //!   /api/registers` about once a second; not on a Skipper, or not on the
 //!   Monitor, it never does. Rows with no `write` are not controls.
 //! - H2. A writable BOOL offers Turn on / Turn off, a writable number a
-//!   field and Set. Neither sends anything: each asks ("Turn run_cmd on?",
-//!   "Set fill_weight to 120.5 g?"), and only Yes sends `PUT
+//!   field and Set. Neither sends anything: each asks ("Turn `run_cmd` on?",
+//!   "Set `fill_weight` to 120.5 g?"), and only Yes sends `PUT
 //!   /api/registers/{name}`. No sends nothing; the question closes by
 //!   itself after 30 s and sends nothing.
 //! - H3. A number outside the row's limits, or not a number, is refused
@@ -195,7 +195,10 @@ impl Skipper {
             return (0, NO_ANSWER.into());
         };
         s.set_read_timeout(Some(LIMIT)).unwrap();
-        if s.write_all(head.as_bytes()).and_then(|()| s.write_all(body)).is_err() {
+        if s.write_all(head.as_bytes())
+            .and_then(|()| s.write_all(body))
+            .is_err()
+        {
             return (0, NO_ANSWER.into());
         }
         let mut out = Vec::new();
@@ -629,7 +632,9 @@ impl Rig {
             let r = self.rect(key);
             let view = self.view();
             let fits = r.height() > view.height() - 8.0;
-            if (r.top() >= view.top() - 0.5 && r.bottom() <= view.bottom() + 0.5) || (fits && view.contains(r.center())) {
+            if (r.top() >= view.top() - 0.5 && r.bottom() <= view.bottom() + 0.5)
+                || (fits && view.contains(r.center()))
+            {
                 return r.center();
             }
             let at = Pos2::new(view.center().x, view.center().y);
@@ -700,7 +705,7 @@ impl Rig {
 
     /// The hit key whose rect holds the focused widget, if any.
     fn focused(&self) -> Option<String> {
-        let id = self.ctx.memory(|m| m.focused())?;
+        let id = self.ctx.memory(egui::Memory::focused)?;
         let r = self.ctx.read_response(id)?.rect;
         self.app
             .chrome
@@ -782,9 +787,15 @@ fn row(r: &mut Rig, name: &str) -> String {
 /// Whether `text` claims that nothing was changed.
 fn says_nothing_changed(text: &str) -> bool {
     let t = text.to_lowercase();
-    ["nothing changed", "nothing was changed", "not changed", "was not changed", "unchanged"]
-        .iter()
-        .any(|w| t.contains(w))
+    [
+        "nothing changed",
+        "nothing was changed",
+        "not changed",
+        "was not changed",
+        "unchanged",
+    ]
+    .iter()
+    .any(|w| t.contains(w))
 }
 
 /// The page with the question for turning `run_cmd` on up.
@@ -811,7 +822,11 @@ fn h1_the_monitor_on_a_skipper_reads_the_registers_about_once_a_second() {
     );
     let mut last = t0;
     for t in &reads {
-        assert!(t - last <= 2.0, "a gap of {} s between reads: {reads:?}", t - last);
+        assert!(
+            t - last <= 2.0,
+            "a gap of {} s between reads: {reads:?}",
+            t - last
+        );
         last = *t;
     }
 }
@@ -837,7 +852,10 @@ fn h1_off_the_monitor_the_page_reads_no_registers_and_back_on_it_does() {
 fn h1_a_page_never_on_the_monitor_reads_no_registers() {
     let mut r = Rig::off(DESK, true, false);
     r.wait(5.0);
-    assert!(r.app.screen == crate::app::Screen::Editor, "setup: the desk opens on the Editor");
+    assert!(
+        r.app.screen == crate::app::Screen::Editor,
+        "setup: the desk opens on the Editor"
+    );
     assert_eq!(r.read_times, Vec::<f64>::new(), "the Editor read /api/registers");
 }
 
@@ -884,10 +902,15 @@ fn h2_turn_on_asks_and_only_yes_sends_one_write() {
     assert_eq!(r.sent.len(), 1, "one Yes, one write: {:?}", r.sent);
     let (_, call, body) = &r.sent[0];
     assert_eq!(call, "PUT /api/registers/run_cmd");
-    assert_eq!(serde_json::from_str::<Json>(body).unwrap(), serde_json::json!({"value": true}));
+    assert_eq!(
+        serde_json::from_str::<Json>(body).unwrap(),
+        serde_json::json!({"value": true})
+    );
     assert_eq!(r.sk.value("run_cmd"), Json::Bool(true), "the Skipper took it");
     assert!(!r.asking(), "the question closed");
-    r.until("the answer is drawn", 3.0, |r| r.said().contains("run_cmd was changed."));
+    r.until("the answer is drawn", 3.0, |r| {
+        r.said().contains("run_cmd was changed.")
+    });
 }
 
 #[test]
@@ -944,7 +967,9 @@ fn h2_no_sends_nothing_and_turn_off_asks_too() {
     // On, then Turn off asks in its own words.
     r.tap("hmi act run_cmd");
     r.tap("hmi yes");
-    r.until("run_cmd reads on", 5.0, |r| r.sk.value("run_cmd") == Json::Bool(true) && r.said().contains("Turn off"));
+    r.until("run_cmd reads on", 5.0, |r| {
+        r.sk.value("run_cmd") == Json::Bool(true) && r.said().contains("Turn off")
+    });
     let from = r.sent.len();
     r.tap("hmi act run_cmd");
     assert!(r.question().contains("Turn run_cmd off?"), "{:?}", r.question());
@@ -964,7 +989,11 @@ fn h2_the_question_closes_by_itself_after_30_s_and_sends_nothing() {
     r.wait(2.0);
     assert_eq!(r.sent, Vec::new(), "the timed-out question sent a write");
     assert_eq!(r.sk.value("run_cmd"), Json::Bool(false));
-    assert!(!r.sk.writes().contains("run_cmd"), "the Skipper logged a write: {}", r.sk.writes());
+    assert!(
+        !r.sk.writes().contains("run_cmd"),
+        "the Skipper logged a write: {}",
+        r.sk.writes()
+    );
 }
 
 #[test]
@@ -1013,13 +1042,34 @@ fn h3_a_number_outside_the_limits_or_not_a_number_is_refused_on_the_page() {
     let mut r = Rig::new(DESK, true);
     let long = "9".repeat(400);
     for typed in [
-        "999", "49.9", "500.1", "-1", "0", "abc", "", " ", "1e400", "NaN", "nan", "inf", "-inf", "12,5", "0x10",
-        "120.5.5", "\u{0661}\u{0662}\u{0660}", "120\u{0}", "1e2x", &long,
+        "999",
+        "49.9",
+        "500.1",
+        "-1",
+        "0",
+        "abc",
+        "",
+        " ",
+        "1e400",
+        "NaN",
+        "nan",
+        "inf",
+        "-inf",
+        "12,5",
+        "0x10",
+        "120.5.5",
+        "\u{0661}\u{0662}\u{0660}",
+        "120\u{0}",
+        "1e2x",
+        &long,
     ] {
         r.type_in("fill_weight", typed);
         r.tap("hmi act fill_weight");
         r.frame(vec![]);
-        assert!(!r.asking(), "{typed:?} into fill_weight (50..500 g) was asked about");
+        assert!(
+            !r.asking(),
+            "{typed:?} into fill_weight (50..500 g) was asked about"
+        );
         assert!(
             r.said().contains("Enter a number from 50.0 to 500.0 g."),
             "{typed:?}: no refusal on the page: {}",
@@ -1032,7 +1082,11 @@ fn h3_a_number_outside_the_limits_or_not_a_number_is_refused_on_the_page() {
     for typed in ["50", "500"] {
         r.type_in("fill_weight", typed);
         r.tap("hmi act fill_weight");
-        assert!(r.asking(), "{typed} (a limit) was refused: {}", row(&mut r, "fill_weight"));
+        assert!(
+            r.asking(),
+            "{typed} (a limit) was refused: {}",
+            row(&mut r, "fill_weight")
+        );
         r.tap("hmi no");
     }
     assert_eq!(r.sent, Vec::new());
@@ -1045,15 +1099,25 @@ fn h4_a_locked_value_without_the_token_says_who_changes_it_and_offers_nothing() 
     for size in [PHONE, DESK] {
         let mut r = Rig::new(size, false);
         r.wait(1.5);
-        assert!(!r.has("hmi act recipe"), "a way to change recipe without the token at {size:?}");
-        assert!(!r.has("hmi field recipe"), "a field for recipe without the token at {size:?}");
+        assert!(
+            !r.has("hmi act recipe"),
+            "a way to change recipe without the token at {size:?}"
+        );
+        assert!(
+            !r.has("hmi field recipe"),
+            "a field for recipe without the token at {size:?}"
+        );
         let t = row(&mut r, "recipe");
         assert!(
             t.contains("The engineer changes this, signed in with the Skipper's token (Sign in, top right)."),
             "recipe's row at {size:?}: {t}"
         );
         // The open ones still are.
-        assert!(r.has("hmi act run_cmd") && r.has("hmi act fill_weight"), "{:?}", r.keys());
+        assert!(
+            r.has("hmi act run_cmd") && r.has("hmi act fill_weight"),
+            "{:?}",
+            r.keys()
+        );
         assert_eq!(r.sent, Vec::new());
     }
 }
@@ -1066,9 +1130,13 @@ fn h4_with_the_token_a_locked_value_is_set_like_an_open_one() {
     assert!(r.question().contains("recipe"), "{:?}", r.question());
     assert_eq!(r.sent, Vec::new());
     r.tap("hmi yes");
-    r.until("recipe is 7 on the Skipper", 5.0, |r| r.sk.value("recipe") == serde_json::json!(7));
+    r.until("recipe is 7 on the Skipper", 5.0, |r| {
+        r.sk.value("recipe") == serde_json::json!(7)
+    });
     assert_eq!(r.sent.len(), 1, "{:?}", r.sent);
-    r.until("the answer is drawn", 3.0, |r| r.said().contains("recipe was changed."));
+    r.until("the answer is drawn", 3.0, |r| {
+        r.said().contains("recipe was changed.")
+    });
 }
 
 // ---- H5. the answer, in the row ----
@@ -1088,9 +1156,13 @@ fn h5_no_answer_says_so_and_never_that_nothing_changed() {
             l.contains("not known") || l.contains("not know") || l.contains("cannot tell"),
             "{net:?}: the row does not say it is not known whether run_cmd changed: {t}"
         );
-        assert!(!says_nothing_changed(&t), "{net:?}: the row claims nothing changed: {t}");
         assert!(
-            !t.replace("whether run_cmd was changed", "").contains("run_cmd was changed"),
+            !says_nothing_changed(&t),
+            "{net:?}: the row claims nothing changed: {t}"
+        );
+        assert!(
+            !t.replace("whether run_cmd was changed", "")
+                .contains("run_cmd was changed"),
             "{net:?}: the row claims a change: {t}"
         );
     }
@@ -1106,7 +1178,11 @@ fn h5_a_refused_token_gets_the_locked_words() {
     r.tap("hmi yes");
     r.wait(1.0);
     assert_eq!(r.sent.len(), 1, "{:?}", r.sent);
-    assert_eq!(r.sk.value("recipe"), serde_json::json!(0), "setup: the Skipper refused it");
+    assert_eq!(
+        r.sk.value("recipe"),
+        serde_json::json!(0),
+        "setup: the Skipper refused it"
+    );
     let t = row(&mut r, "recipe");
     assert!(
         t.contains("locked") && t.contains("Skipper's token") && t.contains("Sign in"),
@@ -1122,10 +1198,19 @@ fn h5_any_other_refusal_shows_the_skippers_own_words() {
     // no longer takes fill_weight is deployed.
     r.reads = Net::Hang;
     let deploy = serde_json::json!({ "source": FILL_NO_WEIGHT }).to_string();
-    let (s, body) = r.sk.call("PUT", "/api/modules/fill", Some(TOKEN), deploy.as_bytes());
+    let (s, body) =
+        r.sk.call("PUT", "/api/modules/fill", Some(TOKEN), deploy.as_bytes());
     assert!((200..300).contains(&s), "setup: deploy {s} {body}");
-    let (s, said) = r.sk.call("PUT", "/api/registers/fill_weight", Some(TOKEN), br#"{"value": 120.5}"#);
-    assert!(!(200..300).contains(&s), "setup: the Skipper must refuse fill_weight now: {s} {said}");
+    let (s, said) = r.sk.call(
+        "PUT",
+        "/api/registers/fill_weight",
+        Some(TOKEN),
+        br#"{"value": 120.5}"#,
+    );
+    assert!(
+        !(200..300).contains(&s),
+        "setup: the Skipper must refuse fill_weight now: {s} {said}"
+    );
     let words = serde_json::from_str::<Json>(&said).unwrap()["error"]
         .as_str()
         .unwrap()
@@ -1137,7 +1222,10 @@ fn h5_any_other_refusal_shows_the_skippers_own_words() {
     r.wait(1.0);
     assert_eq!(r.sent.len(), 1, "{:?}", r.sent);
     let t = row(&mut r, "fill_weight");
-    assert!(t.contains(&words), "a {s}: the row says {t:?}, the Skipper said {words:?}");
+    assert!(
+        t.contains(&words),
+        "a {s}: the row says {t:?}, the Skipper said {words:?}"
+    );
     assert!(!t.contains("fill_weight was changed."), "{t}");
 }
 
@@ -1159,8 +1247,16 @@ fn h6_one_key_on_a_focused_turn_on_or_set_never_answers_or_touches_the_machine()
             let n = r.others.len();
             press_on_focus(&mut r, key);
             r.wait(0.5);
-            assert_eq!(r.sent, Vec::new(), "one {key:?} on {act} both asked and answered Yes");
-            assert_eq!(&r.others[n..], &[] as &[String], "{key:?} on {act} reached the machine");
+            assert_eq!(
+                r.sent,
+                Vec::new(),
+                "one {key:?} on {act} both asked and answered Yes"
+            );
+            assert_eq!(
+                &r.others[n..],
+                &[] as &[String],
+                "{key:?} on {act} reached the machine"
+            );
         }
     }
 }
@@ -1182,7 +1278,11 @@ fn h6_a_key_on_a_focused_turn_on_or_set_asks() {
                 r.tab_to(act);
                 press_on_focus(&mut r, key);
                 if !r.asking() {
-                    let how = if tapped { "after a tap on the field" } else { "keyboard only" };
+                    let how = if tapped {
+                        "after a tap on the field"
+                    } else {
+                        "keyboard only"
+                    };
                     bad.push(format!("{key:?} on a focused {act} did not ask ({how})"));
                 }
             }
@@ -1196,7 +1296,9 @@ fn h6_a_key_on_a_focused_turn_on_or_set_asks() {
         r.wait(1.0);
         press_on_focus(&mut r, key);
         if !r.asking() {
-            bad.push(format!("{key:?} on a focused hmi act run_cmd did not ask (nothing typed or tapped before)"));
+            bad.push(format!(
+                "{key:?} on a focused hmi act run_cmd did not ask (nothing typed or tapped before)"
+            ));
         }
     }
     assert!(bad.is_empty(), "{}", bad.join("\n"));
@@ -1275,6 +1377,9 @@ fn h6_enter_in_the_field_never_answers_and_the_keyboard_sets_the_number() {
 
 // ---- H7. it fits ----
 
+// The phone is narrower than the Monitor's narrow layout starts.
+const _: () = assert!(PHONE.x < NARROW);
+
 /// What does not fit in the controls: a text cut sideways or under 16
 /// pt, a control off the screen, or a tap target under 44 pt.
 fn misfits(r: &mut Rig, what: &str) -> Vec<String> {
@@ -1308,18 +1413,25 @@ fn misfits(r: &mut Rig, what: &str) -> Vec<String> {
         if s.size < MIN_TEXT - 0.01 {
             bad.push(format!("{} pt: {:?}", s.size, s.text));
         }
-        if s.rect.left() < s.clip.left() - 1.0 || s.rect.right() > s.clip.right() + 1.0 || s.rect.right() > w + 1.0 {
-            bad.push(format!("cut off sideways: {:?} at {:?} (clip {:?})", s.text, s.rect, s.clip));
+        if s.rect.left() < s.clip.left() - 1.0
+            || s.rect.right() > s.clip.right() + 1.0
+            || s.rect.right() > w + 1.0
+        {
+            bad.push(format!(
+                "cut off sideways: {:?} at {:?} (clip {:?})",
+                s.text, s.rect, s.clip
+            ));
         }
     }
-    bad.into_iter().map(|b| format!("{what} at {w} pt: {b}")).collect()
+    bad.into_iter()
+        .map(|b| format!("{what} at {w} pt: {b}"))
+        .collect()
 }
 
 #[test]
 fn h7_the_controls_fit_a_phone_and_the_desk_with_taps_44_and_text_16_pt() {
     let mut bad = Vec::new();
     for size in [PHONE, DESK] {
-        assert!(PHONE.x < NARROW, "the phone is narrow");
         let mut r = Rig::new(size, false);
         r.wait(1.5);
         for name in ["fill_weight", "run_cmd", "recipe"] {
@@ -1379,21 +1491,33 @@ fn h8_registers_that_stop_arriving_are_asked_for_again_within_15_s() {
     let hung = r.read_times[from - 1];
     r.until("the page asks again", 17.0, |r| r.read_times.len() > from);
     let again = r.read_times[from];
-    assert!(again - hung <= 16.0, "asked again {} s after an unanswered read", again - hung);
+    assert!(
+        again - hung <= 16.0,
+        "asked again {} s after an unanswered read",
+        again - hung
+    );
 }
 
 /// What the Controls section says, from its heading on.
 fn controls_text(r: &Rig) -> String {
     let all = r.said();
-    all.find("Controls").map_or_else(String::new, |k| all[k..].to_string())
+    all.find("Controls")
+        .map_or_else(String::new, |k| all[k..].to_string())
 }
 
 /// Whether the Controls section says its values are not current.
 fn says_old(r: &Rig) -> bool {
     let t = controls_text(r).to_lowercase();
-    ["old", "not current", "out of date", "not been read", "last read", "stale"]
-        .iter()
-        .any(|w| t.contains(w))
+    [
+        "old",
+        "not current",
+        "out of date",
+        "not been read",
+        "last read",
+        "stale",
+    ]
+    .iter()
+    .any(|w| t.contains(w))
 }
 
 /// Taps Turn on for `run_cmd` and Yes if it asks; the writes that sent.
@@ -1414,7 +1538,11 @@ fn h8_registers_not_read_for_20_s_are_marked_old() {
     for net in [Net::Hang, Net::Lost] {
         let mut r = Rig::new(PHONE, true);
         r.wait(1.5);
-        assert!(!says_old(&r), "setup: live values called old: {}", controls_text(&r));
+        assert!(
+            !says_old(&r),
+            "setup: live values called old: {}",
+            controls_text(&r)
+        );
         r.reads = net;
         r.wait(20.0);
         r.reveal("hmi fill_weight");
@@ -1449,7 +1577,11 @@ fn h8_with_the_whole_skipper_silent_the_controls_say_old_and_send_nothing() {
     r.quiet = true;
     r.wait(20.0);
     r.reveal("hmi fill_weight");
-    assert!(says_old(&r), "a silent Skipper, and the Controls say nothing of it: {}", controls_text(&r));
+    assert!(
+        says_old(&r),
+        "a silent Skipper, and the Controls say nothing of it: {}",
+        controls_text(&r)
+    );
     let sent = try_turn_on(&mut r);
     assert_eq!(sent, Vec::new(), "a silent Skipper's old value was written");
 }
