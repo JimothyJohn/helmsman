@@ -1191,8 +1191,16 @@ fn a_run_input_starts_on_so_a_new_program_moves_without_a_click() {
     let mut h = sim_with(
         "PROGRAM p\nVAR_INPUT pump_run : BOOL; start_button : BOOL; level_ok : BOOL; END_VAR\nVAR_OUTPUT motor : BOOL; END_VAR\nmotor := pump_run;\nEND_PROGRAM\n",
     );
-    assert_eq!(value(&h, "pump_run"), Some(Bool(true)), "on before anything is clicked");
-    assert_eq!(value(&h, "start_button"), Some(Bool(false)), "a push button is off");
+    assert_eq!(
+        value(&h, "pump_run"),
+        Some(Bool(true)),
+        "on before anything is clicked"
+    );
+    assert_eq!(
+        value(&h, "start_button"),
+        Some(Bool(false)),
+        "a push button is off"
+    );
     assert_eq!(value(&h, "level_ok"), Some(Bool(false)), "a sensor is off");
     h.press("run");
     h.wait(0.5);
@@ -1208,5 +1216,9 @@ fn a_run_input_starts_on_so_a_new_program_moves_without_a_click() {
     h.press("stop");
     h.wait(0.5);
     assert_eq!(h.app.sim.as_ref().unwrap().session.state(), RunState::Stopped);
-    assert_eq!(value(&h, "pump_run"), Some(Bool(false)), "Stop keeps the user's off");
+    assert_eq!(
+        value(&h, "pump_run"),
+        Some(Bool(false)),
+        "Stop keeps the user's off"
+    );
 }

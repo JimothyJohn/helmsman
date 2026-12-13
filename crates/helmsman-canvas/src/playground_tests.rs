@@ -3647,8 +3647,24 @@ fn start_value(decl: &str, name: &str) -> Value {
 #[test]
 fn a_bool_input_that_reads_as_a_run_permissive_starts_on() {
     for name in [
-        "run", "enable", "enabled", "en", "auto", "permit", "permissive", "allow", "ready", "RUN", "Enable",
-        "pump_run", "auto_mode", "motor_enable", "run_pump", "enable_pump", "line_1_allow", "ready",
+        "run",
+        "enable",
+        "enabled",
+        "en",
+        "auto",
+        "permit",
+        "permissive",
+        "allow",
+        "ready",
+        "RUN",
+        "Enable",
+        "pump_run",
+        "auto_mode",
+        "motor_enable",
+        "run_pump",
+        "enable_pump",
+        "line_1_allow",
+        "ready",
     ] {
         assert_eq!(start_value(&format!("{name} : BOOL;"), name), b(true), "{name}");
     }
@@ -3695,9 +3711,29 @@ fn ready_is_a_permissive_only_as_the_whole_name_and_other_names_stay_off() {
 #[test]
 fn push_button_names_stay_off_whatever_else_they_say() {
     for name in [
-        "start", "stop", "reset", "push", "pb", "button", "btn", "pulse", "ack", "trigger", "jog",
-        "START", "start_button", "jog_button", "pump_start", "stop_btn", "reset_pb", "ack_alarm",
-        "run_button", "start_run", "auto_start", "enable_pb", "jog_run",
+        "start",
+        "stop",
+        "reset",
+        "push",
+        "pb",
+        "button",
+        "btn",
+        "pulse",
+        "ack",
+        "trigger",
+        "jog",
+        "START",
+        "start_button",
+        "jog_button",
+        "pump_start",
+        "stop_btn",
+        "reset_pb",
+        "ack_alarm",
+        "run_button",
+        "start_run",
+        "auto_start",
+        "enable_pb",
+        "jog_run",
     ] {
         assert_eq!(start_value(&format!("{name} : BOOL;"), name), b(false), "{name}");
     }
@@ -3707,15 +3743,25 @@ fn push_button_names_stay_off_whatever_else_they_say() {
 fn an_explicit_initial_value_is_kept() {
     assert_eq!(start_value("run : BOOL := FALSE;", "run"), b(false));
     assert_eq!(start_value("run : bool := false;", "run"), b(false));
-    assert_eq!(start_value("pump_enable : BOOL := FALSE;", "pump_enable"), b(false));
+    assert_eq!(
+        start_value("pump_enable : BOOL := FALSE;", "pump_enable"),
+        b(false)
+    );
     assert_eq!(start_value("ready : BOOL := FALSE;", "ready"), b(false));
     assert_eq!(start_value("run : BOOL := TRUE;", "run"), b(true));
     // Both names of one declaration share its initial value.
     for name in ["run", "enable"] {
-        assert_eq!(start_value("run, enable : BOOL := FALSE;", name), b(false), "{name}");
+        assert_eq!(
+            start_value("run, enable : BOOL := FALSE;", name),
+            b(false),
+            "{name}"
+        );
     }
     // One input's value does not leak to the next.
-    assert_eq!(start_value("run : BOOL := FALSE; enable : BOOL;", "enable"), b(true));
+    assert_eq!(
+        start_value("run : BOOL := FALSE; enable : BOOL;", "enable"),
+        b(true)
+    );
     assert_eq!(start_value("run : BOOL; enable : BOOL := FALSE;", "run"), b(true));
 }
 
@@ -3738,7 +3784,10 @@ fn only_a_bool_input_gets_the_default() {
         "PROGRAM p\nVAR_INPUT x : BOOL; END_VAR\nVAR_OUTPUT run : BOOL; END_VAR\nVAR enable : BOOL; END_VAR\nEND_PROGRAM\n",
     );
     assert_eq!(s.inputs().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["X"]);
-    assert!(s.outputs().all(|p| p.value == b(false)), "an output is not an input");
+    assert!(
+        s.outputs().all(|p| p.value == b(false)),
+        "an output is not an input"
+    );
 }
 
 #[test]
@@ -3749,7 +3798,11 @@ fn stop_and_restart_keep_what_the_user_set_an_input_to() {
     // Left on, it stays on across a run and a Stop.
     scans(&mut s, 3);
     s.stop();
-    assert_eq!(s.value("run"), Some(b(true)), "Stop does not change an untouched input");
+    assert_eq!(
+        s.value("run"),
+        Some(b(true)),
+        "Stop does not change an untouched input"
+    );
     // The user switches it off: Stop and a restart keep it off.
     assert!(s.set_input("run", b(false)));
     s.set_running(true);
@@ -3762,7 +3815,11 @@ fn stop_and_restart_keep_what_the_user_set_an_input_to() {
     assert_eq!(s.value("run"), Some(b(false)), "so does Restart");
     s.set_running(true);
     scans(&mut s, 3);
-    assert_eq!(s.value("motor"), Some(b(false)), "the next run starts with it off");
+    assert_eq!(
+        s.value("motor"),
+        Some(b(false)),
+        "the next run starts with it off"
+    );
     // Switched back on, it runs.
     assert!(s.set_input("run", b(true)));
     scans(&mut s, 3);
@@ -3784,7 +3841,7 @@ fn a_hot_deploy_carries_a_user_set_input_by_name_and_type() {
     // The user switched it off: the deploy leaves it off.
     assert!(s.set_input("run", b(false)));
     scans(&mut s, 2);
-    s.deploy(&src).expect("compiles");
+    s.deploy(src).expect("compiles");
     scans(&mut s, 3);
     assert_eq!(s.value("run"), Some(b(false)), "carried by name and type");
     assert_eq!(s.value("motor"), Some(b(false)));
@@ -3806,7 +3863,10 @@ fn a_requirement_test_result_does_not_depend_on_the_simulations_default() {
         ("test_idle.st".to_string(), idle.to_string()),
         ("test_given.st".to_string(), given.to_string()),
     ]);
-    let answer = format!("Noted.\n\n```st\n{}```\n", code.replace("motor := run;", "motor := run; (* follows run *)"));
+    let answer = format!(
+        "Noted.\n\n```st\n{}```\n",
+        code.replace("motor := run;", "motor := run; (* follows run *)")
+    );
     let c = crate::verify::check(
         &Scope::File("main.st".into()),
         &files,
