@@ -226,8 +226,9 @@ pub struct Ask {
     from: Option<Val>,
     /// Page time it opened.
     at: f64,
-    /// It has been drawn once, and brought into view then.
-    seen: bool,
+    /// How many times it has been drawn; it is brought into view over
+    /// the first of them.
+    seen: u8,
     /// How tall the control it took the place of was drawn.
     tall: f32,
     /// Where across the screen the button that opened it was.
@@ -235,22 +236,28 @@ pub struct Ask {
 }
 
 /// Where Yes and Cancel start on a line `row` wide, clear of `was`, the
-/// span of the button that opened the question: both right of it, else
-/// one each side, else both left. A line too narrow for any of those
-/// keeps them at the right, a line below where the button was.
-fn places(row: egui::Rangef, was: egui::Rangef, yes: f32, no: f32, gap: f32) -> (f32, f32) {
+/// span of the button that opened the question, and whether Cancel goes
+/// on a second line under Yes: both right of the button, else one each
+/// side, else both left, else one over the other on the side that holds
+/// them. A line too narrow for any of those keeps them at the right.
+fn places(row: egui::Rangef, was: egui::Rangef, yes: f32, no: f32, gap: f32) -> (f32, f32, bool) {
     let right = row.max - (was.max + gap).max(row.min);
     let left = (was.min - gap).min(row.max) - row.min;
-    if yes + gap + no <= right {
-        (row.max - yes, row.max - yes - gap - no)
+    let both = yes + gap + no;
+    if both <= right {
+        (row.max - yes, row.max - both, false)
     } else if yes <= right && no <= left {
-        (row.max - yes, row.min)
+        (row.max - yes, row.min, false)
     } else if no <= right && yes <= left {
-        (row.min, row.max - no)
-    } else if yes + gap + no <= left {
-        (row.min + no + gap, row.min)
+        (row.min, row.max - no, false)
+    } else if both <= left {
+        (row.min + no + gap, row.min, false)
+    } else if yes.max(no) <= right {
+        (row.max - yes, row.max - no, true)
+    } else if yes.max(no) <= left {
+        (row.min, row.min, true)
     } else {
-        (row.max - yes, row.max - yes - gap - no)
+        (row.max - yes, row.max - both, false)
     }
 }
 
@@ -465,7 +472,7 @@ impl Hmi {
             yes,
             from: row.value,
             at: now,
-            seen: false,
+            seen: 0,
             tall: was.height(),
             across: was.x_range(),
         });
@@ -607,10 +614,14 @@ impl Hmi {
         };
         let (yes_w, no_w) = (wide(ui, q.yes), wide(ui, "Cancel"));
         let gap = 10.0 * k;
-        let (row, _) =
-            ui.allocate_exact_size(egui::vec2(ui.available_width(), TAP * k), egui::Sense::hover());
-        let (yes_x, no_x) = places(row.x_range(), q.across, yes_w, no_w, gap);
-        let at = |x: f32, w: f32| egui::Rect::from_min_size(egui::pos2(x, row.top()), egui::vec2(w, TAP * k));
+        let full = ui.cursor().x_range();
+        let full = egui::Rangef::new(full.min, full.min + ui.available_width());
+        let (yes_x, no_x, two) = places(full, q.across, yes_w, no_w, gap);
+        let tall = TAP * k;
+        let lines = if two { tall * 2.0 + gap } else { tall };
+        let (row, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), lines), egui::Sense::hover());
+        let yes_at = egui::Rect::from_min_size(egui::pos2(yes_x, row.top()), egui::vec2(yes_w, tall));
+        let no_at = egui::Rect::from_min_size(egui::pos2(no_x, row.bottom() - tall), egui::vec2(no_w, tall));
         // Yes takes no press until the question has been up a moment: by
         // tap or by key, the press that opened it and the one after a
         // double tap are not an answer.
@@ -619,35 +630,41 @@ impl Hmi {
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_secs_f64(left));
         }
-        let yes_at = at(yes_x, yes_w);
         let yes = ui
             .scope_builder(egui::UiBuilder::new().max_rect(yes_at), |ui| {
                 ui.add_enabled(
                     left <= 0.0,
                     egui::Button::new(RichText::new(q.yes).size(size)).min_size(yes_at.size()),
                 )
+                .tip("Sends the change to the Skipper. It is listed there with this screen's address.")
             })
-            .inner
-            .tip("Sends the change to the Skipper. It is listed there with this screen's address.");
+            .inner;
         chrome.hit("hmi yes", yes.rect);
-        let no_at = at(no_x, no_w);
         let no = ui
             .scope_builder(egui::UiBuilder::new().max_rect(no_at), |ui| {
                 ui.add(egui::Button::new(RichText::new("Cancel").size(size)).min_size(no_at.size()))
+                    .tip("Leaves the value as it is.")
             })
-            .inner
-            .tip("Leaves the value as it is.");
+            .inner;
         chrome.hit("hmi no", no.rect);
         if yes.clicked() {
             self.send(now);
         } else if no.clicked() {
             self.ask = None;
         }
-        // The answers are a line lower than the control was: on a screen
-        // where that is past the edge, they come into view by themselves.
-        if let Some(q) = self.ask.as_mut().filter(|q| !q.seen) {
-            q.seen = true;
-            ui.scroll_to_rect(row.expand(12.0 * k), None);
+        // The answers are below where the control was: on a screen where
+        // that is past the edge, they come into view by themselves. The
+        // list grew by their height when the question opened and the page
+        // only scrolls as far as it knew the list to be, so one request
+        // can stop short: it is made again while they are still cut off,
+        // for the first frames and until Yes takes a press.
+        if let Some(q) = self.ask.as_mut() {
+            let early = q.seen < 4 || now - q.at < YES_AFTER;
+            if q.seen == 0 || (early && !ui.clip_rect().contains_rect(row)) {
+                ui.scroll_to_rect(row.expand(12.0 * k), None);
+                ui.ctx().request_repaint();
+            }
+            q.seen = q.seen.saturating_add(1);
         }
     }
 
