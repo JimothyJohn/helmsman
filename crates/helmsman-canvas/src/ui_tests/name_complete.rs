@@ -77,7 +77,7 @@ fn the_word_is_the_identifier_characters_before_the_caret() {
 
 #[test]
 fn no_word_when_it_is_short_digits_only_or_not_at_the_caret() {
-    assert!(MIN_CHARS == 2);
+    assert_eq!(MIN_CHARS, 2);
     assert_eq!(complete::word_at("", 0), None);
     assert_eq!(complete::word_at("a", 1), None, "one character");
     assert_eq!(complete::word_at("12", 2), None, "digits only");
@@ -421,22 +421,6 @@ fn open(h: &Harness) -> Option<egui::Id> {
     complete::open_field(&h.ctx)
 }
 
-/// Where the last frame drew a piece of text that is exactly `s`.
-fn text_rect(h: &Harness, s: &str) -> Option<Rect> {
-    fn walk(shape: &Shape, s: &str, out: &mut Option<Rect>) {
-        match shape {
-            Shape::Vec(v) => v.iter().for_each(|x| walk(x, s, out)),
-            Shape::Text(t) if t.galley.job.text == s => *out = Some(t.visual_bounding_rect()),
-            _ => {}
-        }
-    }
-    let mut out = None;
-    for c in &h.shapes {
-        walk(&c.shape, s, &mut out);
-    }
-    out
-}
-
 /// Where a row of the list holding `name` is on screen: its text as far
 /// as it is shown (what a clip rectangle cuts off is not on the window).
 fn row_rect(h: &Harness, name: &str) -> Option<Rect> {
@@ -567,41 +551,44 @@ fn a_name_is_taken_from_the_inside_of_a_word_in_any_case() {
 }
 
 #[test]
-fn enter_takes_the_name_and_sends_nothing() {
+fn enter_is_never_the_lists_it_sends_the_draft_as_typed() {
     let mut h = describe_page(boiler_view(), true);
-    let rows = expected("he");
     focus_describe(&mut h);
     type_text(&mut h, "Make the he");
+    assert!(open(&h).is_some());
     h.wait(0.6);
     tap_key(&mut h, Key::Enter);
-    assert_eq!(draft(&mut h), format!("Make the {}", rows[0]));
+    assert_eq!(sim(&mut h).link.sent.len(), 1, "Enter sent the instruction");
     assert!(
-        sim(&mut h).link.sent.is_empty(),
-        "Enter was the list's: nothing is sent"
+        sim(&mut h).link.sent[0].1.body.contains("Make the he"),
+        "as typed, no name put in"
     );
-    assert!(open(&h).is_none());
-    // The list closed, the next Enter is the field's again and sends.
-    h.wait(0.6);
-    tap_key(&mut h, Key::Enter);
-    assert_eq!(sim(&mut h).link.sent.len(), 1, "Enter sends with no list open");
+    assert!(open(&h).is_none(), "the list is closed");
 }
 
 #[test]
-fn enter_on_a_name_that_is_already_typed_goes_through_to_the_field() {
+fn enter_on_a_name_already_typed_sends_too() {
     let mut h = describe_page(boiler_view(), true);
     focus_describe(&mut h);
-    // `heater` and `heater_on`: the list is open with `heater` on top.
     type_text(&mut h, &format!("Make {}", real("heater")));
-    assert!(
-        open(&h).is_some(),
-        "the exact name still has `heater_on` beside it"
-    );
+    assert!(open(&h).is_some(), "`heater_on` is beside it");
     h.wait(0.6);
     tap_key(&mut h, Key::Enter);
-    assert_eq!(
-        sim(&mut h).link.sent.len(),
-        1,
-        "the field's Enter: the instruction goes"
+    assert_eq!(sim(&mut h).link.sent.len(), 1);
+}
+
+#[test]
+fn a_press_on_send_with_the_list_open_sends_and_does_not_hit_the_list() {
+    let mut h = describe_page(boiler_view(), true);
+    focus_describe(&mut h);
+    type_text(&mut h, "Make the he");
+    assert!(open(&h).is_some());
+    h.press("agent send");
+    h.frame(vec![]);
+    assert_eq!(sim(&mut h).link.sent.len(), 1, "Send sent");
+    assert!(
+        sim(&mut h).link.sent[0].1.body.contains("Make the he"),
+        "as typed"
     );
 }
 
@@ -747,25 +734,25 @@ fn the_list_never_widens_a_panel_and_stays_inside_the_window() {
 }
 
 #[test]
-fn the_list_sits_under_the_caret_and_moves_along_with_it() {
+fn the_describe_list_opens_above_the_caret_and_moves_along_with_it() {
     let mut h = describe_page(boiler_view(), false);
     focus_describe(&mut h);
     type_text(&mut h, "he");
     let first = row_rect(&h, &real("heater")).expect("a row");
     let field = h.rect("agent instruction");
     assert!(
-        first.top() > field.top(),
-        "the list is below the top of the box: {first:?} vs {field:?}"
+        first.bottom() <= field.center().y,
+        "the list is above the caret line, off Send and Deploy: {first:?} vs {field:?}"
     );
-    // The caret moves on along the line: the list follows it right.
+    // The caret moves on along the line and down: the list follows it.
     type_text(&mut h, "x make it warm and hold the temperature he");
     let later = row_rect(&h, &real("heater")).map(|r| (r.left(), r.top()));
-    let wrapped = later.is_some_and(|(x, y)| x > first.left() + 20.0 || y > first.top() + 5.0);
-    assert!(wrapped, "the list moved with the caret: {first:?} then {later:?}");
+    let moved = later.is_some_and(|(x, y)| x > first.left() + 20.0 || y > first.top() + 5.0);
+    assert!(moved, "the list moved with the caret: {first:?} then {later:?}");
 }
 
 #[test]
-fn a_held_change_is_not_deployed_by_the_enter_of_the_list() {
+fn enter_with_the_list_open_sends_the_draft_and_deploys_no_held_change() {
     use crate::instruct_tests::{LAMP, latches};
     let mut v = crate::instruct_tests::mine();
     let latched = LAMP.replace("lamp := start;", "lamp := start OR lamp;");
@@ -784,13 +771,15 @@ fn a_held_change_is_not_deployed_by_the_enter_of_the_list() {
     type_text(&mut h, "la");
     assert!(open(&h).is_some(), "names of the lamp program are offered");
     tap_key(&mut h, Key::Enter);
-    assert!(sim(&mut h).instruct.pending.is_some(), "the change is still held");
-    assert_eq!(sim(&mut h).proj.files, files, "nothing was written");
-    assert_eq!(sim(&mut h).link.sent.len(), sent, "and nothing was sent");
+    assert_eq!(sim(&mut h).proj.files, files, "the held change was not deployed");
+    assert_eq!(
+        sim(&mut h).link.sent.len(),
+        sent + 1,
+        "Enter did what it does on dev: the draft went as typed"
+    );
     assert!(
-        draft(&mut h).to_lowercase().starts_with("la") && draft(&mut h).len() > 2,
-        "Enter took a name: {:?}",
-        draft(&mut h)
+        sim(&mut h).link.sent.last().unwrap().1.body.contains("la"),
+        "the request carries the draft"
     );
 }
 
@@ -843,29 +832,34 @@ fn the_editor_lists_the_names_of_the_project_and_tab_takes_one() {
 }
 
 #[test]
-fn the_editors_enter_takes_the_name_and_inserts_no_newline() {
+fn the_editors_enter_is_a_newline_and_closes_the_list_for_that_word() {
     let mut h = editor_page();
     type_text(&mut h, "he");
-    let first = expected("he")[0].clone();
+    assert!(open(&h).is_some());
     tap_key(&mut h, Key::Enter);
-    assert_eq!(main_st(&mut h), first, "the name, and no newline after it");
+    assert_eq!(
+        main_st(&mut h).trim_end_matches([' ', '\t']),
+        "he\n",
+        "a newline, no name"
+    );
     assert!(open(&h).is_none());
-    // The list closed, Enter is a newline as it ever was.
-    tap_key(&mut h, Key::Enter);
-    assert!(main_st(&mut h).contains('\n'), "{:?}", main_st(&mut h));
 }
 
 #[test]
-fn the_editors_enter_on_the_name_already_typed_is_the_fields() {
+fn the_editors_list_opens_below_the_caret_and_moves_along_with_it() {
     let mut h = editor_page();
-    let name = real("heater");
-    type_text(&mut h, &name);
-    assert!(open(&h).is_some(), "`heater_on` is beside it");
-    tap_key(&mut h, Key::Enter);
+    type_text(&mut h, "he");
+    let top = h.ctx.read_response(h.editor_id()).expect("the editor").rect;
+    let first = row_rect(&h, &real("heater")).expect("a row");
     assert!(
-        main_st(&mut h).starts_with(&name) && main_st(&mut h).contains('\n'),
-        "{:?}",
-        main_st(&mut h)
+        first.top() > top.top() + 5.0,
+        "below the caret line: {first:?} in {top:?}"
+    );
+    type_text(&mut h, " x\n\n\nhe");
+    let later = row_rect(&h, &real("heater")).expect("a row");
+    assert!(
+        later.top() > first.top() + 20.0,
+        "the list moved down with the caret: {first:?} then {later:?}"
     );
 }
 
