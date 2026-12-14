@@ -247,6 +247,21 @@ pub fn list_save_allowed(stored: Option<&Stored>, loaded: Option<(&str, &str)>, 
     }
 }
 
+/// [`list_save_allowed`], and the one repair it does not refuse: nothing
+/// is loaded because the stored list does not read (`list_unreadable`).
+/// Nothing runs then, so no program is stored beside a list edited for
+/// another, and a list that works is how the node comes back.
+#[must_use]
+pub fn list_save_ok(
+    stored: Option<&Stored>,
+    loaded: Option<(&str, &str)>,
+    boot_list: &str,
+    list_unreadable: bool,
+) -> bool {
+    (list_unreadable && loaded.is_none() && stored.is_none_or(|s| s.map == boot_list))
+        || list_save_allowed(stored, loaded, boot_list)
+}
+
 impl Found {
     /// The program boot loads, if any.
     #[must_use]

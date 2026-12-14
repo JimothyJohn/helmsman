@@ -506,19 +506,31 @@ fn perform(sim: &Arc<Sim>, boot: &Arc<Boot>, effect: Effect, peer: Option<[u8; 4
 fn list_save_allowed(sim: &Sim, boot: &Boot) -> Option<bool> {
     store_read(sim, boot, |f| {
         boot.with(|live| {
-            let loaded = live
-                .module
-                .state
-                .is_some()
+            let loaded = (!live.module.source.trim().is_empty())
                 .then_some((live.module.name.as_str(), live.module.source.as_str()));
-            helmsman_nodecore::program::list_save_allowed(f.program(), loaded, &live.boot_list)
+            helmsman_nodecore::program::list_save_ok(
+                f.program(),
+                loaded,
+                &live.boot_list,
+                live.map_error.is_some(),
+            )
         })
     })
 }
 
+/// [`list_save_allowed`] before the request is taken, which answers at
+/// once: with the store held the check is left to the write, which refuses
+/// the same way.
+fn list_save_allowed_now(sim: &Sim, boot: &Boot) -> Option<bool> {
+    if sim.store_held() {
+        return Some(true);
+    }
+    list_save_allowed(sim, boot)
+}
+
 /// server.rs:320-367.
 fn save_io_map(sim: &Sim, boot: &Boot, text: &str, page: bool, gate: &Gate) -> Option<Response> {
-    if !list_save_allowed(sim, boot)? {
+    if !list_save_allowed_now(sim, boot)? {
         let bad = store_read(sim, boot, |f| matches!(f.found(), Found::Bad))?;
         let why = if bad { UNREADABLE_LIST } else { NOT_LOADED_LIST };
         return Some(router::io_map_not_saved(page, &view(boot), &boot.settings, why));

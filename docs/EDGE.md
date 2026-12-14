@@ -1705,6 +1705,12 @@ because the rule reads flash and what runs, not a record of how they
 parted. If the same refusal comes after the program was already stopped
 (flash changed between the check and the write), the reply says so.
 
+One case is let through: nothing is loaded because the stored list does not
+read. Nothing runs then, so no program is stored beside a list edited for
+another, and a list that works is how the node comes back; the stored
+program loads with it. A write repeated because its read-back was
+uncertain is not judged again, since flash already holds that list.
+
 **A stored program that cannot be read** (neither flash copy reads, and
 they are not blank) is never written over by anything but a deploy. A Stop
 still stops the program and zeroes its outputs, but answers `saved: false`;

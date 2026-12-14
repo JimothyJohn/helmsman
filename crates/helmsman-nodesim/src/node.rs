@@ -553,6 +553,12 @@ impl Sim {
         boot.is_alive()
     }
 
+    /// The hold is `store`: a read of the store would wait.
+    #[must_use]
+    pub fn store_held(&self) -> bool {
+        *lock(&self.hold) == Some(Hold::Store)
+    }
+
     /// Waits while the hold is `store` (a read of the store by a request
     /// waits for it as the async mutex makes it: server.rs:326, 347, 441);
     /// false when the boot ended first.

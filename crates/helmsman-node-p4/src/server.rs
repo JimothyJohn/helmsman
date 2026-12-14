@@ -341,7 +341,7 @@ async fn perform(effect: Effect, ctx: &Ctx, peer: Option<[u8; 4]>) -> Response {
 /// loaded program on the list this boot runs on
 /// ([`helmsman_nodecore::program::list_save_allowed`]).
 async fn save_io_map(text: String, page: bool, ctx: &Ctx) -> Response {
-    if !list_save_allowed(ctx).await {
+    if !list_save_allowed_now(ctx) {
         // A store that no longer reads is the truer cause.
         let bad = ctx
             .store
@@ -498,18 +498,30 @@ fn refusal_reply(ctx: &Ctx, t: Ticket, was_running: bool, was_loaded: bool) -> R
     router::deploy_refused_after(&name, &errors, if running { "running" } else { "stopped" })
 }
 
-/// Whether flash holds the loaded program on the list this boot runs on.
+/// Whether flash holds the loaded program on the list this boot runs on
+/// (`stored` is what flash holds).
+fn list_save_check(ctx: &Ctx, stored: Option<&helmsman_nodecore::program::Stored>) -> bool {
+    state::with(ctx.shared, |live| {
+        let loaded = (!live.module.source.trim().is_empty())
+            .then_some((live.module.name.as_str(), live.module.source.as_str()));
+        helmsman_nodecore::program::list_save_ok(stored, loaded, &live.boot_list, live.map_error.is_some())
+    })
+}
+
+/// [`list_save_check`], waiting for the store.
 async fn list_save_allowed(ctx: &Ctx) -> bool {
     let store = ctx.store.lock().await;
     let store = store.borrow();
-    let stored = store.as_ref().and_then(|s| s.program());
-    state::with(ctx.shared, |live| {
-        let loaded = live
-            .module
-            .state
-            .is_some()
-            .then_some((live.module.name.as_str(), live.module.source.as_str()));
-        helmsman_nodecore::program::list_save_allowed(stored, loaded, &live.boot_list)
+    list_save_check(ctx, store.as_ref().and_then(|s| s.program()))
+}
+
+/// [`list_save_check`] before the request is taken, which must answer at
+/// once: with the store held by someone else the check is left to the scan
+/// loop, which refuses the write the same way.
+fn list_save_allowed_now(ctx: &Ctx) -> bool {
+    ctx.store.try_lock().map_or(true, |store| {
+        let store = store.borrow();
+        list_save_check(ctx, store.as_ref().and_then(|s| s.program()))
     })
 }
 

@@ -353,12 +353,9 @@ impl Runner {
     /// flash holds the loaded program on the list this boot runs on.
     fn list_save_allowed(&self, stored: Option<&record::Stored>) -> bool {
         self.boot.with(|live| {
-            let loaded = live
-                .module
-                .state
-                .is_some()
+            let loaded = (!live.module.source.trim().is_empty())
                 .then_some((live.module.name.as_str(), live.module.source.as_str()));
-            record::list_save_allowed(stored, loaded, &self.boot_list)
+            record::list_save_ok(stored, loaded, &self.boot_list, live.map_error.is_some())
         })
     }
 
@@ -372,8 +369,11 @@ impl Runner {
         };
         let sim = Arc::clone(&self.sim);
         let fault = || sim.save_write_fault();
+        // A frame written again after its read-back said nothing certain:
+        // flash already holds this very list, and the first write passed the rule.
+        let again = matches!(&j, Some(Job::Map(t)) if flash.program().is_some_and(|p| p.map == *t));
         let result = match (what, j) {
-            (What::Map(_), _) if !self.list_save_allowed(flash.program()) => Err(StoreError::Flash),
+            (What::Map(_), _) if !again && !self.list_save_allowed(flash.program()) => Err(StoreError::Flash),
             (What::Stored, _) => flash.write_flag(stopped),
             (What::Deploy(_), Some(Job::Deploy { name, source })) => {
                 flash.write_record(&name, &source, &self.boot_list, stopped, || None)

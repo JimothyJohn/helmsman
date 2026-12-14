@@ -835,12 +835,8 @@ impl Runner {
     /// flash holds the loaded program on the list this boot runs on.
     fn list_save_allowed(&self, stored: Option<&record::Stored>) -> bool {
         state::with(self.shared, |live| {
-            let loaded = live
-                .module
-                .state
-                .is_some()
-                .then_some((live.module.name.as_str(), live.module.source.as_str()));
-            record::list_save_allowed(stored, loaded, &self.boot_list)
+            let loaded = (!live.module.source.trim().is_empty()).then_some((live.module.name.as_str(), live.module.source.as_str()));
+            record::list_save_ok(stored, loaded, &self.boot_list, live.map_error.is_some())
         })
     }
 
@@ -860,8 +856,11 @@ impl Runner {
                 kept: false,
             };
         };
+        // A frame written again after its read-back said nothing certain:
+        // flash already holds this very list, and the first write passed the rule.
+        let again = matches!(&j, Some(Job::Map(t)) if s.program().is_some_and(|p| p.map == *t));
         let result = match (what, j) {
-            (What::Map(_), _) if !self.list_save_allowed(s.program()) => {
+            (What::Map(_), _) if !again && !self.list_save_allowed(s.program()) => {
                 println!(
                     "flash: list not saved; what is stored is not the program loaded, on the list this boot runs on"
                 );
