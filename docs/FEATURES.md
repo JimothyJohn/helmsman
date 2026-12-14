@@ -24,7 +24,7 @@ writes it (query included); `tab:KEY`, the key the tab saves in a layout;
 | Box is up | `health` | `GET /api/health`, `GET /api/running` |
 | Sign in | `sign-in` | `GET /api/login`, `POST /api/login`, `POST /api/logout`, `GET /api/session`, `GET /api/policy` |
 | Live values | `live-values` | `GET /api/signals`, `GET /api/signals/{name}`, `GET /api/outputs`, `GET /api/events`, `tab:io` |
-| Run and stop a program | `module-control` | `GET /api/modules`, `GET /api/modules/{name}`, `POST /api/modules/{name}/stop`, `POST /api/modules/{name}/run`, `POST /api/modules/{name}/restart` |
+| Run and stop a program | `module-control` | `GET /api/modules`, `GET /api/modules/{name}`, `POST /api/modules/{name}/stop`, `POST /api/modules/{name}/run`, `POST /api/modules/{name}/restart`, `GET /api/settings/open-hmi`, `PUT /api/settings/open-hmi`, `GET /api/hmi`, `PUT /api/hmi/values/{module}/{param}`, `POST /api/hmi/stop`, `POST /api/hmi/modules/{name}/stop` |
 | Why is it in this state | `explain` | `GET /api/modules/{name}/trace`, `GET /api/modules/{name}/trace/events`, `GET /api/traces/events`, `POST /api/explain`, `profile:explain` |
 | Projects and files | `projects` | `GET /api/projects`, `POST /api/projects`, `GET /api/projects/{p}`, `DELETE /api/projects/{p}`, `POST /api/projects/{p}/rename`, `GET /api/projects/{p}/files/{f}`, `PUT /api/projects/{p}/files/{f}`, `DELETE /api/projects/{p}/files/{f}`, `GET /api/projects/{p}/zip`, `POST /api/projects/{p}/zip?replace=true`, `POST /api/projects/{p}/import?file=F&replace=true`, `tab:files`, `tab:code` |
 | Check and deploy | `deploy` | `POST /api/projects/{p}/check`, `POST /api/projects/{p}/replay`, `POST /api/projects/{p}/deploy` |
@@ -76,6 +76,38 @@ walked by its journey (`device-config`). Tests: helmsman-plc
   device whose map names no default protocol port (not 502 or 44818), reads
   the unit's settings, sets a harmless one (`MOD_LOC`), takes a snapshot
   and reads again with no drift. It fails when any step is skipped.
+
+## Open control from a screen (card `hmi-box-open-controls`)
+
+Under Run and stop a program above, walked by its journey
+(`module-control`) until open control has a journey of its own. Tests:
+helmsman-plc `tests/open_hmi.rs`. The API is built; the Monitor read
+signed out and the switch in the page's settings are not.
+
+- **Off until an engineer turns it on.** A new box answers 403 with
+  `open: false` and the reason on every `/api/hmi` path, and changes
+  nothing. `PUT /api/settings/open-hmi` `{"open": true}` from an engineer's
+  login session (the policy's `output-affecting` role) turns it on; the box
+  token and an operator are refused with 403. Each change is in the audit
+  with who made it, and the box keeps it across a restart
+  (`<state-dir>/open-hmi.json`; a file it cannot read is off).
+- **On, with no sign-in.** `GET /api/hmi` lists each running program's
+  params (value, type, range, `write: "open"`, or `null` when the policy
+  keeps params to the engineer) and each program's status. `PUT
+  /api/hmi/values/{module}/{param}` `{"value": V}` changes one param inside
+  its range: the program runs it, the history has it as a snapshot, and a
+  restart keeps it. Outside the range is 422 naming the limits, the wrong
+  kind 400, an unknown value 404, a policy-locked one 403. `POST
+  /api/hmi/stop` stops every program and `POST
+  /api/hmi/modules/{name}/stop` one. Run, Restart and deploys are not
+  there (404), and every route outside `/api/hmi` still needs a sign-in.
+- **Limits.** 20 audited open requests a minute, then 429 with
+  `Retry-After: 60`; Stop is never refused for it. A request from a web
+  page must come from the box's own page (its `Origin`, the
+  `X-Helmsman-Request` header, a `Host` that is the box's address or
+  `localhost`); a script that sends no `Origin` or `Referer` is not asked.
+  Every write, Stop and refusal of a real value is audited with the
+  screen's address.
 
 ## On the page alone
 

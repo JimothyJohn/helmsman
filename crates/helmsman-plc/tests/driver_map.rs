@@ -388,6 +388,7 @@ impl Bench {
             pane_layouts: None,
             devconf: None,
             dhcp: None,
+            open_hmi: None,
             discovery: helmsman_plc::api::discover::Discovery::default(),
         };
         let api = Api::start_box(cfg, shared, Extras::default(), None, more).unwrap();
