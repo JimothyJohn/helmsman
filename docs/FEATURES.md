@@ -816,6 +816,24 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
     own I/O list first (which restarts the Skipper). Not used: left out
     with a note, its line kept in io.map as it was. The page never turns a
     project's real line into a `sim` line (Deploy or a Describe Apply).
+  - A hand-written EtherNet/IP device line with `profile=moxa-e1213`
+    (not only a library `device:` line) is checked against that profile
+    before a deploy to a Skipper (Nick, 2026-12-13, card
+    `handwritten-profile-channel-check`): an input at `di:12` or beyond
+    and an output at `do:8` or beyond (`di:0` to `di:11`, `do:0` to
+    `do:7` are the E1213's) is refused by name, naming the point, its
+    device and channel and the last one the profile has, on one of the
+    Skipper's own devices and on a new one of the project, used or not;
+    a `profile=` there is not (`moxa-e12l3`) is refused naming the
+    device and the one built in, saying nothing was sent and to fix the
+    `profile=` on the device line. Nothing is sent, io.map is as it was,
+    and a project saved with such a typo still opens (the refusal comes
+    at Deploy). A line with no profile (raw assembly, Modbus) is not
+    checked against one. The box and a Skipper refuse the same lines on
+    their own. Tests: the last nine in `skipper_map_tests` (from
+    `a_point_past_the_profiles_channels_is_refused_by_name_on_either_layout`),
+    `wrong_device_tests::profile_channel_tests`, and the stand-in's
+    `deploy_with_list`.
   - A program with a located address (`%QX0.0`, `%IX0.0`, with or without
     AT; not in a comment or a string) is refused, naming the address, when
     the list to send lays out the project's points otherwise than its own

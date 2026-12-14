@@ -2925,3 +2925,203 @@ fn a_placeholder_may_not_take_a_real_points_name_that_a_rename_frees() {
         }
     }
 }
+
+// ---- Card `handwritten-profile-channel-check` (Nick, 2026-12-13,
+// "refuse it too"): a hand-written `profile=moxa-e1213` line is checked
+// against the profile's channels (di:0 to di:11, do:0 to do:7) before a
+// Skipper deploy, as a library `device:` line is ----
+
+/// The bench Skipper's list: its E1213 line is the one a project may copy.
+fn bench() -> String {
+    recorded()
+}
+
+/// `point` of the E1213 as the Skipper writes its line, on the Skipper's own
+/// device (formerly "held" with a note), and on a new device of the project
+/// at another address (formerly sent on). `dir` is `in` or `out`.
+fn on_the_skippers_own(dir: &str, point: &str) -> String {
+    format!("{SKIPPER_E1213}{dir} probe bool iologik_e1213 {point}\n")
+}
+
+fn on_a_new_device(dir: &str, point: &str) -> String {
+    format!("device rio enip-io 192.168.33.61 profile=moxa-e1213 rpi_ms=100\n{dir} probe bool rio {point}\n")
+}
+
+/// Both layouts of a point: what is wrong with each, if anything.
+fn layouts(dir: &str, point: &str) -> [(&'static str, String); 2] {
+    [
+        ("the Skipper's own device", on_the_skippers_own(dir, point)),
+        ("a new device", on_a_new_device(dir, point)),
+    ]
+}
+
+#[test]
+fn a_point_past_the_profiles_channels_is_refused_by_name_on_either_layout() {
+    for (dir, point, device_word) in [
+        ("out", "do:8", "do:7"),
+        ("out", "do:99", "do:7"),
+        ("in", "di:12", "di:11"),
+        ("in", "di:99", "di:11"),
+        ("out", "DO:99", "do:7"),
+    ] {
+        for (what, project) in layouts(dir, point) {
+            let m = for_skipper(Some(&project), &bench(), &profiles, &nothing);
+            assert_eq!(m.refused.len(), 1, "{what} {point}: {:?} notes {:?}\n{}", m.refused, m.notes, m.map);
+            let r = &m.refused[0];
+            assert!(
+                r.contains("probe") && r.contains(point) && r.contains("no channel") && r.contains(device_word),
+                "{what} {point}: names the point, the channel and the last one the profile has: {r}"
+            );
+            for id in ["enip-io", "modbus-tcp"] {
+                assert!(!r.contains(id), "{what} {point}: the transport's keyword {id}: {r}");
+            }
+            assert!(
+                !m.map.contains(" probe "),
+                "{what} {point}: a refused point is not in the map: {}",
+                m.map
+            );
+            assert!(m.words().is_some_and(|w| w.starts_with("Not deployed")), "{what} {point}: {:?}", m.words());
+        }
+    }
+}
+
+#[test]
+fn the_last_channel_of_the_profile_is_accepted_and_goes() {
+    for (dir, point) in [("out", "do:7"), ("out", "do:0"), ("in", "di:11"), ("in", "di:0")] {
+        // On a new device it is sent. On one of the Skipper's own it is on
+        // no point of the Skipper's list, which is as it was: not refused.
+        let own = for_skipper(Some(&on_the_skippers_own(dir, point)), &bench(), &profiles, &nothing);
+        assert!(
+            !own.refused.iter().any(|r| r.contains("no channel")),
+            "own {point}: refused as past the profile: {:?}",
+            own.refused
+        );
+        let m = for_skipper(Some(&on_a_new_device(dir, point)), &bench(), &profiles, &nothing);
+        assert!(m.refused.is_empty(), "new {point}: {:?}", m.refused);
+        both_take(&m.map);
+        assert!(
+            point_lines(&m.map).iter().any(|w| w[1] == "probe"),
+            "new {point}: sent: {}",
+            m.map
+        );
+    }
+}
+
+/// A typo that is not even a u16 is still a channel the unit lacks.
+#[test]
+fn a_point_with_a_huge_channel_number_is_refused_too() {
+    let mut wrong = Vec::new();
+    for (dir, point) in [("out", "do:99999"), ("out", "do:70000"), ("in", "di:4294967296")] {
+        for (what, project) in layouts(dir, point) {
+            let m = for_skipper(Some(&project), &bench(), &profiles, &nothing);
+            if m.refused.is_empty() || m.map.contains(" probe ") {
+                wrong.push(format!("{what} {point}: refused {:?}, notes {:?}", m.refused, m.notes));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn a_profile_nothing_knows_is_refused_naming_the_line_and_what_to_fix() {
+    for p in ["nosuch", "moxa-e1214", "MOXA-E1213", "moxa-iologik-e1213"] {
+        let project = format!(
+            "device rio enip-io 192.168.33.61 profile={p} rpi_ms=100\nin  probe bool rio di:0\n"
+        );
+        let m = for_skipper(Some(&project), &bench(), &profiles, &nothing);
+        assert_eq!(m.refused.len(), 1, "{p}: {:?}", m.refused);
+        let r = &m.refused[0];
+        assert!(
+            r.starts_with("rio:") && r.contains(p) && r.contains("moxa-e1213"),
+            "{p}: names the device, the profile and the one there is: {r}"
+        );
+        assert!(r.contains("Nothing was sent"), "{p}: says nothing was sent: {r}");
+        assert!(r.contains("profile="), "{p}: says what to fix: {r}");
+        assert!(!m.map.contains("rio"), "{p}: the line is not sent: {}", m.map);
+    }
+}
+
+/// A profile it is the Skipper's own line carries, mistyped, is refused too.
+#[test]
+fn a_mistyped_profile_on_a_copy_of_the_skippers_own_line_is_refused() {
+    let project = format!(
+        "{}in  probe bool iologik_e1213 di:0\n",
+        SKIPPER_E1213.replace("profile=moxa-e1213", "profile=moxa-e12l3")
+    );
+    let m = for_skipper(Some(&project), &bench(), &profiles, &nothing);
+    assert!(
+        m.refused.iter().any(|r| r.contains("moxa-e12l3") && r.contains("Nothing was sent")),
+        "{:?} {:?}",
+        m.refused,
+        m.notes
+    );
+    assert!(!m.map.contains("moxa-e12l3"), "{}", m.map);
+}
+
+/// Lines that name no profile are as they were: raw assembly offsets on an
+/// EtherNet/IP device and any channel of a Modbus one are not checked
+/// against a table the line never named.
+#[test]
+fn a_line_with_no_profile_is_not_checked_against_one() {
+    for project in [
+        "device drv2 enip-io 192.168.33.62 config=1 o2t=112:36 t2o=100:16 rpi_ms=20\nout probe int drv2 out:30:u8\nin  seen int drv2 in:12:i32\n",
+        "device rio modbus-tcp 192.168.33.61\nout probe bool rio coil:20\nin  seen bool rio di:20\n",
+    ] {
+        let m = for_skipper(Some(project), &bench(), &profiles, &nothing);
+        assert!(m.refused.is_empty(), "{project}: {:?}", m.refused);
+        both_take(&m.map);
+        assert!(
+            point_lines(&m.map).iter().any(|w| w[1] == "probe") && point_lines(&m.map).iter().any(|w| w[1] == "seen"),
+            "{project}: {}",
+            m.map
+        );
+    }
+}
+
+/// A library device's own refusal and acceptance are as they were.
+#[test]
+fn a_library_device_line_is_checked_as_before() {
+    let ok = "device IO device:moxa-iologik-e1213 192.168.33.60\nin  a bool IO ch:DI-11\nout b bool IO ch:DO-07 safe=false\n";
+    let m = for_skipper(Some(ok), &bench(), &profiles, &nothing);
+    assert!(m.refused.is_empty(), "{:?}", m.refused);
+    both_take(&m.map);
+    for (dir, ch) in [("in", "DI-12"), ("out", "DO-08"), ("out", "DO-99")] {
+        let p = format!("device IO device:moxa-iologik-e1213 192.168.33.60\n{dir} probe bool IO ch:{ch}\n");
+        let m = for_skipper(Some(&p), &bench(), &profiles, &nothing);
+        assert_eq!(m.refused.len(), 1, "{ch}: {:?}", m.refused);
+        plain_channel_refusal(&m.refused[0], "probe", "IO", ch);
+    }
+}
+
+/// Only a point that is refused is left out: the project's other points
+/// on the same device still go, and a refusal is per point.
+#[test]
+fn a_good_point_beside_a_bad_one_is_not_refused() {
+    let project = "device rio enip-io 192.168.33.61 profile=moxa-e1213 rpi_ms=100\nin  good bool rio di:3\nout bad bool rio do:99\nout fine bool rio do:7\n";
+    let m = for_skipper(Some(project), &bench(), &profiles, &nothing);
+    assert_eq!(m.refused.len(), 1, "{:?}", m.refused);
+    assert!(m.refused[0].starts_with("bad:"), "{:?}", m.refused);
+    assert!(!m.refused.iter().any(|r| r.contains("good") || r.contains("fine")), "{:?}", m.refused);
+}
+
+/// The box and the Skipper refuse the same lines on their own (the page's
+/// check is the same answer given earlier): both parsers, as a box and a
+/// Skipper read a list.
+#[test]
+fn the_skippers_parser_and_a_boxs_refuse_what_the_page_refuses() {
+    // A box reads the list, then checks it against its profiles
+    // (`IoMap::validate`); either step refusing is a refusal.
+    let box_takes = |list: &str| helmsman_io::text::parse(list).is_ok_and(|f| f.map.validate().is_ok());
+    for line in [
+        "in  probe bool rio di:12\n",
+        "out probe bool rio do:8\n",
+        "out probe bool rio do:99\n",
+    ] {
+        let list = format!("device rio enip-io 192.168.33.61 profile=moxa-e1213 rpi_ms=100\n{line}");
+        assert!(helmsman_nodecore::iomap::parse(&list).is_err(), "the Skipper takes {list}");
+        assert!(!box_takes(&list), "a box takes {list}");
+    }
+    let unknown = "device rio enip-io 192.168.33.61 profile=nosuch rpi_ms=100\nin  probe bool rio di:0\n";
+    assert!(helmsman_nodecore::iomap::parse(unknown).is_err(), "the Skipper takes an unknown profile");
+    assert!(!box_takes(unknown), "a box takes an unknown profile");
+}

@@ -321,3 +321,31 @@ fn a_deploy_on_a_new_list_not_confirmed_says_whether_the_pair_landed() {
         assert_eq!(sim.state()["run"], "stopped", "{mode}");
     }
 }
+
+/// Card `handwritten-profile-channel-check`: the stand-in refuses a hand-written
+/// `profile=moxa-e1213` line whose point is past the profile's channels, and a
+/// profile it does not have, as a Skipper does: 422 naming the line, nothing
+/// stops and nothing is stored.
+#[test]
+fn a_hand_written_profile_line_with_a_missing_channel_or_profile_is_refused_and_nothing_stops() {
+    let sim = Start::with(MAP, ("press", PRESS)).start_running();
+    let head = "device e enip-io 192.168.254.61 profile=moxa-e1213 rpi_ms=100\n";
+    for (list, line) in [
+        (format!("{head}out lamp bool e do:8\n"), 2),
+        (format!("{head}out lamp bool e do:99\n"), 2),
+        (format!("{head}in  go bool e di:12\n"), 2),
+        (
+            "device e enip-io 192.168.254.61 profile=nosuch rpi_ms=100\nin  go bool e di:0\n".to_string(),
+            1,
+        ),
+    ] {
+        let j = sim.deploy_with("other", OTHER, &list, MAP).expect(422);
+        assert!(
+            j["error"].as_str().is_some_and(|e| e.contains(&format!("line {line}"))),
+            "{list}: {j}"
+        );
+        assert_eq!(sim.state()["run"], "running", "{list}");
+        assert_eq!(sim.map_text(), MAP, "{list}");
+        assert_eq!(sim.boots(), 1, "{list}");
+    }
+}
