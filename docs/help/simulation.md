@@ -188,9 +188,10 @@ so a run is the same run every time.
 
 The trend along the whole bottom of the window plots the signals you
 pin, up to six. Above it the signals are folded into one button per
-device, with Simulated for the points still on the simulation; a click
-opens a device's signals and a click on a signal pins it or takes it
-off. Each pinned signal has its own lane: the name at the left, the trace
+device, then Simulated for the points still on the simulation and Other
+for another module's outputs; each button says how many signals it holds
+and how many are pinned. A click opens a device's signals and a click on
+a signal pins it or takes it off. Each pinned signal has its own lane: the name at the left, the trace
 and, beside the newest point, the value. A lane is drawn like a heart
 monitor. A bright point sweeps from left to right with the newest
 value, the trace behind it fades with age, and at the right edge the
@@ -203,7 +204,7 @@ When a described change adds inputs or outputs, they are pinned at the
 bottom and their lanes flash briefly; when six are pinned already, the
 oldest one you did not pin yourself makes room. The
 lane's scale is at its right edge: it rounds out to an even step and
-moves only when the values cross one. Pin from the list above the lanes. Every
+moves only when the values cross one. Every
 input and output is recorded from the first scan, pinned or not, so a
 signal you pin later arrives with its past and the lanes already there
 carry on. Deploying again keeps the history; a cold restart starts it
