@@ -170,13 +170,15 @@ const MIN_PLOT: f32 = OLD_PLOT + 25.0;
 
 /// What the old legend's rows of chips left the plot of a 40-signal
 /// program at the panel's default size (origin/dev 1518aec2, this
-/// harness): an opened group may take the room back, never more.
+/// harness): the picker never leaves the plot less, open or folded.
 const OLD_PLOT: f32 = 104.2;
 
-/// An opened group's cap (decided 2026-12-14, the main session, so that a
-/// handful all show as Nick asked on 2026-11-23): a third of the tab and
-/// one whole row more for the row of device buttons above the signals,
-/// in whole rows only. Returns the row pitch it used.
+/// The picker's cap, open or folded (decided 2026-12-14 by the main
+/// session: Nick asked for less room, so an opened group takes no more
+/// than the old legend did): at most a third of the tab, in whole rows.
+/// With a group open the row of device buttons is the first row; a chip
+/// is either whole inside the picker or out of its view, never cut.
+/// Returns the row pitch (device row top to the first chip's top).
 #[track_caller]
 fn open_cap_holds(h: &Harness, group: &str, names: &[String]) -> f32 {
     let legend = h.rect("trend signals");
@@ -186,8 +188,8 @@ fn open_cap_holds(h: &Harness, group: &str, names: &[String]) -> f32 {
     let pitch = first.top() - button.top();
     assert!(pitch > 0.0, "the signals are under the device row");
     assert!(
-        legend.height() <= tab.height() / 3.0 + pitch + 0.5,
-        "the picker is {} pt; a third of the tab's {} and a {pitch} pt row is the most",
+        legend.height() <= tab.height() / 3.0 + 0.5,
+        "the picker is {} pt of the tab's {}: a third is the most",
         legend.height(),
         tab.height()
     );
@@ -201,6 +203,24 @@ fn open_cap_holds(h: &Harness, group: &str, names: &[String]) -> f32 {
         );
     }
     pitch
+}
+
+/// Turns the mouse wheel over the picker until its view has gone to the
+/// end of its rows.
+fn scroll_picker_to_end(h: &mut Harness) {
+    use eframe::egui::{Modifiers, MouseWheelUnit, Vec2};
+    let at = h.rect("trend signals").center();
+    h.frame(vec![Event::PointerMoved(at)]);
+    for _ in 0..4 {
+        h.frame(vec![Event::MouseWheel {
+            unit: MouseWheelUnit::Point,
+            delta: Vec2::new(0.0, -400.0),
+            modifiers: Modifiers::NONE,
+            phase: eframe::egui::TouchPhase::Move,
+            source: eframe::egui::MouseWheelSource::Wheel,
+        }]);
+        h.wait(0.3);
+    }
 }
 
 const ZETA: [&str; 2] = ["jam", "conveyor"];
@@ -370,39 +390,67 @@ fn forty_signals_fold_into_one_row_and_the_plot_keeps_the_room() {
     );
 }
 
-/// The old legend's checks, now on an opened group: a handful of long
-/// names wrap onto rows, each whole and inside the picker, within the
-/// open cap (`open_cap_holds`) and no wider than the tab.
+/// The old legend's checks, now on an opened group (the picker's cap as
+/// decided 2026-12-14, `open_cap_holds`): a handful of long names wrap
+/// onto rows of whole chips within a third of the tab, no wider than it,
+/// the plot keeping what the old chips left it; the chips out of view are
+/// reached by scrolling the picker, and each is whole when it shows.
 #[test]
-fn an_opened_group_wraps_a_handful_of_signals_and_all_show() {
+fn a_handful_in_an_open_group_wraps_in_whole_rows_and_every_chip_is_reachable() {
     let mut h = stations(6);
     h.press("trend group simulated");
     h.wait(0.3);
+    let names: Vec<String> = (0..6).map(station).collect();
     let legend = h.rect("trend signals");
     let tab = h.rect("trend tab");
     let mut tops = Vec::new();
-    for k in 0..6 {
-        let b = h.rect(&chip(&h, &station(k)));
-        assert!(b.height() >= 16.0, "button {k} is {} pt high", b.height());
-        assert!(
-            legend.contains_rect(b),
-            "button {k} {b:?} is clipped by the picker {legend:?}"
-        );
+    for n in &names {
+        let b = h.rect(&chip(&h, n));
+        assert!(b.height() >= 16.0, "{n}'s chip is {} pt high", b.height());
         if !tops.iter().any(|t: &f32| (t - b.top()).abs() < 1.0) {
             tops.push(b.top());
         }
     }
     assert!(tops.len() > 1, "one row only: {tops:?}");
-    open_cap_holds(&h, "simulated", &(0..6).map(station).collect::<Vec<_>>());
+    open_cap_holds(&h, "simulated", &names);
     assert!(legend.right() <= tab.right() + 0.5, "no wider than the tab");
+    let plot = h.rect("trend plot").height();
+    assert!(
+        plot >= OLD_PLOT,
+        "the plot has {plot} pt, under the old chips' {OLD_PLOT}"
+    );
+    let shown = |h: &Harness| -> Vec<String> {
+        let legend = h.rect("trend signals");
+        names
+            .iter()
+            .filter(|n| legend.contains_rect(h.rect(&chip(h, n))))
+            .cloned()
+            .collect()
+    };
+    let mut reached = shown(&h);
+    assert!(!reached.is_empty(), "some chip shows before any scrolling");
+    scroll_picker_to_end(&mut h);
+    let legend = h.rect("trend signals");
+    let last = h.rect(&chip(&h, &names[5]));
+    assert!(
+        legend.contains_rect(last),
+        "the last chip {last:?} is whole in the picker {legend:?} once scrolled"
+    );
+    reached.extend(shown(&h));
+    reached.sort();
+    reached.dedup();
+    let mut all = names.clone();
+    all.sort();
+    assert_eq!(reached, all, "every chip shows whole, before or after scrolling");
+    assert_eq!(h.rect("trend plot").height(), plot, "scrolling moved no plot");
 }
 
-/// A group of 40 opened stops at the open cap (`open_cap_holds`) in whole
-/// rows and scrolls inside itself: the panel keeps its height and width,
-/// the plot at least what the old chips left it, the side panels theirs.
+/// A group of 40 opened stops at a third of the tab (`open_cap_holds`) in
+/// whole rows and scrolls inside itself: the panel keeps its height and
+/// width, the plot at least what the old chips left it, the side panels
+/// theirs.
 #[test]
-fn an_opened_group_of_forty_scrolls_in_a_picker_capped_at_a_third_and_a_row() {
-    use eframe::egui::{Modifiers, MouseWheelUnit, Vec2};
+fn an_opened_group_of_forty_scrolls_in_a_picker_capped_at_a_third() {
     let mut h = stations(40);
     h.app.chrome.dock(crate::editor::Pane::Io, true);
     h.wait(0.3);
@@ -429,22 +477,12 @@ fn an_opened_group_of_forty_scrolls_in_a_picker_capped_at_a_third_and_a_row() {
         last.top() >= legend.bottom() - 0.5,
         "the last chip is out of view"
     );
-    h.frame(vec![Event::PointerMoved(legend.center())]);
-    for _ in 0..4 {
-        h.frame(vec![Event::MouseWheel {
-            unit: MouseWheelUnit::Point,
-            delta: Vec2::new(0.0, -400.0),
-            modifiers: Modifiers::NONE,
-            phase: eframe::egui::TouchPhase::Move,
-            source: eframe::egui::MouseWheelSource::Wheel,
-        }]);
-        h.wait(0.3);
-    }
+    scroll_picker_to_end(&mut h);
     let last = h.rect(&chip(&h, &station(39)));
     let legend = h.rect("trend signals");
     assert!(
-        last.top() < legend.bottom(),
-        "scrolled into view {last:?} {legend:?}"
+        legend.contains_rect(last),
+        "scrolled into view, whole {last:?} {legend:?}"
     );
     assert_eq!(h.rect("trend tab").height(), tab.height(), "the panel held");
     assert_eq!(h.rect("trend tab").width(), tab.width(), "and its width");

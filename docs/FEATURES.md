@@ -116,14 +116,15 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   takes it off, at most six, the engineer's own pins kept at the cap; a
   second click on the button folds it again and leaves the lanes. A
   point assigned to a device's channel leaves Simulated for that
-  device's group. Folded, a 40-signal program's picker is one row. An
-  opened group shows a handful of signals whole without scrolling; one
-  of many stops at a third of the panel and one row more (the row of
-  device buttons; decided 2026-12-14 so that a handful all show, as
-  Nick asked on 2026-11-23), in whole rows, and scrolls inside itself
-  (`trend signals`). The panel and the side panels keep their size, and
-  the plot keeps at least what the old rows of chips left it (104.2 pt
-  at the default size). The box page's Trend and Monitor use
+  device's group. Folded, a 40-signal program's picker is one row. The
+  picker never takes more than a third of the panel, open or folded, as
+  the old row of chips did (decided 2026-12-14: Nick asked for less
+  room). With a group open, the row of device buttons is its first row;
+  the signals that do not fit in the whole rows left are reached by
+  scrolling the picker (`trend signals`), and a chip is never cut. The
+  panel and the side panels keep their size, and the plot never has
+  less than the old rows of chips left it (104.2 pt at the default
+  size). The box page's Trend and Monitor use
   the same picker on the box's signals. Tests: helmsman-canvas
   `ui_tests/sim_trend.rs`, `ui_tests/sim_trend_groups.rs` (the grouping,
   `signal_picker::designated_groups`, with a property test),
