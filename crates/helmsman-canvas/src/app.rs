@@ -1512,9 +1512,17 @@ impl App {
             Action::Find => {
                 // The diagram's own find when the diagram has the keyboard
                 // or the pointer, else the code's.
-                if !(self.find_goes_to_diagram(ctx)
-                    && self.workspace().is_some_and(Workspace::find_on_diagram))
-                {
+                let on_diagram = self.find_goes_to_diagram(ctx)
+                    && match self.workspace() {
+                        Some(w) => w.find_on_diagram(),
+                        // A box page with no projects has no workspace, but
+                        // draws the diagram and its magnifier all the same.
+                        None => {
+                            self.source == Source::Box
+                                && self.boxv.as_mut().is_some_and(Workspace::find_on_diagram)
+                        }
+                    };
+                if !on_diagram {
                     self.chrome.show_code();
                     crate::find::Find::open(&mut self.chrome.find);
                 }

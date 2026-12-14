@@ -238,7 +238,8 @@ impl Viewer {
             area.top() + GLYPH_BAND + 4.0,
         );
         let mut hits: Vec<(String, Rect)> = Vec::new();
-        let current_before = s.current.min(n.saturating_sub(1));
+        s.current = s.current.min(n.saturating_sub(1));
+        let current_before = s.current;
         let shown = egui::Area::new(egui::Id::NULL.with("diagram find"))
             .order(egui::Order::Foreground)
             .fixed_pos(at)
@@ -318,7 +319,13 @@ impl Viewer {
                     if n > 0 {
                         #[allow(clippy::cast_precision_loss)]
                         let shown_rows = (n as f32).min(LIST_ROWS);
-                        let row_h = ui.spacing().interact_size.y + ui.spacing().item_spacing.y;
+                        // A row as tall as the button makes it, and its gap.
+                        let row_h = ui
+                            .spacing()
+                            .interact_size
+                            .y
+                            .max(ui.text_style_height(&egui::TextStyle::Button) + 2.0 * ui.spacing().button_padding.y)
+                            + ui.spacing().item_spacing.y;
                         egui::ScrollArea::vertical()
                             .id_salt("diagram find list")
                             .max_height(row_h * LIST_ROWS)
@@ -354,25 +361,28 @@ impl Viewer {
             // it was moved to.
             return matches;
         }
+        self.search = Some(s);
+        // A typed query or the toggle changed what matches: the matches
+        // are of the new query, and the first is current.
+        let matches = if changed { self.find_matches() } else { matches };
+        let n = matches.len();
+        let Some(s) = self.search.as_mut() else {
+            return matches;
+        };
         if changed {
             s.current = 0;
             s.reveal = true;
         }
-        if n > 0 {
+        if n > 0 && s.step != 0 {
             #[allow(clippy::cast_possible_wrap, clippy::cast_sign_loss)]
             {
-                if s.step != 0 {
-                    s.current = (current_before as isize + s.step).rem_euclid(n as isize) as usize;
-                    s.reveal = true;
-                } else {
-                    s.current = current_before;
-                }
+                s.current = (s.current as isize + s.step).rem_euclid(n as isize) as usize;
             }
+            s.reveal = true;
         }
         s.step = 0;
         let go = std::mem::take(&mut s.reveal);
         let current = (n > 0).then(|| s.current.min(n - 1));
-        self.search = Some(s);
         // A query with no match moves nothing.
         if go && let Some(m) = current.and_then(|k| matches.get(k)) {
             self.pick_found(m.shown);
