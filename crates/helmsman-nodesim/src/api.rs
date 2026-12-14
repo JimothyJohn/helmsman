@@ -305,25 +305,6 @@ fn take_seen(boot: &Boot, ask: Ask, job: Option<Job>, gate: &Gate) -> Taken<(Tic
     boot.with(|live| take_locked(live, ask, job, now, gate))
 }
 
-/// server.rs:184-196. `None`: refused, as the stored list differs from
-/// what runs.
-fn take_list(boot: &Boot, job: Job, gate: &Gate) -> Option<Taken<Ticket>> {
-    let now = boot.node_ms();
-    boot.with(|live| {
-        if live.diverged {
-            return None;
-        }
-        live.list_refused = false;
-        Some(
-            match take_locked(live, Ask::Save(Save::Map), Some(job), now, gate) {
-                Taken::Yes((t, ..)) => Taken::Yes(t),
-                Taken::No(r) => Taken::No(r),
-                Taken::Dropped => Taken::Dropped,
-            },
-        )
-    })
-}
-
 /// server.rs:198-215. The step machine is asked on a copy first, so the
 /// test tool's fault is taken only for a request it takes; a dropped one
 /// is never asked for real.
@@ -521,13 +502,28 @@ fn perform(sim: &Arc<Sim>, boot: &Arc<Boot>, effect: Effect, peer: Option<[u8; 4
     boot.is_alive().then_some(reply)
 }
 
+/// Whether flash holds the loaded program on the list this boot runs on.
+fn list_save_allowed(sim: &Sim, boot: &Boot) -> Option<bool> {
+    store_read(sim, boot, |f| {
+        boot.with(|live| {
+            let loaded = live
+                .module
+                .state
+                .is_some()
+                .then_some((live.module.name.as_str(), live.module.source.as_str()));
+            helmsman_nodecore::program::list_save_allowed(f.program(), loaded, &live.boot_list)
+        })
+    })
+}
+
 /// server.rs:320-367.
 fn save_io_map(sim: &Sim, boot: &Boot, text: &str, page: bool, gate: &Gate) -> Option<Response> {
-    let Some(taken) = take_list(boot, Job::Map(text.to_string()), gate) else {
+    if !list_save_allowed(sim, boot)? {
         let bad = store_read(sim, boot, |f| matches!(f.found(), Found::Bad))?;
-        let why = if bad { UNREADABLE_LIST } else { DIVERGED_LIST };
+        let why = if bad { UNREADABLE_LIST } else { NOT_LOADED_LIST };
         return Some(router::io_map_not_saved(page, &view(boot), &boot.settings, why));
-    };
+    }
+    let taken = take(boot, Ask::Save(Save::Map), Some(Job::Map(text.to_string())), gate);
     let t = match taken {
         Taken::Yes(t) => t,
         Taken::Dropped => return None,
@@ -545,11 +541,10 @@ fn save_io_map(sim: &Sim, boot: &Boot, text: &str, page: bool, gate: &Gate) -> O
         Some(Answer::Restarting) => router::io_map_saved(page, true),
         Some(Answer::NotSaved { .. }) => {
             let landed = store_read(sim, boot, |f| f.program().is_some_and(|p| p.map == text))?;
-            let refused = boot.with(|live| std::mem::take(&mut live.list_refused));
-            let why = if refused {
-                DIVERGED_LIST_STOPPED
-            } else if landed {
+            let why = if landed {
                 LIST_LANDED
+            } else if !list_save_allowed(sim, boot)? {
+                NOT_LOADED_LIST_STOPPED
             } else if unreadable(boot) {
                 UNREADABLE_LIST
             } else {
@@ -673,8 +668,8 @@ fn unreadable(boot: &Boot) -> bool {
 // server.rs:488-493, the firmware's texts.
 const DEPLOY_MAP_LANDED: &str = "the node could not confirm that the program and the list were written to flash, but they are there now; it did not restart onto them. The program that was loaded before, if any, is loaded again, stopped, and the new program and list load at the node's next restart. A program deployed before then is stored with the list the node runs on now, which replaces them";
 const LIST_LANDED: &str = "the node could not confirm that the list was written to flash, but it is there now; it did not restart onto it. The program is stopped, on the list it had until the node restarts, and the new list loads at the next restart. A program deployed before then is stored with the list the node runs on now, which replaces the new one";
-const DIVERGED_LIST: &str = "the list was not saved and nothing was changed: what is stored on this node differs from what it runs, since an earlier save could not be confirmed. Restart the node to load what is stored, then save the list again";
-const DIVERGED_LIST_STOPPED: &str = "the list was not saved and the program is stopped: what is stored on this node differs from what it runs, since an earlier save could not be confirmed. Restart the node to load what is stored, then save the list again";
+const NOT_LOADED_LIST: &str = "the list was not saved and nothing was changed: the stored program is not the one this node is running, since a deploy did not fit or a save could not be confirmed. Deploy a program that fits, or restart the node, then save the list again";
+const NOT_LOADED_LIST_STOPPED: &str = "the list was not saved and the program is stopped: the stored program is not the one this node is running, since a deploy did not fit or a save could not be confirmed. Deploy a program that fits, or restart the node, then save the list again";
 const UNREADABLE_SETTINGS: &str = "the program stored on this node cannot be read, so the settings were not saved and nothing was changed. Deploy a program to repair the store, then save the settings again";
 const UNREADABLE_LIST: &str = "the program stored on this node cannot be read, so the list was not saved and nothing was changed. Deploy a program with this list to repair the store";
 

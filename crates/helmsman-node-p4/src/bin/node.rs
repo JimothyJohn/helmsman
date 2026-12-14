@@ -425,8 +425,8 @@ async fn main(spawner: Spawner) -> ! {
         fresh: false,
         before: None,
         boot_list: saved_map.clone(),
-        frame_failed: false,
     };
+    state::with(shared, |live| live.boot_list.clone_from(&saved_map));
     if let Some((_, _, p)) = program {
         runner.load(p);
     }
@@ -781,9 +781,6 @@ struct Runner {
     /// The list text stored when this boot loaded its list: the list every
     /// program loaded until the next restart runs with.
     boot_list: String,
-    /// A request's frame write failed since the last Restore: the Restore
-    /// settles whether flash still holds what it loads.
-    frame_failed: bool,
 }
 
 impl Runner {
@@ -938,7 +935,6 @@ impl Runner {
             )
         });
         self.before = (!old_source.trim().is_empty()).then(|| (old_name, old_source.clone()));
-        self.frame_failed = false;
         self.unload();
         self.fresh = true;
         let fits = || {
@@ -1007,12 +1003,8 @@ impl Runner {
     fn restore(&mut self, cell: &ota::Cell) -> Done {
         self.unload();
         let before = self.before.take();
-        let failed = core::mem::take(&mut self.frame_failed);
         let Some((name, source)) = before else {
             state::with(self.shared, |live| {
-                // Nothing is loaded, and flash may hold a failed frame's
-                // program.
-                live.diverged |= failed;
                 live.module.state = None;
                 live.module.name.clear();
                 live.module.source.clear();
@@ -1027,11 +1019,6 @@ impl Runner {
         let kept = stored
             .as_ref()
             .is_some_and(|s| s.name == name && s.source == source && s.map == self.boot_list);
-        // After a failed frame, flash may hold what that frame meant (in one
-        // copy) instead of what is loaded now.
-        if failed && !kept {
-            state::with(self.shared, |live| live.diverged = true);
-        }
         if let Ok(p) = compile(&source, SIZES) {
             self.load(p);
             state::with(self.shared, |live| {
@@ -1059,6 +1046,19 @@ impl Runner {
         }
     }
 
+    /// The stateless rule for a list save ([`record::list_save_allowed`]):
+    /// flash holds the loaded program on the list this boot runs on.
+    fn list_save_allowed(&self, stored: Option<&record::Stored>) -> bool {
+        state::with(self.shared, |live| {
+            let loaded = live
+                .module
+                .state
+                .is_some()
+                .then_some((live.module.name.as_str(), live.module.source.as_str()));
+            record::list_save_allowed(stored, loaded, &self.boot_list)
+        })
+    }
+
     /// Writes a frame, reads both slots back and says what flash holds.
     fn write(&mut self, cell: &ota::Cell, what: What, stopped: bool) -> OnFlash {
         let j = match what {
@@ -1075,12 +1075,11 @@ impl Runner {
                 kept: false,
             };
         };
-        let before = s.program().map(|p| (p.slot, p.seq));
-        let diverged = state::with(self.shared, |live| live.diverged);
         let result = match (what, j) {
-            (What::Map(_), _) if diverged => {
-                println!("flash: list not saved; what is stored differs from what runs since a save failed");
-                state::with(self.shared, |live| live.list_refused = true);
+            (What::Map(_), _) if !self.list_save_allowed(s.program()) => {
+                println!(
+                    "flash: list not saved; what is stored is not the program loaded, on the list this boot runs on"
+                );
                 Err(flash::StoreError::Flash)
             }
             (What::Stored, _) => s.write_flag(stopped),
@@ -1106,25 +1105,12 @@ impl Runner {
             .filter(|p| p.map == self.boot_list)
             .map(|p| (p.name.clone(), p.source.clone()));
         let loaded = self.program.is_some();
-        let changed = s.program().map(|p| (p.slot, p.seq)) != before;
         let kept = state::with(self.shared, |live| {
-            let kept = loaded
+            loaded
                 && stored
                     .as_ref()
-                    .is_some_and(|(n, src)| *n == live.module.name && *src == live.module.source);
-            // A failed write that still changed the record parts flash
-            // from what runs; only a write judged written that leaves flash
-            // holding what runs joins them again.
-            if result.is_err() && changed && !kept {
-                live.diverged = true;
-            } else if result.is_ok() && kept {
-                live.diverged = false;
-            }
-            kept
+                    .is_some_and(|(n, src)| *n == live.module.name && *src == live.module.source)
         });
-        if result.is_err() && !matches!(what, What::Stored) {
-            self.frame_failed = true;
-        }
         OnFlash {
             ok: result.is_ok(),
             recorded,
