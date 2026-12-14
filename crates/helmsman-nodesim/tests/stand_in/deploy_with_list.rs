@@ -341,7 +341,9 @@ fn a_hand_written_profile_line_with_a_missing_channel_or_profile_is_refused_and_
     ] {
         let j = sim.deploy_with("other", OTHER, &list, MAP).expect(422);
         assert!(
-            j["error"].as_str().is_some_and(|e| e.contains(&format!("line {line}"))),
+            j["error"]
+                .as_str()
+                .is_some_and(|e| e.contains(&format!("line {line}"))),
             "{list}: {j}"
         );
         assert_eq!(sim.state()["run"], "running", "{list}");

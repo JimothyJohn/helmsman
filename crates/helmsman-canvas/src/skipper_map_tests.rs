@@ -2966,21 +2966,38 @@ fn a_point_past_the_profiles_channels_is_refused_by_name_on_either_layout() {
     ] {
         for (what, project) in layouts(dir, point) {
             let m = for_skipper(Some(&project), &bench(), &profiles, &nothing);
-            assert_eq!(m.refused.len(), 1, "{what} {point}: {:?} notes {:?}\n{}", m.refused, m.notes, m.map);
+            assert_eq!(
+                m.refused.len(),
+                1,
+                "{what} {point}: {:?} notes {:?}\n{}",
+                m.refused,
+                m.notes,
+                m.map
+            );
             let r = &m.refused[0];
             assert!(
-                r.contains("probe") && r.contains(point) && r.contains("no channel") && r.contains(device_word),
+                r.contains("probe")
+                    && r.contains(point)
+                    && r.contains("no channel")
+                    && r.contains(device_word),
                 "{what} {point}: names the point, the channel and the last one the profile has: {r}"
             );
             for id in ["enip-io", "modbus-tcp"] {
-                assert!(!r.contains(id), "{what} {point}: the transport's keyword {id}: {r}");
+                assert!(
+                    !r.contains(id),
+                    "{what} {point}: the transport's keyword {id}: {r}"
+                );
             }
             assert!(
                 !m.map.contains(" probe "),
                 "{what} {point}: a refused point is not in the map: {}",
                 m.map
             );
-            assert!(m.words().is_some_and(|w| w.starts_with("Not deployed")), "{what} {point}: {:?}", m.words());
+            assert!(
+                m.words().is_some_and(|w| w.starts_with("Not deployed")),
+                "{what} {point}: {:?}",
+                m.words()
+            );
         }
     }
 }
@@ -2990,7 +3007,12 @@ fn the_last_channel_of_the_profile_is_accepted_and_goes() {
     for (dir, point) in [("out", "do:7"), ("out", "do:0"), ("in", "di:11"), ("in", "di:0")] {
         // On a new device it is sent. On one of the Skipper's own it is on
         // no point of the Skipper's list, which is as it was: not refused.
-        let own = for_skipper(Some(&on_the_skippers_own(dir, point)), &bench(), &profiles, &nothing);
+        let own = for_skipper(
+            Some(&on_the_skippers_own(dir, point)),
+            &bench(),
+            &profiles,
+            &nothing,
+        );
         assert!(
             !own.refused.iter().any(|r| r.contains("no channel")),
             "own {point}: refused as past the profile: {:?}",
@@ -3015,7 +3037,10 @@ fn a_point_with_a_huge_channel_number_is_refused_too() {
         for (what, project) in layouts(dir, point) {
             let m = for_skipper(Some(&project), &bench(), &profiles, &nothing);
             if m.refused.is_empty() || m.map.contains(" probe ") {
-                wrong.push(format!("{what} {point}: refused {:?}, notes {:?}", m.refused, m.notes));
+                wrong.push(format!(
+                    "{what} {point}: refused {:?}, notes {:?}",
+                    m.refused, m.notes
+                ));
             }
         }
     }
@@ -3025,9 +3050,8 @@ fn a_point_with_a_huge_channel_number_is_refused_too() {
 #[test]
 fn a_profile_nothing_knows_is_refused_naming_the_line_and_what_to_fix() {
     for p in ["nosuch", "moxa-e1214", "MOXA-E1213", "moxa-iologik-e1213"] {
-        let project = format!(
-            "device rio enip-io 192.168.33.61 profile={p} rpi_ms=100\nin  probe bool rio di:0\n"
-        );
+        let project =
+            format!("device rio enip-io 192.168.33.61 profile={p} rpi_ms=100\nin  probe bool rio di:0\n");
         let m = for_skipper(Some(&project), &bench(), &profiles, &nothing);
         assert_eq!(m.refused.len(), 1, "{p}: {:?}", m.refused);
         let r = &m.refused[0];
@@ -3050,7 +3074,9 @@ fn a_mistyped_profile_on_a_copy_of_the_skippers_own_line_is_refused() {
     );
     let m = for_skipper(Some(&project), &bench(), &profiles, &nothing);
     assert!(
-        m.refused.iter().any(|r| r.contains("moxa-e12l3") && r.contains("Nothing was sent")),
+        m.refused
+            .iter()
+            .any(|r| r.contains("moxa-e12l3") && r.contains("Nothing was sent")),
         "{:?} {:?}",
         m.refused,
         m.notes
@@ -3071,7 +3097,8 @@ fn a_line_with_no_profile_is_not_checked_against_one() {
         assert!(m.refused.is_empty(), "{project}: {:?}", m.refused);
         both_take(&m.map);
         assert!(
-            point_lines(&m.map).iter().any(|w| w[1] == "probe") && point_lines(&m.map).iter().any(|w| w[1] == "seen"),
+            point_lines(&m.map).iter().any(|w| w[1] == "probe")
+                && point_lines(&m.map).iter().any(|w| w[1] == "seen"),
             "{project}: {}",
             m.map
         );
@@ -3101,7 +3128,11 @@ fn a_good_point_beside_a_bad_one_is_not_refused() {
     let m = for_skipper(Some(project), &bench(), &profiles, &nothing);
     assert_eq!(m.refused.len(), 1, "{:?}", m.refused);
     assert!(m.refused[0].starts_with("bad:"), "{:?}", m.refused);
-    assert!(!m.refused.iter().any(|r| r.contains("good") || r.contains("fine")), "{:?}", m.refused);
+    assert!(
+        !m.refused.iter().any(|r| r.contains("good") || r.contains("fine")),
+        "{:?}",
+        m.refused
+    );
 }
 
 /// The box and the Skipper refuse the same lines on their own (the page's
@@ -3118,10 +3149,16 @@ fn the_skippers_parser_and_a_boxs_refuse_what_the_page_refuses() {
         "out probe bool rio do:99\n",
     ] {
         let list = format!("device rio enip-io 192.168.33.61 profile=moxa-e1213 rpi_ms=100\n{line}");
-        assert!(helmsman_nodecore::iomap::parse(&list).is_err(), "the Skipper takes {list}");
+        assert!(
+            helmsman_nodecore::iomap::parse(&list).is_err(),
+            "the Skipper takes {list}"
+        );
         assert!(!box_takes(&list), "a box takes {list}");
     }
     let unknown = "device rio enip-io 192.168.33.61 profile=nosuch rpi_ms=100\nin  probe bool rio di:0\n";
-    assert!(helmsman_nodecore::iomap::parse(unknown).is_err(), "the Skipper takes an unknown profile");
+    assert!(
+        helmsman_nodecore::iomap::parse(unknown).is_err(),
+        "the Skipper takes an unknown profile"
+    );
     assert!(!box_takes(unknown), "a box takes an unknown profile");
 }

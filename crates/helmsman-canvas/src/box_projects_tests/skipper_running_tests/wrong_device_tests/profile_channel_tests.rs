@@ -81,7 +81,10 @@ fn the_refusal_says_nothing_was_sent() {
         assert!(
             sk.calls.iter().all(|q| !deploys_something(q)),
             "sent: {:?}",
-            sk.calls.iter().map(|q| format!("{} {}", q.method, q.url)).collect::<Vec<_>>()
+            sk.calls
+                .iter()
+                .map(|q| format!("{} {}", q.method, q.url))
+                .collect::<Vec<_>>()
         );
     }
 }
@@ -119,7 +122,10 @@ fn a_saved_project_with_the_typo_still_opens_untouched() {
     let (mut h, _sk) = page_for(&b, &jar, BENCH, &map, &program(&map));
     h.wait(0.3);
     let deploy = h.bv().projects.deploy.clone();
-    assert!(!matches!(deploy, Deploy::Failed(_)), "refused before any Deploy: {deploy:?}");
+    assert!(
+        !matches!(deploy, Deploy::Failed(_)),
+        "refused before any Deploy: {deploy:?}"
+    );
     assert_eq!(text_of(&h.bv().projects, "io.map"), map);
     assert_eq!(box_map(&b, "first_time"), map);
 }
