@@ -195,7 +195,10 @@ fn open_cap_holds(h: &Harness, group: &str, names: &[String]) -> f32 {
         let b = h.rect(&chip(h, n));
         let inside = legend.contains_rect(b);
         let below = b.top() >= legend.bottom() - 0.5;
-        assert!(inside || below, "{n}'s chip {b:?} is cut by the picker {legend:?}");
+        assert!(
+            inside || below,
+            "{n}'s chip {b:?} is cut by the picker {legend:?}"
+        );
     }
     pitch
 }
