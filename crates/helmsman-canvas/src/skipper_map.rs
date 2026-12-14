@@ -933,8 +933,14 @@ fn profile_counts(driver: &str, params: &[(String, String)]) -> Result<Option<(u
 fn beyond_profile(s: &MapSignal, counts: Option<(u16, u16)>) -> Option<String> {
     let (di, do_) = counts?;
     let (head, limit) = if s.dir == "in" { ("di", di) } else { ("do", do_) };
-    let n: u16 = s.point.to_ascii_lowercase().strip_prefix(head)?.strip_prefix(':')?.parse().ok()?;
-    (n >= limit).then(|| {
+    let point = s.point.to_ascii_lowercase();
+    let digits = point.strip_prefix(head)?.strip_prefix(':')?;
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    // A number too big to read is past every channel too (`do:99999`).
+    let beyond = digits.parse::<u64>().map_or(true, |n| n >= u64::from(limit));
+    beyond.then(|| {
         format!(
             "{} has no channel {} (its profile has {head}:0 to {head}:{})",
             s.device,
