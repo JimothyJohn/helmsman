@@ -1949,13 +1949,6 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
       id: monitor-link-advice-by-kind
       asked: 2026-12-12
       by: session 18eea7e8
-- [ ] **`wip/sim-points-bench` holds nothing dev lacks** — the branch is only merges of #628 to #632, all in dev. Drop it.
-      result: the branch is deleted
-      est: 10m
-      difficulty: low
-      id: drop-wip-sim-points-bench
-      asked: 2026-12-12
-      by: session 18eea7e8
 - [ ] **Steering notes: three wordings that can mislead** — from the #759 review. (1) "Your note was not sent: the run ended before Helmsman was asked anything with it" is false when Stop or a lost connection lands while an answer to a request carrying the note is still arriving; counting it as not sent is right, the sentence is not ("Helmsman had not answered with it when the run ended"). (2) "Send it again with the instruction" is wrong after a plan that finished ("All 3 steps applied"): sending the instruction again redoes the plan; say to send it as a new instruction there. During the last step's save, Send's tip still says the note is added to what Helmsman is doing, though nothing more will be asked. (3) Two tips and docs/help/agent.md call a request to the model a "question", beside the question card Helmsman shows the engineer: pick another word.
       result: each sentence is true in every case it is shown, pinned by a test per case; help follows
       est: 2h
