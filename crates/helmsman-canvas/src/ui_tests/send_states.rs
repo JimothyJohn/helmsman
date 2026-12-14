@@ -248,3 +248,121 @@ fn an_empty_send_on_a_box_says_what_to_do_and_sends_nothing() {
     assert!(h.drew(EMPTY), "the click says what to do");
     assert!(!h.has("agent status"), "no status dot row");
 }
+
+// ---- A refused instruction: the click says why in the tab (the card
+// describe-overlong-send-silent) ----
+
+const OVER: &str = "An instruction is at most 2000 characters (2001 now).";
+
+fn over_long() -> String {
+    "x".repeat(2001)
+}
+
+/// What the box page sent anywhere, and its draft.
+#[track_caller]
+fn refused_and_unchanged(h: &Harness, how: &str) {
+    nothing_sent_on_the_box(h);
+    let v = h.app.boxv.as_ref().unwrap();
+    assert_eq!(v.instruct.draft, over_long(), "{how}: what was typed stays");
+    assert!(!v.instruct.busy(), "{how}: no run started");
+}
+
+#[test]
+fn a_click_on_send_with_an_instruction_over_2000_characters_says_why_in_the_tab_and_changes_nothing() {
+    let mut h = boxed(&over_long(), None);
+    assert!(!h.drew(OVER), "nothing said in the tab before the click");
+    h.press("agent send");
+    h.wait(0.3);
+    assert!(h.drew(OVER), "the click says why in the tab");
+    refused_and_unchanged(&h, "click");
+    // Still the same after the pointer leaves, and a second click says it
+    // again rather than doing something else.
+    h.frame(vec![Event::PointerMoved(eframe::egui::pos2(700.0, 600.0))]);
+    h.wait(0.5);
+    assert!(h.drew(OVER), "the answer area keeps it");
+    h.press("agent send");
+    h.wait(0.3);
+    assert!(h.drew(OVER));
+    refused_and_unchanged(&h, "second click");
+}
+
+#[test]
+fn an_instruction_of_exactly_2000_characters_is_not_refused() {
+    let mut h = boxed(&"x".repeat(2000), None);
+    h.press("agent send");
+    h.wait(0.3);
+    assert!(!h.drew("An instruction is at most"), "no refusal at the limit");
+    let v = h.app.boxv.as_ref().unwrap();
+    assert_eq!(v.chat_sent.len(), 1, "it was sent");
+}
+
+#[test]
+fn enter_in_the_box_with_an_instruction_over_2000_characters_says_why_and_changes_nothing() {
+    use super::enter_deploy::tap_key;
+    // The same keys with an instruction that can go: Enter sends it.
+    let mut ok = boxed("make the lamp blink", None);
+    ok.click(ok.rect("agent instruction").center());
+    tap_key(&mut ok, eframe::egui::Key::Enter);
+    ok.wait(0.3);
+    assert_eq!(
+        ok.app.boxv.as_ref().unwrap().chat_sent.len(),
+        1,
+        "Enter in the box sends an instruction that can go"
+    );
+    let mut h = boxed(&over_long(), None);
+    h.click(h.rect("agent instruction").center());
+    assert!(!h.drew(OVER), "nothing said before Enter");
+    tap_key(&mut h, eframe::egui::Key::Enter);
+    h.wait(0.3);
+    assert!(h.drew(OVER), "Enter says why in the tab");
+    refused_and_unchanged(&h, "Enter in the box");
+}
+
+#[test]
+fn tab_onto_send_then_enter_or_space_with_an_instruction_over_2000_characters_says_why_and_changes_nothing() {
+    use super::enter_deploy::{focused_on, tab, tap_key};
+    for key in [eframe::egui::Key::Enter, eframe::egui::Key::Space] {
+        let mut h = boxed(&over_long(), None);
+        // Shift+Tab from nothing focused, one move and an idle frame at a
+        // time, until the keyboard is on Send.
+        h.ctx
+            .memory_mut(|m| m.surrender_focus(m.focused().unwrap_or(eframe::egui::Id::NULL)));
+        h.frame(vec![]);
+        for _ in 0..120 {
+            if focused_on(&h, "agent send") {
+                break;
+            }
+            tab(&mut h, true);
+            h.frame(vec![]);
+        }
+        assert!(focused_on(&h, "agent send"), "{key:?}: the keyboard reached Send");
+        assert!(!h.drew(OVER), "{key:?}: nothing said before the press");
+        tap_key(&mut h, key);
+        h.wait(0.3);
+        assert!(h.drew(OVER), "{key:?}: the press says why in the tab");
+        refused_and_unchanged(&h, &format!("{key:?} on Send"));
+    }
+}
+
+#[test]
+fn a_click_on_send_with_an_instruction_over_2000_characters_says_why_in_the_simulation_too() {
+    let mut h = Harness::new(App::sim());
+    h.app.chrome.show(crate::editor::Pane::Claude);
+    h.app
+        .sim
+        .as_mut()
+        .unwrap()
+        .chat
+        .receive(crate::claude::Incoming::Proxy(true));
+    h.wait(0.3);
+    h.app.sim.as_mut().unwrap().instruct.draft = over_long();
+    h.wait(0.3);
+    assert!(!h.drew(OVER));
+    h.press("agent send");
+    h.wait(0.3);
+    assert!(h.drew(OVER), "the click says why");
+    let v = h.app.sim.as_ref().unwrap();
+    assert!(v.instruct.run.is_none(), "no run started");
+    assert_eq!(v.link.sent.len(), 0, "nothing sent");
+    assert_eq!(v.instruct.draft, over_long(), "what was typed stays");
+}
