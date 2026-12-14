@@ -84,6 +84,34 @@ it has no row above and no journey: the box's side of it is the rows it
 uses (`deploy`, `health`, `history`, `projects`). The canvas's own tests
 walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
 
+- **Find a name on the diagram** (Nick, 2026-12-14; the playground and the
+  box's page both). Ctrl F (Cmd F on a Mac) with the pointer over the
+  diagram and no text field holding the keyboard, or the magnifier left of
+  the diagram's corner controls, opens a find box over the diagram's top
+  right; in the Code tab's editor, in the Describe box, with the pointer on
+  the code or off the page, Ctrl F is the code's Find as before, and in the
+  diagram's find box it keeps the keyboard there. It looks for names only: a
+  variable, an input, an output or a function block instance, in any case and
+  anywhere in the name; a block's type, a literal and a comment never match,
+  and neither does a name inside a function block's own diagram (only the
+  diagram on screen is searched). "ab" switches to whole words (off to
+  begin with). The box says "N of M", or "No matches" with nothing moved;
+  under it a short list of the matches, each with its kind (input, output,
+  variable, block instance), in program order. Typing a query, Enter or
+  Shift Enter (next, previous, wrapping), the arrow buttons and a click on a
+  row make a match current: its view glides until it is in frame (never
+  closer than the zoom it had), it is picked and lit exactly as a click on
+  that block lights it (what drives it and what it feeds; the rest dimmed),
+  and the other matches are outlined faintly. Esc, or the close button,
+  shuts the box and leaves the current match picked. Tab reaches the
+  magnifier and every control of the box, and Enter or Space presses it;
+  Enter in the box steps and never presses a row or button the mouse last
+  clicked. The box stays on the diagram and the panels keep their width.
+  Tests: helmsman-canvas `ui_tests/diagram_find.rs` (the routing of Ctrl F,
+  the magnifier, what matches, the count and the steps, the pick and its
+  light against a click, the framing, the marks, Esc, the list rows, the
+  keyboard path to each control, the panels' width, and the box's page) and
+  `ui_tests/multi_select.rs` (`escape_belongs_to_a_menu_or_the_find_box_first`).
 - **Names as you type** (Nick, 2026-12-13). Describe tab: click the box
   and type two or more letters of a name in the project (`he` for
   `heater`, `lim` for `heat_limit`): a list of the names that hold those

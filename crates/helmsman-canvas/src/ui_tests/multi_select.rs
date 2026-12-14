@@ -500,6 +500,11 @@ fn escape_belongs_to_a_menu_or_the_find_box_first() {
     h.wait(0.3);
     h.select_all();
     let sel = h.selected();
+    // Ctrl F is the code's find from where the code has the keyboard (the
+    // diagram's is pinned in diagram_find.rs).
+    let editor = h.editor_id();
+    h.ctx.memory_mut(|m| m.request_focus(editor));
+    h.frame(vec![]);
     h.key(Modifiers::COMMAND, Key::F);
     h.frame(vec![]);
     assert!(h.app.chrome.find.is_some(), "the find box opens");
