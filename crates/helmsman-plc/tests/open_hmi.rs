@@ -998,6 +998,8 @@ fn a_web_page_must_be_the_boxs_own_and_a_script_is_not_asked() {
     let evil = format!("http://evil.example:{port}");
     let evil_host = format!("evil.example:{port}");
     let null = "null".to_string();
+    let other_port = format!("http://127.0.0.1:{}", port.wrapping_add(1).max(1));
+    let https = format!("https://{}", b.addr);
     let before = b.snapshots();
     let refused: Vec<(&str, Vec<(&str, &str)>)> = vec![
         (
@@ -1034,6 +1036,34 @@ fn a_web_page_must_be_the_boxs_own_and_a_script_is_not_asked() {
                 ("Host", &evil_host),
                 ("X-Helmsman-Request", "1"),
             ],
+        ),
+        (
+            "the proof header not 1",
+            vec![("Origin", &origin), ("X-Helmsman-Request", "0")],
+        ),
+        (
+            "the proof header twice",
+            vec![
+                ("Origin", &origin),
+                ("X-Helmsman-Request", "1"),
+                ("X-Helmsman-Request", "1"),
+            ],
+        ),
+        (
+            "two origins",
+            vec![
+                ("Origin", &origin),
+                ("Origin", "http://evil.example"),
+                ("X-Helmsman-Request", "1"),
+            ],
+        ),
+        (
+            "the box's address on another port",
+            vec![("Origin", &other_port), ("X-Helmsman-Request", "1")],
+        ),
+        (
+            "https is another origin",
+            vec![("Origin", &https), ("X-Helmsman-Request", "1")],
         ),
     ];
     let mut let_through = Vec::new();
@@ -1271,4 +1301,62 @@ fn two_screens_writing_two_params_at_once_both_land() {
             "round {round}: the running manifest holds both"
         );
     }
+}
+
+/// A foreign page cannot ride an engineer's browser session to turn open
+/// control on (cross-site request forgery): the cookie alone, or with
+/// another site's Origin, is refused; the box's own page with its proof
+/// header turns it on.
+#[test]
+fn a_foreign_page_cannot_turn_it_on_with_an_engineers_cookie() {
+    let site = Site::new();
+    let b = site.start();
+    let (origin, host) = own_page(b.addr);
+    let page = [
+        ("Origin", origin.as_str()),
+        ("Host", host.as_str()),
+        ("X-Helmsman-Request", "1"),
+    ];
+    let r = raw(
+        b.addr,
+        "POST",
+        "/api/login",
+        &page,
+        json!({ "user": "alice", "password": ALICE })
+            .to_string()
+            .as_bytes(),
+    );
+    assert_eq!(r.status, 200, "{r}");
+    let cookie = r
+        .head
+        .lines()
+        .find_map(|l| l.strip_prefix("Set-Cookie: helmsman_session="))
+        .and_then(|v| v.split(';').next())
+        .map(|t| format!("helmsman_session={t}"))
+        .unwrap_or_else(|| panic!("a page login sets a cookie: {r}"));
+    let body = json!({ "open": true }).to_string();
+    for (what, headers) in [
+        ("the cookie alone", vec![("Cookie", cookie.as_str())]),
+        (
+            "another site's page",
+            vec![
+                ("Cookie", cookie.as_str()),
+                ("Origin", "http://evil.example"),
+                ("X-Helmsman-Request", "1"),
+            ],
+        ),
+        (
+            "the box's Origin without the proof header",
+            vec![("Cookie", cookie.as_str()), ("Origin", origin.as_str())],
+        ),
+    ] {
+        let r = raw(b.addr, "PUT", "/api/settings/open-hmi", &headers, body.as_bytes());
+        assert!(matches!(r.status, 401 | 403), "{what}: {r}");
+        assert_eq!(b.hmi().status, 403, "{what}: still off");
+    }
+    let mut own = page.to_vec();
+    own.push(("Cookie", cookie.as_str()));
+    let r = raw(b.addr, "PUT", "/api/settings/open-hmi", &own, body.as_bytes());
+    assert_eq!(r.status, 200, "the box's own page: {r}");
+    wait("on", || b.hmi().status == 200);
 }
