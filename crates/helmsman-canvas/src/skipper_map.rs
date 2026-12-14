@@ -921,9 +921,14 @@ fn profile_counts(driver: &str, params: &[(String, String)]) -> Result<Option<(u
     }
     if p == "moxa-e1213" {
         Ok(Some((12, 8)))
+    } else if p.is_empty() {
+        Err(
+            "its profile= is empty (the one built in is moxa-e1213). Nothing was sent. Fix the device line"
+                .into(),
+        )
     } else {
         Err(format!(
-            "no profile called {p} (the one built in is moxa-e1213). Nothing was sent; fix the profile= on the device line"
+            "no profile called {p} (the one built in is moxa-e1213). Nothing was sent. Fix the profile= on the device line"
         ))
     }
 }

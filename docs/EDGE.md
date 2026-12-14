@@ -959,7 +959,7 @@ out run    bool drive out:0.0
 
 The `drive` line is the MDrive's connection from docs/devices/novanta-mdrive.md
 (assemblies 100 and 112, the 4-byte run/idle header on O->T) written without
-an EDS. The E1213's own line is `profile=moxa-e1213`; its channels are checked: a point on `di:12` or `do:8` or later, or a `profile=` that names nothing built in, is refused by name before anything is sent (the page, the box and the node say so alike); docs/devices/moxa-iologik-e1213.md
+an EDS. The E1213's own line is `profile=moxa-e1213`; its channels are checked: a point on `di:12` or `do:8` or later, or a `profile=` that names nothing built in, is refused by name before anything is sent (the page, the box and the node each refuse it, in their own words); docs/devices/moxa-iologik-e1213.md
 holds what the unit allows (one Class 1 connection of either kind, so the E1213
 is on Modbus or on EtherNet/IP in a map, not both). The protocol claims are the
 ones the box's drivers already cite in docs/SOURCES.md (the Modbus Application
