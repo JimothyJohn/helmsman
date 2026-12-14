@@ -2248,6 +2248,32 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   asked: 2026-12-12
   by: session 88fb31a1
 
+- [ ] **Describe: Send on an instruction over 2000 characters says nothing in the tab** — clicking Send on a 2001-character instruction sends nothing and leaves the answer area empty; the reason ("An instruction is at most 2000 characters (2001 now).") is only in Send's tooltip, on hover. The send-states contract says Send "still takes a click, which says why", and CLAUDE.md "Errors a user meets" wants the failure said in plain words. Same on dev before #780; found by the tester of #780. The click should put the refusal where refusals show, with nothing changed.
+  result: a refused Send says why in the Describe tab after the click, the file unchanged
+  needs: a tester's red test that reads the tab after the click (the current UI test only checks the tooltip)
+  est: 1h
+  difficulty: med
+  id: describe-overlong-send-silent
+  asked: 2026-12-14
+  by: session bf5e6fea
+
+- [ ] **Describe: send_instruction while a run is out drops the run and says it is still working** — calling `PlaygroundView::send_instruction` with a new draft while an instruction is in flight sends nothing, sets the run to `None` (busy false), and the outcome reads "main.st is unchanged: still working on the last instruction.", so the run is dropped while the tab claims it goes on. The page's own Send and Enter during a run do not reach it (they add a note); only the API does, so nothing a user can hit today. Same on dev before #780; found by the tester of #780 with a throwaway probe.
+  result: a refused send leaves the run in flight as it was
+  needs: a tester's red unit test
+  est: 1h
+  difficulty: med
+  id: describe-send-while-busy-drops-run
+  asked: 2026-12-14
+  by: session bf5e6fea
+
+- [ ] **FEATURES row "A change over one step goes on in steps": one ambiguous sentence** — "Text sent while its plan is asked is a note, no new request; an empty or over-long one is refused and sends nothing" reads as if an over-long note typed during planning were refused; it means a fresh big ask (the cited test covers only that). Start a new sentence: "A big ask that is empty or over the limit is refused and sends nothing." Reviewer's nit on #780; docs/FEATURES.md is the tester's file.
+  result: the row says what its test pins
+  est: 15m
+  difficulty: low
+  id: features-steps-row-wording
+  asked: 2026-12-14
+  by: session bf5e6fea
+
 ## Accounts and organizations (interview 2026-12-05)
 
 The decisions and the shape: docs/decisions/accounts-and-orgs.md. The service lives in ../agent-relay (its own function, tables and role); the pages and the canvas side live here. Every phase lands on staging first; IAM, table or DNS changes are draft PRs.
