@@ -5637,9 +5637,6 @@ impl PlaygroundView {
             .max(three.min(ui.available_height() * 0.5))
             .max(SIGNAL_ROWS_MIN);
         let rows = ((cap + gap) / (row + gap)).floor().max(1.0);
-        // An open device's signals get those rows to themselves: the row of
-        // device buttons above them is added, so a handful still all show.
-        let rows = rows + f32::from(u8::from(!self.trend_picker.open.is_empty()));
         let rows_h = rows * (row + gap) - gap;
         let legend = egui::ScrollArea::vertical()
             .id_salt("pg-trend-signals")
