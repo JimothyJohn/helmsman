@@ -2416,6 +2416,80 @@ tests in `tests/projects.rs`; the Monitor's buttons in
   module's `status` (`/api/modules`, `/api/modules/{name}`, the values
   stream); `stopped` in the site counts and in OPC UA's module state.
 
+### Open control: screens with no sign-in (`hmi-box-open-controls`, API built)
+
+`api/hmi.rs` (routes, setting, budget), `approve::apply_open` (the
+write's apply) and `control::act` (Stop, shared with the signed-in
+route). Nick, 2026-12-13: "open, per box, off by default". The Skipper's
+half is docs/EDGE.md, "A write over the Skipper's own API".
+
+- **Off unless an engineer turns it on.** `PUT /api/settings/open-hmi`
+  `{open}` takes the session that may stop a program (an engineer, at
+  least the policy's `output-affecting` role; the box token is 403), is
+  audited before it acts (a full log turns nothing on) and is kept in
+  `<state-dir>/open-hmi.json`. A missing or unreadable file is off (the
+  journal says why). `GET /api/settings/open-hmi` (any session) says
+  whether it is on, who set it last and when.
+- **What it opens.** Only `/api/hmi`: `GET /api/hmi` lists every param
+  of the running programs (value, type, min, max, unit, `write`: `open`
+  or null) and each program's status; `PUT
+  /api/hmi/values/{module}/{param}` `{value}` changes one param inside
+  its range; `POST /api/hmi/stop` stops every program and `POST
+  /api/hmi/modules/{name}/stop` one. No credential is needed or read
+  there. Run, Restart, deploys, signals, forces and every other route
+  keep their sign-in. While it is off every `/api/hmi` route answers 403
+  with the reason and `open: false`: 403 rather than 404, so a page
+  tells "the engineer has it off" from an older box without the routes
+  (which answers 401, as for any route without a session).
+- **Which values.** The box's own mark for a value someone at the
+  machine sets is a `param` (a manifest line, or a project's
+  `project.settings` line), and the approval policy already lets the
+  operator role change one inside its range (the `param` tier). A box
+  whose policy keeps that tier to the engineer, or wants a replay for
+  it, lists its params with `write: null` and refuses the write (403).
+  There is no per-value `locked` as on a Skipper. Signals are not on the
+  list: nothing marks which an open screen may read.
+- **The write** is the param proposal's change made under the apply
+  lock from what runs at that moment (two screens changing two values
+  never undo each other): classified from the two change sets (it must
+  be `param`), compiled, swapped in between two scans and committed as a
+  snapshot (author and approver `open HMI (ADDRESS)`), so the history
+  and a rollback cover it, and the box comes back with it after a
+  restart. A project's next deploy sets its params back to the
+  project's `project.settings` (as any param proposal is). A value equal
+  to the one held answers 200 `written: false` and commits nothing.
+- **Answers.** 200 written; 400 a body that is not `{"value": ...}` or a
+  value of the wrong kind (a whole number may come as `12`, `12.0` or
+  `1.2e1`); 403 off, policy, or a web page that is not the box's own;
+  404 no such value or program; 405; 409 no approval path, no store, or
+  the program changed meanwhile; 413; 415 not JSON; 422 outside the
+  range (the answer names it); 429 over the budget (`Retry-After: 60`).
+  Every refusal says what was refused and "Nothing was changed."
+- **Audit.** Source `hmi`, the screen's address in the detail, role
+  `operator` on a write's entries: the 202 before and the 200 after a
+  write, a refusal for a real value (policy, range), and every Stop that
+  acted. A refusal that names no value (400, 404, 405, 413, 415) and a
+  429 are only logged, as on the Skipper. An address can be set by
+  anyone on the network: it says where to look, not who.
+- **A flood.** The audit log refuses rather than forgets, so open
+  requests share a budget of 20 audited requests a minute: past it a
+  write is 429 and logged. A Stop is never refused for it; one that
+  stopped something is always audited, one that found everything
+  stopped is audited while the budget lasts and logged after. Each
+  write is also a snapshot in the store.
+- **Web pages.** A request that carries an `Origin` or a `Referer` is
+  from a browser page and must come from the box's own page:
+  `X-Helmsman-Request` and an `Origin` of this box (`login::same_origin`),
+  and a `Host` that is the IP address the connection reached (or
+  `localhost` on the box itself), which turns away a page elsewhere that
+  points its own name at the box (DNS rebinding). A page opened by a
+  name is refused for open control. A panel or a script sends neither
+  header and is not asked. The box serves its own page, so its list of
+  allowed pages is that one page; the Skipper serves none and keeps a
+  list the engineer edits (card `skipper-open-writes-from-pages`).
+- **Not built.** The Monitor reading `/api/hmi` signed out, and the
+  switch in the page's settings: card `hmi-box-open-controls` in TODO.md.
+
 ### Forced inputs (`force-inputs`, built)
 
 `helmsman_plc::force` (the set and how it applies) and `api/forces.rs`
