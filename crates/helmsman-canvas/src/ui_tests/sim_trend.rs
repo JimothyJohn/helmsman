@@ -166,7 +166,39 @@ fn label(h: &Harness, open: bool, group: &str, members: &[&str]) -> String {
 /// plot 104.2 pt (origin/dev 1518aec2, measured with this harness); the
 /// folded picker is a row less (a 30 pt button), so the bound is the old
 /// height and 25 pt of that row, the rest left as margin.
-const MIN_PLOT: f32 = 104.2 + 25.0;
+const MIN_PLOT: f32 = OLD_PLOT + 25.0;
+
+/// What the old legend's rows of chips left the plot of a 40-signal
+/// program at the panel's default size (origin/dev 1518aec2, this
+/// harness): an opened group may take the room back, never more.
+const OLD_PLOT: f32 = 104.2;
+
+/// An opened group's cap (decided 2026-12-14, the main session, so that a
+/// handful all show as Nick asked on 2026-11-23): a third of the tab and
+/// one whole row more for the row of device buttons above the signals,
+/// in whole rows only. Returns the row pitch it used.
+#[track_caller]
+fn open_cap_holds(h: &Harness, group: &str, names: &[String]) -> f32 {
+    let legend = h.rect("trend signals");
+    let tab = h.rect("trend tab");
+    let button = h.rect(&format!("trend group {group}"));
+    let first = h.rect(&chip(h, &names[0]));
+    let pitch = first.top() - button.top();
+    assert!(pitch > 0.0, "the signals are under the device row");
+    assert!(
+        legend.height() <= tab.height() / 3.0 + pitch + 0.5,
+        "the picker is {} pt; a third of the tab's {} and a {pitch} pt row is the most",
+        legend.height(),
+        tab.height()
+    );
+    for n in names {
+        let b = h.rect(&chip(h, n));
+        let inside = legend.contains_rect(b);
+        let below = b.top() >= legend.bottom() - 0.5;
+        assert!(inside || below, "{n}'s chip {b:?} is cut by the picker {legend:?}");
+    }
+    pitch
+}
 
 const ZETA: [&str; 2] = ["jam", "conveyor"];
 const ALPHA: [&str; 1] = ["part_in"];
@@ -336,8 +368,8 @@ fn forty_signals_fold_into_one_row_and_the_plot_keeps_the_room() {
 }
 
 /// The old legend's checks, now on an opened group: a handful of long
-/// names wrap onto rows, each whole and inside the picker, within a third
-/// of the tab and no wider than it.
+/// names wrap onto rows, each whole and inside the picker, within the
+/// open cap (`open_cap_holds`) and no wider than the tab.
 #[test]
 fn an_opened_group_wraps_a_handful_of_signals_and_all_show() {
     let mut h = stations(6);
@@ -358,15 +390,15 @@ fn an_opened_group_wraps_a_handful_of_signals_and_all_show() {
         }
     }
     assert!(tops.len() > 1, "one row only: {tops:?}");
-    assert!(legend.height() <= tab.height() / 3.0 + 0.5, "within a third");
+    open_cap_holds(&h, "simulated", &(0..6).map(station).collect::<Vec<_>>());
     assert!(legend.right() <= tab.right() + 0.5, "no wider than the tab");
 }
 
-/// A group of 40 opened stops at a third of the tab and scrolls inside
-/// itself: the panel keeps its height and width, the plot its room and
-/// the side panels theirs.
+/// A group of 40 opened stops at the open cap (`open_cap_holds`) in whole
+/// rows and scrolls inside itself: the panel keeps its height and width,
+/// the plot at least what the old chips left it, the side panels theirs.
 #[test]
-fn an_opened_group_of_forty_scrolls_in_a_picker_capped_at_a_third() {
+fn an_opened_group_of_forty_scrolls_in_a_picker_capped_at_a_third_and_a_row() {
     use eframe::egui::{Modifiers, MouseWheelUnit, Vec2};
     let mut h = stations(40);
     h.app.chrome.dock(crate::editor::Pane::Io, true);
@@ -377,21 +409,16 @@ fn an_opened_group_of_forty_scrolls_in_a_picker_capped_at_a_third() {
     let legend = h.rect("trend signals");
     let tab = h.rect("trend tab");
     let plot = h.rect("trend plot");
-    assert!(
-        legend.height() <= tab.height() / 3.0 + 0.5,
-        "the picker is {} pt of the tab's {}",
-        legend.height(),
-        tab.height()
-    );
-    assert!(legend.height() > 34.0, "more than one row is shown");
+    let pitch = open_cap_holds(&h, "simulated", &(0..40).map(station).collect::<Vec<_>>());
+    assert!(legend.height() > pitch * 1.5, "more than one row is shown");
     assert!(
         tab.height() <= crate::editor::BOTTOM_H,
         "the panel grew to {}",
         tab.height()
     );
     assert!(
-        plot.height() >= tab.height() * 0.4,
-        "the plot has {} pt",
+        plot.height() >= OLD_PLOT,
+        "the plot has {} pt, under the old chips' {OLD_PLOT}",
         plot.height()
     );
     let last = h.rect(&chip(&h, &station(39)));
