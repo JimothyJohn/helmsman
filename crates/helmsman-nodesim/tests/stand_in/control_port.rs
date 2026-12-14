@@ -103,7 +103,7 @@ const NOT_WRITTEN: &str =
     "the list could not be written to flash; nothing was changed and the program is stopped";
 /// server.rs:489 and 490, 9ed8eabf.
 const LIST_LANDED: &str = "the node could not confirm that the list was written to flash, but it is there now; it did not restart onto it. The program is stopped, on the list it had until the node restarts, and the new list loads at the next restart. A program deployed before then is stored with the list the node runs on now, which replaces the new one";
-const DIVERGED_LIST: &str = "the list was not saved and nothing was changed: what is stored on this node differs from what it runs, since an earlier save could not be confirmed. Restart the node to load what is stored, then save the list again";
+const DIVERGED_LIST: &str = "the list was not saved and nothing was changed: the stored program is not the one this node is running, since a deploy did not fit or a save could not be confirmed. Deploy a program that fits, or restart the node, then save the list again";
 
 /// What the node itself says when it has not done the step: server.rs's
 /// check (a check under way), router.rs's module read (no such module).

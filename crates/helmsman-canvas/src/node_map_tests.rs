@@ -691,3 +691,36 @@ fn a_device_row_is_its_name_its_address_and_its_words() {
     };
     assert_eq!(d.verdict.words(), "did not answer");
 }
+
+/// Card `skipper-list-save-stateless-rule`: the refusal of a list save
+/// the Skipper's flash does not allow (500) reaches the page whole. Both
+/// of its wordings fit the 300 characters the page shows, so the advice at
+/// the end (what to do next) is not cut.
+#[test]
+fn a_list_save_refused_for_the_stored_program_shows_all_its_advice() {
+    for head in ["nothing was changed", "the program is stopped"] {
+        let words = format!(
+            "the list was not saved and {head}: the stored program is not the one this node is running, since a deploy did not fit or a save could not be confirmed. Deploy a program that fits, or restart the node, then save the list again"
+        );
+        let mut sk = Skipper::new();
+        let mut ui = open(&mut sk, true);
+        type_into(&mut ui, MAP);
+        ui.check();
+        pump(&mut ui, &mut sk, Some(TOKEN));
+        sk.says(0, Said::Answered { ms: 3 });
+        sk.says(1, Said::Answered { ms: 3 });
+        sk.finish();
+        settle(&mut ui, &mut sk, 1.0);
+        ui.download();
+        let reqs = ui.take_requests();
+        assert_eq!(reqs.len(), 1);
+        ui.answer(NodeOp::Save, 500, &json!({ "error": words }).to_string());
+        let note = ui.note_text().unwrap();
+        assert_eq!(
+            note,
+            format!("The Skipper did not take the map (HTTP 500): {words}"),
+            "{head}"
+        );
+        assert!(note.ends_with("then save the list again"), "{note}");
+    }
+}
