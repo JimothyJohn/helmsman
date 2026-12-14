@@ -187,7 +187,10 @@ so a run is the same run every time.
 ## The trend
 
 The trend along the whole bottom of the window plots the signals you
-pin, up to six, each in its own lane: the name at the left, the trace
+pin, up to six. Above it the signals are folded into one button per
+device, with Simulated for the points still on the simulation; a click
+opens a device's signals and a click on a signal pins it or takes it
+off. Each pinned signal has its own lane: the name at the left, the trace
 and, beside the newest point, the value. A lane is drawn like a heart
 monitor. A bright point sweeps from left to right with the newest
 value, the trace behind it fades with age, and at the right edge the

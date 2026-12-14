@@ -391,6 +391,8 @@ pub struct PlaygroundView {
     pub proj: SimProjects,
     pub files_ui: FilesUi,
     pub devices_ui: crate::devices::DevicesUi,
+    /// Which devices' signals the Trend shows open (the box page's picker).
+    pub trend_picker: crate::signal_picker::Picker,
     /// What `session.sensors` was bound from: the program running and the
     /// project's files, so a frame rebinds only after a change.
     sensors_from: Option<(String, Vec<(String, String)>)>,
@@ -574,6 +576,7 @@ impl PlaygroundView {
             proj,
             files_ui: FilesUi::default(),
             devices_ui: crate::devices::DevicesUi::default(),
+            trend_picker: crate::signal_picker::Picker::default(),
             sensors_from: None,
             program_name: None,
             sim_popup: None,
@@ -5611,14 +5614,10 @@ impl PlaygroundView {
             .chain(self.session.inputs())
             .map(|p| p.name.clone())
             .collect();
-        // Which of them are still simulated: the legend says so.
+        // Folded by device like the box page's (Nick, 2026-12-14: "I want
+        // them to be collapsed so they don't take up so much room").
         self.assign_context();
-        let simulated: Vec<bool> = points
-            .iter()
-            .map(|n| {
-                crate::assign::designate(&self.devices_ui.map, n, true).is_some_and(|d| d.is_simulated())
-            })
-            .collect();
+        let groups = crate::signal_picker::designated_groups(&points, &self.devices_ui.map);
         // The heading shares the signals' row: on a line of its own it
         // and the slider left the plot the smallest part of the panel.
         // The rows wrap, and scroll past a third of the tab: an Agent's
@@ -5645,39 +5644,19 @@ impl PlaygroundView {
             .show(ui, |ui| {
                 // Room for the scroll bar, or the panel grows to fit it.
                 ui.set_max_width(ui.available_width() - 12.0);
-                ui.horizontal_wrapped(|ui| {
-                    // A button that does not fit moves to the next row
-                    // whole; left to wrap its text it became a sliver.
-                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-                    ui.label(RichText::new("Signals").strong().color(t.muted))
-                        .tip(format!(
-                            "Click a signal to pin it to the trend, up to {TREND_SIGNALS}."
-                        ));
-                    for (name, sim) in points.iter().zip(&simulated) {
-                        let on = self.session.trend.signals.contains(name);
-                        let tip = match (on, sim) {
-                            (true, false) => "On the trend. Click to take it off.".to_string(),
-                            (false, false) => "Click to pin it to the trend.".to_string(),
-                            (true, true) => "Simulated. On the trend. Click to take it off.".to_string(),
-                            (false, true) => "Simulated. Click to pin it to the trend.".to_string(),
-                        };
-                        let label = name.to_ascii_lowercase();
-                        let label = if *sim {
-                            format!("{label} {}", crate::assign::Designation::BADGE)
-                        } else {
-                            label
-                        };
-                        let b = crate::theme::tab(ui, on, &label, egui::Vec2::ZERO).tip(tip);
-                        chrome.hit(format!("trend signal {}", name.to_ascii_lowercase()), b.rect);
-                        if *sim {
-                            chrome.hit(format!("trend sim {}", name.to_ascii_lowercase()), b.rect);
-                        }
-                        if b.clicked() {
-                            self.session.trend.toggle(name);
-                        }
-                    }
-                });
+                let on = self.session.trend.signals.clone();
+                self.trend_picker.ui(
+                    ui,
+                    chrome,
+                    "trend",
+                    &groups,
+                    &|n| on.contains(&n.to_string()),
+                    &format!("Open a device to see its signals, then click one to pin it to the trend, up to {TREND_SIGNALS}."),
+                )
             });
+        if let Some(name) = legend.inner {
+            self.session.trend.toggle(&name);
+        }
         chrome.hit("trend signals", legend.inner_rect);
         // The slider's row sits 4 pt under the legend, not the page's 8, so
         // the plot keeps its share of the panel (2026-11-27).
