@@ -4,7 +4,7 @@
 //! holds no program and only has to keep that list; or nothing is stored
 //! and nothing is loaded. Anything else is refused.
 
-use helmsman_nodecore::program::{Stored, list_save_allowed};
+use helmsman_nodecore::program::{Stored, list_save_allowed, list_save_ok};
 use helmsman_nodecore::settings::Slot;
 use proptest::prelude::*;
 
@@ -128,5 +128,53 @@ proptest! {
         prop_assume!(other != boot);
         let s = stored(&name, &source, &other);
         prop_assert!(!list_save_allowed(Some(&s), Some((&name, &source)), &boot));
+    }
+}
+
+// ---- list_save_ok: the rule, and the one repair it lets through ----
+
+#[test]
+fn a_list_that_does_not_read_may_be_replaced_when_nothing_is_loaded() {
+    // Stored program beside the unreadable boot list, nothing loaded: refused
+    // by the plain rule, let through as the repair.
+    let s = stored("p", SRC, "nonsense\n");
+    assert!(!list_save_allowed(Some(&s), None, "nonsense\n"));
+    assert!(list_save_ok(Some(&s), None, "nonsense\n", true));
+    // Nothing stored at all.
+    assert!(list_save_ok(None, None, "nonsense\n", true));
+}
+
+#[test]
+fn the_repair_is_not_a_way_round_the_rule() {
+    let s = stored("p", SRC, "nonsense\n");
+    // Not flagged unreadable: the plain rule alone.
+    assert!(!list_save_ok(Some(&s), None, "nonsense\n", false));
+    // Something is loaded: no repair.
+    assert!(!list_save_ok(Some(&s), Some(("q", SRC)), "nonsense\n", true));
+    // Flash holds a list other than the one the node booted with.
+    let s = stored("p", SRC, OTHER_LIST);
+    assert!(!list_save_ok(Some(&s), None, "nonsense\n", true));
+}
+
+proptest! {
+    /// Without the unreadable flag `list_save_ok` is exactly the rule; with
+    /// it, it only ever adds the case of nothing loaded.
+    #[test]
+    fn list_save_ok_only_adds_the_nothing_loaded_repair(
+        has_stored in any::<bool>(),
+        name in prop::sample::select(vec!["", "p"]),
+        source in text(),
+        map in text(),
+        has_loaded in any::<bool>(),
+        boot in text(),
+        unreadable in any::<bool>(),
+    ) {
+        let s = has_stored.then(|| stored(name, &source, &map));
+        let loaded = has_loaded.then_some(("p", SRC));
+        let rule = list_save_allowed(s.as_ref(), loaded, &boot);
+        let ok = list_save_ok(s.as_ref(), loaded, &boot, unreadable);
+        if !unreadable { prop_assert_eq!(ok, rule); }
+        if ok && !rule { prop_assert!(unreadable && loaded.is_none()); }
+        if rule { prop_assert!(ok); }
     }
 }

@@ -89,3 +89,15 @@ fn a_deploy_that_fits_after_a_refusal_makes_the_list_save_possible_again() {
     assert_eq!(sim.map_text(), MAP_2);
     assert_eq!(sim.source("other"), OTHER);
 }
+
+#[test]
+fn list_saves_one_after_another_are_each_taken() {
+    let sim = Start::with(MAP, ("press", PRESS)).start();
+    sim.save(MAP_2);
+    assert_eq!(sim.map_text(), MAP_2);
+    sim.save(MAP);
+    assert_eq!(sim.map_text(), MAP);
+    sim.save(MAP_2);
+    assert_eq!(sim.map_text(), MAP_2);
+    assert_eq!(sim.source("press"), PRESS);
+}
