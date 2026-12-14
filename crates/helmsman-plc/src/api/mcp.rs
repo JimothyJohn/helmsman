@@ -184,6 +184,8 @@ fn marked(req: &Request) -> Request {
         cookies: Vec::new(),
         by_cookie: false,
         tls: false,
+        peer: None,
+        local: None,
     }
 }
 
@@ -651,6 +653,8 @@ impl Caller for InProcess<'_> {
             cookies: Vec::new(),
             by_cookie: false,
             tls: false,
+            peer: None,
+            local: None,
         };
         match super::handle(&mut req, self.ctx) {
             Reply::Once(r) => Ok((r.status, serde_json::from_slice(&r.body).unwrap_or(Json::Null))),
@@ -681,6 +685,8 @@ impl Caller for InProcess<'_> {
             cookies: Vec::new(),
             by_cookie: false,
             tls: false,
+            peer: None,
+            local: None,
         };
         match super::handle(&mut req, self.ctx) {
             Reply::Once(r) => Ok((r.status, serde_json::from_slice(&r.body).unwrap_or(Json::Null))),

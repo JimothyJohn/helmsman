@@ -80,21 +80,9 @@ pub(super) fn post(req: &Request, ctx: &Ctx, name: &str, op: &str) -> Response {
             &format!("module control: {op}, no such module"),
         );
     }
-    match approval.swap.control(name, control) {
-        Ok(status) => {
-            let by = who.label();
-            let at = wall();
-            {
-                let mut stops = ctx
-                    .stops
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if status == Status::Stopped {
-                    stops.insert(name.to_string(), (by.clone(), at));
-                } else {
-                    stops.remove(name);
-                }
-            }
+    let by = who.label();
+    match act(ctx, &approval.swap, name, control, &by) {
+        Ok((status, at)) => {
             let mut state = super::render::state(status);
             if status == Status::Stopped {
                 state["stopped_by"] = json!(by);
@@ -119,6 +107,33 @@ pub(super) fn post(req: &Request, ctx: &Ctx, name: &str, op: &str) -> Response {
             &format!("module control: {op} {name} not taken"),
         ),
     }
+}
+
+/// Runs `control` on module `name` between two scans, and keeps who
+/// stopped it (`by`, for reads) or forgets it once it runs again. The
+/// status it took and the time.
+///
+/// # Errors
+/// The scan thread's refusal, or it did not answer.
+pub(super) fn act(
+    ctx: &Ctx,
+    swap: &super::SwapHandle,
+    name: &str,
+    control: Control,
+    by: &str,
+) -> Result<(Status, u64), SwapError> {
+    let status = swap.control(name, control)?;
+    let at = wall();
+    let mut stops = ctx
+        .stops
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if status == Status::Stopped {
+        stops.insert(name.to_string(), (by.to_string(), at));
+    } else {
+        stops.remove(name);
+    }
+    Ok((status, at))
 }
 
 /// `module` (one rendered module: `name`, `status.state`) with who

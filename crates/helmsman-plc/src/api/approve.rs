@@ -1166,6 +1166,179 @@ pub(super) fn apply(req: &Request, ctx: &Ctx, target_ref: Target<'_>) -> Respons
     Response::json(200, &answer)
 }
 
+/// A param change from a screen with no sign-in (the open HMI,
+/// [`super::hmi`]): `make` turns what runs into the target, with one
+/// param value changed; it runs under the apply lock, so two screens
+/// changing two values never undo each other. The same steps as [`apply`]
+/// for that tier, with no approver: the step must classify as
+/// [`Tier::Param`] and the policy must leave that tier to the operator
+/// with no replay (the floor), else 403 and nothing is done. The swap, the
+/// commit (author and approver `who`, the screen's address) and the swap
+/// back on a refused commit are [`apply`]'s; every outcome is audited with
+/// `label`. The 200 answer is `answer` with `written`, `snapshot` and
+/// `previous`.
+#[allow(clippy::too_many_lines)]
+pub(super) fn apply_open(
+    req: &Request,
+    ctx: &Ctx,
+    label: &str,
+    who: &str,
+    mut answer: Json,
+    make: impl FnOnce(&ChangeSet) -> Result<ChangeSet, (u16, String)>,
+) -> Response {
+    let Some(appr) = &ctx.approval else {
+        let why = "this box takes no changes (it has no approval policy), so its values cannot be changed here. Nothing was changed.";
+        return refuse(
+            ctx,
+            req,
+            409,
+            &err(why),
+            &format!("{label} refused: no approval path"),
+            Note::default(),
+        );
+    };
+    if ctx.box_.snapshots.is_none() {
+        let why = "this box keeps no snapshots (--store), and every change is kept as one, so its values cannot be changed here. Nothing was changed.";
+        return refuse(
+            ctx,
+            req,
+            409,
+            &err(why),
+            &format!("{label}: no snapshot store"),
+            Note::default(),
+        );
+    }
+    let _one = ctx.applying.lock().unwrap_or_else(PoisonError::into_inner);
+    let Some(running) = ctx.running() else {
+        let why =
+            "the box does not run a change set, so its values cannot be changed here. Nothing was changed.";
+        return refuse(
+            ctx,
+            req,
+            409,
+            &err(why),
+            &format!("{label}: no running change set"),
+            Note::default(),
+        );
+    };
+    let base = running.id();
+    let target = match make(&running) {
+        Ok(t) => t,
+        Err((status, why)) => {
+            return refuse(
+                ctx,
+                req,
+                status,
+                &err(&why),
+                &format!("{label} refused: {why}"),
+                Note::default(),
+            );
+        }
+    };
+    let content = target.id();
+    let note = Note::target(content, Some(base)).by(Role::Operator);
+    let running_drivers = ctx.running_drivers();
+    let class = classify_with(&running, &target, &running_drivers, &running_drivers);
+    let rule = appr.policy.rule(Tier::Param);
+    if class.tier != Tier::Param || rule.role > Role::Operator || rule.replay {
+        let why = if class.tier == Tier::Param {
+            format!(
+                "this box's approval policy keeps a param change to the {} role{}, so a screen with no sign-in cannot make it; an engineer changes it signed in. Nothing was changed.",
+                rule.role,
+                if rule.replay { " with a sim replay" } else { "" }
+            )
+        } else {
+            format!(
+                "this is a {} change, not a param value inside its range, so a screen with no sign-in cannot make it. Nothing was changed.",
+                class.tier
+            )
+        };
+        return refuse(
+            ctx,
+            req,
+            403,
+            &err(&why),
+            &format!("{label} refused ({}): {why}", class.tier),
+            note,
+        );
+    }
+    let defaults = &appr.plant.defaults;
+    let (old, new) = match (compile_set(&running, defaults), compile_set(&target, defaults)) {
+        (Ok(o), Ok(n)) => (o, n),
+        (_, Err(e)) | (Err(e), _) => {
+            return refuse(
+                ctx,
+                req,
+                422,
+                &json!({ "error": "the program would not compile with this value. Nothing was changed.", "problems": e, "changed": false }),
+                &format!("{label} failed: does not compile; nothing was changed"),
+                note,
+            );
+        }
+    };
+    let before = carry::names(&old);
+    let after: Vec<String> = new.iter().map(|m| m.name.clone()).collect();
+    if record(
+        ctx,
+        req,
+        202,
+        &format!("{label}: param change by {who}; applying"),
+        note,
+    )
+    .is_none()
+    {
+        return audit_full();
+    }
+    let (catalog, carried) = match appr.swap.run(new, target.clone()) {
+        Ok(s) => (s.catalog, s.carry),
+        Err(e) => {
+            let why = format!("the box did not take the change ({e}). Nothing was changed.");
+            let _ = record(ctx, req, 409, &format!("{label} failed: {why}"), note);
+            return Response::json(409, &err(&why));
+        }
+    };
+    let m = Meta {
+        author: who.to_string(),
+        prompt: String::new(),
+        approver: Some(who.to_string()),
+        time_ms: i64::try_from(wall()).unwrap_or(i64::MAX).saturating_mul(1000),
+    };
+    let committed = {
+        let store = ctx.box_.snapshots.as_ref().expect("checked above");
+        let mut store = store.lock().unwrap_or_else(PoisonError::into_inner);
+        store.commit(&target, &m)
+    };
+    if let Err(e) = committed {
+        let back = swap_back(appr, ctx, old, &running, &running_drivers, false);
+        let undone = match &back {
+            Ok(()) => "the value was set back".to_string(),
+            Err(e) => format!("SETTING IT BACK FAILED ({e}): the box runs the new value uncommitted"),
+        };
+        let why = format!("the box could not keep the change ({e}); {undone}");
+        let _ = record(ctx, req, 500, &format!("{label} failed: {why}"), note);
+        return Response::json(500, &json!({ "error": why, "changed": back.is_err() }));
+    }
+    {
+        let _view = ctx.view.write().unwrap_or_else(PoisonError::into_inner);
+        ctx.set_running(target, catalog);
+    }
+    let state = carry::describe(false, &before, &after, &carried);
+    let _ = record(
+        ctx,
+        req,
+        200,
+        &format!(
+            "{label}: applied (param) by {who}, {base} -> {content}; state: {}",
+            state["summary"].as_str().unwrap_or_default()
+        ),
+        note,
+    );
+    answer["written"] = json!(true);
+    answer["snapshot"] = json!(content.to_string());
+    answer["previous"] = json!(base.to_string());
+    Response::json(200, &answer)
+}
+
 /// The red requirement tests a project was deployed with, for an audit
 /// line; empty when none is red.
 fn red_note(red: &[String]) -> String {
