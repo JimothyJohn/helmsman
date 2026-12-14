@@ -207,20 +207,23 @@ keeps its own line in the alarm, "is no longer on the list", with a
 it once you have looked at the machine, and the line goes. If the alarm
 says the session ended (a 401), sign in again from Sign in, top right;
 the Stop is still not confirmed. On a Skipper's page, enter its token
-there instead. At least two seconds after the last Stop, once the
-program is confirmed stopped, the button reads <strong>Run</strong>: a
-new press starts it again where it left off. Restart starts it again
-from its initial values. A deploy leaves a stopped program stopped; a
-box that restarts starts everything. A Skipper is the other way round:
-whatever restarts it (a power cut, a saved map or setting, a crash), its
-program comes back stopped, and only Run, Restart or a deploy starts it.
-Its outputs are set to zero once its devices are reachable again; until
-then they keep what they last had, and a drive that is already moving
-needs its own stop. The box records each one in its audit log, and
-anyone not signed in as an engineer sees neither button. The Editor has
-the same two buttons over the diagram, for every program the box runs.
-On a box no key stops a program (Ctrl Enter stays the simulation's), so
-a stray key never stops a machine.</p>
+there instead. Without its token, a Skipper takes a Stop from this page
+only when the page is on its list of "Pages that may control this
+Skipper without sign-in", set on the Skipper's own page; from any other
+page it refuses the Stop and says so. At least two seconds after the
+last Stop, once the program is confirmed stopped, the button reads
+<strong>Run</strong>: a new press starts it again where it left off.
+Restart starts it again from its initial values. A deploy leaves a
+stopped program stopped; a box that restarts starts everything. A
+Skipper is the other way round: whatever restarts it (a power cut, a
+saved map or setting, a crash), its program comes back stopped, and only
+Run, Restart or a deploy starts it. Its outputs are set to zero once its
+devices are reachable again; until then they keep what they last had,
+and a drive that is already moving needs its own stop. The box records
+each one in its audit log, and anyone not signed in as an engineer sees
+neither button. The Editor has the same two buttons over the diagram,
+for every program the box runs. On a box no key stops a program (Ctrl
+Enter stays the simulation's), so a stray key never stops a machine.</p>
 <p>A deploy keeps every variable's value where its name and type are the
 same. A box that restarts (a reboot, a power cut) keeps only the
 variables declared in a <code>VAR RETAIN</code> block, such as a part

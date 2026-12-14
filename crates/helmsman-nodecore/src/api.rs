@@ -722,7 +722,27 @@ pub fn settings_json(settings: &Settings) -> Json {
         "token_set": !settings.token.is_empty(),
         "log_sink": settings.log_sink.map(|(ip, port)| format!("{}:{port}", ip_text(ip))),
         "api_port": settings.api_port,
+        "pages": settings.pages,
     })
+}
+
+/// The `pages` of a form or a JSON body, one address a line (blank lines
+/// skipped), each as a browser names it ([`crate::settings::page_origin`])
+/// and a page given twice kept once. The limits are
+/// [`Settings::validate`]'s.
+fn parse_pages(text: &str) -> Result<Vec<String>, BadSettings> {
+    let mut pages: Vec<String> = Vec::new();
+    for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        let Some(page) = crate::settings::page_origin(line) else {
+            return Err(BadSettings(format!(
+                "pages: {line:?} is not a web page's address; give it as the browser shows it, starting with http:// or https://, such as https://192.168.3.10:8081"
+            )));
+        };
+        if !pages.contains(&page) {
+            pages.push(page);
+        }
+    }
+    Ok(pages)
 }
 
 /// Why a settings body was refused.
@@ -808,13 +828,17 @@ pub fn settings_from_pairs(current: &Settings, pairs: &[(String, String)]) -> Re
             .filter(|p| *p != 0)
             .ok_or_else(|| BadSettings("api_port: 1 to 65535".into()))?;
     }
+    if let Some(pages) = pairs.iter().find(|(n, _)| n == "pages").map(|(_, v)| v.as_str()) {
+        s.pages = parse_pages(pages)?;
+    }
     s.validate().map_err(|e| BadSettings(e.to_string()))?;
     Ok(s)
 }
 
 /// A JSON settings body (`PUT /api/settings`) as pairs: strings and
 /// numbers become text, `net` flattens to `mode`, `ip`, `prefix`,
-/// `gateway`, `null` means blank.
+/// `gateway`, `null` means blank, and a list of text (`pages`) is one
+/// line an item.
 #[must_use]
 pub fn settings_pairs_from_json(j: &Json) -> Vec<(String, String)> {
     let mut pairs = Vec::new();
@@ -822,6 +846,11 @@ pub fn settings_pairs_from_json(j: &Json) -> Vec<(String, String)> {
         match v {
             Json::String(s) => s.clone(),
             Json::Null => String::new(),
+            Json::Array(items) if items.iter().all(Json::is_string) => items
+                .iter()
+                .filter_map(Json::as_str)
+                .collect::<Vec<_>>()
+                .join("\n"),
             other => other.to_string(),
         }
     };
@@ -962,6 +991,25 @@ fn map_form(view: &NodeView) -> MapForm<'_> {
     }
 }
 
+/// The settings form's list of pages that may send the tokenless writes
+/// ([`Settings::pages`]), with what it means and its limits.
+fn pages_field(settings: &Settings) -> String {
+    format!(
+        "<label>Pages that may control this Skipper without sign-in <textarea name=\"pages\" rows=\"4\" spellcheck=\"false\">{pages}</textarea></label>\
+<p>One page address a line, as the browser shows it, such as <code>https://192.168.3.10:8081</code>: up to {max}, {chars} characters in all. \
+A web page on this list may stop the machine and change the values it shares for operators, with no token. {state} \
+Panels and programs that are not web browsers, and anyone with the token, are not affected.</p>",
+        pages = html_escape(&settings.pages.join("\n")),
+        max = crate::settings::PAGES_MAX,
+        chars = crate::settings::PAGES_CHARS,
+        state = if settings.pages.is_empty() {
+            "The list is empty, so no web page may."
+        } else {
+            "Any other web page may not."
+        },
+    )
+}
+
 /// The node's own page: what it is, how it is, and the settings form.
 /// Plain HTML, no scripts, so it reads on a phone at the panel.
 #[must_use]
@@ -1011,6 +1059,8 @@ Link {link}{ip}.</p>\
 <label>Log sink (ip:port, blank for none) <input type=\"text\" name=\"log_sink\" value=\"{sink}\"></label>\
 <label>API token (blank keeps the current one{token_state}) <input type=\"text\" name=\"token\" value=\"\" maxlength=\"64\" autocomplete=\"off\"></label>\
 <label>API port <input type=\"text\" name=\"api_port\" value=\"{api_port}\"></label>\
+{pages}\
+<label>Current API token (needed to save once one is set) <input type=\"password\" name=\"auth\" value=\"\" maxlength=\"64\" autocomplete=\"off\"></label>\
 <button type=\"submit\">Save and restart</button>\
 </form>\
 <h2>I/O map</h2>\
@@ -1054,6 +1104,7 @@ Link {link}{ip}.</p>\
             ""
         },
         api_port = settings.api_port,
+        pages = pages_field(settings),
         host = view.ip.map_or_else(|| String::from("<node>"), ip_text),
     )
 }
