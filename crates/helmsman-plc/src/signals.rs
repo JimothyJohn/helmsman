@@ -538,6 +538,9 @@ pub(crate) fn watched(b: &PortBinding, ports: &[PortBinding]) -> bool {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BindError {
     UnknownSignal(String),
+    /// A `VAR_OUTPUT` with no signal of its name: said as an output, so
+    /// the engineer does not look for an input that is not there.
+    UnknownOutput(String),
     /// A `VAR_OUTPUT` bound to an input signal (including another module's
     /// output).
     DrivesInput(String),
@@ -555,6 +558,7 @@ impl fmt::Display for BindError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::UnknownSignal(p) => write!(f, "port {p}: no signal of that name"),
+            Self::UnknownOutput(p) => write!(f, "output port {p}: no signal of that name"),
             Self::DrivesInput(p) => write!(f, "port {p}: a VAR_OUTPUT cannot drive an input signal"),
             Self::ReadsOwnOutput(p) => write!(f, "port {p}: a module cannot read its own output"),
             Self::Type { port, signal, st } => {
@@ -602,7 +606,11 @@ pub(crate) fn bind(module: &str, ports: &[Port], table: &SignalTable) -> (Vec<Po
                 });
                 continue;
             }
-            errs.push(BindError::UnknownSignal(p.name.clone()));
+            errs.push(if p.dir == PortDir::Output {
+                BindError::UnknownOutput(p.name.clone())
+            } else {
+                BindError::UnknownSignal(p.name.clone())
+            });
             continue;
         };
         let s = &table.sigs[i];
