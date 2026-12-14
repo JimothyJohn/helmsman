@@ -4014,6 +4014,10 @@ impl Workspace for BoxView {
         self.view.as_mut().is_some_and(Viewer::cross_references)
     }
 
+    fn find_on_diagram(&mut self) -> bool {
+        self.view.as_mut().map(Viewer::open_find).is_some()
+    }
+
     fn force_picked(&mut self, ctx: &egui::Context) -> bool {
         if is_engineer(self.session.as_ref()).is_err() {
             return false;
@@ -5163,6 +5167,7 @@ impl Body for BoxView {
                 area = ui.available_rect_before_wrap();
                 v.flow = scan.is_some();
                 v.canvas(ui, scan);
+                chrome.hits.append(&mut v.find_hits);
                 reads = v.reads_on_screen();
                 // The force buttons over the Read blocks take the right-click first.
                 v.secondary_on_controls(ui, &reads);

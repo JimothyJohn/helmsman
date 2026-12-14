@@ -1409,6 +1409,21 @@ impl App {
         }
     }
 
+    /// Whether Ctrl F is the diagram's: the diagram's find box has the
+    /// keyboard, or no field has it and the pointer is over the diagram.
+    /// Anything else (the code's editor, the instruction field, the
+    /// pointer over the code or off the diagram) is the code's find.
+    fn find_goes_to_diagram(&self, ctx: &egui::Context) -> bool {
+        if self.screen != Screen::Editor || self.chrome.diagram == Rect::NOTHING {
+            return false;
+        }
+        if ctx.egui_wants_keyboard_input() {
+            return ctx.memory(egui::Memory::focused) == Some(crate::st_view::find_box_id());
+        }
+        ctx.input(|i| i.pointer.hover_pos())
+            .is_some_and(|p| self.chrome.diagram.contains(p))
+    }
+
     /// Does what a shortcut (or its menu item) asks; nothing where it
     /// does not apply (Run in a box's page, Sign in in the simulation).
     pub fn act(&mut self, a: Action, ctx: &egui::Context) {
@@ -1495,8 +1510,14 @@ impl App {
                 }
             }
             Action::Find => {
-                self.chrome.show_code();
-                crate::find::Find::open(&mut self.chrome.find);
+                // The diagram's own find when the diagram has the keyboard
+                // or the pointer, else the code's.
+                if !(self.find_goes_to_diagram(ctx)
+                    && self.workspace().is_some_and(Workspace::find_on_diagram))
+                {
+                    self.chrome.show_code();
+                    crate::find::Find::open(&mut self.chrome.find);
+                }
             }
             Action::FindNext | Action::FindPrevious => {
                 self.chrome.show_code();

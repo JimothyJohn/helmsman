@@ -522,6 +522,27 @@ The canvas must feel alive and professionally built. The theme basics stay
   longer pans the diagram: Space and a drag, or the middle button, do; the
   arrow keys too, and the wheel zooms (no W A S D since 2026-11-26: those
   letters are view keys). Hovering empty space says nothing.
+- **Find on the diagram (Nick, 2026-12-14: "a search feature that allows
+  the user to find instances of a node/variable/IO point whatever on the
+  canvas like you can do with the Find and Replace feature on the code ...
+  quickly jump to points of interest, when highlighted it will show parent
+  and children connections like when you click on them now").** Ctrl F
+  opens it when the diagram has the keyboard or the pointer (the Code
+  tab's find when the editor has it), and so does a magnifier left of the
+  corner controls. A box over the diagram's top right: the query, "3 of 7"
+  or "No matches", next and previous, a whole-words toggle (off at first,
+  unlike the code's), close, and under it a scrolling list of the matches,
+  each row the name and what it is (input, output, variable, block
+  instance). Names only, as drawn (not block types, literals or comments),
+  anywhere in the name, any case; each place a name is drawn is one match,
+  in reading order, in the scope on screen only. Enter / Shift Enter step,
+  a click on a row jumps, Esc closes with the current match left selected.
+  The current match is picked as a click on its block picks it (what drives
+  it and what it feeds lit, the rest dimmed) and the view eases to it, no
+  closer than the current zoom; the others are outlined in violet
+  (`Theme::find`). `st_find.rs`; hit names `diagram find` (box), `diagram
+  find box`, `... next`, `... previous`, `... whole`, `... close`, `...
+  row N`, `diagram find magnifier`.
 - **The zoom only scales (Nick, 2026-11-26).** The zoom ladder of
   2026-11-23 (cards per statement, section and program, a rung picker,
   clicks that flew in) was removed: it was broken, and the diagram is
@@ -980,7 +1001,7 @@ focused text field alone, never to the editor's history as well
 | Alt Shift U | Release every force (box, engineer) | (Ctrl Shift U is Edge's Read aloud) |
 | Alt ] | Into the picked block instance's diagram; a stopped simulation steps one scan | (Ctrl ] is Forward) |
 | Alt [ | Out to the caller's diagram, the instance left picked; a stopped simulation steps one scan | (Ctrl [ is Back) |
-| Ctrl F | Find in the ST: every match marked, the current one brighter and scrolled to; Enter / Shift Enter next / previous, Esc closes with the match selected | |
+| Ctrl F | Find: on the diagram when it has the keyboard or the pointer (names, outlined; a list; Enter / Shift Enter next / previous), else in the ST: every match marked, the current one brighter and scrolled to; Esc closes with the match selected | |
 | Ctrl G, Ctrl Shift G | Next / previous match | |
 | Alt ↑ | Up one level in the diagram | |
 | . , | The next or the previous function block call, IF, CASE or loop on the diagram, zoomed in and framed (pointer over the diagram, nothing typed in) | (keys of our own; E and Q until 2026-11-26) |

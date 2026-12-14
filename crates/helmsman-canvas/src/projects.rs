@@ -1184,6 +1184,11 @@ pub trait Workspace {
     /// Lights every read and write of the picked block's variable on the
     /// diagram (Cross references); whether there was one.
     fn cross_references(&mut self) -> bool;
+    /// Ctrl F over the diagram: opens its find box (or gives it the
+    /// keyboard again); whether there is a diagram to find on.
+    fn find_on_diagram(&mut self) -> bool {
+        false
+    }
     /// Sets or clears a breakpoint on the picked block (Shift F9); whether
     /// there was a block to put one on. Only the simulation stops.
     fn toggle_breakpoint(&mut self) -> bool {

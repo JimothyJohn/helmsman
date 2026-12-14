@@ -5175,6 +5175,7 @@ impl Body for PlaygroundView {
             v.menu_open = self.dmenu.is_open() || self.sim_popup.is_some();
             v.flow = self.session.running;
             v.canvas(ui, scan);
+            chrome.hits.append(&mut v.find_hits);
             let reads = v.reads_on_screen();
             // The switches over the Read blocks take the right-click first.
             v.secondary_on_controls(ui, &reads);
@@ -6901,6 +6902,10 @@ impl Workspace for PlaygroundView {
 
     fn cross_references(&mut self) -> bool {
         self.viewer.as_mut().is_some_and(Viewer::cross_references)
+    }
+
+    fn find_on_diagram(&mut self) -> bool {
+        self.viewer.as_mut().map(Viewer::open_find).is_some()
     }
 
     fn force_picked(&mut self, ctx: &egui::Context) -> bool {
