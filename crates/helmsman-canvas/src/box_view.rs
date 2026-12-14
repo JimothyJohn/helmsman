@@ -2284,7 +2284,6 @@ impl BoxView {
             // `agent-wait-questions`: a box after `agent-progress-box`).
             card: None,
             menu_open: false,
-            big: None,
             io: None,
             versions: self.versions(),
             deploy: Some(self.agent_deploy()),
@@ -2337,7 +2336,7 @@ impl BoxView {
             Some(Act::Revision(n)) => self.step_to(n),
             Some(Act::Details(n)) => self.show_revision(n),
             Some(a @ (Act::ShowChanges | Act::ApplyChange | Act::DiscardChange)) => self.change_act(a),
-            Some(Act::Answer(_) | Act::Split | Act::OneGo) | None => {}
+            Some(Act::Answer(_)) | None => {}
         }
     }
 

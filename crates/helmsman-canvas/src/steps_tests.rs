@@ -11,7 +11,7 @@ use eframe::egui;
 use serde_json::json;
 
 use crate::claude::Incoming;
-use crate::instruct::{Kind, Mode, PlanState, Way};
+use crate::instruct::{Kind, Mode, PlanState};
 use crate::instruct_tests::{LAMP, horn_follows, latches, mine, reply};
 use crate::playground_view::PlaygroundView;
 use crate::steps::{MAX_STEPS, big_ask, parse, plan_request, step_request};
@@ -61,19 +61,9 @@ fn last_user(v: &PlaygroundView) -> String {
         .to_string()
 }
 
-/// Sent as the page sends it, a big ask the way the notice's first
-/// button does: in steps.
+/// Sent as the page sends it: typed, and Send pressed once. A big ask
+/// goes in steps by itself (Nick, 2026-12-13); there is nothing to pick.
 fn send(v: &mut PlaygroundView, instruction: &str) {
-    v.instruct.draft = instruction.into();
-    let way = if big_ask(instruction, Some(9)) {
-        Way::Steps
-    } else {
-        Way::Ask
-    };
-    v.send_instruction_as(&egui::Context::default(), way);
-}
-
-fn press_send(v: &mut PlaygroundView, instruction: &str) {
     v.instruct.draft = instruction.into();
     v.send_instruction(&egui::Context::default());
 }
@@ -429,68 +419,198 @@ fn a_big_ask_is_planned_first_and_one_step_needs_no_approval() {
     assert_eq!(v.instruct.outcome.as_ref().map(|o| o.kind), Some(Kind::Applied));
 }
 
-/// A big ask sent as typed goes nowhere: the draft stays, the notice has
-/// the time in one go, and nothing is sent until the engineer picks.
-#[test]
-fn a_big_ask_is_held_with_its_estimate_until_the_engineer_picks() {
+// ---- a big ask goes in steps, with nothing to pick (Nick, 2026-12-13:
+// "Whenever the prompt creates a long enough workflow that it gives the
+// option to do it at once or in steps it should always do it in steps
+// rather than giving the user an option. Doing it at once doesn't seem to
+// be able to pass all of the tests.") ----
+
+/// One sentence over 280 characters: big by its length alone.
+fn long_ask() -> String {
+    let ask = "Latch the lamp when start is pressed and keep it lit through every scan until stop is pressed or the power is cut, \
+         and make sure that a start held down at the moment stop is released does not light the lamp again until start has \
+         been let go and pressed once more by the operator standing at the panel";
+    assert!(ask.chars().count() >= 280, "{} chars", ask.chars().count());
+    assert!(!ask.contains(['.', ';', '\n']), "one part");
+    ask.to_string()
+}
+
+/// [`LAMP`] padded with comment lines to `n` lines.
+fn lamp_of(n: usize) -> String {
+    let have = LAMP.lines().count();
+    let pad = (have..n).fold(String::new(), |mut out, k| {
+        use std::fmt::Write as _;
+        let _ = writeln!(out, "(* note {k} *)");
+        out
+    });
+    let code = LAMP.replace("END_PROGRAM\n", &format!("{pad}END_PROGRAM\n"));
+    assert_eq!(code.lines().count(), n.max(have));
+    code
+}
+
+/// `mine` with `main.st` [`lamp_of`] `n` lines.
+fn mine_of(n: usize) -> PlaygroundView {
     let mut v = mine();
-    let before = v.link.sent.len();
-    press_send(&mut v, BIG);
-    assert_eq!(v.link.sent.len(), before, "nothing is sent");
-    assert!(v.instruct.run.is_none(), "no run");
-    assert_eq!(v.instruct.draft, BIG, "what was typed is kept");
-    let (least, most) = v.big.as_ref().expect("the notice").1;
-    assert_eq!((least, most), crate::instruct::estimate_secs(Some(9)));
-    assert_eq!(
-        crate::instruct::big_notice(least, most),
-        format!(
-            "This is a big change (about {least} to {most} s in one go). Splitting it into checked steps is faster to get right."
-        )
+    v.proj.files.insert("main.st".into(), lamp_of(n));
+    v.proj.save();
+    v.proj.open_file("main.st");
+    v
+}
+
+/// The three ways an ask is big (docs/help/agent.md: "A long
+/// instruction, one in several parts or one on a long file is planned
+/// first"), each on the page it is big on.
+fn big_asks() -> Vec<(&'static str, PlaygroundView, String)> {
+    vec![
+        ("long", mine(), long_ask()),
+        ("in parts", mine(), BIG.to_string()),
+        (
+            "on a long file",
+            mine_of(160),
+            "Rename the lamp to light.".to_string(),
+        ),
+    ]
+}
+
+/// Send pressed once on a big ask asks for its plan at once: one request,
+/// the plan request, the run planning. Nothing is held, nothing else is
+/// pressed, and no request goes in one go.
+#[test]
+fn one_send_of_a_big_ask_asks_for_its_plan_at_once() {
+    for (why, mut v, ask) in big_asks() {
+        let before = v.link.sent.len();
+        send(&mut v, &ask);
+        assert_eq!(v.link.sent.len(), before + 1, "{why}: one request at once");
+        let run = v.instruct.run.as_ref().unwrap_or_else(|| panic!("{why}: a run"));
+        assert_eq!(
+            run.mode,
+            Mode::Planning { cut_off: false },
+            "{why}: planning, not one go"
+        );
+        let asked = last_user(&v);
+        assert!(
+            asked.contains("This instruction is big, so it is planned first"),
+            "{why}: the plan request: {asked}"
+        );
+        assert!(
+            asked.contains(ask.trim()),
+            "{why}: it carries the instruction as typed: {asked}"
+        );
+        assert!(v.instruct.busy(), "{why}: under way");
+        // A frame later nothing more has gone and nothing is waiting on
+        // a pick.
+        v.tick(&egui::Context::default());
+        assert_eq!(v.link.sent.len(), before + 1, "{why}: no second request");
+    }
+}
+
+/// The plan's step 1 follows the plan with no second Send and no click
+/// (docs/help/agent.md: "The first step starts at once").
+#[test]
+fn a_big_asks_first_step_follows_its_plan_with_nothing_pressed() {
+    for (why, mut v, ask) in big_asks() {
+        send(&mut v, &ask);
+        let n = v.link.sent.len();
+        reply(&mut v, PLAN);
+        assert_eq!(v.link.sent.len(), n + 1, "{why}: step 1 is asked by itself");
+        assert_eq!(plan_state(&v), Some(PlanState::Running), "{why}");
+        let asked = last_user(&v);
+        assert!(asked.contains("Step 1 of 2"), "{why}: {asked}");
+    }
+}
+
+/// A big ask over the longest instruction is refused, saying why, and
+/// sends nothing: being big does not get it past the limit. At the limit
+/// it goes, in steps.
+#[test]
+fn an_over_long_big_ask_is_refused_and_one_at_the_limit_is_planned() {
+    let mut v = mine();
+    let n = v.link.sent.len();
+    let mut ask = BIG.repeat(crate::instruct::MAX_INSTRUCTION / BIG.len() + 1);
+    ask.truncate(crate::instruct::MAX_INSTRUCTION + 1);
+    assert!(big_ask(&ask, Some(9)));
+    v.instruct.draft.clone_from(&ask);
+    let why = v.instruct.refusal();
+    assert!(
+        why.as_deref().is_some_and(|w| w.contains("at most")),
+        "says why: {why:?}"
     );
-    // Editing the draft takes the notice off; sending again re-offers.
-    v.instruct.draft.push_str("Also a horn.");
-    assert!(v.big.as_ref().is_some_and(|b| b.0 != v.instruct.draft));
-}
-
-#[test]
-fn splitting_a_held_big_ask_sends_the_plan_request() {
-    let mut v = mine();
-    press_send(&mut v, BIG);
-    v.send_instruction_as(&egui::Context::default(), Way::Steps);
-    assert!(v.big.is_none());
-    assert!(last_user(&v).contains("This instruction is big, so it is planned first"));
-    assert!(v.instruct.run.is_some());
-}
-
-/// Send pressed again on the unchanged draft takes the way on offer.
-#[test]
-fn sending_the_held_ask_again_takes_the_steps() {
-    let mut v = mine();
-    press_send(&mut v, BIG);
     v.send_instruction(&egui::Context::default());
-    assert!(last_user(&v).contains("This instruction is big, so it is planned first"));
+    assert_eq!(v.link.sent.len(), n, "nothing sent");
+    assert!(v.instruct.run.is_none(), "no run");
+    ask.truncate(crate::instruct::MAX_INSTRUCTION);
+    send(&mut v, &ask);
+    assert_eq!(v.link.sent.len(), n + 1, "at the limit it goes");
+    assert_eq!(
+        v.instruct.run.as_ref().map(|r| r.mode.clone()),
+        Some(Mode::Planning { cut_off: false })
+    );
 }
 
+/// An empty or blank Send is refused as before and sends nothing.
 #[test]
-fn one_go_sends_the_instruction_as_typed() {
+fn an_empty_send_is_refused_and_sends_nothing() {
+    for draft in ["", "  \n\t "] {
+        let mut v = mine();
+        let n = v.link.sent.len();
+        v.instruct.draft = draft.into();
+        assert!(v.instruct.refusal().is_some(), "{draft:?}: says why");
+        v.send_instruction(&egui::Context::default());
+        assert_eq!(v.link.sent.len(), n, "{draft:?}: nothing sent");
+        assert!(v.instruct.run.is_none(), "{draft:?}: no run");
+    }
+}
+
+/// A small ask goes as typed, at once, in one request: no plan.
+#[test]
+fn a_small_ask_goes_at_once_as_one_request() {
     let mut v = mine();
-    press_send(&mut v, BIG);
-    v.send_instruction_as(&egui::Context::default(), Way::OneGo);
-    assert!(v.big.is_none());
+    let ask = "Latch the lamp until stop.";
+    assert!(!big_ask(ask, Some(LAMP.lines().count())));
+    let before = v.link.sent.len();
+    send(&mut v, ask);
+    assert_eq!(v.link.sent.len(), before + 1, "sent at once");
     let asked = last_user(&v);
     assert!(!asked.contains("planned first"), "{asked}");
-    assert!(asked.starts_with(BIG.trim()), "{asked}");
-    assert!(matches!(v.instruct.run.as_ref().unwrap().mode, Mode::Direct));
+    assert!(asked.starts_with(ask), "{asked}");
+    assert_eq!(
+        v.instruct.run.as_ref().map(|r| r.mode.clone()),
+        Some(Mode::Direct)
+    );
 }
 
+/// Where the Agent answers in edits a long file is no reason to plan
+/// (docs/ARCHITECTURE.md, `steps::big_ask`): a short ask on it goes as
+/// one request; an ask in parts still goes in steps.
 #[test]
-fn a_small_ask_goes_at_once_with_no_notice() {
-    let mut v = mine();
-    let before = v.link.sent.len();
-    press_send(&mut v, "Latch the lamp until stop.");
-    assert!(v.big.is_none());
-    assert_eq!(v.link.sent.len(), before + 1, "sent at once");
-    assert!(!last_user(&v).contains("planned first"));
+fn on_a_relay_that_answers_in_edits_only_the_ask_itself_makes_it_big() {
+    let free = |v: &mut PlaygroundView| {
+        v.chat.receive(Incoming::Proxy(false));
+        v.chat.set_free_base("https://relay.example");
+        v.chat.receive(Incoming::Takes(crate::claude::Takes {
+            thinking_off: true,
+            agents: vec!["edits".into()],
+        }));
+        v.chat.receive(Incoming::Free(crate::claude::Free::Open));
+    };
+    let mut v = mine_of(160);
+    free(&mut v);
+    let n = v.link.sent.len();
+    send(&mut v, "Rename the lamp to light.");
+    assert_eq!(v.link.sent.len(), n + 1, "{:?}", v.instruct.outcome);
+    assert_eq!(
+        v.instruct.run.as_ref().map(|r| r.mode.clone()),
+        Some(Mode::Direct),
+        "a short ask on a long file, in edits: one request"
+    );
+    let mut v = mine_of(160);
+    free(&mut v);
+    send(&mut v, BIG);
+    assert_eq!(
+        v.instruct.run.as_ref().map(|r| r.mode.clone()),
+        Some(Mode::Planning { cut_off: false }),
+        "an ask in parts: in steps"
+    );
 }
 
 /// A plan request answered with code after all is checked as the answer.

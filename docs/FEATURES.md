@@ -195,7 +195,16 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
 - **A change over one step goes on in steps** (docs/UI.md "One step is
   small", Nick 2026-12-02). Describe tab, Send an instruction whose
   checked answer is over 8 blocks or 30 lines, or one that runs out of
-  room, or a big ask: nothing is typed again. The page asks for a plan by
+  room, or a big ask: nothing is typed again. A big ask (280 characters
+  or more, four or more parts of three words or more, or a file of 150
+  lines or more where the Agent does not answer in edits) is planned as
+  soon as Send or Enter sends it, with nothing to pick: no notice, no
+  "Split into steps" or "Send in one go", and no way to send it in one go
+  (Nick, 2026-12-13: "it should always do it in steps rather than giving
+  the user an option. Doing it at once doesn't seem to be able to pass
+  all of the tests."). Text sent while its plan is asked is a note, no
+  new request; an empty or over-long one is refused and sends nothing.
+  The page asks for a plan by
   itself and asks for step 1 with no click; while a step is asked for or
   split the plan's steps are not listed (next row), and a paused plan
   lists them all (`agent plan steps`, `agent step {k}`, the done ones
@@ -311,6 +320,11 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   plan ends with the steps saved kept, the new instruction goes out
   with none of the old plan's steps or notes, and the old plan's next
   step is never asked for. Tests: `ui_tests::too_big_steps`,
+  `ui_tests::too_big_steps::a_big_ask_sent_once_by_send_or_enter_is_planned_with_nothing_to_pick`,
+  `ui_tests::too_big_steps::a_big_ask_sent_again_while_the_plan_is_asked_sends_no_request`,
+  `ui_tests::too_big_steps::an_over_long_big_ask_is_refused_on_the_page_and_sends_nothing`,
+  `steps_tests::one_send_of_a_big_ask_asks_for_its_plan_at_once`,
+  `steps_tests::a_small_ask_goes_at_once_as_one_request`,
   `box_projects_tests::too_big_steps_tests`, `steps_tests`,
   `design_page_tests::a_design_batch_*`,
   `ui_tests::show_changes::exactly_eight_*`,

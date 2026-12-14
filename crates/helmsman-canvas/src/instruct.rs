@@ -3526,25 +3526,10 @@ pub fn fit(earlier: &[String], budget: usize) -> Vec<String> {
 
 // ------------------------------------------------------------------ view
 
-/// How an instruction goes out. A big ask sent as `Ask` is held for the
-/// engineer's pick ([`big_ui`]); small ones go at once.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Way {
-    Ask,
-    /// Planned in steps first, each checked.
-    Steps,
-    /// As typed, in one request, however big.
-    OneGo,
-}
-
 /// What the tab asks its owner to do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Act {
     Send,
-    /// The big ask on show, in steps ([`Way::Steps`]).
-    Split,
-    /// The big ask on show, in one go ([`Way::OneGo`]).
-    OneGo,
     Stop,
     Undo,
     /// Run this revision of the open project (the arrows).
@@ -3600,9 +3585,6 @@ pub struct View {
     pub card: Option<crate::ask::Card>,
     /// A menu of the page is open (the diagram's): Enter belongs to it.
     pub menu_open: bool,
-    /// A big ask waiting for the engineer's pick, with the time it takes
-    /// in one go ([`estimate_secs`]).
-    pub big: Option<(u64, u64)>,
     /// The program's inputs and outputs, for the phrasing help
     /// ([`crate::phrasing`]); `None`: no help (a box).
     pub io: Option<Vec<crate::phrasing::Io>>,
@@ -4206,42 +4188,6 @@ pub fn waiting_at(run: &Run, clock: Option<&str>, secs: f64) -> String {
     clock.map_or_else(|| format!("{words}…"), |c| format!("{words} · {c}"))
 }
 
-/// The notice for a big ask, before anything is sent: steps are the way
-/// on offer (the first button), one go the engineer's own risk.
-fn big_ui(ui: &mut egui::Ui, chrome: &mut crate::editor::Chrome, (least, most): (u64, u64)) -> Option<Act> {
-    use egui::RichText;
-
-    let t = crate::theme::theme(ui);
-    let mut act = None;
-    let r = ui
-        .add(
-            egui::Label::new(
-                RichText::new(big_notice(least, most))
-                    .color(t.ink(crate::st_view::brand::WARN)),
-            )
-            .wrap(),
-        )
-        .tip("Nothing has been sent yet. In steps the change is planned first, then does and checks one step at a time, and the file is written once, at the end.");
-    chrome.hit("agent big ask", r.rect);
-    ui.horizontal_wrapped(|ui| {
-        let r = ui
-            .add(egui::Button::new(RichText::new(SPLIT).strong()))
-            .tip("Plans the change as short steps, each checked on a copy before the next. The file is written once, at the end.");
-        chrome.hit("agent split", r.rect);
-        if r.clicked() {
-            act = Some(Act::Split);
-        }
-        let r = ui
-            .button(ONE_GO)
-            .tip("Sends the whole instruction as one request. It can take the longer time above and is less likely to pass its checks.");
-        chrome.hit("agent one go", r.rect);
-        if r.clicked() {
-            act = Some(Act::OneGo);
-        }
-    });
-    act
-}
-
 /// How the answer area reads: done, done with something to look at, or
 /// nothing changed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -4336,18 +4282,6 @@ pub fn answer(o: &Outcome) -> Answer {
         more: rest.len().saturating_sub(ANSWER_LINES),
     }
 }
-
-/// The big-ask notice's words.
-#[must_use]
-pub fn big_notice(least: u64, most: u64) -> String {
-    format!(
-        "This is a big change (about {least} to {most} s in one go). Splitting it into checked steps is faster to get right."
-    )
-}
-
-/// The big-ask notice's buttons: the way on offer, then the other.
-pub const SPLIT: &str = "Split into steps";
-pub const ONE_GO: &str = "Send in one go";
 
 /// What the plan's head says on hover: a plan written once at the end,
 /// or one whose steps the engineer applies.
@@ -4887,11 +4821,6 @@ fn tab_ui(ui: &mut egui::Ui, chrome: &mut crate::editor::Chrome, s: &mut Instruc
         let empty = s.run.as_ref().map_or(&s.draft, |r| &r.instruction).is_empty();
         let enter = box_ui(ui, chrome, s, v, Some(box_height(ui, empty)));
         let mut act = buttons_ui(ui, chrome, s, v, enter);
-        if let Some(estimate) = v.big
-            && !s.busy()
-        {
-            act = big_ui(ui, chrome, estimate).or(act);
-        }
         act = question_ui(ui, chrome, s, v).or(act);
         return area_ui(ui, chrome, s, v, None).or(act);
     };
@@ -4901,11 +4830,6 @@ fn tab_ui(ui: &mut egui::Ui, chrome: &mut crate::editor::Chrome, s: &mut Instruc
     let height = box_height(ui, empty);
     let enter = box_ui(ui, chrome, s, v, Some(height));
     let mut act = buttons_ui(ui, chrome, s, v, enter);
-    if let Some(estimate) = v.big
-        && !s.busy()
-    {
-        act = big_ui(ui, chrome, estimate).or(act);
-    }
     act = question_ui(ui, chrome, s, v).or(act);
     let fill = (ui.available_height() - 2.0 * ANSWER_MARGIN - 2.0 - below).max(0.0);
     area_ui(ui, chrome, s, v, Some(fill)).or(act)
