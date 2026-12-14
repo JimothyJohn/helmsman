@@ -51,8 +51,9 @@ fn devices_in_map_order_then_simulated_then_other() {
 
 #[test]
 fn nothing_gives_no_groups() {
-    assert!(groups(&[], MAP).is_empty());
-    assert!(groups(&[], "").is_empty());
+    let none: Vec<(String, Vec<String>)> = Vec::new();
+    assert_eq!(groups(&[], MAP), none);
+    assert_eq!(groups(&[], ""), none);
 }
 
 #[test]
