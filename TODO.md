@@ -659,6 +659,14 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
 
 ## Next to build
 
+- [ ] **Skipper sequence model: "it scans a program on a list it was not compiled for"** — helmsman-nodecore `tests/sequence.rs` `whatever_happens_the_rule_holds` (proptest) failed on macOS CI (PR #797's run, 2026-12-15) with seed `cc 29d67a79078b9b99df58d32c7a5b47efac1d38344fbfb4a6ecfa8ff4760330d3`: record = None, ops start Ask(DeployMap), Go(Lands, 0), Go(Lands, 34), ... Ask(Stop), ... The node ends up scanning a loaded program whose list differs from the live list (RunState { stopped: false, recorded: Some(false), kept: true }). Reproduces at 1518aec2 (before this round's list-save change), so it is older. Either the firmware sequence lets a deploy of the map land while a program compiled for the old list keeps scanning (a real safety bug: outputs driven by the wrong channel map), or the test's model is wrong. Root-cause it with the seed (add the cc line to tests/sequence.proptest-regressions), red test first.
+  result: the seed passes, and the cause is written down (sequence bug fixed or model corrected)
+  est: 3h
+  difficulty: high
+  id: skipper-sequence-list-mismatch
+  asked: 2026-12-15
+  by: session bf5e6fea
+
 - [ ] **Describe: read the Agent's question aloud** — Nick, 2026-12-12: "eventually hear audio questions back". Decided in the same interview: after dictation, as its own card. Shape to build: where the microphone was used for the instruction (or a setting says so), a question card is spoken with the browser's own speech synthesis (`speechSynthesis`, voices that are local only: `SpeechSynthesisVoice.localService`), the question and its options; picking an answer stays a click or a key at first. Open before building: whether an answer may be spoken ("the second one") and how it is confirmed; whether it speaks only after a spoken instruction or always when on; where the on/off lives (crate::settings follows the person).
   depends: voice-dictation-first-listen
   result: a question asked after a spoken instruction is heard as well as shown
