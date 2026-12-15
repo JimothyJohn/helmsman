@@ -1105,27 +1105,34 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   box's own Modbus client against the Skipper's server) and
   `tests/text.rs`; helmsman-nodesim `tests/stand_in/share_writes.rs`
   (the write over the API, end to end).
-- **A Skipper keeps a list of pages that may control it without sign-in**
+- **A Skipper keeps a list of pages that may change its open values without sign-in**
   (card `skipper-open-writes-from-pages`, 2026-12-13). Journey: open the
   Skipper's own page (settings), add a page's address under "Pages that
   may control this Skipper without sign-in", save (with a token set, type
-  it in "Current API token"), then Stop or write an open value from that
-  page with no token. Up to 4 pages, 85 characters in all, each written
-  as a browser sends an `Origin` (scheme and host, the default port and
-  case dropped, no path); an address that is no page address, or one
-  twice, is refused at save. An empty list, the default and what a record
-  saved before the list reads as, lets no web page through. A Stop or
-  open write from a page with an `Origin` that is not on the list is a
-  403 that says Nothing was changed. and how to list the page or sign in,
-  before the name or body is read; from a listed page it is acted on (the
-  `X-Helmsman-Request` header is still needed); the Skipper's token is
-  acted on from any page, and a wrong token does not let an unlisted page
-  through. A request with no `Origin` (a panel, Modbus, a script) and
+  it in "Current API token"), then write an open value from that page
+  with no token. Up to 4 pages, 85 characters in all (about three
+  addresses like `https://192.168.33.100:8081`; a save over either is a
+  422 that says so, at once, however long the body), each written as a
+  browser sends an `Origin` (scheme and host, the default port and case
+  dropped, no path); an address that is no page address, or one twice, is
+  refused at save. An empty list, the default and what a record saved
+  before the list reads as, lets no web page write. A `PUT
+  /api/registers/{name}` with no valid token from a page not on the list
+  is a 403 that says Nothing was changed. and how to list the page or
+  sign in, before the name or body is read; it says "it carried no
+  token", or "the token it carried is not this Skipper's" when a wrong
+  one came; from a listed page with the `X-Helmsman-Request` header it is
+  acted on. The Stop stays open to every page that sends the header,
+  listed or not (without the header it is the old 403). The Skipper's
+  token is acted on from any page, and a wrong token lets no unlisted
+  page write. A request with no `Origin` (a panel, Modbus, a script) and
   every read are as before; the list never opens run, restart or the
-  locked `recipe`. Settings saved by older firmware still load, and a
-  record with a list reads on older firmware. Not covered: a real
-  browser against a board. Tests: helmsman-nodecore `tests/page_list.rs`
-  (fixtures `settings_v1_before_pages.bin`, `settings_v1_with_pages.bin`);
+  locked `recipe`. Settings saved by older firmware still load, a record
+  with a list reads on older firmware, and stored list bytes that do not
+  read as a list load as an empty list with the token and the other
+  settings intact. Not covered: a real browser against a board. Tests:
+  helmsman-nodecore `tests/page_list.rs` (fixtures
+  `settings_v1_before_pages.bin`, `settings_v1_with_pages.bin`);
   helmsman-nodesim `tests/stand_in/holds.rs` and `share_writes.rs`.
 - **The Skipper keeps a log of every Modbus write, written or refused**
   (docs/EDGE.md, "The write log"). Skipper routes, `GET /writes` and

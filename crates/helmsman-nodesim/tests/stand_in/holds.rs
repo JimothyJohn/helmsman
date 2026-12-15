@@ -457,11 +457,11 @@ fn a_power_cut_clears_the_hold_and_what_waited() {
 
 /// docs/EDGE.md: "A Stop also calls off a Run, a Restart or a first
 /// deploy that is still under way, as it always has; now anyone can send
-/// it": a Stop with no token, and one from a page on the Skipper's list
-/// with Helmsman's header (docs/EDGE.md, "Pages that may control the
-/// Skipper without sign-in"), call off a Run that waits. One from a page
-/// not on the list, or from any page without the header, is turned away
-/// (403) and calls off nothing: the Run is done.
+/// it": a Stop with no token, and one from any page with Helmsman's
+/// header, listed or not (docs/EDGE.md, "Pages that may control the
+/// Skipper without sign-in": the Stop is open), call off a Run that
+/// waits. One from a page without the header is turned away (403) and
+/// calls off nothing: the Run is done.
 #[test]
 fn a_tokenless_stop_calls_off_a_run_and_one_turned_away_does_not() {
     for (head, calls_off) in [
@@ -470,7 +470,8 @@ fn a_tokenless_stop_calls_off_a_run_and_one_turned_away_does_not() {
             "Origin: http://helmsman.example:8081\r\nX-Helmsman-Request: 1\r\n",
             true,
         ),
-        ("Origin: http://evil.example\r\nX-Helmsman-Request: 1\r\n", false),
+        ("Origin: http://evil.example\r\nX-Helmsman-Request: 1\r\n", true),
+        ("Origin: null\r\nX-Helmsman-Request: 1\r\n", true),
         ("Origin: http://helmsman.example:8081\r\n", false),
         ("Origin: http://evil.example\r\n", false),
     ] {

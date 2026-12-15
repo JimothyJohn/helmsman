@@ -1,9 +1,10 @@
 //! The pages that may control a Skipper without sign-in (card
 //! `skipper-open-writes-from-pages`, Nick 2026-12-13; docs/EDGE.md,
 //! "Pages that may control the Skipper without sign-in"). A tokenless
-//! Stop or open value write that a browser sends is acted on only when
-//! its `Origin` is on the Skipper's list and it carries
-//! `X-Helmsman-Request`; the token, or no `Origin`, is not asked. Read
+//! open value write that a browser sends is acted on only when its
+//! `Origin` is on the Skipper's list and it carries
+//! `X-Helmsman-Request`; the token, or no `Origin`, is not asked. The
+//! Stop is open to every page that sends the header, listed or not. Read
 //! through the public API: `page_origin`, the settings record, the
 //! router a node runs, and the settings API and form.
 //!
@@ -25,26 +26,39 @@ use serde_json::{Value as Json, json};
 
 const ADD: &str = "To control the Skipper from that page without signing in, add its address on the Skipper's own page under \"Pages that may control this Skipper without sign-in\"; or sign in with the Skipper's token.";
 
+/// docs/EDGE.md, "TOKEN": no token carried.
+const NONE: &str = "it carried no token";
+/// docs/EDGE.md, "TOKEN": a wrong bearer token carried.
+const WRONG: &str = "the token it carried is not this Skipper's";
+
 /// docs/EDGE.md, the list is empty.
-fn empty_list(origin: &str) -> String {
+fn empty_list(origin: &str, tok: &str) -> String {
     format!(
-        "the web page at {origin} may not control this Skipper without sign-in: no page is on the Skipper's list of pages that may, so it did not act on this request. Nothing was changed. {ADD}"
+        "the web page at {origin} may not control this Skipper without sign-in, and {tok}: no page is on the Skipper's list of pages that may, so it did not act on this request. Nothing was changed. {ADD}"
     )
 }
 
 /// docs/EDGE.md, the page is not on it.
-fn not_listed(origin: &str) -> String {
+fn not_listed(origin: &str, tok: &str) -> String {
     format!(
-        "the web page at {origin} is not on this Skipper's list of pages that may control it without sign-in, so it did not act on this request. Nothing was changed. {ADD}"
+        "the web page at {origin} is not on this Skipper's list of pages that may control it without sign-in, and {tok}, so it did not act on this request. Nothing was changed. {ADD}"
     )
 }
 
 /// docs/EDGE.md, an `Origin` that is no page's address (`null`).
-const CANNOT_CHECK: &str = "this request came from a web page whose address the Skipper cannot check (a page opened from a file, or one in a sandbox), and it carried no token, so the Skipper did not act on it. Nothing was changed. Open the page from its http:// or https:// address, or sign in with the Skipper's token.";
+fn cannot_check(tok: &str) -> String {
+    format!(
+        "this request came from a web page whose address the Skipper cannot check (a page opened from a file, or one in a sandbox), and {tok}, so the Skipper did not act on it. Nothing was changed. Open the page from its http:// or https:// address, or sign in with the Skipper's token."
+    )
+}
 
-/// docs/EDGE.md, no `X-Helmsman-Request`: the refusal from before the
-/// list, unchanged whatever the list says.
-const NO_HEADER: &str = "this request came from a web page that is not Helmsman's, and it carried no token, so the Skipper did not act on it. Nothing was changed.";
+/// docs/EDGE.md, no `X-Helmsman-Request` (a Stop too): the refusal from
+/// before the list, whatever the list says.
+fn no_header(tok: &str) -> String {
+    format!(
+        "this request came from a web page that is not Helmsman's, and {tok}, so the Skipper did not act on it. Nothing was changed."
+    )
+}
 
 // ------------------------------------------------------------ page_origin
 
@@ -369,11 +383,72 @@ fn sealed(mut frame: [u8; LEN]) -> [u8; LEN] {
     frame
 }
 
+/// docs/EDGE.md: "Stored list bytes this firmware cannot read as a list
+/// are read as an empty one, and the rest of the settings (the token
+/// too) stand." Every other field is as it was, and the record is still
+/// the one that is chosen at boot.
+#[test]
+fn a_record_whose_page_bytes_are_garbage_loads_with_an_empty_list() {
+    let mut cases: Vec<(&str, Vec<u8>)> = vec![
+        ("length past the area", [vec![255u8], vec![b'a'; 88]].concat()),
+        ("not utf-8", [vec![88u8], vec![0xff; 88]].concat()),
+        ("a length with nothing behind it", vec![40u8]),
+        ("null", [vec![4u8], b"null".to_vec()].concat()),
+        ("not an origin", [vec![9u8], b"hmi.local".to_vec()].concat()),
+        ("a path", [vec![21u8], b"https://hmi.example/x".to_vec()].concat()),
+        (
+            "not as a browser names it",
+            [vec![19u8], b"HTTPS://HMI.EXAMPLE".to_vec()].concat(),
+        ),
+        (
+            "one page twice",
+            [vec![38u8], b"https://a\nhttps://a".to_vec()].concat(),
+        ),
+        (
+            "five pages",
+            [
+                vec![44u8],
+                b"http://a\nhttp://b\nhttp://c\nhttp://d\nhttp://e".to_vec(),
+            ]
+            .concat(),
+        ),
+        (
+            "a user name",
+            [vec![22u8], b"http://user@hmi.example".to_vec()].concat(),
+        ),
+        ("all ones", vec![0xffu8; 89]),
+    ];
+    // Two valid pages of 87 characters in all: more than the 85 the list holds.
+    let long = format!("https://{}\nhttps://{}", "a".repeat(35), "b".repeat(35));
+    assert_eq!(long.len(), 87);
+    cases.push((
+        "over the characters",
+        [vec![u8::try_from(long.len()).unwrap()], long.into_bytes()].concat(),
+    ));
+    for (what, bytes) in cases {
+        let mut frame = *BEFORE_PAGES;
+        frame[163..163 + bytes.len()].copy_from_slice(&bytes);
+        let frame = sealed(frame);
+        let (seq, s) =
+            settings::decode(&frame).unwrap_or_else(|| panic!("{what}: the record no longer reads"));
+        assert_eq!(seq, 41, "{what}");
+        assert_eq!(
+            s,
+            press_5(),
+            "{what}: the token and the rest stand, the list is empty"
+        );
+        assert_eq!(s.token, "tok-7f3a91c2", "{what}");
+        let found = settings::choose(&frame, &[0xff; LEN])
+            .unwrap_or_else(|| panic!("{what}: the record is not chosen"));
+        assert_eq!(found.settings, press_5(), "{what}");
+    }
+}
+
 proptest! {
     /// Bytes on flash where the list goes that this firmware would never
     /// write (a torn write, another firmware, a hand-made image) with the
     /// checksum made to fit: never a panic, and never a list the settings
-    /// would refuse.
+    /// would refuse; the record and its token always read.
     #[test]
     fn a_record_with_any_bytes_where_the_list_goes_reads_safely(
         bytes in proptest::collection::vec(any::<u8>(), 89),
@@ -392,7 +467,11 @@ proptest! {
             frame[164..252].copy_from_slice(&bytes[..88]);
         }
         let frame = sealed(frame);
-        if let Some((_, s)) = settings::decode(&frame) {
+        let decoded = settings::decode(&frame);
+        prop_assert!(decoded.is_some(), "bytes in the list's place lose the record");
+        if let Some((_, s)) = decoded {
+            prop_assert_eq!(&s.token, "tok-7f3a91c2");
+            prop_assert_eq!(&s.name, "press-5");
             prop_assert!(s.pages.len() <= PAGES_MAX, "{:?}", s.pages);
             prop_assert!(s.pages.iter().map(String::len).sum::<usize>() <= PAGES_CHARS, "{:?}", s.pages);
             for p in &s.pages {
@@ -564,9 +643,9 @@ fn a_request_with_no_origin_is_not_asked() {
     }
 }
 
-/// docs/EDGE.md: without `X-Helmsman-Request` a page's request is the
-/// refusal from before the list, whatever the list says, listed page or
-/// not.
+/// docs/EDGE.md: without `X-Helmsman-Request` a page's request, a
+/// Stop too, is the refusal from before the list, whatever the list
+/// says, listed page or not.
 #[test]
 fn a_page_without_the_header_gets_the_old_refusal_whatever_the_list() {
     for s in [listing(), with_pages(&[])] {
@@ -578,8 +657,8 @@ fn a_page_without_the_header_gets_the_old_refusal_whatever_the_list() {
             let head = format!("Origin: {origin}\r\n");
             for (what, o) in [("stop", stop(&head, &s)), ("write", write(&head, &s))] {
                 assert_eq!(
-                    forbidden(&o).as_deref(),
-                    Some(NO_HEADER),
+                    forbidden(&o),
+                    Some(no_header(NONE)),
                     "{what} {origin} {:?}",
                     s.pages
                 );
@@ -610,8 +689,9 @@ fn a_listed_page_with_the_header_is_acted_on() {
     }
 }
 
-/// A page that is not on the list, however close its address, is 403
-/// with the page named as the list would hold it.
+/// A value write from a page that is not on the list, however close
+/// its address, is 403 with the page named as the list would hold it;
+/// the Stop from the same page is acted on (docs/EDGE.md: Stop open).
 #[test]
 fn a_page_not_on_the_list_is_refused_however_close() {
     let s = listing();
@@ -639,9 +719,12 @@ fn a_page_not_on_the_list_is_refused_however_close() {
         ("http://2192.168.3.10:8081", "http://2192.168.3.10:8081"),
     ] {
         let head = from(origin);
-        for (what, o) in [("stop", stop(&head, &s)), ("write", write(&head, &s))] {
-            assert_eq!(forbidden(&o), Some(not_listed(named)), "{what} {origin}");
-        }
+        assert_eq!(
+            forbidden(&write(&head, &s)),
+            Some(not_listed(named, NONE)),
+            "write {origin}"
+        );
+        assert_eq!(stop(&head, &s), stops(), "stop {origin}");
     }
 }
 
@@ -655,33 +738,38 @@ fn an_empty_list_lets_no_page_through() {
         ("http://localhost:8081", "http://localhost:8081"),
     ] {
         let head = from(origin);
-        for (what, o) in [("stop", stop(&head, &s)), ("write", write(&head, &s))] {
-            assert_eq!(forbidden(&o), Some(empty_list(named)), "{what} {origin}");
-        }
+        assert_eq!(
+            forbidden(&write(&head, &s)),
+            Some(empty_list(named, NONE)),
+            "write {origin}"
+        );
+        assert_eq!(stop(&head, &s), stops(), "stop {origin}");
     }
     let fresh = Settings::factory();
     assert_eq!(fresh.pages, Vec::<String>::new());
+    let head = from("https://hmi.example");
     assert_eq!(
-        forbidden(&stop(&from("https://hmi.example"), &fresh)),
-        Some(empty_list("https://hmi.example"))
+        forbidden(&write(&head, &fresh)),
+        Some(empty_list("https://hmi.example", NONE))
     );
+    assert_eq!(stop(&head, &fresh), stops());
 }
 
-/// `Origin: null` (a file, a sandboxed frame) cannot be checked, list or
-/// not; neither can any other `Origin` that is no page's address.
+/// A value write with `Origin: null` (a file, a sandboxed frame) cannot
+/// be checked, list or not; neither can any other `Origin` that is no
+/// page's address. The Stop is still open.
 #[test]
 fn an_origin_that_is_no_page_address_is_refused() {
     for s in [listing(), with_pages(&[])] {
         for origin in ["null", "NULL"] {
             let head = from(origin);
-            for (what, o) in [("stop", stop(&head, &s)), ("write", write(&head, &s))] {
-                assert_eq!(
-                    forbidden(&o).as_deref(),
-                    Some(CANNOT_CHECK),
-                    "{what} {origin} {:?}",
-                    s.pages
-                );
-            }
+            assert_eq!(
+                forbidden(&write(&head, &s)),
+                Some(cannot_check(NONE)),
+                "write {origin} {:?}",
+                s.pages
+            );
+            assert_eq!(stop(&head, &s), stops(), "stop {origin} {:?}", s.pages);
         }
         let long = format!("https://{}", "a".repeat(300));
         for origin in [
@@ -698,10 +786,10 @@ fn an_origin_that_is_no_page_address_is_refused() {
             long.as_str(),
         ] {
             let head = from(origin);
-            for (what, o) in [("stop", stop(&head, &s)), ("write", write(&head, &s))] {
-                let e = forbidden(&o).unwrap_or_else(|| panic!("{what} {origin:.60}: acted on: {o:?}"));
-                assert!(e.contains("Nothing was changed."), "{what} {origin:.60}: {e}");
-            }
+            let o = write(&head, &s);
+            let e = forbidden(&o).unwrap_or_else(|| panic!("write {origin:.60}: acted on: {o:?}"));
+            assert!(e.contains("Nothing was changed."), "write {origin:.60}: {e}");
+            assert_eq!(stop(&head, &s), stops(), "stop {origin:.60}");
         }
     }
 }
@@ -723,10 +811,11 @@ fn the_token_is_acted_on_from_any_page() {
 }
 
 /// A token that is not the Skipper's is no token: it lets no unlisted
-/// page through, whatever it carries. A browser page may send any
+/// page write a value, whatever it carries. A browser page may send any
 /// `Authorization` it likes (every origin's preflight is answered, and
 /// `Authorization` is among the headers allowed), so a junk one must not
-/// count as signing in.
+/// count as signing in. The Stop is open, so a wrong token beside the
+/// header does not stop it either.
 #[test]
 fn a_wrong_token_does_not_let_an_unlisted_page_through() {
     for s in [listing(), with_pages(&[])] {
@@ -742,13 +831,13 @@ fn a_wrong_token_does_not_let_an_unlisted_page_through() {
         ] {
             for origin in ["https://evil.example", "null"] {
                 let head = format!("Origin: {origin}\r\n{auth}{H}");
-                for (what, o) in [("stop", stop(&head, &s)), ("write", write(&head, &s))] {
-                    assert!(
-                        forbidden(&o).is_some(),
-                        "{what} from {origin} with {auth:?}, list {:?}: acted on: {o:?}",
-                        s.pages
-                    );
-                }
+                let o = write(&head, &s);
+                assert!(
+                    forbidden(&o).is_some(),
+                    "write from {origin} with {auth:?}, list {:?}: acted on: {o:?}",
+                    s.pages
+                );
+                assert_eq!(stop(&head, &s), stops(), "stop {origin} {auth:?}");
             }
         }
     }
@@ -759,8 +848,45 @@ fn a_wrong_token_does_not_let_an_unlisted_page_through() {
     };
     for auth in ["Authorization: Bearer \r\n", "Authorization: Bearer\r\n", ""] {
         let head = format!("Origin: https://evil.example\r\n{auth}{H}");
-        assert!(forbidden(&stop(&head, &no_token)).is_some(), "{auth:?}");
         assert!(forbidden(&write(&head, &no_token)).is_some(), "{auth:?}");
+    }
+}
+
+/// docs/EDGE.md, TOKEN: a request that carried a wrong bearer token is
+/// told "the token it carried is not this Skipper's", one that carried
+/// none "it carried no token", in every page refusal.
+#[test]
+fn a_page_refusal_says_whether_a_wrong_token_was_carried() {
+    let wrong = "Authorization: Bearer junk\r\n";
+    for (s, origin, named) in [
+        (with_pages(&[]), "https://evil.example", "https://evil.example"),
+        (listing(), "https://evil.example", "https://evil.example"),
+        (listing(), "http://hmi.example", "http://hmi.example"),
+    ] {
+        for (auth, tok) in [(wrong, WRONG), ("", NONE)] {
+            let head = format!("Origin: {origin}\r\n{auth}{H}");
+            let want = if s.pages.is_empty() {
+                empty_list(named, tok)
+            } else {
+                not_listed(named, tok)
+            };
+            assert_eq!(forbidden(&write(&head, &s)), Some(want), "{origin} {auth:?}");
+        }
+    }
+    for s in [listing(), with_pages(&[])] {
+        for (auth, tok) in [(wrong, WRONG), ("", NONE)] {
+            let head = format!("Origin: null\r\n{auth}{H}");
+            assert_eq!(
+                forbidden(&write(&head, &s)),
+                Some(cannot_check(tok)),
+                "null {auth:?}"
+            );
+            // Without the header, a Stop too.
+            let head = format!("Origin: https://hmi.example\r\n{auth}");
+            for (what, o) in [("stop", stop(&head, &s)), ("write", write(&head, &s))] {
+                assert_eq!(forbidden(&o), Some(no_header(tok)), "{what} {auth:?}");
+            }
+        }
     }
 }
 
@@ -774,14 +900,13 @@ fn a_listed_page_with_a_wrong_token_is_still_a_listed_page() {
 
 /// docs/EDGE.md: the refusals "come before the name or the body is
 /// read": a name nothing has and a body that does not parse are refused
-/// for the page, not for themselves.
+/// for the page, not for themselves. (The Stop is not refused for a
+/// page, so it is not here.)
 #[test]
 fn the_page_is_refused_before_the_name_or_the_body_is_read() {
     let s = listing();
     let head = from("https://evil.example");
     for (method, path, body, v) in [
-        ("POST", "/api/modules/nobody/stop", "", view(false)),
-        ("POST", "/api/modules/press/stop", "", view(false)),
         ("PUT", "/api/registers/nothing", r#"{"value":1}"#, view(true)),
         ("PUT", "/api/registers/fill_weight", "x", view(true)),
         ("PUT", "/api/registers/fill_weight", "", view(true)),
@@ -789,14 +914,14 @@ fn the_page_is_refused_before_the_name_or_the_body_is_read() {
         let o = handle(&req(method, path, &head, body), &v, &s);
         assert_eq!(
             forbidden(&o),
-            Some(not_listed("https://evil.example")),
+            Some(not_listed("https://evil.example", NONE)),
             "{method} {path} {body:?}"
         );
     }
 }
 
 /// Run and Restart still take the token from any page, listed or not:
-/// the list opens only the Stop and the open writes.
+/// the list opens only the open writes (the Stop is open to all).
 #[test]
 fn the_list_does_not_open_run_or_restart() {
     let s = listing();
@@ -871,7 +996,8 @@ fn refusal(o: &Outcome) -> (u16, String) {
     }
 }
 
-const LIMITS: &str = "pages: at most 4 addresses, 85 characters in all";
+const LIMITS: &str =
+    "pages: up to 4 pages, 85 characters in all (about three addresses like https://192.168.33.100:8081)";
 
 /// `GET /api/settings` lists `pages`; `PUT` takes them, as the browser
 /// names them, each once.
@@ -968,6 +1094,50 @@ fn put_settings_refuses_what_the_list_cannot_hold() {
     }
 }
 
+/// A body of thousands of distinct pages is refused for what it is, 422
+/// with the limits, at once: the refusal does not wait on reading or
+/// checking each page. (The deadline is generous; a refusal that read
+/// them all quadratically would miss it by far.)
+#[test]
+fn a_huge_list_is_refused_promptly_with_the_limits() {
+    let page = |i: usize| format!("https://host-{i:05}.example");
+    // As many distinct pages as the largest body the Skipper reads holds.
+    let mut n = 0;
+    let mut body = json!({ "pages": [] }).to_string();
+    loop {
+        let next = json!({ "pages": (0..=n).map(page).collect::<Vec<_>>() }).to_string();
+        if next.len() > http::MAX_BODY {
+            break;
+        }
+        body = next;
+        n += 1;
+    }
+    assert!(body.len() > http::MAX_BODY - 40 && n > 400, "{} {n}", body.len());
+    let start = std::time::Instant::now();
+    let r = refusal(&put_settings(&listing(), TOK, &body));
+    let took = start.elapsed();
+    assert_eq!(r, (422, LIMITS.to_string()));
+    assert!(took.as_secs() < 2, "took {took:?}");
+
+    let mut fields = String::from("pages=");
+    let mut m = 0;
+    while fields.len() + 40 < http::MAX_BODY {
+        fields.push_str(&page(m).replace(':', "%3A").replace('/', "%2F"));
+        fields.push_str("%0D%0A");
+        m += 1;
+    }
+    fields.push_str("&auth=tok");
+    let start = std::time::Instant::now();
+    let (status, page) = refusal(&form(&listing(), &fields));
+    let took = start.elapsed();
+    assert_eq!(status, 422, "{page:.300}");
+    assert!(
+        page.contains("up to 4 pages, 85 characters in all"),
+        "{page:.300}"
+    );
+    assert!(took.as_secs() < 2, "took {took:?}");
+}
+
 /// docs/EDGE.md: "a page named twice is kept once", also when the two
 /// differ only as the browser would not tell them apart.
 #[test]
@@ -1053,7 +1223,9 @@ fn the_form_takes_one_page_a_line() {
     ));
     assert_eq!(status, 422);
     assert!(
-        page.contains("at most 4 addresses, 85 characters in all"),
+        page.contains(
+            "up to 4 pages, 85 characters in all (about three addresses like https://192.168.33.100:8081)"
+        ),
         "{page}"
     );
 

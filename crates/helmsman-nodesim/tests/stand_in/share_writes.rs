@@ -1293,11 +1293,11 @@ fn not_let_through(r: &Reply, what: &str) -> String {
     e
 }
 
-/// A Stop from another page with no token is 403 and the program runs
-/// on, and with an empty list (a fresh Skipper) so is one with Helmsman's
-/// header. Once [`OURS`] is listed, a Stop from it with the header stops
-/// the program and every other page is still turned away; the token, or
-/// no `Origin`, stops it either way.
+/// A Stop from another page with no token and no header is 403 and the
+/// program runs on. With Helmsman's header it stops the program from any
+/// page, listed or not, and with an empty list or [`OURS`] listed alike
+/// (docs/EDGE.md: the Stop is open, the list guards the value writes);
+/// the token, or no `Origin`, stops it either way.
 #[test]
 fn a_tokenless_stop_from_another_page_is_turned_away_and_the_program_runs_on() {
     let sim = fill().start_running();
@@ -1328,13 +1328,19 @@ fn a_tokenless_stop_from_another_page_is_turned_away_and_the_program_runs_on() {
     }
     runs_on("without the header");
     let ours = format!("Origin: {OURS}\r\nX-Helmsman-Request: 1\r\n");
-    for head in OTHER_PAGES.iter().copied().chain([ours.as_str()]) {
-        for name in ["fill", "nobody"] {
-            let r = send(&sim, "POST", &format!("/api/modules/{name}/stop"), head, "");
-            not_let_through(&r, &format!("empty list: stop {name} with {head:?}"));
+    let with_header = |when: &str| {
+        // Whatever name is sent, as an open Stop already is.
+        for head in OTHER_PAGES.iter().copied().chain([ours.as_str()]) {
+            for name in ["fill", "nobody"] {
+                let r = send(&sim, "POST", &format!("/api/modules/{name}/stop"), head, "");
+                assert_eq!(r.status, 200, "{when}: {name} with {head:?}: {}", r.text());
+                sim.wait_run("stopped");
+                sim.run("fill");
+                sim.wait_run("running");
+            }
         }
-    }
-    runs_on("with the header and an empty list");
+    };
+    with_header("empty list");
     for head in [
         "Origin: http://evil.example\r\nAuthorization: Bearer tok-7f3a91c2\r\n",
         "",
@@ -1345,21 +1351,19 @@ fn a_tokenless_stop_from_another_page_is_turned_away_and_the_program_runs_on() {
 
     assert_eq!(sim.list_pages(&[OURS]), json!([OURS]));
     sim.run("fill");
-    for head in FOREIGN.iter().chain(OTHER_PAGES.iter()) {
+    for head in FOREIGN
+        .iter()
+        .chain(["Origin: http://helmsman.example:8081\r\n"].iter())
+    {
+        if head.contains("Authorization") {
+            continue;
+        }
         let r = send(&sim, "POST", "/api/modules/fill/stop", head, "");
         assert_eq!(r.status, 403, "listed {OURS}: {head:?}: {}", r.text());
     }
-    let r = send(
-        &sim,
-        "POST",
-        "/api/modules/fill/stop",
-        &format!("Origin: {OURS}\r\n"),
-        "",
-    );
-    turned_away(&r, "our page without the header");
-    runs_on("other pages, with our page listed");
+    runs_on("no header, with our page listed");
+    with_header("our page listed");
     for head in [
-        ours.as_str(),
         "ORIGIN: HTTP://HELMSMAN.EXAMPLE:8081\r\nX-HELMSMAN-REQUEST: 1\r\n",
         "Origin: http://helmsman.example:8081\r\nAuthorization: Bearer wrong\r\nX-Helmsman-Request: 1\r\n",
         "Origin: http://evil.example\r\nAuthorization: Bearer tok-7f3a91c2\r\n",
@@ -1652,10 +1656,12 @@ fn the_list_is_set_with_the_token_read_back_as_a_browser_names_each_page_and_kep
     assert_eq!(sim.boots(), boots + 3, "one restart a save, none for a refusal");
 }
 
-/// With pages listed, nothing a page that is not on the list sends with
-/// no token changes anything: the program runs on, every value holds,
-/// and the write log has no entry for it. A page on the list, its
-/// address written as a browser might (case, the scheme's own port), may.
+/// With pages listed, no value write a page that is not on the list
+/// sends with no token changes anything: the program runs on, every
+/// value holds, and the write log has no entry for it. A page on the
+/// list, its address written as a browser might (case, the scheme's own
+/// port), may. The Stop is open: one from a page not on the list, with
+/// Helmsman's header, stops the program (docs/EDGE.md).
 #[test]
 fn a_page_not_on_the_list_changes_nothing_and_a_listed_one_may() {
     let sim = fill().start();
@@ -1688,10 +1694,6 @@ fn a_page_not_on_the_list_changes_nothing_and_a_listed_one_may() {
     ] {
         for auth in ["", "Authorization: Bearer junk\r\n", "Authorization: Bearer \r\n"] {
             let head = format!("Origin: {origin}\r\n{auth}X-Helmsman-Request: 1\r\n");
-            not_let_through(
-                &send(&sim, "POST", "/api/modules/fill/stop", &head, ""),
-                &format!("stop {head:?}"),
-            );
             for (name, body) in [("fill_weight", value(130)), ("run_cmd", value(true))] {
                 not_let_through(&put_auth(&sim, name, &body, &head), &format!("{name} {head:?}"));
             }
@@ -1714,15 +1716,13 @@ fn a_page_not_on_the_list_changes_nothing_and_a_listed_one_may() {
         wait_held(&sim, "level", level);
     }
     assert_eq!(log(&sim).len(), logged + 3, "each write is logged");
-    let r = send(
-        &sim,
-        "POST",
-        "/api/modules/fill/stop",
-        "Origin: HTTPS://hmi.example:443\r\nX-Helmsman-Request: 1\r\n",
-        "",
-    );
-    assert_eq!(r.status, 200, "{}", r.text());
-    sim.wait_run("stopped");
+    for origin in ["HTTPS://hmi.example:443", "http://evil.example", "null"] {
+        let head = format!("Origin: {origin}\r\nX-Helmsman-Request: 1\r\n");
+        let r = send(&sim, "POST", "/api/modules/fill/stop", &head, "");
+        assert_eq!(r.status, 200, "{origin}: {}", r.text());
+        sim.wait_run("stopped");
+        sim.run("fill");
+    }
 }
 
 /// A Skipper whose saved I/O list does not read shares nothing: a write
