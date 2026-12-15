@@ -4,7 +4,7 @@
 //! Other, each with its count and how many are on, as on the box page; a
 //! click opens a group and a click on a signal pins it or takes it off.
 
-use eframe::egui::{Event, Rect};
+use eframe::egui::{Event, Pos2, Rect};
 
 use super::{App, Harness};
 
@@ -495,4 +495,49 @@ fn an_opened_group_of_forty_scrolls_in_a_picker_capped_at_a_third() {
         (0.0..=8.0).contains(&(right.left() - h.rect("right").left())),
         "right panel held"
     );
+}
+
+/// The cap holds at any panel height, not only the default: the bottom
+/// panel dragged taller by its top edge (15, 40 and 60 pt, tabs of about
+/// 265 to 310 pt), a group of 40 open, the picker stays within a third
+/// of the tab in whole rows and the plot keeps at least the old chips'
+/// height.
+#[test]
+fn a_taller_panel_keeps_an_open_picker_within_a_third() {
+    for dy in [15.0_f32, 40.0, 60.0] {
+        let mut h = stations(40);
+        let tab = h.rect("trend tab");
+        let x = tab.center().x;
+        // The panel's frame sits a little above its tab's content; the
+        // first y from its top edge upward where a drag grows it.
+        let mut grown = tab;
+        for edge in [
+            tab.top() - 17.0,
+            tab.top() - 16.0,
+            tab.top() - 18.0,
+            tab.top() - 15.0,
+        ] {
+            h.drag(Pos2::new(x, edge), Pos2::new(x, edge - dy));
+            h.wait(0.2);
+            grown = h.rect("trend tab");
+            if grown.height() > tab.height() + 5.0 {
+                break;
+            }
+        }
+        assert!(
+            grown.height() >= tab.height() + dy - 5.0,
+            "the drag of {dy} pt grew the tab from {} to {} pt",
+            tab.height(),
+            grown.height()
+        );
+        h.press("trend group simulated");
+        h.wait(0.3);
+        open_cap_holds(&h, "simulated", &(0..40).map(station).collect::<Vec<_>>());
+        let plot = h.rect("trend plot").height();
+        assert!(
+            plot >= OLD_PLOT,
+            "{dy} pt taller (tab {} pt): the plot has {plot} pt, under the old chips' {OLD_PLOT}",
+            h.rect("trend tab").height()
+        );
+    }
 }
