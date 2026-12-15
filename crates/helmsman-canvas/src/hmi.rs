@@ -289,6 +289,9 @@ pub struct Hmi {
     waiting: bool,
     /// Page time of the last list the Skipper answered with.
     read: Option<f64>,
+    /// The tallest the "values are old" line has been: its room stays
+    /// when it goes, so the controls under it do not move.
+    old_h: f32,
     pub ask: Option<Ask>,
     /// The value a change was sent for, until the Skipper answers.
     pub sending: Option<String>,
@@ -530,15 +533,33 @@ impl Hmi {
         if old.is_some() {
             self.ask = None;
         }
-        if let Some(why) = old {
-            ui.label(
-                RichText::new(format!(
-                    "These values are old ({why}), so nothing can be changed from here until they are current."
-                ))
-                .size(small)
-                .color(t.muted),
+        let old_text = |why: &str| {
+            format!(
+                "These values are old ({why}), so nothing can be changed from here until they are current."
+            )
+        };
+        // The line comes with the first read and goes with it: it keeps
+        // its room, so a tap on a control is not moved by it.
+        let room = if let Some(why) = old {
+            ui.label(RichText::new(old_text(why)).size(small).color(t.muted))
+                .rect
+                .height()
+        } else {
+            let wrap = ui.available_width();
+            let mut job = egui::text::LayoutJob::simple(
+                old_text("the Skipper has not answered for a while"),
+                egui::FontId::proportional(small),
+                t.muted,
+                wrap,
             );
-        }
+            job.wrap.break_anywhere = false;
+            let h = ui.fonts_mut(|f| f.layout_job(job)).size().y;
+            let h = if self.old_h > 0.0 { self.old_h } else { h };
+            // A label's row also takes the gap under it.
+            ui.add_space(h + ui.spacing().item_spacing.y);
+            h
+        };
+        self.old_h = self.old_h.max(room);
         let busy = self.sending.is_some();
         let rows: Vec<Row> = self
             .rows

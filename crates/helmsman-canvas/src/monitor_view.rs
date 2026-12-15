@@ -102,7 +102,19 @@ pub fn heading(ui: &mut egui::Ui, text: &str, k: f32) {
 /// behind "+N more"). `link_down`: the box cannot be reached, which also
 /// answers to the `monitor banner` hit. Hits: `monitor health`,
 /// `monitor issue {i}`.
-pub fn verdict(ui: &mut egui::Ui, h: &Health, link_down: bool, open: &mut bool, k: f32, chrome: &mut Chrome) {
+///
+/// `room`: issues that come and go, whose rows' room is kept: the card
+/// is as tall as with them, so what is under it does not move when they
+/// show. Rows beyond the third are not counted.
+pub fn verdict(
+    ui: &mut egui::Ui,
+    h: &Health,
+    room: &[Issue],
+    link_down: bool,
+    open: &mut bool,
+    k: f32,
+    chrome: &mut Chrome,
+) {
     let t = theme(ui);
     let width = ui.available_width();
     let (pad, stripe, r_mark) = (12.0 * k, 5.0 * k, 18.0 * k);
@@ -137,8 +149,12 @@ pub fn verdict(ui: &mut egui::Ui, h: &Health, link_down: bool, open: &mut bool, 
         word.size().y + head.size().y
     };
     let sub_at = Pos2::new(text_x, y + 2.0 * k);
+    // The line is there before it has words ("updated just now" comes
+    // with the first values): its row is kept.
     if let Some(s) = &sub {
         y += s.size().y + 2.0 * k;
+    } else {
+        y += galley(ui, " ", text_size(k, 15.0), t.muted, inner).size().y + 2.0 * k;
     }
     y = y.max(pad + 2.0 * r_mark);
 
@@ -153,12 +169,30 @@ pub fn verdict(ui: &mut egui::Ui, h: &Health, link_down: bool, open: &mut bool, 
     if shown > 0 {
         y += 12.0 * k;
     }
+    let rows_from = y;
     let rule_y = y - 6.0 * k;
     for (i, is) in h.issues.iter().take(shown).enumerate() {
         let what = galley(ui, &is.what, text_size(k, 18.0), t.fg, inner - icon_w);
         let check = galley(ui, &is.check, text_size(k, 16.0), t.muted, inner - icon_w);
         rows.push((i, y, what.clone(), check.clone()));
         y += what.size().y + 2.0 * k + check.size().y + 12.0 * k;
+    }
+    // The kept room: rows drawn as nothing, when the issues shown are
+    // shorter than they.
+    let mut spare = false;
+    if h.issues.len() <= 3 {
+        let mut want = 0.0;
+        for r in room {
+            let what = galley(ui, &r.what, text_size(k, 18.0), t.fg, inner - icon_w);
+            let check = galley(ui, &r.check, text_size(k, 16.0), t.muted, inner - icon_w);
+            want += what.size().y + 2.0 * k + check.size().y + 12.0 * k;
+        }
+        let have = y - rows_from;
+        if want > have + 0.5 {
+            // The gap over the first row comes with it when none showed.
+            y += want - have + if shown == 0 { 12.0 * k } else { 0.0 };
+            spare = true;
+        }
     }
     let more_rect = (h.issues.len() > 3).then(|| {
         let label = if *open {
@@ -175,7 +209,7 @@ pub fn verdict(ui: &mut egui::Ui, h: &Health, link_down: bool, open: &mut bool, 
         (r, g)
     });
     let height = y + pad
-        - if shown > 0 && more_rect.is_none() {
+        - if (shown > 0 || spare) && more_rect.is_none() {
             8.0 * k
         } else {
             0.0
@@ -325,6 +359,7 @@ pub fn cards(ui: &mut egui::Ui, cards: &[Card], k: f32, chrome: &mut Chrome) {
             title: Arc<Galley>,
             word: Arc<Galley>,
             value: Arc<Galley>,
+            value_h: f32,
             detail: Option<Arc<Galley>>,
             top: f32,
             stack: bool,
@@ -345,6 +380,13 @@ pub fn cards(ui: &mut egui::Ui, cards: &[Card], k: f32, chrome: &mut Chrome) {
                     if lvl == Some(Level::NoData) { t.muted } else { t.fg },
                     inner,
                 );
+                // What the card will say once values come, as tall as
+                // that already: "No current data" is shorter than it.
+                let value_h = value.size().y.max(
+                    galley(ui, c.kind.value_room(), text_size(k, 20.0), t.fg, inner)
+                        .size()
+                        .y,
+                );
                 let detail =
                     (!c.detail.is_empty()).then(|| galley(ui, &c.detail, text_size(k, 15.0), t.muted, inner));
                 // The word and its lamp go under the title when both
@@ -358,13 +400,14 @@ pub fn cards(ui: &mut egui::Ui, cards: &[Card], k: f32, chrome: &mut Chrome) {
                 let height = pad
                     + top
                     + 6.0 * k
-                    + value.size().y
+                    + value_h
                     + detail.as_ref().map_or(0.0, |d| 4.0 * k + d.size().y)
                     + pad;
                 Laid {
                     title,
                     word,
                     value,
+                    value_h,
                     detail,
                     top,
                     stack,
@@ -410,7 +453,7 @@ pub fn cards(ui: &mut egui::Ui, cards: &[Card], k: f32, chrome: &mut Chrome) {
             p.galley(Pos2::new(r.min.x + pad, vy), l.value.clone(), t.fg);
             if let Some(d) = &l.detail {
                 p.galley(
-                    Pos2::new(r.min.x + pad, vy + l.value.size().y + 4.0 * k),
+                    Pos2::new(r.min.x + pad, vy + l.value_h + 4.0 * k),
                     d.clone(),
                     t.muted,
                 );

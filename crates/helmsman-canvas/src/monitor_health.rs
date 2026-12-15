@@ -123,6 +123,18 @@ impl CardKind {
         }
     }
 
+    /// About the longest thing the card says with values: its height is
+    /// kept before they come, so the page does not grow under a finger.
+    #[must_use]
+    pub const fn value_room(self) -> &'static str {
+        match self {
+            Self::Programs => "2 of 3 running",
+            Self::Devices => "2 of 3 connected",
+            Self::Signals => "none set by hand",
+            Self::Scan => "ran late 59 s ago",
+        }
+    }
+
     #[must_use]
     pub const fn title(self) -> &'static str {
         match self {
@@ -281,8 +293,7 @@ fn program_issues(
                         Some(a) => format!("No new data from {name} for {}.", age_text(*a)),
                         None => format!("{name} has not sent any data yet."),
                     },
-                    check: "Make sure the controller is running the program and that its network is up."
-                        .into(),
+                    check: STALE_CHECK.into(),
                 });
             }
         }
@@ -292,18 +303,42 @@ fn program_issues(
         .and_then(|l| l.overrun_ago)
         .filter(|&a| a <= OVERRUN_RECENT)
     {
-        out.push(Issue {
-            level: Level::Attention,
-            what: format!(
-                "{name} ran late {}: a scan started after its deadline.",
-                if ago < 1.0 {
-                    "just now".to_string()
-                } else {
-                    format!("{} ago", age_text(ago))
-                }
-            ),
-            check: "Once is harmless. If it keeps happening, the controller has too much to do.".into(),
-        });
+        out.push(late_issue(name, ago));
+    }
+}
+
+const STALE_CHECK: &str = "Make sure the controller is running the program and that its network is up.";
+
+/// The issues whose rows the verdict keeps room for, the tallest ones
+/// that come and go with the data: a program with nothing sent yet, and
+/// a late scan. The Controls under the verdict then stay put as these
+/// come and go.
+#[must_use]
+pub fn kept_room() -> Vec<Issue> {
+    vec![
+        Issue {
+            level: Level::NoData,
+            what: "The program has not sent any data yet.".into(),
+            check: STALE_CHECK.into(),
+        },
+        late_issue("The program", 59.0),
+    ]
+}
+
+/// The late-scan line for a scan that ran late `ago` s back.
+#[must_use]
+pub fn late_issue(name: &str, ago: f64) -> Issue {
+    Issue {
+        level: Level::Attention,
+        what: format!(
+            "{name} ran late {}: a scan started after its deadline.",
+            if ago < 1.0 {
+                "just now".to_string()
+            } else {
+                format!("{} ago", age_text(ago))
+            }
+        ),
+        check: "Once is harmless. If it keeps happening, the controller has too much to do.".into(),
     }
 }
 

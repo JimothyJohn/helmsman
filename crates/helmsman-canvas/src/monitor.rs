@@ -958,9 +958,17 @@ impl Monitor {
                         // question (Nick, 2026-12-05).
                         if top_level {
                             verdict_at = ui.cursor().top() - start;
+                            // The late-scan line comes and goes: its row
+                            // stays, so the Controls do not slide.
+                            let room = if health.simulated {
+                                Vec::new()
+                            } else {
+                                crate::monitor_health::kept_room()
+                            };
                             monitor_view::verdict(
                                 ui,
                                 &health,
+                                &room,
                                 trouble.is_some(),
                                 &mut self.issues_open,
                                 k,
