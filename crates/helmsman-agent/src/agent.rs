@@ -11,7 +11,7 @@
 //! - every tool input is parsed strictly and validated before it runs; a
 //!   bad one is answered `is_error` with `{"INVALID_JSON": <text>}`;
 //! - all results for one turn go back in one user message;
-//! - retryable errors are retried with backoff (2 s doubling to 60 s,
+//! - retryable errors are retried with backoff (0.4 s doubling to 60 s,
 //!   jittered), others are not.
 //!
 //! What the loop can do is fixed by [`crate::tools`]: no tool applies a
@@ -63,7 +63,7 @@ impl Default for Retry {
     fn default() -> Self {
         Self {
             attempts: 2,
-            first: Duration::from_secs(2),
+            first: Duration::from_millis(400),
             cap: Duration::from_secs(60),
         }
     }

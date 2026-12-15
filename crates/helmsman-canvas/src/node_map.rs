@@ -36,6 +36,10 @@ const MAX_WORDS: usize = 240;
 
 /// How often the check is read while it runs, and how long it is waited for
 /// (a device that does not answer takes the Skipper's own timeout).
+/// Quick polls for the first seconds of a check, so a short check's result
+/// shows at once; then the slower pace.
+const POLL_QUICK: f64 = 0.25;
+const POLL_QUICK_FOR: f64 = 10.0;
 const POLL_EVERY: f64 = 1.0;
 const POLL_FOR: f64 = 120.0;
 
@@ -389,8 +393,9 @@ impl NodeMapUi {
         self.job = Job::Saving;
     }
 
-    /// Once a frame, with the clock: reads the check while it runs (once a
-    /// second, for two minutes), and asks once, when the window opens,
+    /// Once a frame, with the clock: reads the check while it runs (four times
+    /// a second for the first 10 s, then once a second, for two minutes), and
+    /// asks once, when the window opens,
     /// whether this Skipper checks at all.
     pub fn tick(&mut self, now: f64) {
         if self.open && self.skipper && !self.probed {
@@ -416,7 +421,12 @@ impl NodeMapUi {
             });
             return;
         }
-        if !*in_flight && last.is_none_or(|l| now - l >= POLL_EVERY) {
+        let every = if now - began < POLL_QUICK_FOR {
+            POLL_QUICK
+        } else {
+            POLL_EVERY
+        };
+        if !*in_flight && last.is_none_or(|l| now - l >= every) {
             *in_flight = true;
             *last = Some(now);
             self.queue
@@ -588,7 +598,7 @@ impl NodeMapUi {
         }
         self.tick(ctx.input(|i| i.time));
         if self.waiting() {
-            ctx.request_repaint_after(std::time::Duration::from_millis(500));
+            ctx.request_repaint_after(std::time::Duration::from_millis(250));
         }
         let mut open = true;
         let w = egui::Window::new("Skipper map")
