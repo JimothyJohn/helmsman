@@ -11116,6 +11116,11 @@ mod simulated_device_tests;
 
 mod enter_stop_tests;
 
+// ---- Eight Describe and deploy messages that said the wrong thing or nothing
+// (the cards of 2026-12-14) ----
+
+mod describe_wording_tests;
+
 // ---- The Monitor's controls over a Skipper's shared values (Nick,
 // 2026-12-13) ----
 

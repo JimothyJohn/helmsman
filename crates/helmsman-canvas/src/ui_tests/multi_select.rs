@@ -126,10 +126,11 @@ impl Harness {
 
     /// An empty point low on the diagram's right, clear of the corner's
     /// pan, zoom and fit glyphs (four 44 pt glyphs in the bottom-right
-    /// corner since the lamp fixture went, 2026-11-26) and of every block.
+    /// corner since the lamp fixture went, 2026-11-26), of the find magnifier
+    /// left of them (2026-12-14) and of every block.
     fn far_corner(&self) -> Pos2 {
         let a = self.area();
-        let p = Pos2::new(a.right() - 260.0, a.bottom() - 8.0);
+        let p = Pos2::new(a.right() - 320.0, a.bottom() - 8.0);
         assert!(
             self.all_blocks().iter().all(|(_, r)| !r.expand(30.0).contains(p)),
             "the far corner is empty"
@@ -500,6 +501,11 @@ fn escape_belongs_to_a_menu_or_the_find_box_first() {
     h.wait(0.3);
     h.select_all();
     let sel = h.selected();
+    // Ctrl F is the code's find from where the code has the keyboard (the
+    // diagram's is pinned in diagram_find.rs).
+    let editor = h.editor_id();
+    h.ctx.memory_mut(|m| m.request_focus(editor));
+    h.frame(vec![]);
     h.key(Modifiers::COMMAND, Key::F);
     h.frame(vec![]);
     assert!(h.app.chrome.find.is_some(), "the find box opens");

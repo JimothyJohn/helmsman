@@ -669,17 +669,47 @@ fn the_diagram_marks_a_simulated_block_and_a_physical_one_differently() {
     assert!(m.iter().find(|(n, _)| n == "stop").unwrap().1.is_simulated());
 }
 
+/// The trend's picker files a point by where the map puts it (Nick,
+/// 2026-12-14, folded by device as on the box): a point still on the
+/// simulation is under Simulated; assigned to a device's channel it
+/// leaves Simulated for that device's group, and the rest stay.
 #[test]
-fn the_trend_legend_marks_a_simulated_signal() {
+fn the_trend_picker_moves_an_assigned_point_from_simulated_to_its_device() {
+    // The chips of the open groups, lowercased.
+    fn chips(h: &Harness) -> Vec<String> {
+        let mut v: Vec<String> = h
+            .app
+            .chrome
+            .hits
+            .iter()
+            .filter_map(|(k, _)| k.strip_prefix("pin "))
+            .map(str::to_ascii_lowercase)
+            .collect();
+        v.sort();
+        v
+    }
     let mut h = project(MAP);
-    assert!(h.has("trend sim spare"), "spare is simulated");
-    assert!(h.drew("spare SIM"));
+    assert!(!h.has("trend group rio"), "no point of the program is on rio yet");
+    h.press("trend group simulated");
+    h.wait(0.2);
+    let c = chips(&h);
+    assert!(c.contains(&"spare".into()) && c.contains(&"stop".into()), "{c:?}");
     menu(&mut h, "io row spare", "menu assign port");
     h.press("assign channel rio ch:DI-05");
     h.wait(0.3);
+    assert!(h.has("trend group rio"), "rio has a point now");
     assert!(
-        h.has("trend signal spare") && !h.has("trend sim spare"),
-        "physical: no mark"
+        h.rect("trend group rio").left() < h.rect("trend group simulated").left(),
+        "the device comes before Simulated"
     );
-    assert!(h.has("trend sim stop"));
+    let c = chips(&h);
+    assert!(!c.contains(&"spare".into()), "spare left Simulated: {c:?}");
+    assert!(c.contains(&"stop".into()), "stop is still simulated: {c:?}");
+    h.press("trend group rio");
+    h.wait(0.2);
+    let c = chips(&h);
+    assert!(c.contains(&"spare".into()), "spare is under rio: {c:?}");
+    h.press("trend group simulated");
+    h.wait(0.2);
+    assert_eq!(chips(&h), ["spare"], "rio holds spare alone");
 }

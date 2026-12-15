@@ -347,6 +347,20 @@ pub struct Viewer {
     /// The hand toggle of the corner controls: a primary drag on empty
     /// space pans instead of selecting. View state, never saved.
     hand: bool,
+    /// The diagram's find box (Ctrl F over the diagram, or its magnifier):
+    /// `Some` while open ([`find_box`]).
+    search: Option<find_box::Search>,
+    /// What the find box drew this frame, by the names the tests drive it
+    /// by; the host hands them to its chrome after [`Self::canvas`].
+    pub find_hits: Vec<(String, Rect)>,
+    /// Which viewer on screen this is, for the find box's ids: 0 is the
+    /// main diagram (the plain ids); a viewer drawn beside or over it
+    /// takes another, so two boxes never share an id in a frame.
+    pub find_salt: u8,
+    /// No find on this viewer (the deploy sheet's): no magnifier, no box.
+    pub find_off: bool,
+    /// The matches of the last frame, by what they were found with.
+    find_cache: std::cell::RefCell<Option<(u64, Vec<find_box::Match>)>>,
     /// The program is running: live TRUE wires carry dots.
     pub flow: bool,
 }
@@ -696,6 +710,11 @@ impl Viewer {
             jumped: None,
             zoom: zoom_fold::ZoomFolds::new(),
             hand: false,
+            search: None,
+            find_hits: Vec::new(),
+            find_salt: 0,
+            find_off: false,
+            find_cache: std::cell::RefCell::new(None),
             flow: false,
         };
         v.reshow();
@@ -2434,6 +2453,22 @@ impl Viewer {
         self.pick = Some(stops[k].pick);
     }
 
+    /// What a click on a block or on empty space does once `pick` is set:
+    /// it ends a cross-reference view, and the picked block's variable (an
+    /// output, an assignment, a variable's block) is the one "on because"
+    /// is shown for; empty space (a region's inside counts) has no path.
+    fn settle_pick(&mut self) {
+        self.xref = None;
+        match self.pick {
+            Some(Pick::Node(n)) => {
+                if let Some(path) = self.tapped(n) {
+                    self.because = Some(path);
+                }
+            }
+            _ => self.because = None,
+        }
+    }
+
     /// The diagram, panned, zoomed and clickable, with `scan` on it.
     pub fn canvas(&mut self, ui: &mut egui::Ui, scan: Option<&dyn Scan>) {
         let area = ui.available_rect_before_wrap();
@@ -2442,6 +2477,9 @@ impl Viewer {
         let t = theme(ui);
         let size = self.shown().size;
         let corner = self.corner_rect(area, scan);
+        // The corner controls with the find button beside them: a double
+        // click there is no fit.
+        let controls = corner.union(self.find_button_rect(corner));
         let cam = &mut self.cams[self.scope];
         // The view changed size (a pane opened, the window resized) and
         // the operator had not panned or zoomed: fit again, or the
@@ -2542,7 +2580,7 @@ impl Viewer {
             && !additive
             && !response
                 .interact_pointer_pos()
-                .is_some_and(|p| corner.contains(p));
+                .is_some_and(|p| controls.contains(p));
         if (cam.offset, cam.zoom) != glided || double || response.dragged() {
             self.glide = None;
         }
@@ -2616,7 +2654,7 @@ impl Viewer {
             self.grab = Some(match at {
                 None => Grab::Idle,
                 Some(_) if middle || space => Grab::Pan,
-                Some(p) if corner.contains(p) => Grab::Idle,
+                Some(p) if controls.contains(p) => Grab::Idle,
                 Some(_) if !primary => Grab::Idle,
                 Some(p) => match self.grab_at(cam, p) {
                     Grab::Empty if self.on_pin(cam, p) => Grab::Idle,
@@ -2689,6 +2727,9 @@ impl Viewer {
         if let Some(forward) = jump.filter(|_| keyboard) {
             self.jump(forward, area, now);
         }
+        // The find box over the diagram, before the click below and what
+        // is drawn from the pick, so a step of it is on screen this frame.
+        let found = self.find_ui(ui, area, now);
         let cam = self.cams[self.scope];
         let chip = response
             .clicked()
@@ -2730,18 +2771,7 @@ impl Viewer {
                 Some(n) => self.pick_of(n).map(Pick::Node),
                 None => d.region_at(x, y).map(|r| Pick::Region(region(r))),
             };
-            // A click ends a cross-reference view.
-            self.xref = None;
-            match self.pick {
-                // An output, an assignment or a variable's block: its path.
-                Some(Pick::Node(n)) => {
-                    if let Some(path) = self.tapped(n) {
-                        self.because = Some(path);
-                    }
-                }
-                // Empty space (a region's inside counts): no path.
-                _ => self.because = None,
-            }
+            self.settle_pick();
         }
         if response.secondary_clicked()
             && let Some(p) = response.interact_pointer_pos()
@@ -2920,6 +2950,7 @@ impl Viewer {
                 t.fg,
             );
         }
+        self.find_marks(&painter, &t, cam, area, &found);
         if let Some((a, b)) = self.band {
             let band = Rect::from_two_pos(a, b);
             painter.rect_filled(band, CornerRadius::ZERO, brand::SELECT.gamma_multiply(0.12));
@@ -2960,7 +2991,7 @@ impl Viewer {
         // A ground of their own: zoomed in, blocks reach the corner, and
         // a glyph drawn over a block's text reads as neither.
         ui.painter().rect_filled(
-            at.expand(4.0),
+            at.union(self.find_button_rect(at)).expand(4.0),
             CornerRadius::same(6),
             ui.visuals().panel_fill.gamma_multiply(0.92),
         );
@@ -3004,6 +3035,7 @@ impl Viewer {
         if hand.clicked() {
             self.hand = !self.hand;
         }
+        self.find_button(ui, at);
         if fit.clicked() {
             self.fit_view(area, ui.input(|i| i.time));
             return;
@@ -4346,6 +4378,9 @@ mod fold_tests;
 
 #[path = "st_zoom.rs"]
 mod zoom_fold;
+
+#[path = "st_find.rs"]
+mod find_box;
 
 #[cfg(test)]
 mod hold_tests {
