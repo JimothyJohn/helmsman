@@ -2231,6 +2231,15 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   asked: 2026-12-14
   by: session bf5e6fea
 
+- [ ] **hmi_controls tests: two flaky cases** — seen while landing #779. r5 ("Set recipe at 320x844: the tap did not ask") failed 1 of 3 runs on its own; h8 panics on a BrokenPipe `unwrap` at crates/helmsman-canvas/src/hmi_controls_tests.rs:260. Both also fail in a plain `cargo test -p helmsman-canvas` because helmsman-nodesim is not built there, but pass in the workspace run. Root-cause each (a write to a closed socket should be handled, the tap likely races the first frame) or delete with the reason written down.
+  result: the hmi_controls suite passes 10 runs in a row, alone and in the workspace run
+  needs: the tester (test files are protected)
+  est: 2h
+  difficulty: med
+  id: hmi-controls-flakes
+  asked: 2026-12-14
+  by: session bf5e6fea
+
 ## Accounts and organizations (interview 2026-12-05)
 
 The decisions and the shape: docs/decisions/accounts-and-orgs.md. The service lives in ../agent-relay (its own function, tables and role); the pages and the canvas side live here. Every phase lands on staging first; IAM, table or DNS changes are draft PRs.
