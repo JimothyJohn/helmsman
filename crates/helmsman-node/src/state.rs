@@ -150,6 +150,8 @@ pub struct Live {
     /// program loaded until the next restart runs with. A list save needs
     /// flash to hold the loaded program on it.
     pub boot_list: String,
+    /// This boot could not compile the stored program, so none is loaded.
+    pub boot_uncompiled: bool,
     /// The zeros' way to the block.
     pub zeros: Zeros,
     /// The reply of the request being saved went out.
@@ -177,6 +179,7 @@ impl Default for Live {
             stop_names: Vec::new(),
             refused: Vec::new(),
             boot_list: String::new(),
+            boot_uncompiled: false,
             zeros: Zeros::new(&[]),
             flushed: false,
             map_error: None,

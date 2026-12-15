@@ -358,7 +358,12 @@ impl Runner {
         self.boot.with(|live| {
             let loaded = (!live.module.source.trim().is_empty())
                 .then_some((live.module.name.as_str(), live.module.source.as_str()));
-            record::list_save_ok(stored, loaded, &self.boot_list, live.map_error.is_some())
+            record::list_save_ok(
+                stored,
+                loaded,
+                &self.boot_list,
+                live.map_error.is_some() || live.boot_uncompiled,
+            )
         })
     }
 

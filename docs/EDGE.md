@@ -1693,10 +1693,8 @@ list, never beside the stored one, and so replaces the stored record.
 **A list save needs flash to hold the loaded program.** The node keeps no
 flag for this; it looks. A list save is taken only when the program stored
 in flash is the program that is loaded (same name and source) and flash
-holds it on the list this boot started with. When nothing is loaded (a
-record with no program, or a stored program that did not compile at boot),
-flash only has to hold that list: no running program's list can be
-overwritten, and a list that works is how the node comes back. Otherwise nothing is written and nothing
+holds it on the list this boot started with. A record with no
+program in it only has to hold that list. Otherwise nothing is written and nothing
 is changed, the program is not stopped, and the reply says the stored
 program is not the one the node is running, since a deploy did not fit or
 a save could not be confirmed, and to deploy a program that fits, or
@@ -1707,8 +1705,11 @@ because the rule reads flash and what runs, not a record of how they
 parted. If the same refusal comes after the program was already stopped
 (flash changed between the check and the write), the reply says so.
 
-A stored list that does not read is let through the same way, since nothing
-is loaded. A write repeated
+A stored list that does not read, or a stored program that did not compile
+at this boot, is let through: nothing is loaded and flash still holds what
+was last saved, so a list that works is how the node comes back. Nothing
+loaded for any other reason (a deploy that did not fit and left nothing
+running) is refused, since flash then holds the older program. A write repeated
 because its read-back was uncertain is not judged again (the node tracks
 which request's first write passed); a first write of an unchanged list is.
 While another task holds the store, a list save is answered busy at once:

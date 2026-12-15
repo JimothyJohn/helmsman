@@ -508,7 +508,7 @@ fn list_save_check(ctx: &Ctx, stored: Option<&helmsman_nodecore::program::Stored
     state::with(ctx.shared, |live| {
         let loaded = (!live.module.source.trim().is_empty())
             .then_some((live.module.name.as_str(), live.module.source.as_str()));
-        helmsman_nodecore::program::list_save_ok(stored, loaded, &live.boot_list, live.map_error.is_some())
+        helmsman_nodecore::program::list_save_ok(stored, loaded, &live.boot_list, live.map_error.is_some() || live.boot_uncompiled)
     })
 }
 

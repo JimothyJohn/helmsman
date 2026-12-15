@@ -512,7 +512,7 @@ fn list_save_allowed(sim: &Sim, boot: &Boot) -> Option<bool> {
                 f.program(),
                 loaded,
                 &live.boot_list,
-                live.map_error.is_some(),
+                live.map_error.is_some() || live.boot_uncompiled,
             )
         })
     })

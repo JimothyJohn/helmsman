@@ -246,6 +246,7 @@ async fn main(spawner: Spawner) -> ! {
             .map_or_else(PointNames::default, PointNames::of),
     );
     let mut program: Option<(String, String, Program)> = None;
+    let mut uncompiled = false;
     match found.stored().filter(|s| !s.source.trim().is_empty()) {
         Some(stored) if map_error.is_none() => match compile(&stored.source, SIZES) {
             Ok(p) => {
@@ -258,6 +259,7 @@ async fn main(spawner: Spawner) -> ! {
                 program = Some((stored.name.clone(), stored.source.clone(), p));
             }
             Err(diags) => {
+                uncompiled = true;
                 println!("program: the stored program no longer compiles:");
                 for d in &diags {
                     println!("  {}: {}", d.pos, d.msg);
@@ -323,7 +325,10 @@ async fn main(spawner: Spawner) -> ! {
         boot_list: saved_map.clone(),
         rule_passed: None,
     };
-    state::with(shared, |live| live.boot_list.clone_from(&saved_map));
+    state::with(shared, |live| {
+        live.boot_list.clone_from(&saved_map);
+        live.boot_uncompiled = uncompiled;
+    });
     if let Some((_, _, p)) = program {
         runner.load(p);
     }
@@ -839,7 +844,7 @@ impl Runner {
     fn list_save_allowed(&self, stored: Option<&record::Stored>) -> bool {
         state::with(self.shared, |live| {
             let loaded = (!live.module.source.trim().is_empty()).then_some((live.module.name.as_str(), live.module.source.as_str()));
-            record::list_save_ok(stored, loaded, &self.boot_list, live.map_error.is_some())
+            record::list_save_ok(stored, loaded, &self.boot_list, live.map_error.is_some() || live.boot_uncompiled)
         })
     }
 

@@ -234,24 +234,24 @@ pub enum Found {
 
 /// Whether a list save may go ahead: flash holds the program that is
 /// loaded, on the list this boot runs on (`loaded` is its name and
-/// source, `None` when nothing is loaded). Nothing loaded (a record with no
-/// program, or a stored program that did not compile) only needs flash to
-/// hold the list this boot runs on: no running program's list can be
-/// overwritten. No state is kept for this: it is read from flash and from
-/// what runs, so no path to a differing pair can miss it.
+/// source, `None` when nothing is loaded). A record with no program in it
+/// only has to hold the list. No state is kept for this: it is read from
+/// flash and from what runs, so no path to a differing pair can miss it.
 #[must_use]
 pub fn list_save_allowed(stored: Option<&Stored>, loaded: Option<(&str, &str)>, boot_list: &str) -> bool {
     match stored {
         None => loaded.is_none() && boot_list.is_empty(),
         Some(s) if s.map != boot_list => false,
-        Some(s) => loaded.is_none_or(|(name, source)| s.name == name && s.source == source),
+        Some(s) if s.source.trim().is_empty() => true,
+        Some(s) => loaded.is_some_and(|(name, source)| s.name == name && s.source == source),
     }
 }
 
-/// [`list_save_allowed`], and the one repair it does not refuse: nothing
-/// is loaded because the stored list does not read (`list_unreadable`).
-/// Nothing runs then, so no program is stored beside a list edited for
-/// another, and a list that works is how the node comes back.
+/// [`list_save_allowed`], and the repairs it does not refuse: nothing is
+/// loaded because this boot could not load the stored pair (`list_unreadable`:
+/// the stored list does not read, or the stored program no longer compiles).
+/// Nothing runs then, and what is stored is what the engineer last saved,
+/// so a list that works is how the node comes back.
 #[must_use]
 pub fn list_save_ok(
     stored: Option<&Stored>,

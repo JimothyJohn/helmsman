@@ -182,6 +182,8 @@ pub struct Live {
     pub refused: Vec<(Ticket, Vec<String>)>,
     /// The list text this boot loaded its list from.
     pub boot_list: String,
+    /// This boot could not compile the stored program, so none is loaded.
+    pub boot_uncompiled: bool,
     pub zeros: Zeros,
     pub flushed: bool,
     pub map_error: Option<String>,
@@ -209,6 +211,7 @@ impl Default for Live {
             stop_names: Vec::new(),
             refused: Vec::new(),
             boot_list: String::new(),
+            boot_uncompiled: false,
             zeros: Zeros::new(&[]),
             flushed: false,
             map_error: None,
@@ -669,10 +672,12 @@ pub fn boot(sim: &Arc<Sim>, cause: Cause) -> Arc<Boot> {
         }
     };
     let mut program: Option<(String, String, Program)> = None;
+    let mut uncompiled = false;
     match found.stored().filter(|s| !s.source.trim().is_empty()) {
         Some(stored) if map_error.is_none() => match compile(&stored.source, SIZES) {
             Ok(p) => program = Some((stored.name.clone(), stored.source.clone(), p)),
             Err(diags) => {
+                uncompiled = true;
                 eprintln!("program: the stored program no longer compiles:");
                 for d in &diags {
                     eprintln!("  {}: {}", d.pos, d.msg);
@@ -735,6 +740,7 @@ pub fn boot(sim: &Arc<Sim>, cause: Cause) -> Arc<Boot> {
     });
     links(sim, &boot);
     let mut runner = Runner::new(Arc::clone(sim), Arc::clone(&boot), saved_map);
+    boot.with(|live| live.boot_uncompiled = uncompiled);
     if let Some((_, _, p)) = program {
         runner.load(p);
     }
