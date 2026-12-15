@@ -251,19 +251,59 @@ impl Skipper {
 
     /// Opens the values stream; its events come through the channel, read
     /// on a thread of their own until the connection closes.
+    ///
+    /// It returns once the stand-in's first event is in the channel (the
+    /// stand-in sends one as the stream opens), so the page hears it with
+    /// the frame that opened the stream. Left to the machine's clock it
+    /// landed that frame or several later; the Monitor's cards grow when
+    /// it does, so on a loaded machine a test's tap could meet a page
+    /// still moving under it (2026-12-14: the same test drew six different
+    /// sequences of frames in six copies run at once, and one in two
+    /// failed).
+    ///
+    /// The stand-in serves four connections at once and closes a fifth
+    /// unread (its main.rs); a write to such a connection panicked here
+    /// with a broken pipe (TODO card `hmi-controls-flakes`). The slots are
+    /// this test's own, held a moment after each reply and a closed stream
+    /// until its next write fails, longer on a loaded machine. A stream
+    /// closed before its first event is opened again, as `EventSource`
+    /// reconnects and reports `open` only once it is open.
     fn listen(&self, path: &str) -> (TcpStream, mpsc::Receiver<(String, String)>) {
-        let mut s = TcpStream::connect(self.api).unwrap();
-        write!(
-            s,
-            "GET {path} HTTP/1.1\r\nHost: skipper\r\nAccept: text/event-stream\r\n\r\n"
-        )
-        .unwrap();
-        let keep = s.try_clone().unwrap();
+        let request = format!("GET {path} HTTP/1.1\r\nHost: skipper\r\nAccept: text/event-stream\r\n\r\n");
+        let end = Instant::now() + LIMIT;
+        let mut chunk = [0u8; 8192];
         let (tx, rx) = mpsc::channel();
-        thread::spawn(move || {
+        let (mut s, mut buf, mut given) = loop {
+            assert!(
+                Instant::now() < end,
+                "the stand-in opened no values stream within {LIMIT:?} (a hang, not a finding)"
+            );
+            let mut s = TcpStream::connect(self.api).unwrap();
+            s.set_read_timeout(Some(LIMIT)).unwrap();
             let mut buf = String::new();
-            let mut chunk = [0u8; 8192];
-            let mut given = 0;
+            let mut first = Vec::new();
+            if s.write_all(request.as_bytes()).is_ok() {
+                while first.is_empty() {
+                    match s.read(&mut chunk) {
+                        Ok(k) if k > 0 => buf.push_str(&String::from_utf8_lossy(&chunk[..k])),
+                        _ => break,
+                    }
+                    first = sse(&buf);
+                }
+            }
+            if !first.is_empty() {
+                let n = first.len();
+                for e in first {
+                    tx.send(e).unwrap();
+                }
+                break (s, buf, n);
+            }
+            // A poll in the bounded wait for a free slot.
+            thread::sleep(Duration::from_millis(5));
+        };
+        s.set_read_timeout(None).unwrap();
+        let keep = s.try_clone().unwrap();
+        thread::spawn(move || {
             while let Ok(k) = s.read(&mut chunk) {
                 if k == 0 {
                     break;
@@ -440,7 +480,7 @@ impl Rig {
                     msgs.push(Msg::Got(
                         what,
                         if s == 200 {
-                            Ok(body)
+                            Ok(on_time(body))
                         } else {
                             Err(format!("HTTP {s}"))
                         },
@@ -481,7 +521,7 @@ impl Rig {
                 self.heard = self.time;
             }
             for (name, data) in got {
-                msgs.push(Msg::Event(Stream::Values, name, data));
+                msgs.push(Msg::Event(Stream::Values, name, on_time(data)));
             }
         }
         let now = self.time;
@@ -580,7 +620,7 @@ impl Rig {
         Answer {
             status,
             retry_after: None,
-            body,
+            body: on_time(body),
         }
     }
 
@@ -849,6 +889,51 @@ struct Seen {
     rect: Rect,
     clip: Rect,
     size: f32,
+}
+
+/// `body` with the stand-in's scan timing as an unloaded one reports it:
+/// every scan on time, no overrun. The stand-in's scan loop is a host
+/// thread whose lateness "says nothing about the board" (its main.rs); on
+/// a loaded machine its scans start late now and then, and the Monitor's
+/// health card adds a line about it ("fill ran late just now") above the
+/// Controls and drops it a few seconds on, moving every control under a
+/// tap that is on its way (2026-12-14, seen in failed runs of six copies
+/// at once). These tests are not about the scan card. `HMI_SLOW_SKIPPER`
+/// keeps the stand-in's own timing, to see the page with a late Skipper.
+fn on_time(body: String) -> String {
+    fn walk(j: &mut Json) -> bool {
+        let mut changed = false;
+        match j {
+            Json::Array(a) => a.iter_mut().for_each(|j| changed |= walk(j)),
+            Json::Object(o) => {
+                if let Some(stats) = o.get_mut("stats").and_then(Json::as_object_mut)
+                    && stats.contains_key("overruns")
+                {
+                    stats.insert("overruns".into(), 0.into());
+                    stats.insert("last_overrun_ms_ago".into(), Json::Null);
+                    changed = true;
+                }
+                if let Some(late) = o
+                    .get_mut("timing")
+                    .and_then(|t| t.get_mut("late_us"))
+                    .and_then(Json::as_object_mut)
+                {
+                    late.values_mut().for_each(|v| *v = 0.into());
+                    changed = true;
+                }
+                o.values_mut().for_each(|j| changed |= walk(j));
+            }
+            _ => {}
+        }
+        changed
+    }
+    if std::env::var_os("HMI_SLOW_SKIPPER").is_some() {
+        return body;
+    }
+    let Ok(mut j) = serde_json::from_str::<Json>(&body) else {
+        return body;
+    };
+    if walk(&mut j) { j.to_string() } else { body }
 }
 
 /// The path of `url`, with or without its origin.
