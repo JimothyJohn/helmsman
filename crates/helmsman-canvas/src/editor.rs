@@ -2221,7 +2221,14 @@ struct Laid {
 }
 
 impl Laid {
-    fn is(&self, text: &str, wrap: f32, ppp: f32, atlas: &(egui::epaint::text::TextOptions, f32), p: &Paint) -> bool {
+    fn is(
+        &self,
+        text: &str,
+        wrap: f32,
+        ppp: f32,
+        atlas: &(egui::epaint::text::TextOptions, f32),
+        p: &Paint,
+    ) -> bool {
         self.atlas.0 == atlas.0
             && self.atlas.1 <= atlas.1
             && self.wrap == wrap.to_bits()
