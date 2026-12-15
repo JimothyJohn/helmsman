@@ -2188,14 +2188,14 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   asked: 2026-12-14
   by: session bf5e6fea
 
-- [ ] **hmi_controls tests: two flaky cases** — seen while landing #779. r5 ("Set recipe at 320x844: the tap did not ask") failed 1 of 3 runs on its own; h8 panics on a BrokenPipe `unwrap` at crates/helmsman-canvas/src/hmi_controls_tests.rs:260. Both also fail in a plain `cargo test -p helmsman-canvas` because helmsman-nodesim is not built there, but pass in the workspace run. Root-cause each (a write to a closed socket should be handled, the tap likely races the first frame) or delete with the reason written down.
-  result: the hmi_controls suite passes 10 runs in a row, alone and in the workspace run
-  needs: the tester (test files are protected)
-  est: 2h
+- [ ] **Monitor: the Controls jump under a finger when a line appears above them** — found while fixing the hmi_controls flakes (2026-12-15). Two things above the Controls change the page's height while someone is tapping: the scan card's "fill ran late just now: a scan started after its deadline" line, which comes on a late scan and goes a few seconds later, and the Monitor's cards growing when the Skipper's first values event lands after the Controls are already drawn (traced: the Controls moved 55 pt down in one frame, 0.1 s after they appeared). A tap made during the jump is lost (the tests saw "Set did not ask", a typed number going nowhere because the field never took the focus), and the question's Yes and No, once brought into view, were pushed out of it at 300-360 pt wide ("hmi no ... is not in view"). On a phone that is a missed press, or a press on the row that slid under the finger. The tests now hold both still (the first event comes with the stream's open, the stand-in's scan timing is reported on time), so nothing red pins this yet.
+  result: a line coming or going above the Controls does not move a control or an open question under a finger, or the page keeps the question in view after it
+  needs: a decision on the behaviour (keep the space for the late-scan line, put it below the Controls, or re-anchor the scroll), then a tester's red test with `HMI_SLOW_SKIPPER=1` or a scripted late scan
+  est: 3h
   difficulty: med
-  id: hmi-controls-flakes
-  asked: 2026-12-14
-  by: session bf5e6fea
+  id: monitor-controls-layout-jump
+  asked: 2026-12-15
+  by: session bf5e6fea (tester, hmi-controls-flakes)
 
 - [ ] **Describe: three wording nits left by the describe-wording review** — (1) a Stop while step k is being saved keeps step k's Undo; if that save then fails nothing reports it and the Undo is refused as "main.st was edited since", which is not why (same root as describe-stop-save-fails). (2) A refused Send (over 2000 characters, waits_for, held_elsewhere, gone) replaces the current outcome, so an Undo showing for the last change disappears (History still has it); and "An instruction is at most 2000 characters (2001 now)." should also say nothing was sent or changed. (3) The time-limit outcome reads "Main.st is unchanged: it timed out: the answer reached the time limit…", two colons in one sentence. FEATURES.md pins (2) and (3) as written: the tester changes those.
   result: each message says what happened and nothing more

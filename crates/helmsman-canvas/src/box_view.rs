@@ -3959,6 +3959,19 @@ impl BoxView {
     }
 }
 
+impl BoxView {
+    /// The viewer the diagram pane draws now: the proposed change's while
+    /// one is on show, else the box's program when the page draws it (and
+    /// none when it says it has not run yet, or has nothing to draw).
+    fn find_viewer(&mut self) -> Option<&mut Viewer> {
+        if let Some(sh) = &mut self.shown_change {
+            return Some(&mut sh.viewer);
+        }
+        let draws = self.fresh.is_none() || self.watches_node;
+        self.view.as_mut().filter(|v| v.drawable() && draws)
+    }
+}
+
 impl Workspace for BoxView {
     fn dirty(&self) -> bool {
         self.projects.dirty()
@@ -4017,6 +4030,20 @@ impl Workspace for BoxView {
 
     fn cross_references(&mut self) -> bool {
         self.view.as_mut().is_some_and(Viewer::cross_references)
+    }
+
+    fn find_on_diagram(&mut self) -> bool {
+        self.find_viewer().map(Viewer::open_find).is_some()
+    }
+
+    fn diagram_find_focused(&mut self, ctx: &egui::Context) -> bool {
+        self.find_viewer().is_some_and(|v| v.find_focused(ctx))
+    }
+
+    fn step_diagram_find(&mut self, by: isize) {
+        if let Some(v) = self.find_viewer() {
+            v.step_find(by);
+        }
     }
 
     fn force_picked(&mut self, ctx: &egui::Context) -> bool {
@@ -5129,7 +5156,9 @@ impl Body for BoxView {
             let act =
                 crate::change_ui::banner(ui, chrome, refusal.as_deref(), warning.as_deref(), off.as_deref());
             if let Some(sh) = &mut self.shown_change {
+                sh.viewer.find_salt = 1;
                 sh.viewer.canvas(ui, None);
+                chrome.hits.append(&mut sh.viewer.find_hits);
             }
             if let Some(a) = act {
                 self.change_act(a);
@@ -5168,6 +5197,7 @@ impl Body for BoxView {
                 area = ui.available_rect_before_wrap();
                 v.flow = scan.is_some();
                 v.canvas(ui, scan);
+                chrome.hits.append(&mut v.find_hits);
                 reads = v.reads_on_screen();
                 // The force buttons over the Read blocks take the right-click first.
                 v.secondary_on_controls(ui, &reads);

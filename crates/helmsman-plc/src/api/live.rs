@@ -11,7 +11,8 @@
 //! newest view by cloning its `Arc`, then serialize and write at the
 //! client's pace with no lock held.
 
-use std::sync::{Arc, Mutex, PoisonError, TryLockError};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, PoisonError, TryLockError};
 use std::time::Duration;
 
 use helmsman_io::Value;
@@ -54,6 +55,11 @@ pub struct View {
 #[derive(Debug, Default)]
 pub struct Live {
     slot: Mutex<Arc<View>>,
+    /// The newest published `seq`, for [`Live::wait_newer`].
+    published: AtomicU64,
+    /// Held by a waiting reader only; the scan thread never waits on it.
+    wake: Mutex<()>,
+    bell: Condvar,
 }
 
 impl Live {
@@ -66,7 +72,8 @@ impl Live {
     /// Scheduler side: replaces the view unless a reader holds the slot
     /// right now. Never blocks. Returns whether it was published.
     pub fn offer(&self, view: Arc<View>) -> bool {
-        match self.slot.try_lock() {
+        let seq = view.seq;
+        let put = match self.slot.try_lock() {
             Ok(mut slot) => {
                 *slot = view;
                 true
@@ -76,7 +83,35 @@ impl Live {
                 true
             }
             Err(TryLockError::WouldBlock) => false,
+        };
+        if put {
+            // A notify and nothing more: no wait, no blocking lock. The
+            // `try_lock` only orders this after a reader that is between
+            // checking and sleeping; if one holds it, that reader wakes
+            // by its own timeout instead.
+            self.published.store(seq, Ordering::Release);
+            drop(self.wake.try_lock());
+            self.bell.notify_all();
         }
+        put
+    }
+
+    /// API side: the newest view once its `seq` passes `seen`, or after
+    /// `timeout`, whichever is first. Never touches the slot the scan
+    /// publishes into while it waits.
+    #[must_use]
+    pub fn wait_newer(&self, seen: u64, timeout: Duration) -> Arc<View> {
+        if self.published.load(Ordering::Acquire) <= seen {
+            let guard = self.wake.lock().unwrap_or_else(PoisonError::into_inner);
+            drop(
+                self.bell
+                    .wait_timeout_while(guard, timeout, |()| {
+                        self.published.load(Ordering::Acquire) <= seen
+                    })
+                    .unwrap_or_else(PoisonError::into_inner),
+            );
+        }
+        self.view()
     }
 }
 

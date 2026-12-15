@@ -120,6 +120,10 @@ name = "api"
 required-features = ["box"]
 
 [[test]]
+name = "keep_alive"
+required-features = ["box"]
+
+[[test]]
 name = "features"
 required-features = ["box"]
 
