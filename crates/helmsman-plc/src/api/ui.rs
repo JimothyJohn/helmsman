@@ -210,10 +210,12 @@ fn accepted_encodings(header: Option<&str>) -> Vec<&'static str> {
     for part in header.unwrap_or("").split(',') {
         let mut it = part.split(';');
         let name = it.next().unwrap_or("").trim().to_ascii_lowercase();
+        // `q` in any case; a weight that does not read refuses the coding
+        // (never sends what a client may have turned down).
         let q = it
-            .filter_map(|p| p.trim().strip_prefix("q="))
-            .find_map(|q| q.trim().parse::<f32>().ok())
-            .unwrap_or(1.0);
+            .map(str::trim)
+            .find(|p| p.len() >= 2 && p[..2].eq_ignore_ascii_case("q="))
+            .map_or(1.0, |q| q[2..].trim().parse::<f32>().unwrap_or(0.0));
         let on = q > 0.0;
         match name.as_str() {
             "br" | "gzip" | "x-gzip" | "*" => {

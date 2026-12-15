@@ -3,7 +3,7 @@
 # .js loader, .wasm). Needs trunk (`cargo install trunk --locked`); adds the
 # wasm32 target to the toolchain on first run. The box serves the result:
 # helmsman-plc --ui target/canvas-dist (scripts/pi-deploy-plc.sh installs it).
-# The wasm, js and html get .gz (and .br, with the brotli CLI) siblings the
+# The wasm and js get .gz (and .br, with the brotli CLI) siblings the
 # box sends to a browser that accepts them (api/ui.rs).
 set -euo pipefail
 cd "$(dirname "$0")/.."

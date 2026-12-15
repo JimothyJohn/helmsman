@@ -14,11 +14,13 @@ command -v brotli >/dev/null && have_br=1
 find "$dist" -maxdepth 1 -type f \( -name '*.wasm' -o -name '*.js' \) | while read -r f; do
     rm -f "$f.gz" "$f.br"
     size=$(wc -c <"$f")
-    gzip -9 -n -c "$f" >"$f.gz"
-    [ "$(wc -c <"$f.gz")" -lt "$size" ] || rm -f "$f.gz"
+    # Written beside the final name and moved into place, so a box
+    # serving this dir never sends a sibling that is half written.
+    gzip -9 -n -c "$f" >"$f.gz.tmp"
+    if [ "$(wc -c <"$f.gz.tmp")" -lt "$size" ]; then mv -f "$f.gz.tmp" "$f.gz"; else rm -f "$f.gz.tmp"; fi
     if [ "$have_br" = 1 ]; then
-        brotli -q 11 -c "$f" >"$f.br"
-        [ "$(wc -c <"$f.br")" -lt "$size" ] || rm -f "$f.br"
+        brotli -q 11 -c "$f" >"$f.br.tmp"
+        if [ "$(wc -c <"$f.br.tmp")" -lt "$size" ]; then mv -f "$f.br.tmp" "$f.br"; else rm -f "$f.br.tmp"; fi
     fi
 done
 ls -l "$dist" | grep -E '\.(gz|br)$' || true

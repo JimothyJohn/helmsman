@@ -117,6 +117,7 @@ publish() {
   # wasm is the page's first download: refuse a build that has outgrown it.
   local w
   for w in "$OUT"/site/playground/*.wasm; do
+    [ -e "$w" ] || die "no wasm in $OUT/site/playground: the playground build made none; the site is unchanged"
     [ "$(wc -c <"$w")" -le 9500000 ] ||
       die "$(basename "$w") is $(wc -c <"$w") bytes, over the 9,500,000 limit (CloudFront compresses nothing past 10,000,000); the site is unchanged"
   done
