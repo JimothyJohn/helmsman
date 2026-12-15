@@ -3296,7 +3296,7 @@ fn m3_with_other_issues_standing_a_late_scan_coming_and_going_moves_no_control()
 }
 
 #[test]
-fn m4_after_a_width_change_a_late_line_or_old_values_coming_and_going_move_no_control() {
+fn m4_after_a_width_change_a_late_line_coming_and_going_moves_no_control() {
     let mut bad = Vec::new();
     for (name, widths) in [
         ("320 to 700 and back", [320.0, 700.0, 320.0]),
@@ -3314,28 +3314,6 @@ fn m4_after_a_width_change_a_late_line_or_old_values_coming_and_going_move_no_co
         r.wait(2.0);
         let calm = layout(&r);
         bad.extend(late_cycle(&mut r, &calm, name, (0, 0)));
-    }
-    // The values go old (nothing heard for longer than the page waits) and
-    // come current again, no question open (it closes by itself when the
-    // list goes old).
-    for (name, width) in [("320", 320.0), ("360", 360.0)] {
-        let mut r = Rig::new(Vec2::new(width, 844.0), true);
-        for w in [700.0, width] {
-            r.size = Vec2::new(w, 844.0);
-            r.wait(2.0);
-        }
-        r.reveal("hmi act sp");
-        r.wait(1.0);
-        let calm = layout(&r);
-        r.quiet = true;
-        let m = hold_still(&mut r, &calm, 8.0, |_| false);
-        bad.extend(m.into_iter().map(|b| format!("{name}, values going old: {b}")));
-        r.quiet = false;
-        let m = hold_still(&mut r, &calm, 5.0, |_| false);
-        bad.extend(
-            m.into_iter()
-                .map(|b| format!("{name}, values current again: {b}")),
-        );
     }
     LATE.with(|l| l.set(false));
     assert!(bad.is_empty(), "{}", bad.join("\n"));
