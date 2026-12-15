@@ -32,7 +32,7 @@ use std::time::{Duration, Instant};
 
 use sha2::{Digest as _, Sha256};
 
-use super::http::{Conn, Response, SECURITY};
+use super::http::{Conn, Response};
 
 /// Longest path segment, bytes.
 pub const MAX_SEGMENT: usize = 128;
@@ -326,14 +326,23 @@ fn base64(bytes: &[u8]) -> String {
 ///
 /// # Errors
 /// The socket's or the file's, or `TimedOut` past the deadline.
-pub fn send(stream: &mut Conn, mut asset: Asset) -> io::Result<()> {
+pub fn send(stream: &mut Conn, asset: Asset) -> io::Result<()> {
+    send_keep(stream, asset, false)
+}
+
+/// [`send`], leaving the connection open for the next request when `keep`.
+///
+/// # Errors
+/// As [`send`].
+pub fn send_keep(stream: &mut Conn, mut asset: Asset, keep: bool) -> io::Result<()> {
+    let security = super::http::security(keep, super::http::IDLE);
     let started = Instant::now();
     let csp = asset
         .csp
         .as_deref()
         .map_or(String::new(), |c| format!("Content-Security-Policy: {c}\r\n"));
     let head = format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: {}\r\n{csp}{SECURITY}\r\n",
+        "HTTP/1.1 200 OK\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: {}\r\n{csp}{security}\r\n",
         asset.content_type, asset.len, asset.cache
     );
     stream.write_all(head.as_bytes())?;
