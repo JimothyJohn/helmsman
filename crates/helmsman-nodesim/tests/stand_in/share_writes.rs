@@ -1538,17 +1538,7 @@ fn pages(sim: &Sim) -> Value {
     sim.get("/api/settings")["pages"].clone()
 }
 
-/// docs/EDGE.md: the list is set with `PUT /api/settings` and the token,
-/// or on the Skipper's own page, one address a line; each address is kept
-/// as the browser names it in `Origin`; what it cannot hold is 422 and
-/// saves nothing; without the token nothing is saved; a save restarts the
-/// Skipper, and the list survives a power cut.
-#[test]
-fn the_list_is_set_with_the_token_read_back_as_a_browser_names_each_page_and_kept() {
-    let sim = fill().start();
-    assert_eq!(pages(&sim), json!([]));
-    let auth = format!("Authorization: Bearer {TOKEN}\r\n");
-    let boots = sim.boots();
+fn refused_list_saves(sim: &Sim, auth: &str) {
     for (head, body, status) in [
         ("", json!({ "pages": ["https://evil.example"] }), 401),
         (
@@ -1562,35 +1552,41 @@ fn the_list_is_set_with_the_token_read_back_as_a_browser_names_each_page_and_kep
             401,
         ),
         (
-            auth.as_str(),
+            auth,
             json!({ "pages": ["http://a", "http://b", "http://c", "http://d", "http://e"] }),
             422,
         ),
-        (auth.as_str(), json!({ "pages": ["null"] }), 422),
-        (auth.as_str(), json!({ "pages": ["file:///hmi.html"] }), 422),
+        (auth, json!({ "pages": ["null"] }), 422),
+        (auth, json!({ "pages": ["file:///hmi.html"] }), 422),
+        (auth, json!({ "pages": ["http://user@hmi.example"] }), 422),
+        (auth, json!({ "pages": ["http://hmi.example:65536"] }), 422),
         (
-            auth.as_str(),
-            json!({ "pages": ["http://user@hmi.example"] }),
-            422,
-        ),
-        (
-            auth.as_str(),
-            json!({ "pages": ["http://hmi.example:65536"] }),
-            422,
-        ),
-        (
-            auth.as_str(),
+            auth,
             json!({ "pages": [format!("https://{}", "a".repeat(80))] }),
             422,
         ),
     ] {
-        let r = put_settings(&sim, head, &body.to_string());
+        let r = put_settings(sim, head, &body.to_string());
         assert_eq!(r.status, status, "{head:?} {body}: {}", r.text());
         if status == 422 {
             let e = r.json()["error"].as_str().unwrap_or_default().to_string();
             assert!(e.starts_with("pages: "), "{body}: {e:?}");
         }
     }
+}
+
+/// docs/EDGE.md: the list is set with `PUT /api/settings` and the token,
+/// or on the Skipper's own page, one address a line; each address is kept
+/// as the browser names it in `Origin`; what it cannot hold is 422 and
+/// saves nothing; without the token nothing is saved; a save restarts the
+/// Skipper, and the list survives a power cut.
+#[test]
+fn the_list_is_set_with_the_token_read_back_as_a_browser_names_each_page_and_kept() {
+    let sim = fill().start();
+    assert_eq!(pages(&sim), json!([]));
+    let auth = format!("Authorization: Bearer {TOKEN}\r\n");
+    let boots = sim.boots();
+    refused_list_saves(&sim, &auth);
     assert_eq!(sim.boots(), boots, "nothing refused restarted it");
     assert_eq!(pages(&sim), json!([]), "nothing refused was saved");
 

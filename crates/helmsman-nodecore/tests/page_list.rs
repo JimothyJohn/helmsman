@@ -319,7 +319,7 @@ fn a_record_written_before_the_list_reads_as_an_empty_list() {
     let (seq, s) = settings::decode(BEFORE_PAGES).expect("an old record still reads");
     assert_eq!(seq, 41);
     assert_eq!(s, press_5());
-    assert!(s.pages.is_empty());
+    assert_eq!(s.pages, Vec::<String>::new());
 }
 
 /// The record keeps its size and layout version, and the list goes only
@@ -908,10 +908,9 @@ fn put_settings_takes_the_list_as_a_browser_names_each_page() {
         saved(put_settings(&listing(), TOK, r#"{"name":"press-5"}"#)).pages,
         listing().pages
     );
-    assert!(
-        saved(put_settings(&listing(), TOK, r#"{"pages":[]}"#))
-            .pages
-            .is_empty()
+    assert_eq!(
+        saved(put_settings(&listing(), TOK, r#"{"pages":[]}"#)).pages,
+        Vec::<String>::new()
     );
 
     // The full list, after the addresses are made as the browser names them.
@@ -1029,11 +1028,13 @@ fn the_form_takes_one_page_a_line() {
     ));
     assert_eq!(s.pages, ["https://a", "https://b"], "a bare LF also ends a line");
 
-    assert!(saved(form(&listing(), "pages=&auth=tok")).pages.is_empty());
-    assert!(
-        saved(form(&listing(), "pages=%0D%0A%0D%0A&auth=tok"))
-            .pages
-            .is_empty()
+    assert_eq!(
+        saved(form(&listing(), "pages=&auth=tok")).pages,
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        saved(form(&listing(), "pages=%0D%0A%0D%0A&auth=tok")).pages,
+        Vec::<String>::new()
     );
     assert_eq!(
         saved(form(&listing(), "name=press-5&auth=tok")).pages,
