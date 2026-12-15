@@ -51,6 +51,10 @@ pub struct Theme {
     /// the brand yellow on the dark page, an ochre that reads on the
     /// light one. Yellow fills, wires and highlights stay yellow.
     pub accent: Color32,
+    /// The outline of a name the diagram's find matched, beside the one
+    /// picked (which wears the pick's yellow): a violet no other mark of
+    /// the diagram uses.
+    pub find: Color32,
 }
 
 impl Theme {
@@ -84,6 +88,7 @@ impl Theme {
             code: Color32::from_gray(230),
             bad: Color32::from_rgb(0x4A, 0x16, 0x14),
             accent: YELLOW,
+            find: Color32::from_rgb(0xC0, 0x84, 0xFC),
         }
     }
 
@@ -105,6 +110,7 @@ impl Theme {
             code: Color32::from_gray(25),
             bad: Color32::from_rgb(0xFF, 0xD9, 0xD6),
             accent: Color32::from_rgb(0x7A, 0x5A, 0x00),
+            find: Color32::from_rgb(0x7B, 0x3F, 0xC9),
         }
     }
 

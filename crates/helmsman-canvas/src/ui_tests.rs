@@ -8253,6 +8253,7 @@ mod code_wrap;
 mod design;
 mod device_io;
 mod device_rename;
+mod diagram_find;
 mod diagram_menu;
 mod dictation;
 mod enter_deploy;
