@@ -290,3 +290,7 @@ required-features = ["box"]
 [[test]]
 name = "display_options"
 required-features = ["box"]
+
+[[test]]
+name = "deploy_reuse"
+required-features = ["box"]
