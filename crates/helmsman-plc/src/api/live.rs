@@ -1,5 +1,5 @@
 //! What the scheduler hands the API: a published [`View`] of the box,
-//! replaced at most every [`Publisher::every`].
+//! replaced once every [`Publisher::every`] on average (a fixed grid).
 //!
 //! The scan thread owns the [`Runtime`] and locks the [`SignalTable`] for
 //! its tick; the API must never make it wait. So the API never touches
@@ -115,12 +115,16 @@ impl Live {
     }
 }
 
-/// Scheduler side: builds and offers views at most every `every`.
+/// Scheduler side: builds and offers a view each `every` on a fixed grid
+/// (a late one shortens the next gap; a stall restarts the grid, no burst).
 #[derive(Debug)]
 pub struct Publisher {
     live: Arc<Live>,
     pub every: Duration,
-    last: Option<Duration>,
+    /// When the next view is due: on a fixed grid `every` apart, so a scan
+    /// that wakes late (a loaded machine) shortens the next gap instead of
+    /// pushing every later view back.
+    next: Option<Duration>,
     seq: u64,
 }
 
@@ -130,7 +134,7 @@ impl Publisher {
         Self {
             live,
             every,
-            last: None,
+            next: None,
             seq: 0,
         }
     }
@@ -138,7 +142,7 @@ impl Publisher {
     /// Whether a view is due at `now`.
     #[must_use]
     pub fn due(&self, now: Duration) -> bool {
-        self.last.is_none_or(|l| now.saturating_sub(l) >= self.every)
+        self.next.is_none_or(|n| now >= n)
     }
 
     /// Publishes a view of `rt` and `table` if one is due at `now`.
@@ -175,7 +179,12 @@ impl Publisher {
         };
         if self.live.offer(Arc::new(view)) {
             self.seq = seq;
-            self.last = Some(now);
+            // A whole period behind (a long stall): start the grid again
+            // from now, rather than sending the missed views back to back.
+            self.next = Some(match self.next {
+                Some(n) if n + self.every > now => n + self.every,
+                _ => now + self.every,
+            });
         }
     }
 }
