@@ -1688,12 +1688,32 @@ and the other unreadable. A deploy with a new list, or a list save, then
 says the new record is stored and loads at the next restart, instead of
 that nothing changed. The program in memory stays stopped on the list it
 was running with. A plain deploy before the restart is written beside that
-list, never beside the stored one, and so replaces the stored record. A
-list save before the restart is refused before anything else happens: it
-changes nothing and stops nothing, and the reply says that what is stored
-differs from what runs, to restart the node and then save the list. The
-same holds after a plain deploy whose write failed that way, once the
-program before it is loaded again.
+list, never beside the stored one, and so replaces the stored record.
+
+**A list save needs flash to hold the loaded program.** The node keeps no
+flag for this; it looks. A list save is taken only when the program stored
+in flash is the program that is loaded (same name and source) and flash
+holds it on the list this boot started with. A record with no
+program in it only has to hold that list. Otherwise nothing is written and nothing
+is changed, the program is not stopped, and the reply says the stored
+program is not the one the node is running, since a deploy did not fit or
+a save could not be confirmed, and to deploy a program that fits, or
+restart the node, then save the list again. That covers a deploy that ran
+but was too big to keep (the older program is still stored, on the older
+list), a write that landed in one copy only, and any path added later,
+because the rule reads flash and what runs, not a record of how they
+parted. If the same refusal comes after the program was already stopped
+(flash changed between the check and the write), the reply says so.
+
+A stored list that does not read, or a stored program that did not compile
+at this boot, is let through: nothing is loaded and flash still holds what
+was last saved, so a list that works is how the node comes back. Nothing
+loaded for any other reason (a deploy that did not fit and left nothing
+running) is refused, since flash then holds the older program. A write repeated
+because its read-back was uncertain is not judged again (the node tracks
+which request's first write passed); a first write of an unchanged list is.
+While another task holds the store, a list save is answered busy at once:
+nothing was changed or stopped.
 
 **A stored program that cannot be read** (neither flash copy reads, and
 they are not blank) is never written over by anything but a deploy. A Stop

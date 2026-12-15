@@ -924,6 +924,27 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   `*unreadable_slots*`). A program that starts
   by itself when the power comes back (autostart, approved by an engineer)
   is card `skipper-autostart`, not built.
+  - **A list save is taken only when flash holds what runs** (card
+    `skipper-list-save-stateless-rule`, Nick, 2026-12-13). `PUT
+    /api/io_map` is taken when flash holds the loaded program (same name
+    and source) on the list the node booted with; or holds no program and
+    only has to keep that list; or nothing is stored and nothing is
+    loaded; or the stored program did not compile at boot (the node came
+    up with nothing loaded), so the save is the way out. A repeated write
+    of the same list is let through only as a retry of the same save.
+    Otherwise it is 500 with `{"error": "the list was not saved
+    and nothing was changed: the stored program is not the one this node
+    is running, since a deploy did not fit or a save could not be
+    confirmed. Deploy a program that fits, or restart the node, then save
+    the list again"}`, nothing is written, and nothing stops: the program
+    keeps running. So a list save after a deploy that ran but did not fit
+    is refused, and after a save that landed unconfirmed too; a restart
+    (which loads what is stored) or a deploy that is kept lifts it. The
+    page shows the whole advice ("The Skipper did not take the map (HTTP
+    500): ..."). Tests: `helmsman-nodecore/tests/list_save_allowed.rs`,
+    `helmsman-nodesim` stand_in `list_save_rule::*` and
+    `control_port::a_save_that_landed_but_was_not_confirmed_is_said_and_holds_off_the_next_save`,
+    `node_map_tests::a_list_save_refused_for_the_stored_program_shows_all_its_advice`.
   - `GET /api/node` says why a program is stopped and whether that is
     `saved` (`stopped`: `why` is `asked`, `fault`, `unexpected_restart`,
     `recorded`, `doubt`, `map`, `not_loaded`, `save_failed` or
