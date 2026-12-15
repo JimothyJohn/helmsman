@@ -466,6 +466,17 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   answer: refuse it too
   answered: 2026-12-13
 
+- [ ] **Monitor: where should the "connection lost" notice go, so the Controls don't jump when the link comes back?** — On the box page's Monitor with a Skipper, a dropped link puts the reconnect notice (about 320 pt on a phone) at the top of the page, above the verdict and the Controls. While it shows, the Controls are inert (values are old). When the link returns, the notice goes and every control jumps up by its height, at the moment they become live again, so a tap then can land on the wrong row. The late-scan line, the first values and standing issues no longer move the Controls (fix/monitor-controls-still); this case was left out because each fix changes the layout you approved.
+  options: overlay — the notice floats over the top of the Monitor, nothing moves; it covers the verdict while shown, and the page needs scroll pass-through under it (tried: 7 tests encode the inline design, and the wheel/drag stopped scrolling under it) | below the Controls — nothing above them moves; the reconnect button sits lower on the page | keep as is — the Controls jump once when the link returns
+  recommend: below the Controls — simplest, no hit-testing tricks, and the verdict already says the link is down at the top
+  stakes: low
+  result: a link coming back does not move a control under a finger
+  est: 2h
+  difficulty: med
+  id: monitor-reconnect-notice-place
+  asked: 2026-12-15
+  by: session bf5e6fea
+
 - [ ] **Box: flush each deploy's snapshot to disk less often?** — crates/helmsman-plc/src/store.rs (~795) sets SQLite `synchronous=FULL` with WAL, so each deploy's commit fsyncs before the 200 reply (about 10-100 ms on an SD card). `synchronous=NORMAL` in WAL stays corruption-safe, but a power cut can lose the last commit.
   options: keep FULL — every deploy survives a power cut, costs about 10-100 ms per deploy | NORMAL — faster deploys, but the last deploy may be lost on a power cut (the program still runs; the box would boot the previous snapshot)
   recommend: keep FULL — a box on a plant can lose power, and a deploy that silently reverts at boot is worse than 100 ms
@@ -663,6 +674,14 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   audit: 2026-11-25 waits for Nick: the web console and the two firmware files.
 
 ## Next to build
+
+- [ ] **Skipper sequence model: "it scans a program on a list it was not compiled for"** — helmsman-nodecore `tests/sequence.rs` `whatever_happens_the_rule_holds` (proptest) failed on macOS CI (PR #797's run, 2026-12-15) with seed `cc 29d67a79078b9b99df58d32c7a5b47efac1d38344fbfb4a6ecfa8ff4760330d3`: record = None, ops start Ask(DeployMap), Go(Lands, 0), Go(Lands, 34), ... Ask(Stop), ... The node ends up scanning a loaded program whose list differs from the live list (RunState { stopped: false, recorded: Some(false), kept: true }). Reproduces at 1518aec2 (before this round's list-save change), so it is older. Either the firmware sequence lets a deploy of the map land while a program compiled for the old list keeps scanning (a real safety bug: outputs driven by the wrong channel map), or the test's model is wrong. Root-cause it with the seed (add the cc line to tests/sequence.proptest-regressions), red test first.
+  result: the seed passes, and the cause is written down (sequence bug fixed or model corrected)
+  est: 3h
+  difficulty: high
+  id: skipper-sequence-list-mismatch
+  asked: 2026-12-15
+  by: session bf5e6fea
 
 - [ ] **Describe: read the Agent's question aloud** — Nick, 2026-12-12: "eventually hear audio questions back". Decided in the same interview: after dictation, as its own card. Shape to build: where the microphone was used for the instruction (or a setting says so), a question card is spoken with the browser's own speech synthesis (`speechSynthesis`, voices that are local only: `SpeechSynthesisVoice.localService`), the question and its options; picking an answer stays a click or a key at first. Open before building: whether an answer may be spoken ("the second one") and how it is confirmed; whether it speaks only after a spoken instruction or always when on; where the on/off lives (crate::settings follows the person).
   depends: voice-dictation-first-listen
@@ -2187,15 +2206,6 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   id: features-steps-row-wording
   asked: 2026-12-14
   by: session bf5e6fea
-
-- [ ] **Monitor: the Controls jump under a finger when a line appears above them** — found while fixing the hmi_controls flakes (2026-12-15). Two things above the Controls change the page's height while someone is tapping: the scan card's "fill ran late just now: a scan started after its deadline" line, which comes on a late scan and goes a few seconds later, and the Monitor's cards growing when the Skipper's first values event lands after the Controls are already drawn (traced: the Controls moved 55 pt down in one frame, 0.1 s after they appeared). A tap made during the jump is lost (the tests saw "Set did not ask", a typed number going nowhere because the field never took the focus), and the question's Yes and No, once brought into view, were pushed out of it at 300-360 pt wide ("hmi no ... is not in view"). On a phone that is a missed press, or a press on the row that slid under the finger. The tests now hold both still (the first event comes with the stream's open, the stand-in's scan timing is reported on time), so nothing red pins this yet.
-  result: a line coming or going above the Controls does not move a control or an open question under a finger, or the page keeps the question in view after it
-  needs: a decision on the behaviour (keep the space for the late-scan line, put it below the Controls, or re-anchor the scroll), then a tester's red test with `HMI_SLOW_SKIPPER=1` or a scripted late scan
-  est: 3h
-  difficulty: med
-  id: monitor-controls-layout-jump
-  asked: 2026-12-15
-  by: session bf5e6fea (tester, hmi-controls-flakes)
 
 - [ ] **Describe: three wording nits left by the describe-wording review** — (1) a Stop while step k is being saved keeps step k's Undo; if that save then fails nothing reports it and the Undo is refused as "main.st was edited since", which is not why (same root as describe-stop-save-fails). (2) A refused Send (over 2000 characters, waits_for, held_elsewhere, gone) replaces the current outcome, so an Undo showing for the last change disappears (History still has it); and "An instruction is at most 2000 characters (2001 now)." should also say nothing was sent or changed. (3) The time-limit outcome reads "Main.st is unchanged: it timed out: the answer reached the time limit…", two colons in one sentence. FEATURES.md pins (2) and (3) as written: the tester changes those.
   result: each message says what happened and nothing more
