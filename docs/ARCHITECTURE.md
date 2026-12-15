@@ -1756,8 +1756,8 @@ and MCP (`POST /mcp`, below) (`api/`; contract in `tests/api.rs`). Endpoints are
   policy (below). A project deploy (`projects`, below) is an apply of
   the project's build, through the same path, by an engineer's session.
 - **The scan never waits on it.** The scheduler publishes a view (signal
-  values, module status and stats, `%Q`) at most every 100 ms with a
-  `try_lock`, dropping it if a reader holds the slot; the API reads only
+  values, module status and stats, `%Q`) every 100 ms on a fixed grid
+  with a `try_lock`, retried on the next scan if a reader holds the slot; the API reads only
   that, the catalog fixed at startup, the trace taps, and the snapshot
   store (its own SQLite connection, on API threads only). While the API
   runs the scan loop wakes at least every 100 ms to publish.

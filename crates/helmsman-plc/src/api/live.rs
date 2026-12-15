@@ -1,5 +1,5 @@
 //! What the scheduler hands the API: a published [`View`] of the box,
-//! replaced at most every [`Publisher::every`].
+//! replaced once every [`Publisher::every`] on average (a fixed grid).
 //!
 //! The scan thread owns the [`Runtime`] and locks the [`SignalTable`] for
 //! its tick; the API must never make it wait. So the API never touches
@@ -115,7 +115,8 @@ impl Live {
     }
 }
 
-/// Scheduler side: builds and offers views at most every `every`.
+/// Scheduler side: builds and offers a view each `every` on a fixed grid
+/// (a late one shortens the next gap; a stall restarts the grid, no burst).
 #[derive(Debug)]
 pub struct Publisher {
     live: Arc<Live>,
