@@ -67,9 +67,18 @@ pub(super) fn mark(ctx: &Ctx, mut body: Json) -> Json {
     let Some(forces) = &ctx.forces else {
         return body;
     };
+    // The set once, not once per signal (`is_forced` copies it each call).
+    let held: Vec<String> = forces
+        .list()
+        .iter()
+        .filter_map(|f| match &f.point {
+            Point::Signal(s) => Some(s.to_ascii_lowercase()),
+            Point::Address(_) => None,
+        })
+        .collect();
     let mark_one = |s: &mut Json| {
         if let Some(name) = s["name"].as_str() {
-            let on = forces.is_forced(name);
+            let on = held.iter().any(|h| h.eq_ignore_ascii_case(name));
             s["forced"] = json!(on);
         }
     };

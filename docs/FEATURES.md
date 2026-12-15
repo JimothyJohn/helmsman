@@ -84,6 +84,34 @@ it has no row above and no journey: the box's side of it is the rows it
 uses (`deploy`, `health`, `history`, `projects`). The canvas's own tests
 walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
 
+- **Find a name on the diagram** (Nick, 2026-12-14; the playground and the
+  box's page both). Ctrl F (Cmd F on a Mac) with the pointer over the
+  diagram and no text field holding the keyboard, or the magnifier left of
+  the diagram's corner controls, opens a find box over the diagram's top
+  right; in the Code tab's editor, in the Describe box, with the pointer on
+  the code or off the page, Ctrl F is the code's Find as before, and in the
+  diagram's find box it keeps the keyboard there. It looks for names only: a
+  variable, an input, an output or a function block instance, in any case and
+  anywhere in the name; a block's type, a literal and a comment never match,
+  and neither does a name inside a function block's own diagram (only the
+  diagram on screen is searched). "ab" switches to whole words (off to
+  begin with). The box says "N of M", or "No matches" with nothing moved;
+  under it a short list of the matches, each with its kind (input, output,
+  variable, block instance), in program order. Typing a query, Enter or
+  Shift Enter (next, previous, wrapping), the arrow buttons and a click on a
+  row make a match current: its view glides until it is in frame (never
+  closer than the zoom it had), it is picked and lit exactly as a click on
+  that block lights it (what drives it and what it feeds; the rest dimmed),
+  and the other matches are outlined faintly. Esc, or the close button,
+  shuts the box and leaves the current match picked. Tab reaches the
+  magnifier and every control of the box, and Enter or Space presses it;
+  Enter in the box steps and never presses a row or button the mouse last
+  clicked. The box stays on the diagram and the panels keep their width.
+  Tests: helmsman-canvas `ui_tests/diagram_find.rs` (the routing of Ctrl F,
+  the magnifier, what matches, the count and the steps, the pick and its
+  light against a click, the framing, the marks, Esc, the list rows, the
+  keyboard path to each control, the panels' width, and the box's page) and
+  `ui_tests/multi_select.rs` (`escape_belongs_to_a_menu_or_the_find_box_first`).
 - **Names as you type** (Nick, 2026-12-13). Describe tab: click the box
   and type two or more letters of a name in the project (`he` for
   `heater`, `lim` for `heat_limit`): a list of the names that hold those
@@ -99,6 +127,38 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   tab's editor does the same with its list below the caret; there Enter
   is a newline and Tab indents while no list is open. A name taken in the
   editor is an edit like any typed one. Neither list widens a side panel.
+
+- **The playground's trend folds its signals by device, as the box's
+  does** (Nick, 2026-12-14: "I want them to be collapsed so they don't
+  take up so much room"). The simulation's Trend (`tab:trend`, the
+  bottom panel): above the lanes, after the "Signals" heading, the
+  program's inputs and outputs start folded into one button a group
+  (`trend group <device>`, the device lowercased): one per device of the
+  project's io.map with a point of the program on it, in io.map's
+  device order, then Simulated (no line, the box's own channels, the
+  screen, `sim`), then Other (another module's output). A device with
+  no point of the program has no button. A button reads `▸ zeta 2`, and
+  `(n on)` after the count when n of its signals are pinned (`▾` while
+  open). A click opens the group and shows its signals as chips (`pin
+  <name>`), and only its own; a click on a chip pins it to the trend or
+  takes it off, at most six, the engineer's own pins kept at the cap; a
+  second click on the button folds it again and leaves the lanes. A
+  point assigned to a device's channel leaves Simulated for that
+  device's group. Folded, a 40-signal program's picker is one row. The
+  picker never takes more than a third of the panel, open or folded, as
+  the old row of chips did (decided 2026-12-14: Nick asked for less
+  room). With a group open, the row of device buttons is its first row;
+  the signals that do not fit in the whole rows left are reached by
+  scrolling the picker (`trend signals`), and a chip is never cut. The
+  panel and the side panels keep their size, and the plot never has
+  less than the old rows of chips left it (104.2 pt at the default
+  size). The box page's Trend and Monitor use
+  the same picker on the box's signals. Tests: helmsman-canvas
+  `ui_tests/sim_trend.rs`, `ui_tests/sim_trend_groups.rs` (the grouping,
+  `signal_picker::designated_groups`, with a property test),
+  `ui_tests/assign.rs`
+  `the_trend_picker_moves_an_assigned_point_from_simulated_to_its_device`,
+  and the box's in `ui_tests/box_trend.rs`.
 
 - **A described change is held.** Describe tab, type an instruction,
   Send (Enter). A checked answer is not written: the tab shows the
@@ -329,6 +389,45 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   `design_page_tests::a_design_batch_*`,
   `ui_tests::show_changes::exactly_eight_*`,
   `ui_tests::show_changes::past_the_cap_*`.
+- **Describe and deploy messages say what happened** (the cards of
+  2026-12-14, CLAUDE.md "Errors a user meets"). Describe tab, on a box:
+  a Stop that lands after the plan's last step was applied ends the plan
+  like a normal finish ("All 3 steps applied. Step 3 of 3: ...", not
+  red, the instruction not put back in the box); a Stop earlier says the
+  steps after it were not asked for, and the step just written keeps its
+  Undo (refused, as Undo always is, once the file was edited since). Only
+  a Stop keeps it: a plan that ends because the open project changed or
+  went away offers none. A reason cut for the head ends in one ellipsis,
+  never an ellipsis and a period. A step or an instruction that
+  reaches the box's limit of turns says "It reached the most
+  back-and-forth one answer may take (24 rounds) before it was
+  finished." (never "relay" or "model turns"); one instruction that
+  reaches the time limit says "{file} is unchanged: it timed out: the
+  answer reached the time limit before it was finished. Send the
+  instruction again." (never the box's "send another message"). Under
+  a head ending "N checks did not pass:" only the failed checks are
+  listed; the "Not done: step k" lines are in Messages and counted in
+  "more". A plan's per-step end whose reason is long keeps its advice
+  ("The steps applied are kept... Send the instruction again for the
+  rest."); the whole reason is in Messages as "Why step k was not done:
+  ...". Deploy: a program whose OUTPUT has no signal is refused by the
+  box as "output port o: no signal of that name" and the page says
+  "Output o has no signal on this box: assign each to a device output
+  channel (Assign to device I/O in the I/O tab), or check that the name
+  matches its io.map row, then deploy again."; an input says "Input"
+  as before, and a refusal naming both says each in its own sentence.
+  Send with an instruction the page refuses (over 2000 characters, and
+  the other refusals but an empty box) is gray but takes a click, by
+  pointer, Enter in the box, or Tab to Send then Enter or Space; it says
+  why in the tab ("An instruction is at most 2000 characters (2001
+  now).") and sends and changes nothing. Tests:
+  `box_projects_tests::describe_wording_tests`,
+  `ui_tests::send_states::a_click_on_send_with_an_instruction_over_2000_*`,
+  `ui_tests::send_states::enter_in_the_box_with_an_instruction_over_2000_*`,
+  `ui_tests::send_states::tab_onto_send_then_enter_or_space_*`,
+  `ui_tests::send_states::an_instruction_of_exactly_2000_*`,
+  `helmsman-plc` `tests/signals.rs` (an unbound output is
+  `BindError::UnknownOutput`).
 - **The wait is one line and the most it should take** (Nick,
   2026-12-04: "The user purely is curious as to how long its currently
   expected to take ... a high end pessimistic view"). Describe tab, Send
@@ -816,6 +915,24 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
     own I/O list first (which restarts the Skipper). Not used: left out
     with a note, its line kept in io.map as it was. The page never turns a
     project's real line into a `sim` line (Deploy or a Describe Apply).
+  - A hand-written EtherNet/IP device line with `profile=moxa-e1213`
+    (not only a library `device:` line) is checked against that profile
+    before a deploy to a Skipper (Nick, 2026-12-13, card
+    `handwritten-profile-channel-check`): an input at `di:12` or beyond
+    and an output at `do:8` or beyond (`di:0` to `di:11`, `do:0` to
+    `do:7` are the E1213's) is refused by name, naming the point, its
+    device and channel and the last one the profile has, on one of the
+    Skipper's own devices and on a new one of the project, used or not;
+    a `profile=` there is not (`moxa-e12l3`) is refused naming the
+    device and the one built in, saying nothing was sent and to fix the
+    `profile=` on the device line. Nothing is sent, io.map is as it was,
+    and a project saved with such a typo still opens (the refusal comes
+    at Deploy). A line with no profile (raw assembly, Modbus) is not
+    checked against one. The box and a Skipper refuse the same lines on
+    their own. Tests: the last nine in `skipper_map_tests` (from
+    `a_point_past_the_profiles_channels_is_refused_by_name_on_either_layout`),
+    `wrong_device_tests::profile_channel_tests`, and the stand-in's
+    `deploy_with_list`.
   - A program with a located address (`%QX0.0`, `%IX0.0`, with or without
     AT; not in a comment or a string) is refused, naming the address, when
     the list to send lays out the project's points otherwise than its own
@@ -906,6 +1023,27 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   `*unreadable_slots*`). A program that starts
   by itself when the power comes back (autostart, approved by an engineer)
   is card `skipper-autostart`, not built.
+  - **A list save is taken only when flash holds what runs** (card
+    `skipper-list-save-stateless-rule`, Nick, 2026-12-13). `PUT
+    /api/io_map` is taken when flash holds the loaded program (same name
+    and source) on the list the node booted with; or holds no program and
+    only has to keep that list; or nothing is stored and nothing is
+    loaded; or the stored program did not compile at boot (the node came
+    up with nothing loaded), so the save is the way out. A repeated write
+    of the same list is let through only as a retry of the same save.
+    Otherwise it is 500 with `{"error": "the list was not saved
+    and nothing was changed: the stored program is not the one this node
+    is running, since a deploy did not fit or a save could not be
+    confirmed. Deploy a program that fits, or restart the node, then save
+    the list again"}`, nothing is written, and nothing stops: the program
+    keeps running. So a list save after a deploy that ran but did not fit
+    is refused, and after a save that landed unconfirmed too; a restart
+    (which loads what is stored) or a deploy that is kept lifts it. The
+    page shows the whole advice ("The Skipper did not take the map (HTTP
+    500): ..."). Tests: `helmsman-nodecore/tests/list_save_allowed.rs`,
+    `helmsman-nodesim` stand_in `list_save_rule::*` and
+    `control_port::a_save_that_landed_but_was_not_confirmed_is_said_and_holds_off_the_next_save`,
+    `node_map_tests::a_list_save_refused_for_the_stored_program_shows_all_its_advice`.
   - `GET /api/node` says why a program is stopped and whether that is
     `saved` (`stopped`: `why` is `asked`, `fault`, `unexpected_restart`,
     `recorded`, `doubt`, `map`, `not_loaded`, `save_failed` or

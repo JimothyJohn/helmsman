@@ -42,8 +42,8 @@ pub struct Runner {
     before: Option<(String, String)>,
     /// The list text stored when this boot loaded its list.
     boot_list: String,
-    /// A request's frame write failed since the last Restore.
-    frame_failed: bool,
+    /// The list save whose first write passed the list-save rule.
+    rule_passed: Option<Ticket>,
 }
 
 /// What the request with this ticket carries (node.rs:1169-1172).
@@ -64,6 +64,7 @@ const fn step_word(step: Next) -> &'static str {
 impl Runner {
     #[must_use]
     pub fn new(sim: Arc<Sim>, boot: Arc<Boot>, boot_list: String) -> Self {
+        boot.with(|live| live.boot_list.clone_from(&boot_list));
         Self {
             sim,
             boot,
@@ -73,7 +74,7 @@ impl Runner {
             waiting: None,
             before: None,
             boot_list,
-            frame_failed: false,
+            rule_passed: None,
         }
     }
 
@@ -260,7 +261,6 @@ impl Runner {
             )
         });
         self.before = (!old_source.trim().is_empty()).then(|| (old_name, old_source.clone()));
-        self.frame_failed = false;
         self.unload();
         let fits = || {
             if record::fits(&name, &source, &map_text).is_ok() {
@@ -316,10 +316,8 @@ impl Runner {
     fn restore(&mut self, flash: &Flash) -> Done {
         self.unload();
         let before = self.before.take();
-        let failed = std::mem::take(&mut self.frame_failed);
         let Some((name, source)) = before else {
             self.boot.with(|live| {
-                live.diverged |= failed;
                 live.module.state = None;
                 live.module.name.clear();
                 live.module.source.clear();
@@ -333,9 +331,6 @@ impl Runner {
         let kept = stored
             .as_ref()
             .is_some_and(|s| s.name == name && s.source == source && s.map == self.boot_list);
-        if failed && !kept {
-            self.boot.with(|live| live.diverged = true);
-        }
         if let Ok(p) = compile(&source, SIZES) {
             self.load(p);
             self.boot.with(|live| {
@@ -357,6 +352,21 @@ impl Runner {
         }
     }
 
+    /// The stateless rule for a list save ([`record::list_save_allowed`]):
+    /// flash holds the loaded program on the list this boot runs on.
+    fn list_save_allowed(&self, stored: Option<&record::Stored>) -> bool {
+        self.boot.with(|live| {
+            let loaded = (!live.module.source.trim().is_empty())
+                .then_some((live.module.name.as_str(), live.module.source.as_str()));
+            record::list_save_ok(
+                stored,
+                loaded,
+                &self.boot_list,
+                live.map_error.is_some() || live.boot_uncompiled,
+            )
+        })
+    }
+
     /// node.rs:1061-1132. The save fault of the test tool goes to a list
     /// frame and a deploy-with-list frame, never to a flag or a plain
     /// deploy's frame.
@@ -365,15 +375,23 @@ impl Runner {
             What::Stored => None,
             What::Deploy(t) | What::Map(t) | What::DeployMap(t) => self.boot.with(|live| job(live, t)),
         };
-        let before = flash.program().map(|p| (p.slot, p.seq));
-        let diverged = self.boot.with(|live| live.diverged);
         let sim = Arc::clone(&self.sim);
         let fault = || sim.save_write_fault();
-        let result = match (what, j) {
-            (What::Map(_), _) if diverged => {
-                self.boot.with(|live| live.list_refused = true);
-                Err(StoreError::Flash)
+        // The rule is judged on a request's first write; the same frame
+        // written again (its read-back was uncertain) is not judged anew,
+        // for flash then holds the list the first write passed.
+        let refuse = match what {
+            What::Map(t) if self.rule_passed != Some(t) => {
+                let ok = self.list_save_allowed(flash.program());
+                if ok {
+                    self.rule_passed = Some(t);
+                }
+                !ok
             }
+            _ => false,
+        };
+        let result = match (what, j) {
+            (What::Map(_), _) if refuse => Err(StoreError::Flash),
             (What::Stored, _) => flash.write_flag(stopped),
             (What::Deploy(_), Some(Job::Deploy { name, source })) => {
                 flash.write_record(&name, &source, &self.boot_list, stopped, || None)
@@ -393,22 +411,12 @@ impl Runner {
             .filter(|p| p.map == self.boot_list)
             .map(|p| (p.name.clone(), p.source.clone()));
         let loaded = self.program.is_some();
-        let changed = flash.program().map(|p| (p.slot, p.seq)) != before;
         let kept = self.boot.with(|live| {
-            let kept = loaded
+            loaded
                 && stored
                     .as_ref()
-                    .is_some_and(|(n, src)| *n == live.module.name && *src == live.module.source);
-            if result.is_err() && changed && !kept {
-                live.diverged = true;
-            } else if result.is_ok() && kept {
-                live.diverged = false;
-            }
-            kept
+                    .is_some_and(|(n, src)| *n == live.module.name && *src == live.module.source)
         });
-        if result.is_err() && !matches!(what, What::Stored) {
-            self.frame_failed = true;
-        }
         OnFlash {
             ok: result.is_ok(),
             recorded,

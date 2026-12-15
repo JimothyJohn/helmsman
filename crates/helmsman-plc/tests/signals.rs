@@ -392,6 +392,21 @@ END_PROGRAM";
     assert_eq!(table.command(speed), Some(Value::Real(0.0)), "default safe");
 }
 
+/// What the box says of a port with no signal names its direction, so the
+/// page can tell an output from an input (the card
+/// deploy-refusal-names-direction).
+#[test]
+fn a_port_with_no_signal_is_said_as_an_input_or_an_output() {
+    assert_eq!(
+        BindError::UnknownSignal("NOPE".into()).to_string(),
+        "port NOPE: no signal of that name"
+    );
+    assert_eq!(
+        BindError::UnknownOutput("NOPE".into()).to_string(),
+        "output port NOPE: no signal of that name"
+    );
+}
+
 #[test]
 fn ports_that_do_not_fit_the_map_are_refused() {
     let sim = rio();
@@ -400,6 +415,10 @@ fn ports_that_do_not_fit_the_map_are_refused() {
         (
             "PROGRAM p VAR_INPUT nope : BOOL; END_VAR END_PROGRAM",
             BindError::UnknownSignal("NOPE".into()),
+        ),
+        (
+            "PROGRAM p VAR_OUTPUT nothing_here : BOOL; END_VAR END_PROGRAM",
+            BindError::UnknownOutput("NOTHING_HERE".into()),
         ),
         (
             "PROGRAM p VAR_OUTPUT start : BOOL; END_VAR END_PROGRAM",

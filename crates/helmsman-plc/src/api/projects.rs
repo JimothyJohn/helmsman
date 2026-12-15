@@ -703,8 +703,12 @@ fn tests_json(s: &spec::Settings) -> Json {
 }
 
 /// Project `name`'s requirement tests, run (`helmsman_iec::spec`), or
-/// why they could not be (the status, body and audit detail).
-fn run_tests(ctx: &Ctx, name: &str) -> Result<Vec<spec::Verdict>, (u16, Json, String)> {
+/// why they could not be (the status, body and audit detail). `reuse`:
+/// take the verdicts of a run of exactly these files at exactly these
+/// settings from the last [`REUSE`], if there was one (`POST .../tests`
+/// ran them just before a deploy); a run is deterministic in both, so
+/// anything that differs runs them again.
+fn run_tests(ctx: &Ctx, name: &str, reuse: bool) -> Result<Vec<spec::Verdict>, (u16, Json, String)> {
     let Some(p) = &ctx.projects else {
         return Err((
             404,
@@ -719,8 +723,17 @@ fn run_tests(ctx: &Ctx, name: &str) -> Result<Vec<spec::Verdict>, (u16, Json, St
             r.why.clone(),
         )
     })?;
-    Ok(check::run_tests(&files, test_settings(ctx)))
+    let settings = test_settings(ctx);
+    if reuse && let Some(v) = ctx.reuse_test_run(name, &files, settings, REUSE) {
+        return Ok(v);
+    }
+    let verdicts = check::run_tests(&files, settings);
+    ctx.keep_test_run(name, files, settings, verdicts.clone());
+    Ok(verdicts)
 }
+
+/// How long a finished test run may stand in for a deploy's own.
+const REUSE: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// One test's result. `state` is `passed`, `failed` or `untested` (no
 /// test yet: the requirement is written down and nothing checks it; not
@@ -743,7 +756,7 @@ pub(super) fn verdict_json(v: &spec::Verdict) -> Json {
 /// ones. Nothing changes.
 fn tests(req: &Request, ctx: &Ctx, name: &str) -> Response {
     let what = format!("project {}", clean(name));
-    match run_tests(ctx, name) {
+    match run_tests(ctx, name, false) {
         Ok(v) => {
             let red = spec::red(&v);
             let untested = v.iter().filter(|v| v.untested()).count();
@@ -769,7 +782,7 @@ fn tests(req: &Request, ctx: &Ctx, name: &str) -> Response {
 /// warn): the lines go into the deploy's answer and the audit trail. `Err`
 /// only when the project cannot be read.
 pub(super) fn red_tests(ctx: &Ctx, name: &str) -> Result<Vec<String>, (u16, Json, String)> {
-    Ok(spec::red(&run_tests(ctx, name)?))
+    Ok(spec::red(&run_tests(ctx, name, true)?))
 }
 
 /// Project `name` built against what runs: its change set, or the status,
