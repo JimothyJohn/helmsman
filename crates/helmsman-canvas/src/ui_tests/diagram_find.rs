@@ -454,14 +454,13 @@ fn the_magnifier_is_reached_and_pressed_from_the_keyboard() {
         for _ in 0..80 {
             h.held_key(Modifiers::SHIFT, Key::Tab);
             h.frame(vec![]);
-            if let Some(id) = h.ctx.memory(egui::Memory::focused) {
-                if h.ctx
+            if let Some(id) = h.ctx.memory(egui::Memory::focused)
+                && h.ctx
                     .read_response(id)
                     .is_some_and(|r| r.rect.contains(target.center()))
-                {
-                    on = true;
-                    break;
-                }
+            {
+                on = true;
+                break;
             }
         }
         assert!(on, "{key:?}: Shift Tab reaches the magnifier");
@@ -502,13 +501,16 @@ fn every_kind_of_name_matches_and_says_what_it_is() {
             .find(|(_, n, _)| n.eq_ignore_ascii_case(name))
             .unwrap_or_else(|| panic!("{q}: no match for {name}: {:?}", h.matches()));
         assert_eq!(hit.2, what, "{q}");
-        // The row says it too.
+        // The row says it too: the name and its kind, in one text or in
+        // two side by side.
+        let w = h.words();
+        let n = name.to_ascii_lowercase();
         assert!(
-            h.words().iter().any(|w| w
-                .to_ascii_lowercase()
-                .contains(name.to_ascii_lowercase().as_str())
-                && w.ends_with(what)),
-            "{q}: the list names {name} and its kind {what}"
+            w.iter()
+                .any(|x| x.to_ascii_lowercase().contains(&n) && x.ends_with(what))
+                || w.windows(2)
+                    .any(|p| p[0].eq_ignore_ascii_case(name) && p[1] == what),
+            "{q}: the list names {name} and its kind {what}: {w:?}"
         );
     }
 }
@@ -1056,10 +1058,10 @@ fn the_keyboard_reaches_every_control_of_the_box_and_leaves_it_by_escape() {
     for _ in 0..24 {
         h.key(Modifiers::NONE, Key::Tab);
         h.frame(vec![]);
-        if let Some(k) = h.focused_find_control() {
-            if !seen.contains(&k) {
-                seen.push(k);
-            }
+        if let Some(k) = h.focused_find_control()
+            && !seen.contains(&k)
+        {
+            seen.push(k);
         }
     }
     for k in [
