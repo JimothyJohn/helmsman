@@ -5,7 +5,7 @@
 
 use serde_json::json;
 
-use crate::fixtures::{MAP, MAP_2, OTHER, PRESS, padded};
+use crate::fixtures::{BROKEN, MAP, MAP_2, OTHER, PRESS, padded};
 use crate::harness::Start;
 
 /// The words of the refusal, whole.
@@ -100,4 +100,30 @@ fn list_saves_one_after_another_are_each_taken() {
     sim.save(MAP_2);
     assert_eq!(sim.map_text(), MAP_2);
     assert_eq!(sim.source("press"), PRESS);
+}
+
+#[test]
+fn a_list_save_is_taken_when_the_stored_program_no_longer_compiles_at_boot() {
+    // Nothing is loaded because flash holds a program that does not
+    // compile: the list save is the way out, so it is let through.
+    let sim = Start::with(MAP, ("press", BROKEN)).start();
+    assert_eq!(sim.stopped()["why"], "not_loaded");
+    sim.save(MAP_2);
+    assert_eq!(sim.map_text(), MAP_2);
+    sim.power_cycle();
+    assert_eq!(sim.map_text(), MAP_2, "the list is what is stored");
+    assert_eq!(sim.stopped()["why"], "not_loaded", "the stored program is left as it was");
+    // And a second save is taken too.
+    sim.save(MAP);
+    assert_eq!(sim.map_text(), MAP);
+}
+
+#[test]
+fn a_first_save_of_the_list_flash_already_holds_is_refused_while_the_program_differs() {
+    let sim = after_a_deploy_that_did_not_fit();
+    sim.pass_check(MAP);
+    let r = sim.put_map(MAP);
+    assert_eq!(r.status, 500, "{}", r.text());
+    assert_eq!(r.json(), json!({ "error": NOT_LOADED }));
+    assert_eq!(sim.state()["run"], "running");
 }

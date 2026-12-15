@@ -911,7 +911,10 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
     /api/io_map` is taken when flash holds the loaded program (same name
     and source) on the list the node booted with; or holds no program and
     only has to keep that list; or nothing is stored and nothing is
-    loaded. Otherwise it is 500 with `{"error": "the list was not saved
+    loaded; or the stored program did not compile at boot (the node came
+    up with nothing loaded), so the save is the way out. A repeated write
+    of the same list is let through only as a retry of the same save.
+    Otherwise it is 500 with `{"error": "the list was not saved
     and nothing was changed: the stored program is not the one this node
     is running, since a deploy did not fit or a save could not be
     confirmed. Deploy a program that fits, or restart the node, then save
