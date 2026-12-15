@@ -4381,8 +4381,6 @@ mod zoom_fold;
 
 #[path = "st_find.rs"]
 mod find_box;
-#[cfg_attr(not(test), allow(unused_imports))]
-pub use find_box::find_box_id;
 
 #[cfg(test)]
 mod hold_tests {

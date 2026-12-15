@@ -1524,7 +1524,7 @@ impl App {
                 // The diagram's own find when the diagram has the keyboard
                 // or the pointer, else the code's.
                 let on_diagram = self.find_goes_to_diagram(ctx)
-                    && self.diagram_workspace().is_some_and(|w| w.find_on_diagram());
+                    && self.diagram_workspace().is_some_and(super::projects::Workspace::find_on_diagram);
                 if !on_diagram {
                     self.chrome.show_code();
                     crate::find::Find::open(&mut self.chrome.find);
