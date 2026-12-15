@@ -872,7 +872,7 @@ fn signal_by_name<'a>(signals: &'a Json, name: &str) -> &'a Json {
 }
 
 #[test]
-fn the_values_stream_sends_an_event_about_every_hundred_ms_with_no_seq_skipped() {
+fn the_values_stream_sends_an_event_about_every_hundred_ms_in_seq_order() {
     let b = BoxProc::start();
     let mut s = b.events();
     let mut events = Vec::new();
@@ -884,11 +884,35 @@ fn the_values_stream_sends_an_event_about_every_hundred_ms_with_no_seq_skipped()
         );
     }
     assert!(events.len() >= 20, "only {} events in 4 s", events.len());
-    // No sequence number skipped or repeated.
-    for w in events.windows(2) {
-        let (a, c) = (w[0].1["seq"].as_u64().unwrap(), w[1].1["seq"].as_u64().unwrap());
-        assert_eq!(c, a + 1, "seq {a} then {c}");
+    // `seq` counts the box's publications (a refused one uses up no number:
+    // api::live's own tests pin that). The stream sends the newest view each
+    // time it wakes, so a stream thread held up past a publication period
+    // (a slow client, or a machine running the suite six times at once)
+    // goes from seq n to n + 2 by design; the 700 ms hole allowed below
+    // would be impossible otherwise. So: never repeated or backwards, each
+    // event published after the last, and a skip the exception: most
+    // events are the very next publication.
+    let seqs: Vec<(u64, u64)> = events
+        .iter()
+        .map(|(_, e)| (e["seq"].as_u64().unwrap(), e["at_ms"].as_u64().unwrap()))
+        .collect();
+    let mut steps: Vec<u64> = Vec::new();
+    for w in seqs.windows(2) {
+        let ((a, at_a), (c, at_c)) = (w[0], w[1]);
+        assert!(c > a, "seq {a} then {c}: (seq, at_ms) {seqs:?}");
+        assert!(
+            at_c > at_a,
+            "seq {c} published at {at_c} ms, not after seq {a} at {at_a} ms"
+        );
+        steps.push(c - a);
     }
+    steps.sort_unstable();
+    let skips = steps.iter().filter(|&&s| s > 1).count();
+    assert!(
+        steps[steps.len() / 2] == 1 && skips * 4 <= steps.len(),
+        "{skips} of {} events skipped a publication: (seq, at_ms) {seqs:?}",
+        steps.len()
+    );
     // Spacing: the median near 100 ms (the old stream was 250 ms) and no
     // long hole, with room for a loaded machine.
     let mut gaps: Vec<Duration> = events.windows(2).map(|w| w[1].0 - w[0].0).collect();
@@ -1094,5 +1118,10 @@ fn two_streams_see_the_same_event_and_a_closed_one_does_not_stall_the_other() {
     drop(two);
     let (_, n1) = one.values(Duration::from_secs(5)).unwrap();
     let (_, n2) = one.values(Duration::from_secs(5)).unwrap();
-    assert_eq!(n2["seq"].as_u64().unwrap(), n1["seq"].as_u64().unwrap() + 1);
+    // The survivor keeps getting newer views. Not necessarily the very next
+    // publication: the stream sends the newest view when it wakes, and a
+    // loaded machine can hold it past a publication period (see
+    // the_values_stream_sends_an_event_about_every_hundred_ms_in_seq_order).
+    let (s1, s2) = (n1["seq"].as_u64().unwrap(), n2["seq"].as_u64().unwrap());
+    assert!(s2 > s1, "seq {s1} then {s2} after the other stream closed");
 }
