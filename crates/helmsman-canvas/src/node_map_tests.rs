@@ -553,29 +553,37 @@ fn a_check_already_running_is_watched_not_started_again() {
 // ---- time ----
 
 #[test]
-fn the_check_is_read_once_a_second_one_at_a_time_and_given_up_after_two_minutes() {
+fn the_check_is_read_quickly_at_first_then_once_a_second_one_at_a_time_and_given_up_after_two_minutes() {
     let mut ui = NodeMapUi::default();
     ui.set_context(true, true, Some("a\n"));
     ui.edit(MAP.into());
     ui.check();
     ui.take_requests();
     ui.answer(NodeOp::Check, 202, "{\"checking\":true}");
+    let running = json!({"state":"running","text":MAP,"devices":[]}).to_string();
     ui.tick(100.0);
     assert_eq!(ui.take_requests().len(), 1, "the first read at once");
     ui.tick(101.5);
     assert!(ui.take_requests().is_empty(), "the last read has not come back");
-    ui.answer(
-        NodeOp::Poll,
-        200,
-        &json!({"state":"running","text":MAP,"devices":[]}).to_string(),
-    );
+    ui.answer(NodeOp::Poll, 200, &running);
+    // The quick pace: a quarter second, not before.
+    ui.tick(100.125);
+    assert!(ui.take_requests().is_empty(), "not twice inside a quarter second");
+    ui.tick(100.25);
+    assert_eq!(ui.take_requests().len(), 1, "a quarter second after the last");
     ui.tick(100.5);
-    assert!(ui.take_requests().is_empty(), "not twice in a second");
-    ui.tick(101.0);
-    assert_eq!(ui.take_requests().len(), 1);
-    // A read that fails is tried again, until the deadline.
+    assert!(ui.take_requests().is_empty(), "one at a time while a read is out");
+    ui.answer(NodeOp::Poll, 200, &running);
+    ui.tick(100.5);
+    assert_eq!(ui.take_requests().len(), 1, "and again a quarter second on");
+    // A read that fails is tried again at the same pace.
     ui.answer(NodeOp::Poll, 0, "no route");
-    ui.tick(102.0);
+    ui.tick(100.625);
+    assert!(
+        ui.take_requests().is_empty(),
+        "not yet, a failed read is paced too"
+    );
+    ui.tick(100.75);
     assert_eq!(ui.take_requests().len(), 1);
     // The result of an earlier text, read while this one's starts, is not shown.
     ui.answer(
@@ -584,6 +592,30 @@ fn the_check_is_read_once_a_second_one_at_a_time_and_given_up_after_two_minutes(
         &json!({"state":"done","text":"old\n","devices":[]}).to_string(),
     );
     assert!(ui.waiting() && ui.report().is_some_and(|r| r.text == MAP));
+    // Still quick just inside the ten seconds.
+    ui.tick(109.5);
+    assert_eq!(ui.take_requests().len(), 1);
+    ui.answer(NodeOp::Poll, 200, &running);
+    ui.tick(109.75);
+    assert_eq!(ui.take_requests().len(), 1, "quick at 9.75 s");
+    ui.answer(NodeOp::Poll, 200, &running);
+    // From ten seconds on: once a second.
+    ui.tick(110.0);
+    assert!(ui.take_requests().is_empty(), "slow after ten seconds");
+    ui.tick(110.5);
+    assert!(ui.take_requests().is_empty(), "nothing before the second is up");
+    ui.tick(110.75);
+    assert_eq!(ui.take_requests().len(), 1, "a second after the last");
+    ui.tick(112.0);
+    assert!(
+        ui.take_requests().is_empty(),
+        "one at a time in the slow pace too"
+    );
+    ui.answer(NodeOp::Poll, 200, &running);
+    ui.tick(111.0);
+    assert!(ui.take_requests().is_empty(), "not twice in a second");
+    ui.tick(111.75);
+    assert_eq!(ui.take_requests().len(), 1);
     ui.tick(100.0 + 121.0);
     assert!(!ui.waiting(), "given up");
     assert!(ui.note_text().unwrap().contains("did not finish"));
