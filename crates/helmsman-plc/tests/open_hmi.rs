@@ -274,6 +274,9 @@ impl std::fmt::Display for Resp {
     }
 }
 
+/// A header value [`raw`] leaves out: `("Host", OMIT)` sends no `Host`.
+const OMIT: &str = "\0omit";
+
 /// One request, raw. `Host` is the address the connection reaches unless
 /// `headers` names one; a JSON `Content-Type` unless `headers` names one.
 fn raw(addr: SocketAddr, method: &str, path: &str, headers: &[(&str, &str)], body: &[u8]) -> Resp {
@@ -287,7 +290,7 @@ fn raw(addr: SocketAddr, method: &str, path: &str, headers: &[(&str, &str)], bod
     {
         head.push_str("Content-Type: application/json\r\n");
     }
-    for (k, v) in headers {
+    for (k, v) in headers.iter().filter(|(_, v)| *v != OMIT) {
         let _ = write!(head, "{k}: {v}\r\n");
     }
     let _ = write!(
@@ -1089,7 +1092,7 @@ fn a_web_page_that_is_not_the_boxs_own_is_refused_and_reads_nothing() {
 }
 
 #[test]
-fn the_boxs_own_page_is_answered_and_a_script_is_not_asked() {
+fn the_boxs_own_page_and_a_script_by_the_boxs_address_are_answered() {
     let site = Site::new();
     let b = site.start();
     b.turn_on();
@@ -1124,15 +1127,30 @@ fn the_boxs_own_page_is_answered_and_a_script_is_not_asked() {
         b"{\"value\":9}",
     );
     assert_eq!(r.status, 200, "the page at localhost on the box itself: {r}");
-    // A script: neither header, any Host, no proof asked.
-    let r = raw(
-        b.addr,
-        "PUT",
-        "/api/hmi/values/conveyor/batch",
-        &[("Host", "anything")],
-        b"{\"value\":10}",
-    );
-    assert_eq!(r.status, 200, "a script sends no Origin and is not asked: {r}");
+    // A script or a screen: no Origin, no Referer, no proof asked, by the
+    // box's address (an IP literal equal to it, any port) or localhost.
+    for (i, h) in [
+        host.clone(),
+        "127.0.0.1".to_string(),
+        "127.0.0.1:1".to_string(),
+        "localhost:1".to_string(),
+        host.clone(),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let body = json!({ "value": 6 + i }).to_string();
+        let r = raw(
+            b.addr,
+            "PUT",
+            "/api/hmi/values/conveyor/batch",
+            &[("Host", h.as_str())],
+            body.as_bytes(),
+        );
+        assert_eq!(r.status, 200, "a script by the box's address, Host {h}: {r}");
+        let r = raw(b.addr, "GET", "/api/hmi", &[("Host", h.as_str())], b"");
+        assert_eq!(r.status, 200, "a script's read, Host {h}: {r}");
+    }
     let r = raw(b.addr, "POST", "/api/hmi/modules/counter/stop", &page, b"{}");
     assert_eq!(r.status, 200, "Stop from the box's own page: {r}");
     b.wait_state("counter", "stopped");
@@ -1369,4 +1387,72 @@ fn a_foreign_page_cannot_turn_it_on_with_an_engineers_cookie() {
     let r = raw(b.addr, "PUT", "/api/settings/open-hmi", &own, body.as_bytes());
     assert_eq!(r.status, 200, "the box's own page: {r}");
     wait("on", || b.hmi().status == 200);
+}
+
+/// DNS rebinding without a page's headers: a browser sends no `Origin` on a
+/// same-origin GET and a page can drop its `Referer`, so a name pointed at
+/// the box is refused by its `Host` alone, on every `/api/hmi` request; so
+/// is a request with no `Host`, or one naming another address. A refused
+/// write or Stop may say "Nothing was read or changed." as a read does:
+/// both say nothing changed.
+#[test]
+fn a_request_by_a_name_another_address_or_no_host_is_refused_and_reads_nothing() {
+    let site = Site::new();
+    let b = site.start();
+    b.turn_on();
+    let port = b.addr.port();
+    let hosts = [
+        "evil.example".to_string(),
+        format!("evil.example:{port}"),
+        format!("localhost.evil.example:{port}"),
+        format!("127.0.0.1.nip.io:{port}"),
+        format!("box:{port}"),
+        format!("127.0.0.2:{port}"),
+        format!("0x7f000001:{port}"),
+        format!("2130706433:{port}"),
+        String::new(),
+        OMIT.to_string(),
+    ];
+    let before = b.snapshots();
+    let mut let_through = Vec::new();
+    for h in &hosts {
+        for (m, p, body, nothing) in [
+            ("GET", "/api/hmi", &b""[..], "Nothing was read or changed."),
+            (
+                "PUT",
+                "/api/hmi/values/conveyor/speed",
+                b"{\"value\":7.5}",
+                "Nothing was changed.",
+            ),
+            (
+                "POST",
+                "/api/hmi/modules/counter/stop",
+                b"{}",
+                "Nothing was changed.",
+            ),
+            ("POST", "/api/hmi/stop", b"{}", "Nothing was changed."),
+        ] {
+            let r = raw(b.addr, m, p, &[("Host", h.as_str())], body);
+            let text = String::from_utf8_lossy(&r.body).into_owned();
+            let said = serde_json::from_str::<Json>(&text)
+                .ok()
+                .and_then(|j| j["error"].as_str().map(str::to_string))
+                .unwrap_or_default();
+            if r.status != 403
+                || text.contains("speed")
+                || !said.contains("box's address")
+                || !(said.ends_with(nothing) || said.ends_with("Nothing was read or changed."))
+            {
+                let_through.push(format!("Host {h:?}: {m} {p} -> {r}"));
+            }
+        }
+    }
+    assert!(
+        let_through.is_empty(),
+        "a request not made to the box's own address was answered (each wants 403, \
+         \"...Use the box's address. {{Nothing was read or changed.|Nothing was changed.}}\" \
+         and nothing read):\n{}",
+        let_through.join("\n\n")
+    );
+    b.unchanged(before, "requests by a name or with no Host");
 }

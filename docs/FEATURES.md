@@ -102,12 +102,15 @@ signed out and the switch in the page's settings are not.
   /api/hmi/modules/{name}/stop` one. Run, Restart and deploys are not
   there (404), and every route outside `/api/hmi` still needs a sign-in.
 - **Limits.** 20 audited open requests a minute, then 429 with
-  `Retry-After: 60`; Stop is never refused for it. A request from a web
-  page must come from the box's own page (its `Origin`, the
-  `X-Helmsman-Request` header, a `Host` that is the box's address or
-  `localhost`); a script that sends no `Origin` or `Referer` is not asked.
-  Every write, Stop and refusal of a real value is audited with the
-  screen's address.
+  `Retry-After: 60`; Stop is never refused for it. A screen or a script
+  reaches open control by the box's address (such as `https://192.168.1.20:8080`,
+  or `localhost` on the box itself), never by a name: a request whose
+  `Host` is a name, another address or missing is refused with 403 and
+  "Use the box's address", and reads and changes nothing. A request from
+  a web page must also come from the box's own page (its `Origin` and the
+  `X-Helmsman-Request` header); a script that sends no `Origin` or
+  `Referer` is not asked for them. Every write, Stop and refusal of a real
+  value is audited with the screen's address.
 
 ## On the page alone
 
