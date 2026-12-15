@@ -2494,7 +2494,7 @@ in `relay_usage`; the box treats it as a label.
   fails (`relay_error`, the model API's `error`, a stream that ends without
   `relay_usage`, malformed events, a timeout) is discarded whole and none
   of its tools run; `refusal` runs nothing; a `max_tokens` turn's tool
-  calls are answered unrun. Retryable failures are retried (2 s doubling,
+  calls are answered unrun. Retryable failures are retried (2 s doubling, 0.4 s first when the request never reached the relay,
   jittered). Budgets per message: 24 model turns, 200k output tokens, 16
   tool calls per turn, 15 minutes; a spent budget leaves the tool results
   last, so the next message continues.
