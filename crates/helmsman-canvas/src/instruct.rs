@@ -944,15 +944,15 @@ impl Instruct {
         let Some(run) = self.ahead.take() else { return };
         let Mode::Steps(plan) = &run.mode else { return };
         let (k, n) = (plan.done + 1, plan.steps.len());
-        let status = if k >= n {
-            format!(
-                "Stopped after step {k} of {n}, the last: it was applied and sent to the box to save, so the plan is complete."
-            )
-        } else {
-            format!(
-                "Stopped after step {k} of {n}: it was applied and sent to the box to save, and the steps after it were not asked for."
-            )
-        };
+        if k >= n {
+            // The last step was written: the plan is over as it is when
+            // [`Self::advance`] finds no step left. Its outcome stands.
+            self.keep_notes();
+            return;
+        }
+        let status = format!(
+            "Stopped after step {k} of {n}: it was applied and sent to the box to save, and the steps after it were not asked for."
+        );
         let mut o = Outcome::new(Kind::Failed, status);
         o.problems.clone_from(&self.step_notes);
         // The step just written keeps its Undo.
@@ -1871,7 +1871,7 @@ impl Instruct {
             } else {
                 format!(" {whole}.")
             };
-            let reason = if cut && !reason.ends_with('.') {
+            let reason = if cut && !reason.ends_with(['.', '\u{2026}']) {
                 format!("{reason}.")
             } else {
                 reason
@@ -1879,7 +1879,7 @@ impl Instruct {
             self.steps_kept = true;
             let notes = std::mem::take(&mut self.step_notes);
             self.run = Some(run);
-            self.failed(&tried);
+            self.failed_keeping_undo(&tried);
             if let Some(o) = &mut self.outcome {
                 // Not clipped here, so Messages hold what the head cut.
                 o.status = status(&reason).replace(STEPS_KEPT_BOX, STEPS_KEPT);
@@ -2805,6 +2805,16 @@ impl Instruct {
     /// The request could not be made, was stopped, or its answer broke:
     /// the instruction ends with nothing written.
     pub fn failed(&mut self, why: &str) {
+        self.ended(why, false);
+    }
+
+    /// [`Self::failed`] for a Stop or a plan's end in the same project: the
+    /// step already written keeps its Undo.
+    pub fn failed_keeping_undo(&mut self, why: &str) {
+        self.ended(why, true);
+    }
+
+    fn ended(&mut self, why: &str, keep_undo: bool) {
         let run = self.run.take();
         self.auto_retried = None;
         let back = run.is_some();
@@ -2844,7 +2854,9 @@ impl Instruct {
             o.problems.clone_from(&self.step_notes);
             // The step just written keeps its Undo, whichever way the
             // plan ends after it (a Stop while the next one is asked).
-            o.undo = self.outcome.as_ref().and_then(|w| w.undo.clone());
+            if keep_undo {
+                o.undo = self.outcome.as_ref().and_then(|w| w.undo.clone());
+            }
         }
         self.outcome = Some(o);
         if back {

@@ -1197,7 +1197,7 @@ impl BoxView {
                 return;
             }
             Some(End::Stopped) | None => {
-                self.instruct.failed("stopped");
+                self.instruct.failed_keeping_undo("stopped");
                 return;
             }
         };
@@ -1663,7 +1663,7 @@ impl BoxView {
         self.agent.stop();
         #[cfg(target_arch = "wasm32")]
         self.chat.abort();
-        self.instruct.failed("stopped");
+        self.instruct.failed_keeping_undo("stopped");
     }
 
     // ---- the design step (`crate::design_step`) ----
