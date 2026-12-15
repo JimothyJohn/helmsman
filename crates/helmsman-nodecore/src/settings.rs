@@ -125,6 +125,20 @@ impl Default for Settings {
     }
 }
 
+/// Whether `pages` may be [`Settings::pages`]: within the limits, each
+/// as [`page_origin`] gives it, none twice.
+fn pages_fit(pages: &[String]) -> Result<(), Invalid> {
+    if pages.len() > PAGES_MAX || pages.iter().map(String::len).sum::<usize>() > PAGES_CHARS {
+        return Err(Invalid::Pages);
+    }
+    for (i, page) in pages.iter().enumerate() {
+        if page_origin(page).as_ref() != Some(page) || pages[..i].contains(page) {
+            return Err(Invalid::Page);
+        }
+    }
+    Ok(())
+}
+
 /// A web page's address as a browser names it in an `Origin` header:
 /// `http://` or `https://`, the host in lower case, and the port when it
 /// is not the scheme's own. A path, query or fragment after the host is
@@ -222,7 +236,7 @@ impl fmt::Display for Invalid {
             Self::Port(what) => write!(f, "{what}: port 0"),
             Self::Pages => write!(
                 f,
-                "pages: at most {PAGES_MAX} addresses, {PAGES_CHARS} characters in all"
+                "pages: up to {PAGES_MAX} pages, {PAGES_CHARS} characters in all (about three addresses like https://192.168.33.100:8081)"
             ),
             Self::Page => write!(
                 f,
@@ -291,15 +305,7 @@ impl Settings {
         if matches!(self.log_sink, Some((_, 0))) {
             return Err(Invalid::Port("log sink"));
         }
-        if self.pages.len() > PAGES_MAX || self.pages.iter().map(String::len).sum::<usize>() > PAGES_CHARS {
-            return Err(Invalid::Pages);
-        }
-        for (i, page) in self.pages.iter().enumerate() {
-            if page_origin(page).as_ref() != Some(page) || self.pages[..i].contains(page) {
-                return Err(Invalid::Page);
-            }
-        }
-        Ok(())
+        pages_fit(&self.pages)
     }
 
     /// The netmask of a static address.
@@ -436,7 +442,13 @@ pub fn decode(frame: &[u8]) -> Option<(u32, Settings)> {
     let sink_port = u16::from_le_bytes([frame[OFF_SINK_PORT], frame[OFF_SINK_PORT + 1]]);
     let log_sink = (sink_port != 0).then(|| (four(frame, OFF_SINK_IP), sink_port));
     let api_port = u16::from_le_bytes([frame[OFF_API_PORT], frame[OFF_API_PORT + 1]]);
-    let pages = get_str(frame, OFF_PAGES, PAGES_BYTES)?;
+    // Pages that do not read as a list this firmware keeps are no pages
+    // (the closed state); the rest of the record stands, its token too.
+    let pages = get_str(frame, OFF_PAGES, PAGES_BYTES)
+        .filter(|p| !p.is_empty())
+        .map(|p| p.split('\n').map(String::from).collect::<Vec<_>>())
+        .filter(|p| pages_fit(p).is_ok())
+        .unwrap_or_default();
     let settings = Settings {
         net,
         name: get_str(frame, OFF_NAME, NAME_MAX)?,
@@ -444,11 +456,7 @@ pub fn decode(frame: &[u8]) -> Option<(u32, Settings)> {
         token: get_str(frame, OFF_TOKEN, TOKEN_MAX)?,
         log_sink,
         api_port,
-        pages: if pages.is_empty() {
-            Vec::new()
-        } else {
-            pages.split('\n').map(String::from).collect()
-        },
+        pages,
     };
     settings.validate().ok()?;
     Some((seq, settings))

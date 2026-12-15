@@ -741,6 +741,10 @@ fn parse_pages(text: &str) -> Result<Vec<String>, BadSettings> {
         if !pages.contains(&page) {
             pages.push(page);
         }
+        // A long body is not read to its end once it names too many.
+        if pages.len() > crate::settings::PAGES_MAX {
+            return Err(BadSettings(crate::settings::Invalid::Pages.to_string()));
+        }
     }
     Ok(pages)
 }
@@ -996,7 +1000,7 @@ fn map_form(view: &NodeView) -> MapForm<'_> {
 fn pages_field(settings: &Settings) -> String {
     format!(
         "<label>Pages that may control this Skipper without sign-in <textarea name=\"pages\" rows=\"4\" spellcheck=\"false\">{pages}</textarea></label>\
-<p>One page address a line, as the browser shows it, such as <code>https://192.168.3.10:8081</code>: up to {max}, {chars} characters in all. \
+<p>One page address a line, as the browser shows it, such as <code>https://192.168.3.10:8081</code>: up to {max} pages, {chars} characters in all (about three addresses like <code>https://192.168.33.100:8081</code>). \
 A web page on this list may stop the machine and change the values it shares for operators, with no token. {state} \
 Panels and programs that are not web browsers, and anyone with the token, are not affected.</p>",
         pages = html_escape(&settings.pages.join("\n")),

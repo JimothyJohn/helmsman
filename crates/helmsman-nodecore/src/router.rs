@@ -16,14 +16,13 @@
 //! PUT  /api/modules/{name}        token: Deploy the body (ST text, or {"source": ...})
 //! POST /api/deploy                token: a program and its I/O list in one, {"name", "source", "io_map", "base_io_map_sha256"}: DeployMap (or Deploy when the list is the one the node has); 412 when the node's list is not the base
 //! POST /api/modules/{name}/run|restart   token: Control
-//! POST /api/modules/{name}/stop   Control, with no token: anyone on the network may stop the machine (it takes any name: it stops whatever runs); from a web page, only one on the settings' `pages`
-//!                                 (a tokenless write a browser sends, this or the one below, is refused 403 unless its `Origin` is on `pages` and it carries `X-Helmsman-Request`)
+//! POST /api/modules/{name}/stop   Control, with no token: anyone on the network may stop the machine, from any web page that sends `X-Helmsman-Request` (it takes any name: it stops whatever runs)
 //! GET  /api/events                the values stream
 //! PUT  /api/signals/{name}        token: SetSim {"value": true | 12 | 3.5}: sets a sim input (409 for any other signal)
 //! PUT  /api/time                  token: SetTime {"unix_ms": <ms since 1970>}: the node's wall clock (RAM only, set again after a restart); 400 for a non-number, 0 or a date outside 2020..2100
 //! GET  /api/signals  /api/devices  /api/io_map  /api/site  /api/node  /api/settings
 //! GET  /registers  /api/registers  /api/registers.csv   the shared values as an outside HMI reads them: a page, JSON, CSV
-//! PUT  /api/registers/{name}     WriteShare {"value": true | 12 | 3.5}: a shared value the running program takes as an input, inside its limits; open (from a web page, only one on `pages`), and the token for a `locked` one; 404 no such share, 400 not a value of its kind, 409 read-only, 401/403 locked, 422 outside its limits; logged
+//! PUT  /api/registers/{name}     WriteShare {"value": true | 12 | 3.5}: a shared value the running program takes as an input, inside its limits; open (from a web page, only one on `pages` that sends `X-Helmsman-Request`), and the token for a `locked` one; 404 no such share, 400 not a value of its kind, 409 read-only, 401/403 locked, 422 outside its limits; logged
 //! GET  /writes  /api/writes       ReadWrites: who tried to change a shared value, over Modbus TCP or this API, and what came of it, newest first (a page, JSON)
 //! PUT  /api/settings              token: SaveSettings from JSON
 //! PUT  /api/io_map                token: SaveIoMap from {"text"} or text/plain; 422 names the bad line; 409 until the check of that text passed
@@ -173,30 +172,54 @@ fn from_a_form(req: &Request) -> bool {
     req.header("origin").is_some() && req.header("x-helmsman-request").is_none()
 }
 
-const FROM_A_FORM: &str = "this request came from a web page that is not Helmsman's, and it carried no token, so the Skipper did not act on it. Nothing was changed.";
+/// What a refusal says of the token a request carried: none, or one
+/// that is not this Skipper's.
+fn token_said(req: &Request) -> &'static str {
+    if req.bearer().is_some() {
+        "the token it carried is not this Skipper's"
+    } else {
+        "it carried no token"
+    }
+}
+
+/// 403 for a request with no valid token that a page sent without the
+/// header Helmsman's page sends ([`from_a_form`]).
+fn form_refusal(req: &Request) -> Option<Response> {
+    from_a_form(req).then(|| {
+        Response::error(
+            403,
+            &format!(
+                "this request came from a web page that is not Helmsman's, and {}, so the Skipper did not act on it. Nothing was changed.",
+                token_said(req)
+            ),
+        )
+    })
+}
 
 /// What to do, the end of each refusal below that names a page.
 const ADD_THE_PAGE: &str = "To control the Skipper from that page without signing in, add its address on the Skipper's own page under \"Pages that may control this Skipper without sign-in\"; or sign in with the Skipper's token.";
 
-/// Why a write that carries no token is refused because of the web page
-/// it came from, if it is: a page that sends no `X-Helmsman-Request`
-/// ([`from_a_form`]), or one that is not on [`Settings::pages`]. A
-/// request with no `Origin` is no browser's and is not asked.
+/// Why a write with no valid token is refused because of the web page it
+/// came from, if it is: a page that sends no `X-Helmsman-Request`
+/// ([`form_refusal`]), or one that is not on [`Settings::pages`]. A
+/// request with no `Origin` is no browser's and is not asked. A Stop
+/// meets only the first (Nick, 2026-12-13: Stop open, from any page).
 fn page_refusal(req: &Request, settings: &Settings) -> Option<Response> {
     let origin = req.header("origin")?;
-    if from_a_form(req) {
-        return Some(Response::error(403, FROM_A_FORM));
+    if let Some(no) = form_refusal(req) {
+        return Some(no);
     }
+    let token = token_said(req);
     let why = match crate::settings::page_origin(origin) {
         Some(o) if settings.pages.contains(&o) => return None,
         Some(o) if settings.pages.is_empty() => format!(
-            "the web page at {o} may not control this Skipper without sign-in: no page is on the Skipper's list of pages that may, so it did not act on this request. Nothing was changed. {ADD_THE_PAGE}"
+            "the web page at {o} may not control this Skipper without sign-in, and {token}: no page is on the Skipper's list of pages that may, so it did not act on this request. Nothing was changed. {ADD_THE_PAGE}"
         ),
         Some(o) => format!(
-            "the web page at {o} is not on this Skipper's list of pages that may control it without sign-in, so it did not act on this request. Nothing was changed. {ADD_THE_PAGE}"
+            "the web page at {o} is not on this Skipper's list of pages that may control it without sign-in, and {token}, so it did not act on this request. Nothing was changed. {ADD_THE_PAGE}"
         ),
-        None => String::from(
-            "this request came from a web page whose address the Skipper cannot check (a page opened from a file, or one in a sandbox), and it carried no token, so the Skipper did not act on it. Nothing was changed. Open the page from its http:// or https:// address, or sign in with the Skipper's token.",
+        None => format!(
+            "this request came from a web page whose address the Skipper cannot check (a page opened from a file, or one in a sandbox), and {token}, so the Skipper did not act on it. Nothing was changed. Open the page from its http:// or https:// address, or sign in with the Skipper's token."
         ),
     };
     Some(Response::error(403, &why))
@@ -333,8 +356,11 @@ fn control(req: &Request, view: &NodeView, settings: &Settings, name: &str, acti
     {
         return Outcome::Reply(e);
     }
+    // Only a Stop gets here without a valid token. It stays open to
+    // every page (Nick, 2026-12-13); a form or link on another page,
+    // which cannot send Helmsman's header, is still turned away.
     if token.is_err()
-        && let Some(no) = page_refusal(req, settings)
+        && let Some(no) = form_refusal(req)
     {
         return Outcome::Reply(no);
     }

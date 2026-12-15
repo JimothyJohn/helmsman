@@ -152,10 +152,7 @@ program that a deploy took off the list keeps its own line in the alarm,
 that line alone: press it once you have looked at the machine, and the
 line goes. If the alarm says the session ended (a 401), sign in again
 from Sign in, top right; the Stop is still not confirmed. On a Skipper's
-page, enter its token there instead. Without its token, a Skipper takes
-a Stop from this page only when the page is on its list of "Pages that
-may control this Skipper without sign-in", set on the Skipper's own page;
-from any other page it refuses the Stop and says so. At least two
+page, enter its token there instead. At least two
 seconds after the last Stop, once the program is confirmed stopped, the button reads
 **Run**: a new press starts it again where it left off. Restart starts it again from its initial values. A deploy
 leaves a stopped program stopped; a box that restarts starts everything.
