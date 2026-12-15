@@ -27,6 +27,10 @@ const NOTICED_WIDTH: f32 = 620.0;
 const RED: Color32 = Color32::from_rgb(255, 110, 100);
 /// Quiet time after the last keystroke before the editor checks, s.
 const DEBOUNCE: f64 = 0.35;
+/// The frames of a running simulation with nothing animating: about once
+/// a scan, never faster than 30 a second nor slower than 4.
+const RUN_FRAME_MIN_MS: u64 = 33;
+const RUN_FRAME_MAX_MS: u64 = 250;
 /// Trend line colours, in signal order (the last, white, is the page's ink
 /// in light mode).
 pub const TREND: [Color32; TREND_SIGNALS] = [
@@ -456,6 +460,12 @@ pub struct PlaygroundView {
     /// (`crate::requirements`): after every build change, before Deploy
     /// and "Use this code".
     pub tests: crate::requirements::Results,
+    /// What [`Self::tests`] was run from: the plan, the plant's text and
+    /// the scan period. The same again runs nothing.
+    tests_of: Option<(helmsman_iec::spec::Plan, String, u64)>,
+    /// A checked edit whose tests have not run yet (they follow the
+    /// frame that showed its errors).
+    tests_due: Option<f64>,
     /// The points named ahead of a new program (`crate::io_names`).
     pub new_io: crate::io_names::IoList,
     /// The design step's entry (`crate::design_step`).
@@ -600,6 +610,8 @@ impl PlaygroundView {
             to_name: None,
             revision: None,
             tests: crate::requirements::Results::default(),
+            tests_of: None,
+            tests_due: None,
             new_io: crate::io_names::IoList::default(),
             design: crate::design_step::Designer::page(),
             design_link: Link::default(),
@@ -646,8 +658,16 @@ impl PlaygroundView {
             .files
             .get(helmsman_project::PLANT)
             .map_or("", String::as_str);
-        let v = helmsman_sim::iec::run_all(&plan, self.test_settings(), plant);
+        // The same build, tests, plant and scan period give the same
+        // verdicts: a run is repeated only when one of them changed.
+        let inputs = (plan, plant.to_owned(), self.session.period_ms);
+        if self.tests_of.as_ref() == Some(&inputs) {
+            return;
+        }
+        let v = helmsman_sim::iec::run_all(&inputs.0, self.test_settings(), plant);
         self.tests = crate::requirements::Results::from_verdicts(&v);
+        self.tests_of = Some(inputs);
+        self.tests_due = None;
     }
 
     /// What "Use this code" and Deploy say of the project's requirement
@@ -1034,7 +1054,8 @@ impl PlaygroundView {
             self.pending = None;
             let src = self.session.src.clone();
             self.session.check(&src);
-            self.run_tests();
+            // The errors paint first; the tests run on a later frame.
+            self.tests_due = Some(t);
         }
     }
 
@@ -4099,13 +4120,36 @@ impl PlaygroundView {
         self.design_count();
         self.tidy_question();
         let t = ctx.input(|i| i.time);
+        // The tests of a checked edit, a frame after its errors were
+        // drawn; not while more typing is waiting to be checked.
+        if self.tests_due.is_some() && self.pending.is_none() {
+            self.run_tests();
+        }
         self.check_due(t, false);
         self.arrange();
         self.bind_sensors();
         self.session.advance(t);
         self.watch(t);
-        if self.session.running || self.pending.is_some() || self.chat.busy() || self.instruct.busy() {
+        if self.chat.busy() || self.instruct.busy() || (self.tests_due.is_some() && self.pending.is_none()) {
             ctx.request_repaint();
+            return;
+        }
+        let mut wait = None::<f64>;
+        if let Some(at) = self.pending {
+            // Typing waits to be checked: a frame when the pause is over.
+            wait = Some((DEBOUNCE - (t - at)).max(0.016));
+        }
+        if self.session.running {
+            // A running simulation advances by the time that passed
+            // (`Session::advance`), so it needs a frame about once a scan,
+            // not one in every sixty a second. What animates (a wire's
+            // flow, a flip's flash) asks for its own frames.
+            #[allow(clippy::cast_precision_loss)]
+            let run = self.session.period_ms.clamp(RUN_FRAME_MIN_MS, RUN_FRAME_MAX_MS) as f64 / 1000.0;
+            wait = Some(wait.map_or(run, |w| w.min(run)));
+        }
+        if let Some(w) = wait {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(w));
         }
     }
 }
