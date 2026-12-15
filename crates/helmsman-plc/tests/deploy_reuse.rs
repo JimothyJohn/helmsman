@@ -218,7 +218,10 @@ impl Bench {
             modules,
         };
         let store = tmp("store");
-        Store::open(&store).unwrap().commit(&running_of(set), &meta()).unwrap();
+        Store::open(&store)
+            .unwrap()
+            .commit(&running_of(set), &meta())
+            .unwrap();
         let state = tmp("state");
         let mut a = Accounts::default();
         a.add("alice", Role::Engineer, ALICE, 1, [1; 16]).unwrap();
@@ -546,7 +549,6 @@ fn file(addr: SocketAddr, p: &str, f: &str) -> Resp {
     get(addr, &format!("/api/projects/{p}/files/{f}"))
 }
 
-
 // ---- sources ---------------------------------------------------------------------
 
 /// Green against MAIN: the lamp follows start.
@@ -646,7 +648,11 @@ fn audit_details(b: &Bench) -> Vec<String> {
     audit["entries"]
         .as_array()
         .or_else(|| audit.as_array())
-        .map(|a| a.iter().map(|e| e["detail"].as_str().unwrap_or("").to_string()).collect())
+        .map(|a| {
+            a.iter()
+                .map(|e| e["detail"].as_str().unwrap_or("").to_string())
+                .collect()
+        })
         .unwrap_or_default()
 }
 
@@ -766,8 +772,14 @@ fn a_project_with_no_test_and_one_with_one_test_run_as_they_always_did() {
 fn a_project_whose_program_does_not_build_is_still_told_apart_from_its_tests() {
     let b = Bench::new();
     let s = b.alice();
-    let broken_main = ("main.st".to_string(), "PROGRAM conveyor\n  x := ;\nEND_PROGRAM\n".to_string());
-    let mut files = base(&[("test_a.st", named(T_PASS, "test_a.st")), ("test_b.st", named(T_FAIL, "test_b.st"))]);
+    let broken_main = (
+        "main.st".to_string(),
+        "PROGRAM conveyor\n  x := ;\nEND_PROGRAM\n".to_string(),
+    );
+    let mut files = base(&[
+        ("test_a.st", named(T_PASS, "test_a.st")),
+        ("test_b.st", named(T_FAIL, "test_b.st")),
+    ]);
     files[0] = broken_main;
     make(&b, &s, "nobuild", &files);
     let r = post_json(b.addr, "/api/projects/nobuild/tests", Some(&s), &json!({}));
@@ -815,8 +827,14 @@ fn the_deploy_and_the_audit_name_the_same_red_tests_with_or_without_a_run_before
         let l = line(p);
         assert!(l.contains("deployed with 3 requirement test(s) red: "), "{l}");
         let at = |n: &str| l.find(n).unwrap_or_else(|| panic!("{n} missing: {l}"));
-        assert!(at("test_2_fail") < at("test_4_broken") && at("test_4_broken") < at("test_5_never"), "{l}");
-        assert!(!l.contains("test_1_pass") && !l.contains("test_3_untested"), "{l}");
+        assert!(
+            at("test_2_fail") < at("test_4_broken") && at("test_4_broken") < at("test_5_never"),
+            "{l}"
+        );
+        assert!(
+            !l.contains("test_1_pass") && !l.contains("test_3_untested"),
+            "{l}"
+        );
     }
 }
 
@@ -826,11 +844,20 @@ fn the_deploy_and_the_audit_name_the_same_red_tests_with_or_without_a_run_before
 fn an_edit_after_a_test_run_is_never_answered_with_the_run() {
     let b = Bench::new();
     let s = b.alice();
-    make(&b, &s, "line", &base(&[("test_lamp.st", named(T_FAIL, "test_lamp.st"))]));
+    make(
+        &b,
+        &s,
+        "line",
+        &base(&[("test_lamp.st", named(T_FAIL, "test_lamp.st"))]),
+    );
     // The test file itself: red then fixed.
     assert_eq!(red_of(&tests_of(&b, &s, "line")).len(), 1);
     edit(&b, &s, "line", "test_lamp.st", &named(T_PASS, "test_lamp.st"));
-    assert_eq!(red_of(&deploy_ok(&b, &s, "line")), Vec::<String>::new(), "fixed test, stale red");
+    assert_eq!(
+        red_of(&deploy_ok(&b, &s, "line")),
+        Vec::<String>::new(),
+        "fixed test, stale red"
+    );
     // ... and green then broken.
     assert_eq!(red_of(&tests_of(&b, &s, "line")).len(), 0);
     edit(&b, &s, "line", "test_lamp.st", &named(T_FAIL, "test_lamp.st"));
@@ -842,20 +869,42 @@ fn an_edit_after_a_test_run_is_never_answered_with_the_run() {
     let flipped = MAIN.replace("lamp := l.q;", "lamp := NOT l.q;");
     assert_ne!(flipped, MAIN);
     edit(&b, &s, "line", "main.st", &flipped);
-    assert_eq!(red_of(&deploy_ok(&b, &s, "line")), Vec::<String>::new(), "edited program, stale red");
+    assert_eq!(
+        red_of(&deploy_ok(&b, &s, "line")),
+        Vec::<String>::new(),
+        "edited program, stale red"
+    );
     // And back: green, then main.st restored.
     assert_eq!(red_of(&tests_of(&b, &s, "line")).len(), 0);
     edit(&b, &s, "line", "main.st", MAIN);
-    assert_eq!(red_of(&deploy_ok(&b, &s, "line")).len(), 1, "restored program, stale green");
+    assert_eq!(
+        red_of(&deploy_ok(&b, &s, "line")).len(),
+        1,
+        "restored program, stale green"
+    );
     // A shared block another file holds: the latch never sets.
     assert_eq!(red_of(&tests_of(&b, &s, "line")).len(), 1);
-    edit(&b, &s, "line", "blocks.st", &BLOCKS.replace("q := (q OR set) AND NOT reset;", "q := FALSE;"));
-    assert_eq!(red_of(&deploy_ok(&b, &s, "line")), Vec::<String>::new(), "edited block, stale red");
+    edit(
+        &b,
+        &s,
+        "line",
+        "blocks.st",
+        &BLOCKS.replace("q := (q OR set) AND NOT reset;", "q := FALSE;"),
+    );
+    assert_eq!(
+        red_of(&deploy_ok(&b, &s, "line")),
+        Vec::<String>::new(),
+        "edited block, stale red"
+    );
     edit(&b, &s, "line", "blocks.st", BLOCKS);
     // A red test removed, a red test added.
     assert_eq!(red_of(&tests_of(&b, &s, "line")).len(), 1);
     remove(&b, &s, "line", "test_lamp.st");
-    assert_eq!(red_of(&deploy_ok(&b, &s, "line")), Vec::<String>::new(), "removed test, stale red");
+    assert_eq!(
+        red_of(&deploy_ok(&b, &s, "line")),
+        Vec::<String>::new(),
+        "removed test, stale red"
+    );
     assert_eq!(red_of(&tests_of(&b, &s, "line")).len(), 0);
     edit(&b, &s, "line", "test_new.st", &named(T_FAIL, "test_new.st"));
     let red = red_of(&deploy_ok(&b, &s, "line"));
@@ -901,20 +950,36 @@ fn a_changed_plant_is_never_answered_with_the_verdict_of_the_old_one() {
     let b = Bench::with_links();
     let s = b.alice();
     let plant = |travel: &str| format!("valve v1 open=vcmd opened=valve_open travel={travel}\n");
-    b.project(&s, "plant", &[("main.st", PMAIN), ("io.map", PMAP), ("test_valve.st", PTEST)]);
+    b.project(
+        &s,
+        "plant",
+        &[("main.st", PMAIN), ("io.map", PMAP), ("test_valve.st", PTEST)],
+    );
     // No plant: the valve never opens, red.
     assert_eq!(red_of(&tests_of(&b, &s, "plant")).len(), 1);
     edit(&b, &s, "plant", "plant.sim", &plant("2s"));
-    assert_eq!(red_of(&deploy_ok(&b, &s, "plant")), Vec::<String>::new(), "a plant that opens in time, stale red");
+    assert_eq!(
+        red_of(&deploy_ok(&b, &s, "plant")),
+        Vec::<String>::new(),
+        "a plant that opens in time, stale red"
+    );
     // A slow valve: red again, though the run before was green.
     assert_eq!(red_of(&tests_of(&b, &s, "plant")).len(), 0);
     edit(&b, &s, "plant", "plant.sim", &plant("9s"));
-    assert_eq!(red_of(&deploy_ok(&b, &s, "plant")).len(), 1, "a slow valve, stale green");
+    assert_eq!(
+        red_of(&deploy_ok(&b, &s, "plant")).len(),
+        1,
+        "a slow valve, stale green"
+    );
     // The plant file removed.
     edit(&b, &s, "plant", "plant.sim", &plant("2s"));
     assert_eq!(red_of(&tests_of(&b, &s, "plant")).len(), 0);
     remove(&b, &s, "plant", "plant.sim");
-    assert_eq!(red_of(&deploy_ok(&b, &s, "plant")).len(), 1, "no plant at all, stale green");
+    assert_eq!(
+        red_of(&deploy_ok(&b, &s, "plant")).len(),
+        1,
+        "no plant at all, stale green"
+    );
 }
 
 #[test]
@@ -924,16 +989,34 @@ fn runs_of_other_projects_never_stand_in_and_the_oldest_run_falling_out_changes_
     // Six projects, a run each: the box keeps only the last few.
     for i in 0..6 {
         let test = if i % 2 == 0 { T_FAIL } else { T_PASS };
-        make(&b, &s, &format!("p{i}"), &base(&[("test_lamp.st", named(test, "test_lamp.st"))]));
-        assert_eq!(red_of(&tests_of(&b, &s, &format!("p{i}"))).len(), usize::from(i % 2 == 0));
+        make(
+            &b,
+            &s,
+            &format!("p{i}"),
+            &base(&[("test_lamp.st", named(test, "test_lamp.st"))]),
+        );
+        assert_eq!(
+            red_of(&tests_of(&b, &s, &format!("p{i}"))).len(),
+            usize::from(i % 2 == 0)
+        );
     }
     for i in [0, 5, 1, 4, 2, 3] {
         let red = red_of(&deploy_ok(&b, &s, &format!("p{i}")));
         assert_eq!(red.len(), usize::from(i % 2 == 0), "p{i}: {red:?}");
     }
     // Two projects the same but for one test: a run of one says nothing of the other.
-    make(&b, &s, "red-twin", &base(&[("test_lamp.st", named(T_FAIL, "test_lamp.st"))]));
-    make(&b, &s, "green-twin", &base(&[("test_lamp.st", named(T_PASS, "test_lamp.st"))]));
+    make(
+        &b,
+        &s,
+        "red-twin",
+        &base(&[("test_lamp.st", named(T_FAIL, "test_lamp.st"))]),
+    );
+    make(
+        &b,
+        &s,
+        "green-twin",
+        &base(&[("test_lamp.st", named(T_PASS, "test_lamp.st"))]),
+    );
     assert_eq!(red_of(&tests_of(&b, &s, "red-twin")).len(), 1);
     assert_eq!(red_of(&deploy_ok(&b, &s, "green-twin")), Vec::<String>::new());
     assert_eq!(red_of(&tests_of(&b, &s, "green-twin")).len(), 0);
@@ -944,10 +1027,20 @@ fn runs_of_other_projects_never_stand_in_and_the_oldest_run_falling_out_changes_
 fn a_test_run_always_runs_and_is_audited_each_time() {
     let b = Bench::new();
     let s = b.alice();
-    make(&b, &s, "line", &base(&[("test_lamp.st", named(T_FAIL, "test_lamp.st"))]));
+    make(
+        &b,
+        &s,
+        "line",
+        &base(&[("test_lamp.st", named(T_FAIL, "test_lamp.st"))]),
+    );
     let one = tests_of(&b, &s, "line");
     assert_eq!(tests_of(&b, &s, "line"), one);
-    let runs = |b: &Bench| audit_details(b).iter().filter(|d| d.contains("1 test(s), 1 red")).count();
+    let runs = |b: &Bench| {
+        audit_details(b)
+            .iter()
+            .filter(|d| d.contains("1 test(s), 1 red"))
+            .count()
+    };
     assert_eq!(runs(&b), 2, "two runs, two audit lines");
     // A deploy between two runs, an edit after it: the run follows the file.
     assert_eq!(red_of(&deploy_ok(&b, &s, "line")).len(), 1);
@@ -973,10 +1066,16 @@ fn prog(vars: &str, body: &str) -> String {
 }
 
 fn x_src() -> String {
-    prog("a : INT; b : INT; c : INT;", "a := a + 1; b := b + 1; c := c + 1;")
+    prog(
+        "a : INT; b : INT; c : INT;",
+        "a := a + 1; b := b + 1; c := c + 1;",
+    )
 }
 fn y_src() -> String {
-    prog("b : INT; c : REAL; d : INT;", "b := b + 1; c := c + 1.0; d := d + 1;")
+    prog(
+        "b : INT; c : REAL; d : INT;",
+        "b := b + 1; c := c + 1.0; d := d + 1;",
+    )
 }
 fn z_src() -> String {
     prog("a : INT; d : INT; e : TIME;", "a := a + 1; d := d + 1;")
@@ -1022,15 +1121,25 @@ fn a_deploy_after_a_deploy_carries_what_a_deploy_onto_a_fresh_box_would() {
     let m = carry_of(&b2, &s2, "k", &y_src())["state"]["modules"][0].clone();
     assert_eq!(m["dropped"], json!(["A"]), "{m}");
     assert!(m["kept"].as_array().unwrap().contains(&json!("B")), "{m}");
-    let reset: Vec<&str> = m["reset"].as_array().unwrap().iter().map(|r| r["name"].as_str().unwrap()).collect();
+    let reset: Vec<&str> = m["reset"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["name"].as_str().unwrap())
+        .collect();
     assert!(reset.contains(&"C") && reset.contains(&"D"), "{m}");
 }
 
 #[test]
 fn rollbacks_and_deploys_by_snapshot_leave_the_next_deploy_told_against_what_runs() {
     let rollback = |b: &Bench, s: &str, id: &str| {
-        let n = post_json(b.addr, &format!("/api/snapshots/{id}/replay"), Some(s), &json!({}))
-            .json()["replay"]
+        let n = post_json(
+            b.addr,
+            &format!("/api/snapshots/{id}/replay"),
+            Some(s),
+            &json!({}),
+        )
+        .json()["replay"]
             .as_u64()
             .unwrap();
         let r = post_json(
@@ -1052,7 +1161,11 @@ fn rollbacks_and_deploys_by_snapshot_leave_the_next_deploy_told_against_what_run
     assert_ne!(b.head(), at_x);
     // Back to X, then on to Z: told against X, as a fresh box that boots X is.
     rollback(&b, &s, &at_x);
-    assert_eq!(carry_of(&b, &s, "z", &z_src()), fresh_carry(&x_src(), &z_src()), "after a rollback to x");
+    assert_eq!(
+        carry_of(&b, &s, "z", &z_src()),
+        fresh_carry(&x_src(), &z_src()),
+        "after a rollback to x"
+    );
     // Back to the boot snapshot (what the first deploy replaced), then X again.
     rollback(&b, &s, &boot);
     assert_eq!(
@@ -1097,8 +1210,10 @@ fn lamp(b: &Bench) -> bool {
 
 fn refuse_commits(b: &Bench) -> rusqlite::Connection {
     let c = rusqlite::Connection::open(b.store.join("snapshots.db")).unwrap();
-    c.execute_batch("CREATE TRIGGER no_more BEFORE INSERT ON log BEGIN SELECT RAISE(ABORT, 'disk full'); END;")
-        .unwrap();
+    c.execute_batch(
+        "CREATE TRIGGER no_more BEFORE INSERT ON log BEGIN SELECT RAISE(ABORT, 'disk full'); END;",
+    )
+    .unwrap();
     c
 }
 

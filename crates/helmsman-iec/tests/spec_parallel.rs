@@ -96,7 +96,10 @@ fn plan_of(main: &str, tests: &[(String, String)]) -> Plan {
 }
 
 fn alone(p: &Plan) -> Vec<Verdict> {
-    p.tests.iter().map(|t| spec::run(&p.main, t, settings())).collect()
+    p.tests
+        .iter()
+        .map(|t| spec::run(&p.main, t, settings()))
+        .collect()
 }
 
 fn none() -> Option<Box<dyn Machine>> {
@@ -131,14 +134,20 @@ fn many_mixed_tests_give_the_verdicts_each_gets_alone_in_plan_order() {
     let reds: Vec<&Verdict> = want.iter().filter(|v| v.red()).collect();
     assert_eq!(red.len(), reds.len());
     for (line, v) in red.iter().zip(reds) {
-        assert!(line.starts_with(&format!("{}: ", v.file.trim_end_matches(".st"))), "{line}");
+        assert!(
+            line.starts_with(&format!("{}: ", v.file.trim_end_matches(".st"))),
+            "{line}"
+        );
     }
 }
 
 #[test]
 fn a_plan_of_no_test_and_of_one_test_is_what_it_was() {
     let empty = plan_of(MAIN, &[]);
-    assert_eq!(spec::run_all_with(&empty, settings(), &none), Vec::<Verdict>::new());
+    assert_eq!(
+        spec::run_all_with(&empty, settings(), &none),
+        Vec::<Verdict>::new()
+    );
     assert_eq!(spec::run_all(&empty, settings()), Vec::<Verdict>::new());
     for k in 0..KINDS.len() {
         let p = plan_of(MAIN, &files(&[k]));
@@ -157,7 +166,10 @@ fn a_program_that_does_not_build_fails_every_test_in_order() {
     let order: Vec<&str> = got.iter().map(|v| v.file.as_str()).collect();
     let want: Vec<&str> = tests.iter().map(|(n, _)| n.as_str()).collect();
     assert_eq!(order, want);
-    assert!(got.iter().any(|v| matches!(v.outcome, Outcome::ProgramDoesNotCompile(_))));
+    assert!(
+        got.iter()
+            .any(|v| matches!(v.outcome, Outcome::ProgramDoesNotCompile(_)))
+    );
 }
 
 /// A machine with a scan count of its own, back to zero at each start.
