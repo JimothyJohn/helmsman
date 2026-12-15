@@ -748,25 +748,65 @@ pub fn run_all(plan: &Plan, settings: Settings) -> Vec<Verdict> {
 }
 
 /// [`run_all`], each test against a fresh machine from `machine` (none:
-/// the program alone).
+/// the program alone). The tests are independent (each has its own
+/// compiled program and its own machine), so on a target with threads
+/// they run side by side, at most one per available core; the verdicts
+/// come back in file order either way. `machine` is called from the
+/// worker threads, one call per test.
 #[must_use]
 pub fn run_all_with(
     plan: &Plan,
     settings: Settings,
-    machine: &dyn Fn() -> Option<Box<dyn Machine>>,
+    machine: &(dyn Fn() -> Option<Box<dyn Machine>> + Sync),
 ) -> Vec<Verdict> {
-    plan.tests
-        .iter()
-        .map(|t| {
-            let mut m = machine();
-            run_with(
-                &plan.main,
-                t,
-                settings,
-                m.as_deref_mut().map(|m| m as &mut dyn Machine),
-            )
-        })
-        .collect()
+    let one = |t: &TestSrc| {
+        let mut m = machine();
+        run_with(
+            &plan.main,
+            t,
+            settings,
+            m.as_deref_mut().map(|m| m as &mut dyn Machine),
+        )
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let workers = std::thread::available_parallelism()
+            .map_or(1, std::num::NonZero::get)
+            .min(plan.tests.len());
+        if workers > 1 {
+            return run_parallel(&plan.tests, workers, &one);
+        }
+    }
+    plan.tests.iter().map(one).collect()
+}
+
+/// `run` over `tests` on `workers` threads, results in `tests` order.
+/// A test that panics panics the caller, as it would one by one.
+#[cfg(not(target_arch = "wasm32"))]
+fn run_parallel(
+    tests: &[TestSrc],
+    workers: usize,
+    run: &(dyn Fn(&TestSrc) -> Verdict + Sync),
+) -> Vec<Verdict> {
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let next = AtomicUsize::new(0);
+    let done: Mutex<Vec<(usize, Verdict)>> = Mutex::new(Vec::with_capacity(tests.len()));
+    std::thread::scope(|s| {
+        for _ in 0..workers {
+            s.spawn(|| {
+                loop {
+                    let i = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(t) = tests.get(i) else { break };
+                    let v = run(t);
+                    done.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push((i, v));
+                }
+            });
+        }
+    });
+    let mut done = done.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner);
+    done.sort_by_key(|(i, _)| *i);
+    done.into_iter().map(|(_, v)| v).collect()
 }
 
 /// The red verdicts' one-line reasons, for a refusal: `test_lamp: lamp on
