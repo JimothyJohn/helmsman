@@ -329,6 +329,45 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   `design_page_tests::a_design_batch_*`,
   `ui_tests::show_changes::exactly_eight_*`,
   `ui_tests::show_changes::past_the_cap_*`.
+- **Describe and deploy messages say what happened** (the cards of
+  2026-12-14, CLAUDE.md "Errors a user meets"). Describe tab, on a box:
+  a Stop that lands after the plan's last step was applied ends the plan
+  like a normal finish ("All 3 steps applied. Step 3 of 3: ...", not
+  red, the instruction not put back in the box); a Stop earlier says the
+  steps after it were not asked for, and the step just written keeps its
+  Undo (refused, as Undo always is, once the file was edited since). Only
+  a Stop keeps it: a plan that ends because the open project changed or
+  went away offers none. A reason cut for the head ends in one ellipsis,
+  never an ellipsis and a period. A step or an instruction that
+  reaches the box's limit of turns says "It reached the most
+  back-and-forth one answer may take (24 rounds) before it was
+  finished." (never "relay" or "model turns"); one instruction that
+  reaches the time limit says "{file} is unchanged: it timed out: the
+  answer reached the time limit before it was finished. Send the
+  instruction again." (never the box's "send another message"). Under
+  a head ending "N checks did not pass:" only the failed checks are
+  listed; the "Not done: step k" lines are in Messages and counted in
+  "more". A plan's per-step end whose reason is long keeps its advice
+  ("The steps applied are kept... Send the instruction again for the
+  rest."); the whole reason is in Messages as "Why step k was not done:
+  ...". Deploy: a program whose OUTPUT has no signal is refused by the
+  box as "output port o: no signal of that name" and the page says
+  "Output o has no signal on this box: assign each to a device output
+  channel (Assign to device I/O in the I/O tab), or check that the name
+  matches its io.map row, then deploy again."; an input says "Input"
+  as before, and a refusal naming both says each in its own sentence.
+  Send with an instruction the page refuses (over 2000 characters, and
+  the other refusals but an empty box) is gray but takes a click, by
+  pointer, Enter in the box, or Tab to Send then Enter or Space; it says
+  why in the tab ("An instruction is at most 2000 characters (2001
+  now).") and sends and changes nothing. Tests:
+  `box_projects_tests::describe_wording_tests`,
+  `ui_tests::send_states::a_click_on_send_with_an_instruction_over_2000_*`,
+  `ui_tests::send_states::enter_in_the_box_with_an_instruction_over_2000_*`,
+  `ui_tests::send_states::tab_onto_send_then_enter_or_space_*`,
+  `ui_tests::send_states::an_instruction_of_exactly_2000_*`,
+  `helmsman-plc` `tests/signals.rs` (an unbound output is
+  `BindError::UnknownOutput`).
 - **The wait is one line and the most it should take** (Nick,
   2026-12-04: "The user purely is curious as to how long its currently
   expected to take ... a high end pessimistic view"). Describe tab, Send

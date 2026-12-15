@@ -665,20 +665,6 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
       id: describe-stop-save-fails
       asked: 2026-12-06
       by: session 18eea7e8
-- [ ] **Describe: no Undo for the step just written after a mid-plan Stop** — with steps applying themselves (#746), Stop in the middle of a plan leaves the last written step without its Undo button. History still goes back to any version.
-      result: the step written before a Stop keeps Undo, or the outcome line points at History
-      est: 1h
-      difficulty: low
-      id: describe-stop-undo-lost
-      asked: 2026-12-06
-      by: session 18eea7e8
-- [ ] **Describe: Stop after the last step says steps after it were not asked for** — when Stop lands while the plan's last step is being saved, the outcome says the steps after it were not asked for, and there were none.
-      result: Stop on the last step says the plan is complete
-      est: 30m
-      difficulty: low
-      id: describe-stop-after-last-step
-      asked: 2026-12-06
-      by: session 18eea7e8
 - [ ] **Box page: forward Tab from the Describe box stops in the code editor** — Tab indents there, so the keyboard cannot go on to the buttons after it; Shift+Tab reaches them. Not from #746 (inferred from the code, not bisected), seen while testing its keyboard path.
       result: a keyboard path forward out of the editor (Esc then Tab, as editors usually do), with a test
       est: 2h
@@ -1280,14 +1266,6 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   by: claude-session
   audit: 2026-11-25 low-hanging, next wave: cherry-pick f858272c from origin/wip/recovered-devconf-canvas-20261114 onto dev, resolve device_config.rs, land it or delete the branch.
 
-- [ ] **A deploy refused for an unbound output says "Input"** — Why it matters: deploying a program whose OUTPUT port has no signal on the box is refused with "Input o has no signal on this box …". The engineer goes looking for an input that is not there. Seen while testing the starter io.map on 2026-12-02. Name the port by its real direction, and say what to check (the io.map row, or the signal's name on the box).
-  result: the refusal names the output as an output and says what to check
-  est: 1h
-  difficulty: low
-  id: deploy-refusal-names-direction
-  asked: 2026-12-02
-  by: claude-session (board run)
-
 - [ ] **A box cannot run a program with a TIME port or a ULINT or LWORD output** — Why it matters: found on 2026-12-02 while testing that the starter io.map reaches a running program. Such a program builds and then cannot be started on a box. Either carry these types across the port boundary or refuse at build with a message that says which port and why (the errors rule of 2026-12-01).
   result: the program runs, or the build says which port cannot be carried
   est: 4h
@@ -1871,39 +1849,11 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   id: fill-width-helper
   asked: 2026-12-02
   by: session 18df2551
-- [ ] **Describe: the limit sentences say "relay steps" and "model turns"** — when a controller ends a plan's step at its limit of turns (#756), the status reads "It reached the limit of 30 relay steps for one answer…". Both words are internals, and the Voice section says not to feature the relay. Only a rare limit stop on a controller shows it. A test asserts the words "model turns", so the tester changes it with the text.
-      result: the sentence says it in plain words, e.g. the most back-and-forth one answer may take
-      est: 1h
-      difficulty: low
-      id: describe-limit-words
-      asked: 2026-12-12
-      by: session 18eea7e8
-- [ ] **Describe: a "Not done" line can sit under "N checks did not pass:"** — after a plan that ended early is applied with a real failed check as well (#756), the head ends "1 check did not pass:" and the two lines under it are the first two problems, so the second can be "Not done: step 2: …". The count is right; the list under the colon is mixed.
-      result: under the colon only failed checks; the steps not done are listed apart
-      est: 1h
-      difficulty: low
-      id: describe-not-done-under-checks
-      asked: 2026-12-12
-      by: session 18eea7e8
 - [ ] **Describe: after the instruction is put back, emptying the box leaves recall empty** — after a new project that ended early is named (#756) the instruction goes back in the box and the remembered one is cleared so the button shows Send. If the engineer then empties the box, Up brings nothing back until the next Send. The reviewer's way: keep the remembered instruction and give the blank-box check a one-shot flag.
       result: Up still recalls the instruction after it was put back and cleared by hand
       est: 1h
       difficulty: low
       id: describe-recall-after-put-back
-      asked: 2026-12-12
-      by: session 18eea7e8
-- [ ] **Describe: a long reason clips the kept-steps advice from the head line** — the per-step end of a plan (#756) heads with "Step k of n applied; step k+1 was not done and changed nothing. {reason} The steps applied are kept: the green arrow deploys them. Send the instruction again for the rest." A failed head is clipped at 300 characters, so a reason of a few check failures cuts the advice off. Messages has the whole text.
-      result: the advice survives the clip (clip the reason, not the sentence after it)
-      est: 1h
-      difficulty: low
-      id: describe-head-clips-advice
-      asked: 2026-12-12
-      by: session 18eea7e8
-- [ ] **Describe: a single instruction that times out on a controller keeps the controller's wording** — outside a plan, a time stop on a controller reads "… stopped at the time budget; send another message to continue." It does say it timed out (pinned in #756), but "send another message" is the controller's own text, not the page's. Also untested on a controller: a real failed check beside "Not done" lines.
-      result: the page's own sentence: it timed out, nothing was changed, send the instruction again
-      est: 1h
-      difficulty: low
-      id: describe-box-time-stop-wording
       asked: 2026-12-12
       by: session 18eea7e8
 - [ ] **Describe: an error, a timeout or Stop during the automatic retry on a controller adds no "Not done" lines** — when the retry of a failed step itself ends on a relay error, a timeout or Stop (#756), the outcome has no "Not done: step k" lines, unlike the end after two failed tries.
@@ -2205,15 +2155,6 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   asked: 2026-12-12
   by: session 88fb31a1
 
-- [ ] **Describe: Send on an instruction over 2000 characters says nothing in the tab** — clicking Send on a 2001-character instruction sends nothing and leaves the answer area empty; the reason ("An instruction is at most 2000 characters (2001 now).") is only in Send's tooltip, on hover. The send-states contract says Send "still takes a click, which says why", and CLAUDE.md "Errors a user meets" wants the failure said in plain words. Same on dev before #780; found by the tester of #780. The click should put the refusal where refusals show, with nothing changed.
-  result: a refused Send says why in the Describe tab after the click, the file unchanged
-  needs: a tester's red test that reads the tab after the click (the current UI test only checks the tooltip)
-  est: 1h
-  difficulty: med
-  id: describe-overlong-send-silent
-  asked: 2026-12-14
-  by: session bf5e6fea
-
 - [ ] **Describe: send_instruction while a run is out drops the run and says it is still working** — calling `PlaygroundView::send_instruction` with a new draft while an instruction is in flight sends nothing, sets the run to `None` (busy false), and the outcome reads "main.st is unchanged: still working on the last instruction.", so the run is dropped while the tab claims it goes on. The page's own Send and Enter during a run do not reach it (they add a note); only the API does, so nothing a user can hit today. Same on dev before #780; found by the tester of #780 with a throwaway probe.
   result: a refused send leaves the run in flight as it was
   needs: a tester's red unit test
@@ -2237,6 +2178,15 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   est: 2h
   difficulty: med
   id: hmi-controls-flakes
+  asked: 2026-12-14
+  by: session bf5e6fea
+
+- [ ] **Describe: three wording nits left by the describe-wording review** — (1) a Stop while step k is being saved keeps step k's Undo; if that save then fails nothing reports it and the Undo is refused as "main.st was edited since", which is not why (same root as describe-stop-save-fails). (2) A refused Send (over 2000 characters, waits_for, held_elsewhere, gone) replaces the current outcome, so an Undo showing for the last change disappears (History still has it); and "An instruction is at most 2000 characters (2001 now)." should also say nothing was sent or changed. (3) The time-limit outcome reads "Main.st is unchanged: it timed out: the answer reached the time limit…", two colons in one sentence. FEATURES.md pins (2) and (3) as written: the tester changes those.
+  result: each message says what happened and nothing more
+  depends: describe-stop-save-fails
+  est: 2h
+  difficulty: med
+  id: describe-wording-review-nits
   asked: 2026-12-14
   by: session bf5e6fea
 

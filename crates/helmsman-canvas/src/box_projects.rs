@@ -24,7 +24,7 @@
 //! the session ended, and the page goes back to signing in.
 
 use std::collections::BTreeMap;
-use std::fmt;
+use std::fmt::{self, Write as _};
 
 use serde_json::{Value as Json, json};
 use sha2::{Digest, Sha256};
@@ -751,10 +751,44 @@ pub(crate) fn deploy_words(why: String) -> String {
     if ports.is_empty() {
         return why;
     }
-    let (names, verb) = (ports.join(", "), if ports.len() == 1 { "has" } else { "have" });
-    format!(
-        "{why}. Input {names} {verb} no signal on this box: assign each to a device channel (Assign to device I/O in the I/O tab), then deploy again."
-    )
+    // A box says `output port o` for a VAR_OUTPUT; any other port is named
+    // as it always was.
+    let outputs: Vec<String> = ports
+        .iter()
+        .filter(|p| is_output_port(&why, p))
+        .cloned()
+        .collect();
+    let inputs: Vec<String> = ports.into_iter().filter(|p| !outputs.contains(p)).collect();
+    let mut out = why;
+    for (what, names, fix) in [
+        (
+            "Input",
+            inputs,
+            "assign each to a device channel (Assign to device I/O in the I/O tab)",
+        ),
+        (
+            "Output",
+            outputs,
+            "assign each to a device output channel (Assign to device I/O in the I/O tab), or check that the name matches its io.map row",
+        ),
+    ] {
+        if names.is_empty() {
+            continue;
+        }
+        let verb = if names.len() == 1 { "has" } else { "have" };
+        let _ = write!(
+            out,
+            ". {what} {} {verb} no signal on this box: {fix}, then deploy again.",
+            names.join(", ")
+        );
+    }
+    out
+}
+
+/// Whether the box's refusal `text` names `port` as `output port NAME`.
+fn is_output_port(text: &str, port: &str) -> bool {
+    text.to_ascii_lowercase()
+        .contains(&format!("output port {port}: no signal of that name"))
 }
 
 fn short(s: &str) -> &str {

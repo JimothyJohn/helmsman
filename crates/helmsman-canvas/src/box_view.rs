@@ -1160,7 +1160,12 @@ impl BoxView {
                     } else {
                         format!("the answer stopped ({stop})")
                     };
-                    let why = why.unwrap_or(said);
+                    // A limit the box named is said as the page says it, and
+                    // what to do (not the box's own "send another message").
+                    let why = match limit.as_ref().filter(|_| !steps) {
+                        Some(l) => format!("{l} Send the instruction again."),
+                        None => why.unwrap_or(said),
+                    };
                     // A plan's step that ran out of room goes as it does on the
                     // page: split, or tried again by itself, or the plan ends.
                     if cut && steps {
@@ -1192,7 +1197,7 @@ impl BoxView {
                 return;
             }
             Some(End::Stopped) | None => {
-                self.instruct.failed("stopped");
+                self.instruct.failed_keeping_undo("stopped");
                 return;
             }
         };
@@ -1658,7 +1663,7 @@ impl BoxView {
         self.agent.stop();
         #[cfg(target_arch = "wasm32")]
         self.chat.abort();
-        self.instruct.failed("stopped");
+        self.instruct.failed_keeping_undo("stopped");
     }
 
     // ---- the design step (`crate::design_step`) ----
