@@ -38,7 +38,7 @@ const MAX_WORDS: usize = 240;
 /// (a device that does not answer takes the Skipper's own timeout).
 /// Quick polls for the first seconds of a check, so a short check's result
 /// shows at once; then the slower pace.
-const POLL_QUICK: f64 = 0.25;
+const POLL_QUICK: f64 = 0.5;
 const POLL_QUICK_FOR: f64 = 10.0;
 const POLL_EVERY: f64 = 1.0;
 const POLL_FOR: f64 = 120.0;
@@ -196,8 +196,12 @@ enum Job {
     Polling {
         text: Option<String>,
         since: Option<f64>,
+        /// When the last read was answered (the gap is measured from
+        /// there, so a slow link never polls back to back).
         last: Option<f64>,
         in_flight: bool,
+        /// A reply came in since the last frame: `last` is stamped by it.
+        answered: bool,
     },
     /// The download is asked for.
     Saving,
@@ -393,7 +397,7 @@ impl NodeMapUi {
         self.job = Job::Saving;
     }
 
-    /// Once a frame, with the clock: reads the check while it runs (four times
+    /// Once a frame, with the clock: reads the check while it runs (twice
     /// a second for the first 10 s, then once a second, for two minutes), and
     /// asks once, when the window opens,
     /// whether this Skipper checks at all.
@@ -407,12 +411,16 @@ impl NodeMapUi {
             since,
             last,
             in_flight,
+            answered,
             ..
         } = &mut self.job
         else {
             return;
         };
         let began = *since.get_or_insert(now);
+        if std::mem::take(answered) {
+            *last = Some(now);
+        }
         if now - began > POLL_FOR {
             self.job = Job::Idle;
             self.note = Some(Note {
@@ -481,6 +489,7 @@ impl NodeMapUi {
             since: None,
             last: None,
             in_flight: false,
+            answered: false,
         };
         match status {
             202 => self.job = polling(sent),
@@ -506,8 +515,12 @@ impl NodeMapUi {
     }
 
     fn polled(&mut self, status: u16, body: &str) {
-        if let Job::Polling { in_flight, .. } = &mut self.job {
+        if let Job::Polling {
+            in_flight, answered, ..
+        } = &mut self.job
+        {
             *in_flight = false;
+            *answered = true;
         }
         match status {
             200 => {}

@@ -474,14 +474,6 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   asked: 2026-12-15
   by: session bf5e6fea
 
-- [ ] **Skipper: answer Stop before the flash write?** — the Skipper zeroes the outputs first, then writes "stopped" to flash (about 50-200 ms, the scan stalls) and only then replies (crates/helmsman-node-p4 node.rs ~1062-1106, sequence.rs).
-  options: keep — the reply means it is on flash | reply "stopped, saving" first and confirm the save on the values stream — the page shows Stopped about 100-200 ms sooner, a documented contract changes
-  recommend: keep for now — outputs are already off before the reply, so only the confirmation is late; the page can show Stopped from the values stream meanwhile
-  stakes: low
-  id: skipper-stop-reply-before-flash
-  asked: 2026-12-15
-  by: session bf5e6fea
-
 - [ ] **Relay: give the Describe functions more memory?** — agent-relay template.yaml sets MemorySize 256 on the boxes and demo functions (~lines 608, 1022). Lambda CPU scales with memory (about 0.15 vCPU at 256, 0.6 at 1024), so more memory means faster cold starts and TLS; cost per invocation rises about 1.3-2x at demo volume (small in absolute terms).
   options: 1024 — most CPU, the largest cost step | 512 — a middle step | keep 256 — no change | measure first — compare `duration_ms` and `first_text_ms` in the "turn end" log at 512 on staging, then decide
   recommend: measure first — set 512 on staging and compare the "turn end" timings before paying for more

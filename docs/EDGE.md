@@ -1636,6 +1636,8 @@ became of the zeros: `answered` (the device answered the write), `sent`
 (EtherNet/IP: sent, with no answer to prove it arrived), `not_sent`,
 `link_down` or `no_outputs`. A Stop is never refused and never waits behind a start.
 
+decided: keep the reply after the flash write (2026-12-15, session bf5e6fea): outputs are zeroed before it; the page can show Stopped from the values stream
+
 **Why it is stopped.** `GET /api/node` has `stopped: {"why", "saved"}`, or
 null while the program runs. `why` is one of `asked` (Stop was pressed),
 `fault`, `unexpected_restart` (it was running when the node restarted),
