@@ -284,7 +284,11 @@ impl Trends {
         if view.seq == self.seq {
             return;
         }
-        if !self.indexed.as_ref().is_some_and(|c| std::sync::Arc::ptr_eq(c, catalog)) {
+        if !self
+            .indexed
+            .as_ref()
+            .is_some_and(|c| std::sync::Arc::ptr_eq(c, catalog))
+        {
             self.names = catalog.signals.iter().map(|s| s.name.clone()).collect();
             self.index = Self::index_of(&self.names);
             self.indexed = Some(std::sync::Arc::clone(catalog));

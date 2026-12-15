@@ -1764,7 +1764,8 @@ and MCP (`POST /mcp`, below) (`api/`; contract in `tests/api.rs`). Endpoints are
 - **Bounded.** Hand-rolled on `std::net` (no new crates; `serde_json`, already
   in the workspace, for JSON): one request per connection unless the client sends
   `Connection: keep-alive` (then up to 100, 10 s idle; waiting connections do not
-  count toward the cap), 32 at once (503
+  count toward the cap, but at most as many as the cap wait, so up to twice
+  the cap in threads, and one that sends its next request is not checked again), 32 at once (503
   beyond), 8 event streams, 16 KiB head, 64 headers, 1 MiB body,
   `Content-Length` only, 5 s for the whole request however slowly it
   arrives, 2 s for any write before a client is dropped, 10 min for an

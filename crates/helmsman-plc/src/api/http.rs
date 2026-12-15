@@ -596,8 +596,13 @@ pub fn read_next(
 /// Waits up to `idle` for the first byte of the next request on a kept
 /// connection (into `carry`). `false`: none came, or the client closed.
 pub fn await_next(stream: &mut Conn, carry: &mut Vec<u8>, idle: Duration) -> bool {
-    carry.is_empty()
-        .then(|| fill(stream, carry, Instant::now() + idle, usize::MAX, |b| !b.is_empty()))
+    carry
+        .is_empty()
+        .then(|| {
+            fill(stream, carry, Instant::now() + idle, usize::MAX, |b| {
+                !b.is_empty()
+            })
+        })
         .is_none_or(|r| r.is_ok())
 }
 
@@ -690,7 +695,10 @@ pub fn respond(stream: &mut Conn, r: &Response) -> io::Result<()> {
 pub fn security(keep: bool, idle: Duration) -> String {
     if keep {
         let rest = SECURITY.strip_prefix("Connection: close\r\n").unwrap_or(SECURITY);
-        format!("Connection: keep-alive\r\nKeep-Alive: timeout={}\r\n{rest}", idle.as_secs())
+        format!(
+            "Connection: keep-alive\r\nKeep-Alive: timeout={}\r\n{rest}",
+            idle.as_secs()
+        )
     } else {
         SECURITY.to_string()
     }
@@ -702,6 +710,15 @@ pub fn security(keep: bool, idle: Duration) -> String {
 /// # Errors
 /// The socket's.
 pub fn respond_keep(stream: &mut Conn, r: &Response, keep: bool) -> io::Result<()> {
+    respond_as(stream, r, keep, false)
+}
+
+/// [`respond_keep`]; for a `HEAD` (`head_only`) the headers, with the
+/// length the body would have, and no body.
+///
+/// # Errors
+/// The socket's.
+pub fn respond_as(stream: &mut Conn, r: &Response, keep: bool, head_only: bool) -> io::Result<()> {
     let security = security(keep, IDLE);
     let mut head = format!(
         "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\n{security}Cache-Control: no-store\r\n",
@@ -720,7 +737,9 @@ pub fn respond_keep(stream: &mut Conn, r: &Response, keep: bool) -> io::Result<(
     }
     head.push_str("\r\n");
     stream.write_all(head.as_bytes())?;
-    stream.write_all(&r.body)?;
+    if !head_only {
+        stream.write_all(&r.body)?;
+    }
     stream.flush()
 }
 

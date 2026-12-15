@@ -117,8 +117,10 @@
 //! once (503 beyond), event streams at most [`Limits::streams`] of those.
 //! One request per connection, unless the client sends `Connection:
 //! keep-alive` (browsers do): then up to [`http::MAX_REQUESTS`], each
-//! within [`http::IDLE`] of the last, and the waiting ones do not count
-//! against `workers` (at most `workers` of them wait). The whole request must arrive within
+//! within [`http::IDLE`] of the last. The waiting ones do not count
+//! against `workers`, and at most `workers` of them wait: up to twice
+//! `workers` threads, and a waiting connection that sends its next
+//! request is not checked against the cap again. The whole request must arrive within
 //! [`Limits::deadline`] (one refused for that or for its size is read
 //! from for [`Limits::linger`] more, so the refusal reaches a client
 //! that is still sending); a stalled writer is dropped after
@@ -650,6 +652,8 @@ pub struct Api {
     watcher: Option<JoinHandle<()>>,
     /// Sweeps forces and samples trends ([`tick_loop`]).
     ticker: Option<JoinHandle<()>>,
+    /// The listener again, to make it non-blocking at the stop.
+    listener: Option<TcpListener>,
 }
 
 impl std::fmt::Debug for Api {
@@ -850,15 +854,26 @@ impl Api {
         let ticker = thread::Builder::new()
             .name("api-tick".into())
             .spawn(move || tick_loop(&timer))?;
-        let thread = thread::Builder::new()
+        let again = listener.try_clone().ok();
+        let thread = match thread::Builder::new()
             .name("api".into())
-            .spawn(move || accept(&listener, &ctx))?;
+            .spawn(move || accept(&listener, &ctx))
+        {
+            Ok(t) => t,
+            Err(e) => {
+                stop.store(true, Ordering::Release);
+                ticker.thread().unpark();
+                let _ = ticker.join();
+                return Err(e);
+            }
+        };
         Ok(Self {
             addr,
             stop,
             thread: Some(thread),
             watcher,
             ticker: Some(ticker),
+            listener: again,
         })
     }
 
@@ -871,9 +886,14 @@ impl Api {
 impl Drop for Api {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
+        // However the wake below goes, an accept that returns later finds
+        // nothing to take and sees the stop.
+        if let Some(l) = &self.listener {
+            let _ = l.set_nonblocking(true);
+        }
         if let Some(t) = self.ticker.take() {
             t.thread().unpark();
-            let _ = t.join();
+            join_within(t, SHUTDOWN_WAIT);
         }
         if let Some(t) = self.thread.take() {
             // The acceptor waits in `accept`: one connection to ourselves
@@ -886,12 +906,28 @@ impl Drop for Api {
             } else {
                 self.addr.ip()
             };
-            let _ = TcpStream::connect_timeout(&SocketAddr::new(ip, self.addr.port()), Duration::from_secs(1));
-            let _ = t.join();
+            let _ =
+                TcpStream::connect_timeout(&SocketAddr::new(ip, self.addr.port()), Duration::from_secs(1));
+            join_within(t, SHUTDOWN_WAIT);
         }
         if let Some(t) = self.watcher.take() {
             let _ = t.join();
         }
+    }
+}
+
+/// The longest [`Api`]'s drop waits for one of its threads.
+const SHUTDOWN_WAIT: Duration = Duration::from_secs(2);
+
+/// Joins `t` if it ends within `limit`; otherwise lets it go (it ends by
+/// itself at its next look at the stop flag), so a stop never hangs.
+fn join_within(t: JoinHandle<()>, limit: Duration) {
+    let end = Instant::now() + limit;
+    while !t.is_finished() && Instant::now() < end {
+        thread::sleep(Duration::from_millis(5));
+    }
+    if t.is_finished() {
+        let _ = t.join();
     }
 }
 
@@ -1115,23 +1151,29 @@ fn serve(stream: TcpStream, peer: SocketAddr, ctx: &Ctx, accepted: Instant) {
     let mut accepted = accepted;
     let mut served = 0;
     loop {
-        let (reply, client_keeps) = match http::read_next(&mut stream, &limits, accepted, &mut carry) {
-            Ok((req, _)) if channel == Channel::Redirected => (Reply::Once(to_https(&req)), false),
-            Ok((mut req, keeps)) => {
-                req.tls = stream.is_tls();
-                (handle(&mut req, ctx), keeps)
-            }
-            // A TLS client that never finished its handshake gets nothing.
-            Err(_) if stream.handshaking() => return,
-            // The client may still be sending what was refused: see `linger`.
-            Err(http::ReadError::Status(code, why)) => {
-                if http::respond(&mut stream, &Response::error(code, why)).is_ok() {
-                    stream.linger(limits.linger);
+        let (reply, client_keeps, head_only) =
+            match http::read_next(&mut stream, &limits, accepted, &mut carry) {
+                Ok((req, _)) if channel == Channel::Redirected => {
+                    (Reply::Once(to_https(&req)), false, req.method == "HEAD")
                 }
-                return;
-            }
-            Err(http::ReadError::Closed) => return,
-        };
+                Ok((mut req, keeps)) => {
+                    req.tls = stream.is_tls();
+                    let head = req.method == "HEAD";
+                    // A `HEAD` is answered and closed: nothing it could get
+                    // back is worth a client's guess at the framing.
+                    (handle(&mut req, ctx), keeps && !head, head)
+                }
+                // A TLS client that never finished its handshake gets nothing.
+                Err(_) if stream.handshaking() => return,
+                // The client may still be sending what was refused: see `linger`.
+                Err(http::ReadError::Status(code, why)) => {
+                    if http::respond(&mut stream, &Response::error(code, why)).is_ok() {
+                        stream.linger(limits.linger);
+                    }
+                    return;
+                }
+                Err(http::ReadError::Closed) => return,
+            };
         served += 1;
         let _ = stream.set_read_timeout(None);
         // Only a whole answer with a length can leave the connection
@@ -1145,7 +1187,7 @@ fn serve(stream: TcpStream, peer: SocketAddr, ctx: &Ctx, accepted: Instant) {
         let keep = hold.is_some();
         match reply {
             Reply::Once(r) => {
-                if http::respond_keep(&mut stream, &r, keep).is_err() {
+                if http::respond_as(&mut stream, &r, keep, head_only).is_err() {
                     return;
                 }
             }
@@ -2578,6 +2620,8 @@ const VALUES_GAP: Duration = Duration::from_millis(25);
 fn value_stream(stream: &mut Conn, ctx: &Ctx) -> io::Result<()> {
     let mut agent = None;
     let sent = std::cell::Cell::new(None::<u64>);
+    // The view the pause woke on, for the next look to use.
+    let woken = std::cell::RefCell::new(None::<Arc<View>>);
     let mut woke = Instant::now();
     pump_paced(
         stream,
@@ -2590,12 +2634,17 @@ fn value_stream(stream: &mut Conn, ctx: &Ctx) -> io::Result<()> {
                     return vec![("agent", c.status().into())];
                 }
             }
-            let view = ctx.box_.live.view();
-            if sent.get() == Some(view.seq) {
+            let view = woken.borrow_mut().take().unwrap_or_else(|| ctx.box_.live.view());
+            if sent.get() >= Some(view.seq) {
                 return Vec::new();
             }
-            sent.set(Some(view.seq));
-            vec![("values", Sent::Raw(Arc::clone(&tick(ctx, &view).event)))]
+            // What the tick says it is (it may be of a newer view).
+            let t = tick(ctx, &view);
+            if sent.get() >= Some(t.seq) {
+                return Vec::new();
+            }
+            sent.set(Some(t.seq));
+            vec![("values", Sent::Raw(Arc::clone(&t.event)))]
         },
         || {
             if let Some(left) = VALUES_GAP.checked_sub(woke.elapsed()) {
@@ -2604,7 +2653,7 @@ fn value_stream(stream: &mut Conn, ctx: &Ctx) -> io::Result<()> {
             // A bell missed in the instant a reader was between looking
             // and sleeping costs one of these, not a period.
             let every = ctx.cfg.stream_every.min(Duration::from_millis(100));
-            let _ = ctx.box_.live.wait_newer(sent.get().unwrap_or(0), every);
+            *woken.borrow_mut() = Some(ctx.box_.live.wait_newer(sent.get().unwrap_or(0), every));
             woke = Instant::now();
         },
     )
