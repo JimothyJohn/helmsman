@@ -101,3 +101,136 @@ fn many_refused_offers_in_a_row_do_not_use_up_seqs() {
         seen = next;
     }
 }
+
+// The cadence of publication. The scan thread calls `publish` once per scan,
+// and on a loaded machine scans wake late and irregularly (the macOS runner:
+// scan_ms 10, a median of 152 ms between values events). Views are due on a
+// grid `every` apart, so the lateness of one scan does not push back every
+// later view: N views span about N x `every`. A publisher that has fallen a
+// whole period behind (a stall) starts again from the scan that ends it,
+// instead of catching up with a burst of views on back-to-back scans.
+
+/// Calls `publish` once at each of `scans` (ascending) and returns the
+/// times of the scans at which a new view was published, checking on the
+/// way that each publication is the next seq.
+fn sent_at(scans: impl IntoIterator<Item = Duration>) -> Vec<Duration> {
+    let live = Arc::new(Live::default());
+    let mut pubr = Publisher::new(Arc::clone(&live), EVERY);
+    let rt = empty_runtime();
+    let table = SignalTable::default();
+    let mut seen = live.view().seq;
+    let mut sent = Vec::new();
+    for now in scans {
+        pubr.publish(now, &rt, &table);
+        let seq = live.view().seq;
+        if seq != seen {
+            assert_eq!(seq, seen + 1, "seq went {seen} -> {seq} at {now:?}");
+            seen = seq;
+            sent.push(now);
+        }
+    }
+    sent
+}
+
+/// Scan times `step` apart from 0 up to (not including) `end`.
+fn steady(step: Duration, end: Duration) -> Vec<Duration> {
+    let mut scans = Vec::new();
+    let mut now = Duration::ZERO;
+    while now < end {
+        scans.push(now);
+        now += step;
+    }
+    scans
+}
+
+/// Scan times from 0 up to `end`, each 10 to 70 ms after the one before,
+/// drawn from a fixed-seed xorshift so every run sees the same scans.
+fn jittered(seed: u64, end: Duration) -> Vec<Duration> {
+    let mut x = seed | 1;
+    let mut scans = Vec::new();
+    let mut now = Duration::ZERO;
+    while now < end {
+        scans.push(now);
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        now += Duration::from_millis(10 + x % 61);
+    }
+    scans
+}
+
+/// Asserts that the views in `sent` came out every `EVERY` on average: as
+/// many as the span they cover holds periods, within 1 %.
+fn assert_no_drift(sent: &[Duration], what: &str) {
+    assert!(sent.len() > 2, "{what}: only {} views", sent.len());
+    let span = sent[sent.len() - 1] - sent[0];
+    let gaps = u128::try_from(sent.len() - 1).unwrap();
+    let mean_ms = span.as_millis() / gaps;
+    let periods = span.as_millis() / EVERY.as_millis();
+    assert!(
+        gaps * 100 >= periods * 99 && gaps * 100 <= periods * 101 + 100,
+        "{what}: {gaps} gaps between views over {span:?} ({periods} periods \
+         of {EVERY:?}), a mean gap of {mean_ms} ms; first views at {:?}",
+        &sent[..sent.len().min(12)]
+    );
+}
+
+#[test]
+fn scans_that_arrive_late_every_time_do_not_stretch_the_period() {
+    // Each step lands a scan after the due time by a different amount; a
+    // view timed from the last one sent would come every 105, 120, 140,
+    // 180 or 198 ms here.
+    for step_ms in [35, 60, 70, 90, 99] {
+        let sent = sent_at(steady(Duration::from_millis(step_ms), Duration::from_secs(60)));
+        assert_no_drift(&sent, &format!("scans every {step_ms} ms"));
+    }
+}
+
+#[test]
+fn irregular_scans_still_give_a_view_every_period_on_average() {
+    for seed in [1, 0x5eed, 0xdead_beef, 0x0123_4567_89ab_cdef] {
+        let sent = sent_at(jittered(seed, Duration::from_secs(60)));
+        assert_no_drift(&sent, &format!("scans 10 to 70 ms apart, seed {seed:#x}"));
+    }
+}
+
+#[test]
+fn a_stall_is_not_followed_by_a_burst_of_views() {
+    let step = Duration::from_millis(10);
+    for stall_ms in [250, 1_000, 5_000] {
+        let stall = Duration::from_millis(stall_ms);
+        let before = Duration::from_secs(2);
+        let resume = before - step + stall;
+        let after = Duration::from_secs(2);
+        let mut scans = steady(step, before);
+        scans.extend(steady(step, after).into_iter().map(|t| resume + t));
+        let sent = sent_at(scans);
+
+        // The view overdue when the stall ends goes out at once.
+        assert!(
+            sent.contains(&resume),
+            "stall of {stall:?}: no view at the first scan after it ({resume:?}); \
+             views {sent:?}"
+        );
+        // Then views every period again: with scans `step` apart, a view
+        // goes out at the first scan at or after its due time, so no two
+        // are closer than `EVERY - step`. A burst puts them `step` apart.
+        for w in sent.windows(2) {
+            assert!(
+                w[1] - w[0] > EVERY - step,
+                "stall of {stall:?}: views at {:?} then {:?}; views after the \
+                 stall {:?}",
+                w[0],
+                w[1],
+                sent.iter().filter(|&&t| t >= resume).take(12).collect::<Vec<_>>()
+            );
+        }
+        let resumed = sent.iter().filter(|&&t| t >= resume).count();
+        let most = usize::try_from(after.as_millis() / EVERY.as_millis()).unwrap() + 1;
+        assert!(
+            resumed <= most,
+            "stall of {stall:?}: {resumed} views in the {after:?} after it, \
+             more than {most}"
+        );
+    }
+}
