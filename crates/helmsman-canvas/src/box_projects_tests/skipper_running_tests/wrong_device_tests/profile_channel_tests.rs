@@ -14,17 +14,17 @@ fn a_typo_past_the_profiles_channels_is_refused_before_anything_is_sent() {
     let cases: Vec<(String, String, Vec<&str>)> = vec![
         (
             "an output past the end on the Skipper's own device".into(),
-            format!("out lamp bool iologik_e1213 do:99 safe=false\n"),
+            "out lamp bool iologik_e1213 do:99 safe=false\n".to_string(),
             vec!["lamp", "iologik_e1213", "do:99", "no channel"],
         ),
         (
             "an output at 8 on the Skipper's own device".into(),
-            format!("out lamp bool iologik_e1213 do:8 safe=false\n"),
+            "out lamp bool iologik_e1213 do:8 safe=false\n".to_string(),
             vec!["lamp", "iologik_e1213", "do:8", "no channel"],
         ),
         (
             "an input at 12 on the Skipper's own device".into(),
-            format!("in  sw bool iologik_e1213 di:12\n"),
+            "in  sw bool iologik_e1213 di:12\n".to_string(),
             vec!["sw", "iologik_e1213", "di:12", "no channel"],
         ),
         (
