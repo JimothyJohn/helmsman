@@ -331,11 +331,14 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   `ui_tests::show_changes::past_the_cap_*`.
 - **Describe and deploy messages say what happened** (the cards of
   2026-12-14, CLAUDE.md "Errors a user meets"). Describe tab, on a box:
-  a Stop while the plan's last step is saved says "Stopped after step 3
-  of 3, the last: it was applied and sent to the box to save, so the plan
-  is complete."; a Stop earlier says the steps after it were not asked
-  for, and the step just written keeps its Undo (refused, as Undo always
-  is, once the file was edited since). A step or an instruction that
+  a Stop that lands after the plan's last step was applied ends the plan
+  like a normal finish ("All 3 steps applied. Step 3 of 3: ...", not
+  red, the instruction not put back in the box); a Stop earlier says the
+  steps after it were not asked for, and the step just written keeps its
+  Undo (refused, as Undo always is, once the file was edited since). Only
+  a Stop keeps it: a plan that ends because the open project changed or
+  went away offers none. A reason cut for the head ends in one ellipsis,
+  never an ellipsis and a period. A step or an instruction that
   reaches the box's limit of turns says "It reached the most
   back-and-forth one answer may take (24 rounds) before it was
   finished." (never "relay" or "model turns"); one instruction that

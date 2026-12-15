@@ -41,10 +41,12 @@ fn outcome_text(h: &mut Harness) -> String {
 
 // ---- 1. describe-stop-after-last-step ----
 
-/// Stop while the plan's LAST step is being saved: the plan is complete,
-/// so it does not say the steps after it were not asked for.
+/// Stop while the plan's LAST step is being saved: the plan ends like a
+/// normal finish (decided in review 2026-12-14): "All 3 steps applied.",
+/// not red, nothing put back in the box, and no claim that steps were not
+/// asked for.
 #[test]
-fn on_a_box_stop_while_the_last_step_saves_says_the_plan_is_complete() {
+fn on_a_box_stop_while_the_last_step_saves_ends_the_plan_like_a_normal_finish() {
     let b = Bench::new();
     let jar = Jar::default();
     let mut h = box_page(&b, &jar);
@@ -57,14 +59,21 @@ fn on_a_box_stop_while_the_last_step_saves_says_the_plan_is_complete() {
     h.press("agent stop");
     h.frame(vec![]);
     gap_ends(&b, &jar, &mut h, &mut sent, held);
-    assert_eq!(
-        status(&mut h),
-        "Stopped after step 3 of 3, the last: it was applied and sent to the box to save, so the plan is complete."
-    );
-    let page = screen_text(&h);
+    let o = h.bv().instruct.outcome.clone().expect("an outcome");
     assert!(
-        !page.contains("were not asked for"),
-        "no steps are left unasked: {page}"
+        o.status.starts_with("All 3 steps applied. Step 3 of 3:"),
+        "a normal finish: {:?}",
+        o.status
+    );
+    assert_eq!(o.kind, Kind::Applied, "not red: {o:?}");
+    let page = screen_text(&h);
+    for wrong in ["Stopped after", "were not asked for", "not done"] {
+        assert!(!page.contains(wrong), "no {wrong:?}: {page}");
+    }
+    assert_eq!(
+        h.bv().instruct.draft,
+        "",
+        "the instruction is not put back in the box"
     );
     assert_eq!(on_box(&b, "line", "main.st"), noted(31), "the last step is saved");
     assert!(!h.bv().instruct.busy(), "the plan ended");
@@ -553,5 +562,91 @@ fn a_refusal_naming_an_input_and_an_output_says_each_in_its_own_sentence() {
         why.matches("then deploy again.").count(),
         2,
         "two sentences: {why}"
+    );
+}
+
+// ---- a cut reason, and Undo when the project goes (review, 2026-12-14) ----
+
+/// A cut reason ends in one ellipsis, never an ellipsis and a period, in
+/// the head and in what the page draws.
+#[test]
+fn on_a_box_a_cut_reason_never_ends_in_an_ellipsis_and_a_period() {
+    let b = Bench::new();
+    let jar = Jar::default();
+    let mut h = box_page(&b, &jar);
+    let mut sent = Vec::new();
+    box_step_two_asked(&b, &jar, &mut h, &mut sent);
+    for _ in 0..2 {
+        for _ in 0..=crate::verify::RETRIES {
+            let _ = answered(&b, &jar, &mut h, &mut sent, &broken_long(14));
+        }
+    }
+    sent.extend(settle_box(&b, &jar, &mut h));
+    h.wait(1.0);
+    sent.extend(settle_box(&b, &jar, &mut h));
+    let o = h.bv().instruct.outcome.clone().expect("an outcome");
+    assert!(
+        o.status.contains('\u{2026}'),
+        "the reason was cut, so this checks something: {:?}",
+        o.status
+    );
+    assert!(
+        !o.status.contains("\u{2026}.") && !screen_text(&h).contains("\u{2026}."),
+        "an ellipsis then a period: {:?}",
+        o.status
+    );
+}
+
+/// The open project changes while the next step is asked: the plan ends and
+/// its outcome offers no Undo (the file it would restore is another
+/// project's). Only a Stop keeps one.
+#[test]
+fn on_a_box_switching_project_while_the_next_step_is_asked_leaves_no_undo() {
+    let b = Bench::new();
+    let jar = Jar::default();
+    let mut h = box_page(&b, &jar);
+    let mut sent = Vec::new();
+    make(&b, &jar, &mut h.bv().projects, "second", &[("main.st", LAMP)]);
+    settle_box(&b, &jar, &mut h);
+    h.bv().projects.open_project("line");
+    settle_box(&b, &jar, &mut h);
+    box_step_two_asked(&b, &jar, &mut h, &mut sent);
+    h.bv().projects.open_project("second");
+    sent.extend(settle_box(&b, &jar, &mut h));
+    let _ = answered(&b, &jar, &mut h, &mut sent, &answer(&noted(20)));
+    h.wait(1.0);
+    sent.extend(settle_box(&b, &jar, &mut h));
+    assert!(!h.bv().instruct.busy(), "the plan ended: {}", screen_text(&h));
+    assert!(
+        h.bv().instruct.outcome.as_ref().is_some_and(|o| o.undo.is_none()),
+        "no Undo for another project: {:?}",
+        h.bv().instruct.outcome
+    );
+    assert!(h.bv().instruct.undo().is_none());
+    assert_eq!(
+        on_box(&b, "second", "main.st"),
+        LAMP,
+        "the other project is untouched"
+    );
+}
+
+/// The open project goes away while the next step is asked: no Undo either.
+#[test]
+fn on_a_box_deleting_the_project_while_the_next_step_is_asked_leaves_no_undo() {
+    let b = Bench::new();
+    let jar = Jar::default();
+    let mut h = box_page(&b, &jar);
+    let mut sent = Vec::new();
+    box_step_two_asked(&b, &jar, &mut h, &mut sent);
+    h.bv().projects.delete("line");
+    sent.extend(settle_box(&b, &jar, &mut h));
+    let _ = answered(&b, &jar, &mut h, &mut sent, &answer(&noted(20)));
+    h.wait(1.0);
+    sent.extend(settle_box(&b, &jar, &mut h));
+    assert!(!h.bv().instruct.busy(), "the plan ended: {}", screen_text(&h));
+    assert!(
+        h.bv().instruct.undo().is_none(),
+        "no Undo for a project that is gone: {:?}",
+        h.bv().instruct.outcome
     );
 }
