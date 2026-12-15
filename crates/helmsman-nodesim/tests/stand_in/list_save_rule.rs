@@ -112,7 +112,11 @@ fn a_list_save_is_taken_when_the_stored_program_no_longer_compiles_at_boot() {
     assert_eq!(sim.map_text(), MAP_2);
     sim.power_cycle();
     assert_eq!(sim.map_text(), MAP_2, "the list is what is stored");
-    assert_eq!(sim.stopped()["why"], "not_loaded", "the stored program is left as it was");
+    assert_eq!(
+        sim.stopped()["why"],
+        "not_loaded",
+        "the stored program is left as it was"
+    );
     // And a second save is taken too.
     sim.save(MAP);
     assert_eq!(sim.map_text(), MAP);
