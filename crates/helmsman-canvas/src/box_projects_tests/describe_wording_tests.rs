@@ -9,7 +9,7 @@
 
 use super::too_big_steps_tests::{
     answer, answer_and_hold_the_save, answered, asked, box_page, box_step_one_asked, box_step_two_asked,
-    box_stopped, gap_ends, has, noted, saves, screen_text, status,
+    box_stopped, gap_ends, noted, saves, screen_text, status,
 };
 use super::*;
 use crate::instruct::{Kind, Outcome};
@@ -386,7 +386,10 @@ fn without_failed_checks_the_not_done_lines_are_still_listed() {
 /// An answer whose code names `n` things the program does not declare, so
 /// the step's checks fail with a long reason.
 fn broken_long(n: usize) -> String {
-    let body: String = (0..n).map(|k| format!("lamp := ghost_number_{k};\n")).collect();
+    let body = (0..n).fold(String::new(), |mut out, k| {
+        let _ = writeln!(out, "lamp := ghost_number_{k};");
+        out
+    });
     format!(
         "Why: a comment.\n\n```st\nPROGRAM lamp_p\n{body}END_PROGRAM\n```\n\n{}",
         crate::instruct_tests::follows()
