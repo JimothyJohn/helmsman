@@ -1,4 +1,6 @@
-//! The signal picker the box page's Trend and Monitor share: the signals
+//! The signal picker the box page's Trend and Monitor and the playground's
+//! Trend share (Nick, 2026-12-14: "collapsed so they don't take up so much
+//! room"): the signals
 //! start folded into one chip a device (and "Simulated" for placeholder
 //! points, "Other" for what no map line names); a click on a device opens
 //! its signals, a click on a signal flips it. What is picked is the
@@ -38,6 +40,43 @@ pub fn signal_groups(signals: &[SignalRow], map: &str) -> Vec<(String, Vec<Strin
     }
     out.sort_by_key(|(g, _)| {
         skim.devices
+            .iter()
+            .position(|d| d.name == *g)
+            .unwrap_or(usize::MAX)
+    });
+    if !sim.is_empty() {
+        out.push(("Simulated".into(), sim));
+    }
+    if !other.is_empty() {
+        out.push(("Other".into(), other));
+    }
+    out
+}
+
+/// The simulation's points (`names`, in the order they are listed) by
+/// where `map` puts them, as [`signal_groups`] does a box's: one group a
+/// device (in the map's order), then "Simulated" (no line, the box's own
+/// channels or the screen), then "Other" (another module's output).
+#[must_use]
+pub fn designated_groups(
+    names: &[String],
+    map: &helmsman_project::iomap::MapText,
+) -> Vec<(String, Vec<String>)> {
+    use crate::assign::Designation;
+    let mut out: Vec<(String, Vec<String>)> = Vec::new();
+    let (mut sim, mut other) = (Vec::new(), Vec::new());
+    for n in names {
+        match crate::assign::designate(map, n, true) {
+            Some(Designation::Simulated) => sim.push(n.clone()),
+            None => other.push(n.clone()),
+            Some(Designation::Physical { device, .. }) => match out.iter_mut().find(|(g, _)| *g == device) {
+                Some((_, v)) => v.push(n.clone()),
+                None => out.push((device, vec![n.clone()])),
+            },
+        }
+    }
+    out.sort_by_key(|(g, _)| {
+        map.devices
             .iter()
             .position(|d| d.name == *g)
             .unwrap_or(usize::MAX)

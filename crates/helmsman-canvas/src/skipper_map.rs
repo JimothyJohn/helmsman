@@ -298,6 +298,8 @@ enum Via {
         name: String,
         driver: String,
         channels: Option<Channels>,
+        /// `di:` and `do:` counts of a hand-written `profile=` line.
+        counts: Option<(u16, u16)>,
     },
     /// Named like one of the Skipper's but not it: nothing of it is sent,
     /// and a point of it that the program uses is refused with `why`.
@@ -308,6 +310,8 @@ enum Via {
     New {
         driver: String,
         channels: Option<Channels>,
+        /// `di:` and `do:` counts of a hand-written `profile=` line.
+        counts: Option<(u16, u16)>,
         line: String,
         name: String,
     },
@@ -830,6 +834,16 @@ fn device(c: &Ctx, d: &MapDevice, code: &str, names: &mut Names, out: &mut ForSk
             return Via::Refused;
         }
     };
+    // A hand-written `profile=` names the unit's channels: a point on one
+    // it lacks is refused like a library device's, and a profile nothing
+    // knows is refused here (the Skipper would refuse the line).
+    let counts = match profile_counts(&driver, &ps) {
+        Ok(c) => c,
+        Err(why) => {
+            out.refused.push(format!("{name}: {why}"));
+            return Via::Refused;
+        }
+    };
     // One of the Skipper's: a line copied from its list, or the same
     // transport, address, port and unit or connection. It is sent under
     // the project's name (the project's names win).
@@ -866,6 +880,7 @@ fn device(c: &Ctx, d: &MapDevice, code: &str, names: &mut Names, out: &mut ForSk
             name: n.name.clone(),
             driver: n.driver.clone(),
             channels,
+            counts,
         };
     }
     // At a Skipper device's address, and not it.
@@ -889,8 +904,55 @@ fn device(c: &Ctx, d: &MapDevice, code: &str, names: &mut Names, out: &mut ForSk
         line: device_line(name, &driver, &format!("{host}{port}"), &ps),
         driver,
         channels,
+        counts,
         name: name.to_string(),
     }
+}
+
+/// The `di:` and `do:` counts a hand-written `profile=` line promises
+/// (the E1213's, the one profile a Skipper and a box have built in), `None`
+/// for a line with no profile, or why the profile is not one.
+fn profile_counts(driver: &str, params: &[(String, String)]) -> Result<Option<(u16, u16)>, String> {
+    let Some((_, p)) = params.iter().find(|(k, _)| k == "profile") else {
+        return Ok(None);
+    };
+    if driver != "enip-io" {
+        return Ok(None);
+    }
+    if p == "moxa-e1213" {
+        Ok(Some((12, 8)))
+    } else if p.is_empty() {
+        Err(
+            "its profile= is empty (the one built in is moxa-e1213). Nothing was sent. Fix the device line"
+                .into(),
+        )
+    } else {
+        Err(format!(
+            "no profile called {p} (the one built in is moxa-e1213). Nothing was sent. Fix the profile= on the device line"
+        ))
+    }
+}
+
+/// Why a point is on a channel its device's hand-written profile does not
+/// have (`do:99` on an E1213 has `do:0` to `do:7`).
+fn beyond_profile(s: &MapSignal, counts: Option<(u16, u16)>) -> Option<String> {
+    let (di, do_) = counts?;
+    let (head, limit) = if s.dir == "in" { ("di", di) } else { ("do", do_) };
+    let point = s.point.to_ascii_lowercase();
+    let digits = point.strip_prefix(head)?.strip_prefix(':')?;
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    // A number too big to read is past every channel too (`do:99999`).
+    let beyond = digits.parse::<u64>().map_or(true, |n| n >= u64::from(limit));
+    beyond.then(|| {
+        format!(
+            "{} has no channel {} (its profile has {head}:0 to {head}:{})",
+            s.device,
+            s.point,
+            limit.saturating_sub(1)
+        )
+    })
 }
 
 /// A profile's text, read, or why it cannot be.
@@ -992,6 +1054,7 @@ fn point(
                 name: n.name.clone(),
                 driver: n.driver.clone(),
                 channels: None,
+                counts: None,
             };
             Some(&own)
         }
@@ -1014,8 +1077,13 @@ fn point(
             name: n,
             driver,
             channels,
+            counts,
         }) => {
             let at = at(channels, driver);
+            if let Some(why) = beyond_profile(s, *counts) {
+                out.refused.push(format!("{name}: {why}"));
+                return;
+            }
             // A channel the unit does not have: no list can give it a
             // point, so it is refused, used or not.
             if channels.is_some()
@@ -1123,10 +1191,15 @@ fn point(
         Some(Via::New {
             driver,
             channels,
+            counts,
             name: device,
             ..
         }) => {
             let at = at(channels, driver);
+            if let Some(why) = beyond_profile(s, *counts) {
+                out.refused.push(format!("{name}: {why}"));
+                return;
+            }
             if let Some(q) = q {
                 out.refused.push(clash(s, at.as_deref(), q));
                 names

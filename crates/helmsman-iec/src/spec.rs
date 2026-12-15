@@ -748,25 +748,118 @@ pub fn run_all(plan: &Plan, settings: Settings) -> Vec<Verdict> {
 }
 
 /// [`run_all`], each test against a fresh machine from `machine` (none:
-/// the program alone).
+/// the program alone). The tests are independent (each has its own
+/// compiled program and its own machine), so with `std` on a target with
+/// threads they run side by side; the verdicts come back in file order
+/// either way. At most four run at once per call, and all calls in the
+/// process share a budget of helper threads (two cores are always left
+/// to the caller's scan and I/O threads), so a call that finds none free
+/// runs the tests one by one on its own thread. `machine` is called from
+/// the worker threads, one call per test.
 #[must_use]
 pub fn run_all_with(
     plan: &Plan,
     settings: Settings,
-    machine: &dyn Fn() -> Option<Box<dyn Machine>>,
+    machine: &(dyn Fn() -> Option<Box<dyn Machine>> + Sync),
 ) -> Vec<Verdict> {
-    plan.tests
-        .iter()
-        .map(|t| {
-            let mut m = machine();
-            run_with(
-                &plan.main,
-                t,
-                settings,
-                m.as_deref_mut().map(|m| m as &mut dyn Machine),
-            )
-        })
-        .collect()
+    let one = |t: &TestSrc| {
+        let mut m = machine();
+        run_with(
+            &plan.main,
+            t,
+            settings,
+            m.as_deref_mut().map(|m| m as &mut dyn Machine),
+        )
+    };
+    #[cfg(all(feature = "std", not(target_arch = "wasm32")))]
+    {
+        let taken = helpers::take(plan.tests.len().min(helpers::PER_RUN).saturating_sub(1));
+        if taken.0 > 0 {
+            return run_parallel(&plan.tests, taken.0, &one);
+        }
+    }
+    plan.tests.iter().map(one).collect()
+}
+
+/// The process-wide budget of helper threads for [`run_all_with`].
+#[cfg(all(feature = "std", not(target_arch = "wasm32")))]
+mod helpers {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// Most workers one call uses, its own thread included.
+    pub const PER_RUN: usize = 4;
+    static IN_USE: AtomicUsize = AtomicUsize::new(0);
+
+    /// Helper threads in all, whatever the number of calls: three cores
+    /// fewer than the machine has (the caller's own thread, the scan and
+    /// the I/O link keep theirs), none on three cores or fewer, where the
+    /// tests run one by one on the caller's thread as before.
+    fn budget() -> usize {
+        std::thread::available_parallelism()
+            .map_or(1, std::num::NonZero::get)
+            .saturating_sub(3)
+    }
+
+    /// Helpers taken for one call, given back on drop.
+    pub struct Taken(pub usize);
+
+    impl Drop for Taken {
+        fn drop(&mut self) {
+            IN_USE.fetch_sub(self.0, Ordering::AcqRel);
+        }
+    }
+
+    /// Up to `want` helpers, as many as are free (maybe none).
+    pub fn take(want: usize) -> Taken {
+        let cap = budget();
+        let mut used = IN_USE.load(Ordering::Acquire);
+        loop {
+            let got = want.min(cap.saturating_sub(used));
+            if got == 0 {
+                return Taken(0);
+            }
+            match IN_USE.compare_exchange_weak(used, used + got, Ordering::AcqRel, Ordering::Acquire) {
+                Ok(_) => return Taken(got),
+                Err(now) => used = now,
+            }
+        }
+    }
+}
+
+/// `run` over `tests` on the calling thread and `helpers` more, results
+/// in `tests` order. A test that panics panics the caller, as it would
+/// one by one.
+#[cfg(all(feature = "std", not(target_arch = "wasm32")))]
+fn run_parallel(
+    tests: &[TestSrc],
+    helpers: usize,
+    run: &(dyn Fn(&TestSrc) -> Verdict + Sync),
+) -> Vec<Verdict> {
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let next = AtomicUsize::new(0);
+    let done: Mutex<Vec<(usize, Verdict)>> = Mutex::new(Vec::with_capacity(tests.len()));
+    let work = || {
+        loop {
+            let i = next.fetch_add(1, Ordering::Relaxed);
+            let Some(t) = tests.get(i) else { break };
+            let v = run(t);
+            done.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push((i, v));
+        }
+    };
+    std::thread::scope(|s| {
+        for _ in 0..helpers {
+            s.spawn(work);
+        }
+        work();
+    });
+    let mut done = done
+        .into_inner()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    done.sort_by_key(|(i, _)| *i);
+    done.into_iter().map(|(_, v)| v).collect()
 }
 
 /// The red verdicts' one-line reasons, for a refusal: `test_lamp: lamp on

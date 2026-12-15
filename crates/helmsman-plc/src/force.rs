@@ -209,6 +209,13 @@ impl Forces {
         }
     }
 
+    /// Counts changes to the set (a force made, replaced or released), for
+    /// a reader that caches what it rendered from [`Forces::list`].
+    #[must_use]
+    pub fn generation(&self) -> u64 {
+        self.generation.load(Ordering::Acquire)
+    }
+
     /// Every force, oldest first.
     #[must_use]
     pub fn list(&self) -> Vec<Force> {

@@ -466,6 +466,22 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   answer: refuse it too
   answered: 2026-12-13
 
+- [ ] **Box: flush each deploy's snapshot to disk less often?** — crates/helmsman-plc/src/store.rs (~795) sets SQLite `synchronous=FULL` with WAL, so each deploy's commit fsyncs before the 200 reply (about 10-100 ms on an SD card). `synchronous=NORMAL` in WAL stays corruption-safe, but a power cut can lose the last commit.
+  options: keep FULL — every deploy survives a power cut, costs about 10-100 ms per deploy | NORMAL — faster deploys, but the last deploy may be lost on a power cut (the program still runs; the box would boot the previous snapshot)
+  recommend: keep FULL — a box on a plant can lose power, and a deploy that silently reverts at boot is worse than 100 ms
+  stakes: high
+  id: box-deploy-sync-mode
+  asked: 2026-12-15
+  by: session bf5e6fea
+
+- [ ] **Relay: give the Describe functions more memory?** — agent-relay template.yaml sets MemorySize 256 on the boxes and demo functions (~lines 608, 1022). Lambda CPU scales with memory (about 0.15 vCPU at 256, 0.6 at 1024), so more memory means faster cold starts and TLS; cost per invocation rises about 1.3-2x at demo volume (small in absolute terms).
+  options: 1024 — most CPU, the largest cost step | 512 — a middle step | keep 256 — no change | measure first — compare `duration_ms` and `first_text_ms` in the "turn end" log at 512 on staging, then decide
+  recommend: measure first — set 512 on staging and compare the "turn end" timings before paying for more
+  stakes: low
+  id: relay-describe-memory
+  asked: 2026-12-15
+  by: session bf5e6fea
+
 ## Needs your hands
 
 - [ ] **press-5 does not answer on the bench: power or link** — on 2026-12-13 the Skipper at 192.168.33.56 gave no ARP reply from the Studio (nothing at 192.168.3.56 or 192.168.127.250 either) while the E1213 (.33.60) and the MDrive (.33.1) on the same switch answered. The write log (`hmi-write-log`) and the share guards have only run in host tests; their first run on a board waits on this. The Espressif board on USB that day (`/dev/cu.usbmodem83201`, serial B8:1F:3F:D0:DF:4C) is not press-5 and was left alone.
@@ -663,20 +679,6 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
       est: 2h
       difficulty: med
       id: describe-stop-save-fails
-      asked: 2026-12-06
-      by: session 18eea7e8
-- [ ] **Describe: no Undo for the step just written after a mid-plan Stop** — with steps applying themselves (#746), Stop in the middle of a plan leaves the last written step without its Undo button. History still goes back to any version.
-      result: the step written before a Stop keeps Undo, or the outcome line points at History
-      est: 1h
-      difficulty: low
-      id: describe-stop-undo-lost
-      asked: 2026-12-06
-      by: session 18eea7e8
-- [ ] **Describe: Stop after the last step says steps after it were not asked for** — when Stop lands while the plan's last step is being saved, the outcome says the steps after it were not asked for, and there were none.
-      result: Stop on the last step says the plan is complete
-      est: 30m
-      difficulty: low
-      id: describe-stop-after-last-step
       asked: 2026-12-06
       by: session 18eea7e8
 - [ ] **Box page: forward Tab from the Describe box stops in the code editor** — Tab indents there, so the keyboard cannot go on to the buttons after it; Shift+Tab reaches them. Not from #746 (inferred from the code, not bisected), seen while testing its keyboard path.
@@ -1280,14 +1282,6 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   by: claude-session
   audit: 2026-11-25 low-hanging, next wave: cherry-pick f858272c from origin/wip/recovered-devconf-canvas-20261114 onto dev, resolve device_config.rs, land it or delete the branch.
 
-- [ ] **A deploy refused for an unbound output says "Input"** — Why it matters: deploying a program whose OUTPUT port has no signal on the box is refused with "Input o has no signal on this box …". The engineer goes looking for an input that is not there. Seen while testing the starter io.map on 2026-12-02. Name the port by its real direction, and say what to check (the io.map row, or the signal's name on the box).
-  result: the refusal names the output as an output and says what to check
-  est: 1h
-  difficulty: low
-  id: deploy-refusal-names-direction
-  asked: 2026-12-02
-  by: claude-session (board run)
-
 - [ ] **A box cannot run a program with a TIME port or a ULINT or LWORD output** — Why it matters: found on 2026-12-02 while testing that the starter io.map reaches a running program. Such a program builds and then cannot be started on a box. Either carry these types across the port boundary or refuse at build with a message that says which port and why (the errors rule of 2026-12-01).
   result: the program runs, or the build says which port cannot be carried
   est: 4h
@@ -1871,39 +1865,11 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   id: fill-width-helper
   asked: 2026-12-02
   by: session 18df2551
-- [ ] **Describe: the limit sentences say "relay steps" and "model turns"** — when a controller ends a plan's step at its limit of turns (#756), the status reads "It reached the limit of 30 relay steps for one answer…". Both words are internals, and the Voice section says not to feature the relay. Only a rare limit stop on a controller shows it. A test asserts the words "model turns", so the tester changes it with the text.
-      result: the sentence says it in plain words, e.g. the most back-and-forth one answer may take
-      est: 1h
-      difficulty: low
-      id: describe-limit-words
-      asked: 2026-12-12
-      by: session 18eea7e8
-- [ ] **Describe: a "Not done" line can sit under "N checks did not pass:"** — after a plan that ended early is applied with a real failed check as well (#756), the head ends "1 check did not pass:" and the two lines under it are the first two problems, so the second can be "Not done: step 2: …". The count is right; the list under the colon is mixed.
-      result: under the colon only failed checks; the steps not done are listed apart
-      est: 1h
-      difficulty: low
-      id: describe-not-done-under-checks
-      asked: 2026-12-12
-      by: session 18eea7e8
 - [ ] **Describe: after the instruction is put back, emptying the box leaves recall empty** — after a new project that ended early is named (#756) the instruction goes back in the box and the remembered one is cleared so the button shows Send. If the engineer then empties the box, Up brings nothing back until the next Send. The reviewer's way: keep the remembered instruction and give the blank-box check a one-shot flag.
       result: Up still recalls the instruction after it was put back and cleared by hand
       est: 1h
       difficulty: low
       id: describe-recall-after-put-back
-      asked: 2026-12-12
-      by: session 18eea7e8
-- [ ] **Describe: a long reason clips the kept-steps advice from the head line** — the per-step end of a plan (#756) heads with "Step k of n applied; step k+1 was not done and changed nothing. {reason} The steps applied are kept: the green arrow deploys them. Send the instruction again for the rest." A failed head is clipped at 300 characters, so a reason of a few check failures cuts the advice off. Messages has the whole text.
-      result: the advice survives the clip (clip the reason, not the sentence after it)
-      est: 1h
-      difficulty: low
-      id: describe-head-clips-advice
-      asked: 2026-12-12
-      by: session 18eea7e8
-- [ ] **Describe: a single instruction that times out on a controller keeps the controller's wording** — outside a plan, a time stop on a controller reads "… stopped at the time budget; send another message to continue." It does say it timed out (pinned in #756), but "send another message" is the controller's own text, not the page's. Also untested on a controller: a real failed check beside "Not done" lines.
-      result: the page's own sentence: it timed out, nothing was changed, send the instruction again
-      est: 1h
-      difficulty: low
-      id: describe-box-time-stop-wording
       asked: 2026-12-12
       by: session 18eea7e8
 - [ ] **Describe: an error, a timeout or Stop during the automatic retry on a controller adds no "Not done" lines** — when the retry of a failed step itself ends on a relay error, a timeout or Stop (#756), the outcome has no "Not done: step k" lines, unlike the end after two failed tries.
@@ -2205,15 +2171,6 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   asked: 2026-12-12
   by: session 88fb31a1
 
-- [ ] **Describe: Send on an instruction over 2000 characters says nothing in the tab** — clicking Send on a 2001-character instruction sends nothing and leaves the answer area empty; the reason ("An instruction is at most 2000 characters (2001 now).") is only in Send's tooltip, on hover. The send-states contract says Send "still takes a click, which says why", and CLAUDE.md "Errors a user meets" wants the failure said in plain words. Same on dev before #780; found by the tester of #780. The click should put the refusal where refusals show, with nothing changed.
-  result: a refused Send says why in the Describe tab after the click, the file unchanged
-  needs: a tester's red test that reads the tab after the click (the current UI test only checks the tooltip)
-  est: 1h
-  difficulty: med
-  id: describe-overlong-send-silent
-  asked: 2026-12-14
-  by: session bf5e6fea
-
 - [ ] **Describe: send_instruction while a run is out drops the run and says it is still working** — calling `PlaygroundView::send_instruction` with a new draft while an instruction is in flight sends nothing, sets the run to `None` (busy false), and the outcome reads "main.st is unchanged: still working on the last instruction.", so the run is dropped while the tab claims it goes on. The page's own Send and Enter during a run do not reach it (they add a note); only the API does, so nothing a user can hit today. Same on dev before #780; found by the tester of #780 with a throwaway probe.
   result: a refused send leaves the run in flight as it was
   needs: a tester's red unit test
@@ -2231,12 +2188,21 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   asked: 2026-12-14
   by: session bf5e6fea
 
-- [ ] **hmi_controls tests: two flaky cases** — seen while landing #779. r5 ("Set recipe at 320x844: the tap did not ask") failed 1 of 3 runs on its own; h8 panics on a BrokenPipe `unwrap` at crates/helmsman-canvas/src/hmi_controls_tests.rs:260. Both also fail in a plain `cargo test -p helmsman-canvas` because helmsman-nodesim is not built there, but pass in the workspace run. Root-cause each (a write to a closed socket should be handled, the tap likely races the first frame) or delete with the reason written down.
-  result: the hmi_controls suite passes 10 runs in a row, alone and in the workspace run
-  needs: the tester (test files are protected)
+- [ ] **Monitor: the Controls jump under a finger when a line appears above them** — found while fixing the hmi_controls flakes (2026-12-15). Two things above the Controls change the page's height while someone is tapping: the scan card's "fill ran late just now: a scan started after its deadline" line, which comes on a late scan and goes a few seconds later, and the Monitor's cards growing when the Skipper's first values event lands after the Controls are already drawn (traced: the Controls moved 55 pt down in one frame, 0.1 s after they appeared). A tap made during the jump is lost (the tests saw "Set did not ask", a typed number going nowhere because the field never took the focus), and the question's Yes and No, once brought into view, were pushed out of it at 300-360 pt wide ("hmi no ... is not in view"). On a phone that is a missed press, or a press on the row that slid under the finger. The tests now hold both still (the first event comes with the stream's open, the stand-in's scan timing is reported on time), so nothing red pins this yet.
+  result: a line coming or going above the Controls does not move a control or an open question under a finger, or the page keeps the question in view after it
+  needs: a decision on the behaviour (keep the space for the late-scan line, put it below the Controls, or re-anchor the scroll), then a tester's red test with `HMI_SLOW_SKIPPER=1` or a scripted late scan
+  est: 3h
+  difficulty: med
+  id: monitor-controls-layout-jump
+  asked: 2026-12-15
+  by: session bf5e6fea (tester, hmi-controls-flakes)
+
+- [ ] **Describe: three wording nits left by the describe-wording review** — (1) a Stop while step k is being saved keeps step k's Undo; if that save then fails nothing reports it and the Undo is refused as "main.st was edited since", which is not why (same root as describe-stop-save-fails). (2) A refused Send (over 2000 characters, waits_for, held_elsewhere, gone) replaces the current outcome, so an Undo showing for the last change disappears (History still has it); and "An instruction is at most 2000 characters (2001 now)." should also say nothing was sent or changed. (3) The time-limit outcome reads "Main.st is unchanged: it timed out: the answer reached the time limit…", two colons in one sentence. FEATURES.md pins (2) and (3) as written: the tester changes those.
+  result: each message says what happened and nothing more
+  depends: describe-stop-save-fails
   est: 2h
   difficulty: med
-  id: hmi-controls-flakes
+  id: describe-wording-review-nits
   asked: 2026-12-14
   by: session bf5e6fea
 

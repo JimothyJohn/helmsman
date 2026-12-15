@@ -27,6 +27,10 @@ const NOTICED_WIDTH: f32 = 620.0;
 const RED: Color32 = Color32::from_rgb(255, 110, 100);
 /// Quiet time after the last keystroke before the editor checks, s.
 const DEBOUNCE: f64 = 0.35;
+/// The frames of a running simulation with nothing animating: about once
+/// a scan, never faster than 30 a second nor slower than 4.
+const RUN_FRAME_MIN_MS: u64 = 33;
+const RUN_FRAME_MAX_MS: u64 = 250;
 /// Trend line colours, in signal order (the last, white, is the page's ink
 /// in light mode).
 pub const TREND: [Color32; TREND_SIGNALS] = [
@@ -391,6 +395,8 @@ pub struct PlaygroundView {
     pub proj: SimProjects,
     pub files_ui: FilesUi,
     pub devices_ui: crate::devices::DevicesUi,
+    /// Which devices' signals the Trend shows open (the box page's picker).
+    pub trend_picker: crate::signal_picker::Picker,
     /// What `session.sensors` was bound from: the program running and the
     /// project's files, so a frame rebinds only after a change.
     sensors_from: Option<(String, Vec<(String, String)>)>,
@@ -456,6 +462,12 @@ pub struct PlaygroundView {
     /// (`crate::requirements`): after every build change, before Deploy
     /// and "Use this code".
     pub tests: crate::requirements::Results,
+    /// What [`Self::tests`] was run from: the plan, the plant's text and
+    /// the scan period. The same again runs nothing.
+    tests_of: Option<(helmsman_iec::spec::Plan, String, u64)>,
+    /// A checked edit whose tests have not run yet (they follow the
+    /// frame that showed its errors).
+    tests_due: Option<f64>,
     /// The points named ahead of a new program (`crate::io_names`).
     pub new_io: crate::io_names::IoList,
     /// The design step's entry (`crate::design_step`).
@@ -574,6 +586,7 @@ impl PlaygroundView {
             proj,
             files_ui: FilesUi::default(),
             devices_ui: crate::devices::DevicesUi::default(),
+            trend_picker: crate::signal_picker::Picker::default(),
             sensors_from: None,
             program_name: None,
             sim_popup: None,
@@ -600,6 +613,8 @@ impl PlaygroundView {
             to_name: None,
             revision: None,
             tests: crate::requirements::Results::default(),
+            tests_of: None,
+            tests_due: None,
             new_io: crate::io_names::IoList::default(),
             design: crate::design_step::Designer::page(),
             design_link: Link::default(),
@@ -646,8 +661,17 @@ impl PlaygroundView {
             .files
             .get(helmsman_project::PLANT)
             .map_or("", String::as_str);
-        let v = helmsman_sim::iec::run_all(&plan, self.test_settings(), plant);
+        // The same build, tests, plant and scan period give the same
+        // verdicts: a run is repeated only when one of them changed.
+        let inputs = (plan, plant.to_owned(), self.session.period_ms);
+        if self.tests_of.as_ref() == Some(&inputs) {
+            self.tests_due = None;
+            return;
+        }
+        let v = helmsman_sim::iec::run_all(&inputs.0, self.test_settings(), plant);
         self.tests = crate::requirements::Results::from_verdicts(&v);
+        self.tests_of = Some(inputs);
+        self.tests_due = None;
     }
 
     /// What "Use this code" and Deploy say of the project's requirement
@@ -1034,7 +1058,8 @@ impl PlaygroundView {
             self.pending = None;
             let src = self.session.src.clone();
             self.session.check(&src);
-            self.run_tests();
+            // The errors paint first; the tests run on a later frame.
+            self.tests_due = Some(t);
         }
     }
 
@@ -4099,13 +4124,40 @@ impl PlaygroundView {
         self.design_count();
         self.tidy_question();
         let t = ctx.input(|i| i.time);
+        // The tests of a checked edit, a frame after its errors were
+        // drawn; not while more typing is waiting to be checked.
+        if self.tests_due.is_some() && self.pending.is_none() {
+            self.run_tests();
+        }
         self.check_due(t, false);
         self.arrange();
         self.bind_sensors();
         self.session.advance(t);
         self.watch(t);
-        if self.session.running || self.pending.is_some() || self.chat.busy() || self.instruct.busy() {
+        if self.chat.busy() || self.instruct.busy() || (self.tests_due.is_some() && self.pending.is_none()) {
             ctx.request_repaint();
+            return;
+        }
+        let mut wait = None::<f64>;
+        if let Some(at) = self.pending {
+            // Typing waits to be checked: a frame when the pause is over.
+            wait = Some((DEBOUNCE - (t - at)).max(0.016));
+        }
+        if self.session.running {
+            // A running simulation advances by the time that passed
+            // (`Session::advance`), so it needs a frame about once a scan,
+            // not one in every sixty a second. What animates (a wire's
+            // flow, a flip's flash) asks for its own frames.
+            #[allow(clippy::cast_precision_loss)]
+            let ms = self.session.period_ms.clamp(RUN_FRAME_MIN_MS, RUN_FRAME_MAX_MS);
+            // The scans of a frame are traced only up to `EARLIER` of them
+            // (`Session::advance`): a frame never spans more.
+            let ms = ms.min(self.session.period_ms * crate::playground::EARLIER);
+            let run = ms as f64 / 1000.0;
+            wait = Some(wait.map_or(run, |w| w.min(run)));
+        }
+        if let Some(w) = wait {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(w));
         }
     }
 }
@@ -5147,7 +5199,9 @@ impl Body for PlaygroundView {
             let act =
                 crate::change_ui::banner(ui, chrome, refusal.as_deref(), warning.as_deref(), off.as_deref());
             if let Some(sh) = &mut self.shown_change {
+                sh.viewer.find_salt = 1;
                 sh.viewer.canvas(ui, None);
+                chrome.hits.append(&mut sh.viewer.find_hits);
             }
             if let Some(a) = act {
                 self.change_act(a, &ui.ctx().clone());
@@ -5175,6 +5229,7 @@ impl Body for PlaygroundView {
             v.menu_open = self.dmenu.is_open() || self.sim_popup.is_some();
             v.flow = self.session.running;
             v.canvas(ui, scan);
+            chrome.hits.append(&mut v.find_hits);
             let reads = v.reads_on_screen();
             // The switches over the Read blocks take the right-click first.
             v.secondary_on_controls(ui, &reads);
@@ -5611,32 +5666,24 @@ impl PlaygroundView {
             .chain(self.session.inputs())
             .map(|p| p.name.clone())
             .collect();
-        // Which of them are still simulated: the legend says so.
+        // Folded by device like the box page's (Nick, 2026-12-14: "I want
+        // them to be collapsed so they don't take up so much room").
         self.assign_context();
-        let simulated: Vec<bool> = points
-            .iter()
-            .map(|n| {
-                crate::assign::designate(&self.devices_ui.map, n, true).is_some_and(|d| d.is_simulated())
-            })
-            .collect();
+        let groups = crate::signal_picker::designated_groups(&points, &self.devices_ui.map);
         // The heading shares the signals' row: on a line of its own it
         // and the slider left the plot the smallest part of the panel.
-        // The rows wrap, and scroll past a third of the tab: an Agent's
-        // program has dozens of points, and unbounded their rows took the
-        // whole panel and left the plot no height (Nick, 2026-11-22; the
-        // third, 2026-11-23).
+        // The rows wrap, and scroll past a third of the tab, open or
+        // folded: an Agent's program has dozens of points, and unbounded
+        // their rows took the whole panel and left the plot no height
+        // (Nick, 2026-11-22; the third, 2026-11-23). With the groups
+        // folded a handful of devices show at once; an open group's
+        // overflow scrolls.
         // Whole rows only: a cap that cuts a row in half shows a sliver.
         let (row, gap) = (
             (ui.text_style_height(&egui::TextStyle::Button) + 2.0 * ui.spacing().button_padding.y).ceil(),
             ui.spacing().item_spacing.y,
         );
-        // Three rows while they take no more than half the tab: a handful
-        // of signals all show (Nick, 2026-11-23) at the width the wider
-        // left pane leaves (2026-11-26), where a third held two.
-        let three = 3.0 * (row + gap) - gap;
-        let cap = (ui.available_height() * SIGNAL_ROWS_SHARE)
-            .max(three.min(ui.available_height() * 0.5))
-            .max(SIGNAL_ROWS_MIN);
+        let cap = (ui.available_height() * SIGNAL_ROWS_SHARE).max(SIGNAL_ROWS_MIN);
         let rows = ((cap + gap) / (row + gap)).floor().max(1.0);
         let rows_h = rows * (row + gap) - gap;
         let legend = egui::ScrollArea::vertical()
@@ -5645,39 +5692,19 @@ impl PlaygroundView {
             .show(ui, |ui| {
                 // Room for the scroll bar, or the panel grows to fit it.
                 ui.set_max_width(ui.available_width() - 12.0);
-                ui.horizontal_wrapped(|ui| {
-                    // A button that does not fit moves to the next row
-                    // whole; left to wrap its text it became a sliver.
-                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-                    ui.label(RichText::new("Signals").strong().color(t.muted))
-                        .tip(format!(
-                            "Click a signal to pin it to the trend, up to {TREND_SIGNALS}."
-                        ));
-                    for (name, sim) in points.iter().zip(&simulated) {
-                        let on = self.session.trend.signals.contains(name);
-                        let tip = match (on, sim) {
-                            (true, false) => "On the trend. Click to take it off.".to_string(),
-                            (false, false) => "Click to pin it to the trend.".to_string(),
-                            (true, true) => "Simulated. On the trend. Click to take it off.".to_string(),
-                            (false, true) => "Simulated. Click to pin it to the trend.".to_string(),
-                        };
-                        let label = name.to_ascii_lowercase();
-                        let label = if *sim {
-                            format!("{label} {}", crate::assign::Designation::BADGE)
-                        } else {
-                            label
-                        };
-                        let b = crate::theme::tab(ui, on, &label, egui::Vec2::ZERO).tip(tip);
-                        chrome.hit(format!("trend signal {}", name.to_ascii_lowercase()), b.rect);
-                        if *sim {
-                            chrome.hit(format!("trend sim {}", name.to_ascii_lowercase()), b.rect);
-                        }
-                        if b.clicked() {
-                            self.session.trend.toggle(name);
-                        }
-                    }
-                });
+                let on = self.session.trend.signals.clone();
+                self.trend_picker.ui(
+                    ui,
+                    chrome,
+                    "trend",
+                    &groups,
+                    &|n| on.contains(&n.to_string()),
+                    &format!("Open a device to see its signals, then click one to pin it to the trend, up to {TREND_SIGNALS}."),
+                )
             });
+        if let Some(name) = legend.inner {
+            self.session.trend.toggle(&name);
+        }
         chrome.hit("trend signals", legend.inner_rect);
         // The slider's row sits 4 pt under the legend, not the page's 8, so
         // the plot keeps its share of the panel (2026-11-27).
@@ -6858,6 +6885,17 @@ fn map_input_ui(ui: &mut egui::Ui, rect: egui::Rect, p: &Point, k: usize) -> Map
 const TYPE_HINT: &str =
     "type a value, then Enter (Esc puts it back); double-click to simulate it as a device";
 
+impl PlaygroundView {
+    /// The viewer the diagram pane draws now: the proposed change's while
+    /// one is on show, else the program's.
+    fn find_viewer(&mut self) -> Option<&mut Viewer> {
+        match &mut self.shown_change {
+            Some(sh) => Some(&mut sh.viewer),
+            None => self.viewer.as_mut(),
+        }
+    }
+}
+
 impl Workspace for PlaygroundView {
     fn dirty(&self) -> bool {
         self.proj.dirty()
@@ -6901,6 +6939,20 @@ impl Workspace for PlaygroundView {
 
     fn cross_references(&mut self) -> bool {
         self.viewer.as_mut().is_some_and(Viewer::cross_references)
+    }
+
+    fn find_on_diagram(&mut self) -> bool {
+        self.find_viewer().map(Viewer::open_find).is_some()
+    }
+
+    fn diagram_find_focused(&mut self, ctx: &egui::Context) -> bool {
+        self.find_viewer().is_some_and(|v| v.find_focused(ctx))
+    }
+
+    fn step_diagram_find(&mut self, by: isize) {
+        if let Some(v) = self.find_viewer() {
+            v.step_find(by);
+        }
     }
 
     fn force_picked(&mut self, ctx: &egui::Context) -> bool {
