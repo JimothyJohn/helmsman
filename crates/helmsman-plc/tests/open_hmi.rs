@@ -431,17 +431,17 @@ fn param_of(j: &Json, module: &str, param: &str) -> Option<Json> {
         .cloned()
 }
 
-impl Bench {
-    /// `ok` holds on every look for `ms` milliseconds (the reads lag a
-    /// scan, so "nothing changed" is watched, not read once).
-    fn holds(&self, ms: u64, what: &str, mut ok: impl FnMut() -> bool) {
-        let until = Instant::now() + Duration::from_millis(ms);
-        while Instant::now() < until {
-            assert!(ok(), "{what} stopped holding");
-            thread::sleep(Duration::from_millis(5));
-        }
+/// `ok` holds on every look for `ms` milliseconds (the reads lag a scan,
+/// so "nothing changed" is watched, not read once).
+fn holds(ms: u64, what: &str, mut ok: impl FnMut() -> bool) {
+    let until = Instant::now() + Duration::from_millis(ms);
+    while Instant::now() < until {
+        assert!(ok(), "{what} stopped holding");
+        thread::sleep(Duration::from_millis(5));
     }
+}
 
+impl Bench {
     fn wait_state(&self, name: &str, state: &str) {
         wait(&format!("{name} reads {state}"), || self.state(name) == state);
     }
@@ -455,7 +455,7 @@ impl Bench {
         let params = &m["manifest"]["params"];
         assert_eq!(params[0]["value"], json!(1.5), "{why}: speed moved: {m}");
         assert_eq!(params[1]["value"], json!(5), "{why}: batch moved: {m}");
-        self.holds(100, why, || {
+        holds(100, why, || {
             self.state("conveyor") == "running" && self.state("counter") == "running"
         });
     }
@@ -870,12 +870,12 @@ fn a_screen_stops_one_program_or_all_and_never_runs_restarts_or_deploys() {
     let r = b.open("POST", "/api/hmi/modules/counter/stop", b"{}");
     assert_eq!(r.status, 200, "{r}");
     b.wait_state("counter", "stopped");
-    b.holds(50, "conveyor keeps running", || b.state("conveyor") == "running");
+    holds(50, "conveyor keeps running", || b.state("conveyor") == "running");
     let r = b.open("POST", "/api/hmi/modules/nope/stop", b"{}");
     assert_eq!(r.status, 404, "{r}");
     let r = b.open("POST", "/api/hmi/modules/..%2Fconveyor/stop", b"{}");
     assert_eq!(r.status, 404, "{r}");
-    b.holds(50, "conveyor keeps running", || b.state("conveyor") == "running");
+    holds(50, "conveyor keeps running", || b.state("conveyor") == "running");
 
     // Nothing under /api/hmi starts a program again, or deploys.
     for (m, p) in [
@@ -908,7 +908,7 @@ fn a_screen_stops_one_program_or_all_and_never_runs_restarts_or_deploys() {
         let r = b.open(m, p, b"{}");
         assert_eq!(r.status, 401, "{m} {p} with no session: {r}");
     }
-    b.holds(100, "counter stays stopped", || b.state("counter") == "stopped");
+    holds(100, "counter stays stopped", || b.state("counter") == "stopped");
 
     let r = b.open("POST", "/api/hmi/stop", b"{}");
     assert_eq!(r.status, 200, "{r}");
@@ -989,11 +989,11 @@ fn the_budget_refuses_the_21st_write_in_a_minute_and_never_a_stop() {
 }
 
 #[test]
-fn a_web_page_must_be_the_boxs_own_and_a_script_is_not_asked() {
+fn a_web_page_that_is_not_the_boxs_own_is_refused_and_reads_nothing() {
     let site = Site::new();
     let b = site.start();
     b.turn_on();
-    let (origin, host) = own_page(b.addr);
+    let (origin, _) = own_page(b.addr);
     let port = b.addr.port();
     let evil = format!("http://evil.example:{port}");
     let evil_host = format!("evil.example:{port}");
@@ -1086,7 +1086,15 @@ fn a_web_page_must_be_the_boxs_own_and_a_script_is_not_asked() {
         let_through.join("\n\n")
     );
     b.unchanged(before, "pages that are not the box's own");
+}
 
+#[test]
+fn the_boxs_own_page_is_answered_and_a_script_is_not_asked() {
+    let site = Site::new();
+    let b = site.start();
+    b.turn_on();
+    let (origin, host) = own_page(b.addr);
+    let port = b.addr.port();
     // The box's own page, at its address and at localhost.
     let page = [
         ("Origin", origin.as_str()),
@@ -1176,7 +1184,7 @@ fn the_setting_survives_a_restart_and_turning_it_off_closes_it_again() {
         assert_eq!(r.json()["open"], false, "{r}");
     }
     assert_eq!(b.snapshots(), n);
-    b.holds(100, "nothing stopped", || {
+    holds(100, "nothing stopped", || {
         b.state("conveyor") == "running" && b.state("counter") == "running"
     });
     assert!(
@@ -1332,8 +1340,10 @@ fn a_foreign_page_cannot_turn_it_on_with_an_engineers_cookie() {
         .lines()
         .find_map(|l| l.strip_prefix("Set-Cookie: helmsman_session="))
         .and_then(|v| v.split(';').next())
-        .map(|t| format!("helmsman_session={t}"))
-        .unwrap_or_else(|| panic!("a page login sets a cookie: {r}"));
+        .map_or_else(
+            || panic!("a page login sets a cookie: {r}"),
+            |t| format!("helmsman_session={t}"),
+        );
     let body = json!({ "open": true }).to_string();
     for (what, headers) in [
         ("the cookie alone", vec![("Cookie", cookie.as_str())]),
