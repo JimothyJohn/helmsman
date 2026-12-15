@@ -115,7 +115,10 @@
 //!
 //! **Bounded.** Thread per connection, at most [`Limits::workers`] at
 //! once (503 beyond), event streams at most [`Limits::streams`] of those.
-//! One request per connection. The whole request must arrive within
+//! One request per connection, unless the client sends `Connection:
+//! keep-alive` (browsers do): then up to [`http::MAX_REQUESTS`], each
+//! within [`http::IDLE`] of the last, and the waiting ones do not count
+//! against `workers` (at most `workers` of them wait). The whole request must arrive within
 //! [`Limits::deadline`] (one refused for that or for its size is read
 //! from for [`Limits::linger`] more, so the refusal reaches a client
 //! that is still sending); a stalled writer is dropped after

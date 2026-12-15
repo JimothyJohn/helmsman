@@ -1,5 +1,6 @@
 //! Just enough HTTP/1.1 for the box API, on `std::net`: one request per
-//! connection, `Content-Length` bodies only, every size and every wait
+//! connection (more only when the client asks with `Connection: keep-alive`:
+//! [`IDLE`], [`MAX_REQUESTS`]), `Content-Length` bodies only, every size and every wait
 //! bounded. Anything outside that subset is refused rather than guessed
 //! at: this parser faces the LAN.
 //!
@@ -536,8 +537,9 @@ pub fn read_request(stream: &mut Conn, limits: &Limits, accepted: Instant) -> Re
 }
 
 /// Whether the connection may carry another request after this one: the
-/// head says `HTTP/1.1` and no `Connection: close`. (`HTTP/1.0` is
-/// answered and closed.)
+/// head says `HTTP/1.1` and `Connection: keep-alive` (and not `close`). A
+/// client that does not ask (curl, scripts, a reader of the answer to
+/// EOF) is answered and closed as ever.
 fn head_keeps(head: &[u8]) -> bool {
     let Ok(head) = std::str::from_utf8(head) else {
         return false;
@@ -546,10 +548,13 @@ fn head_keeps(head: &[u8]) -> bool {
     if !lines.next().is_some_and(|l| l.ends_with(" HTTP/1.1")) {
         return false;
     }
-    !lines
+    let tokens: Vec<&str> = lines
         .filter_map(|l| l.split_once(':'))
         .filter(|(n, _)| n.eq_ignore_ascii_case("connection"))
-        .any(|(_, v)| v.split(',').any(|t| t.trim().eq_ignore_ascii_case("close")))
+        .flat_map(|(_, v)| v.split(',').map(str::trim))
+        .collect();
+    tokens.iter().any(|t| t.eq_ignore_ascii_case("keep-alive"))
+        && !tokens.iter().any(|t| t.eq_ignore_ascii_case("close"))
 }
 
 /// [`read_request`] on a connection that may carry more: `carry` holds
