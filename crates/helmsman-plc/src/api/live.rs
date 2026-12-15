@@ -179,3 +179,7 @@ impl Publisher {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "live_tests.rs"]
+mod tests;
