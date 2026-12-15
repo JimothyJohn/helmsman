@@ -401,6 +401,13 @@ impl Rig {
     }
 
     fn build(size: Vec2, token: bool, monitor: bool, node: bool) -> Self {
+        Self::build_quiet(size, token, [monitor, node], false)
+    }
+
+    /// As [`Rig::build`] (`[monitor, node]`), the values stream open from the start and, with
+    /// `quiet`, saying nothing until `r.quiet` is cleared (the Controls
+    /// drawn before the Skipper's first values event).
+    fn build_quiet(size: Vec2, token: bool, [monitor, node]: [bool; 2], quiet: bool) -> Self {
         let b = Bench::new();
         let jar = Jar::default();
         let sk = Skipper::start();
@@ -437,7 +444,7 @@ impl Rig {
             held: Vec::new(),
             heard: 0.0,
             others: Vec::new(),
-            quiet: false,
+            quiet,
             answered: Vec::new(),
             extra_row: None,
             late: Vec::new(),
@@ -891,6 +898,14 @@ struct Seen {
     size: f32,
 }
 
+thread_local! {
+    /// While set, the stand-in's scan timing is reported as a late scan
+    /// (three overruns, the last half a second ago) instead of on time:
+    /// this test's way to make the scan card say "ran late just now" and,
+    /// cleared, to take the line away again, at the frame it chooses.
+    static LATE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// `body` with the stand-in's scan timing as an unloaded one reports it:
 /// every scan on time, no overrun. The stand-in's scan loop is a host
 /// thread whose lateness "says nothing about the board" (its main.rs); on
@@ -901,16 +916,22 @@ struct Seen {
 /// at once). These tests are not about the scan card. `HMI_SLOW_SKIPPER`
 /// keeps the stand-in's own timing, to see the page with a late Skipper.
 fn on_time(body: String) -> String {
-    fn walk(j: &mut Json) -> bool {
+    fn walk(j: &mut Json, late: bool) -> bool {
         let mut changed = false;
         match j {
-            Json::Array(a) => a.iter_mut().for_each(|j| changed |= walk(j)),
+            Json::Array(a) => a.iter_mut().for_each(|j| changed |= walk(j, late)),
             Json::Object(o) => {
                 if let Some(stats) = o.get_mut("stats").and_then(Json::as_object_mut)
                     && stats.contains_key("overruns")
                 {
-                    stats.insert("overruns".into(), 0.into());
-                    stats.insert("last_overrun_ms_ago".into(), Json::Null);
+                    if late {
+                        // A scan that started after its deadline, 0.5 s ago.
+                        stats.insert("overruns".into(), 3.into());
+                        stats.insert("last_overrun_ms_ago".into(), 500.into());
+                    } else {
+                        stats.insert("overruns".into(), 0.into());
+                        stats.insert("last_overrun_ms_ago".into(), Json::Null);
+                    }
                     changed = true;
                 }
                 if let Some(late) = o
@@ -921,7 +942,7 @@ fn on_time(body: String) -> String {
                     late.values_mut().for_each(|v| *v = 0.into());
                     changed = true;
                 }
-                o.values_mut().for_each(|j| changed |= walk(j));
+                o.values_mut().for_each(|j| changed |= walk(j, late));
             }
             _ => {}
         }
@@ -930,10 +951,11 @@ fn on_time(body: String) -> String {
     if std::env::var_os("HMI_SLOW_SKIPPER").is_some() {
         return body;
     }
+    let late = LATE.with(std::cell::Cell::get);
     let Ok(mut j) = serde_json::from_str::<Json>(&body) else {
         return body;
     };
-    if walk(&mut j) { j.to_string() } else { body }
+    if walk(&mut j, late) { j.to_string() } else { body }
 }
 
 /// The path of `url`, with or without its origin.
@@ -3000,4 +3022,166 @@ fn r7_a_held_value_says_what_it_waits_for_until_the_hold_ends() {
     r.type_in("fill_weight", "130");
     r.tap("hmi act fill_weight");
     assert!(r.asking(), "the hold is over, and Set does not ask: {t}");
+}
+
+// ---- Round 8 (2026-12-15): nothing above the Controls moves them ----
+
+/// Where every control, row and answer button of the Controls is.
+fn layout(r: &Rig) -> Vec<(String, Rect)> {
+    let mut v: Vec<(String, Rect)> = r
+        .app
+        .chrome
+        .hits
+        .iter()
+        .filter(|(k, _)| k.starts_with("hmi"))
+        .cloned()
+        .collect();
+    v.sort_by(|a, b| a.0.cmp(&b.0));
+    v
+}
+
+/// Whether the page holds a recent late scan for the Skipper's program
+/// (what the scan card draws "ran late just now" from; the card itself is
+/// scrolled out of the frame when the Controls are in view).
+fn reports_late(r: &Rig) -> bool {
+    r.app
+        .boxv
+        .as_ref()
+        .is_some_and(|b| b.state.modules.iter().any(|m| m.overrun_ago.is_some()))
+}
+
+/// What moved between two layouts, in words.
+fn moved(was: &[(String, Rect)], now: &[(String, Rect)]) -> Vec<String> {
+    let mut out = Vec::new();
+    for (k, a) in was {
+        match now.iter().find(|(n, _)| n == k) {
+            None => out.push(format!("{k} is gone (was {a:?})")),
+            Some((_, b)) if b != a => out.push(format!(
+                "{k} moved from {a:?} to {b:?} (dx {}, dy {}, dh {})",
+                b.min.x - a.min.x,
+                b.min.y - a.min.y,
+                b.height() - a.height()
+            )),
+            _ => {}
+        }
+    }
+    for (k, b) in now {
+        if !was.iter().any(|(n, _)| n == k) {
+            out.push(format!("{k} appeared at {b:?}"));
+        }
+    }
+    out
+}
+
+/// Frames for `secs` of page time, each checked against `was`: what moved
+/// at the first frame it did, and `stop` ends the run early.
+fn hold_still(
+    r: &mut Rig,
+    was: &[(String, Rect)],
+    secs: f64,
+    mut stop: impl FnMut(&Rig) -> bool,
+) -> Vec<String> {
+    let end = r.time + secs;
+    let mut bad = Vec::new();
+    while r.time < end && !stop(r) {
+        r.frame(vec![]);
+        // The first frame that differs is the finding; the frames after it
+        // only run the clock on.
+        if !bad.is_empty() {
+            continue;
+        }
+        let now = layout(r);
+        let m = moved(was, &now);
+        if !m.is_empty() {
+            bad.push(format!("at page time {:.2} s: {}", r.time, m.join("; ")));
+            continue;
+        }
+        if r.asking() {
+            let (view, y, n) = (r.view(), r.rect("hmi yes"), r.rect("hmi no"));
+            if !view.contains_rect(y) || !view.contains_rect(n) {
+                bad.push(format!(
+                    "at page time {:.2} s: yes {y:?} / no {n:?} not in view {view:?}",
+                    r.time
+                ));
+            }
+        }
+    }
+    bad
+}
+
+#[test]
+fn m1_a_late_scan_line_coming_and_going_never_moves_a_control_or_an_open_question() {
+    let mut bad = Vec::new();
+    for size in [Vec2::new(320.0, 844.0), Vec2::new(360.0, 844.0)] {
+        for (what, act, typed) in [
+            ("Turn off", "hmi act run_cmd", None),
+            ("Set sp", "hmi act sp", Some(("sp", "5"))),
+        ] {
+            LATE.with(|l| l.set(false));
+            let how = format!("{what} at {}x{}", size.x, size.y);
+            let mut r = start(size, what, typed);
+            r.reveal(act);
+            r.tap(act);
+            assert!(r.asking(), "{how}: setup: the tap did not ask");
+            r.wait(2.0);
+            assert!(!reports_late(&r), "{how}: setup: late before the script");
+            let calm = layout(&r);
+            let view = r.view();
+            assert!(
+                view.contains_rect(r.rect("hmi yes")) && view.contains_rect(r.rect("hmi no")),
+                "{how}: setup: yes/no not in view before any late scan"
+            );
+
+            // The Skipper reports a late scan.
+            LATE.with(|l| l.set(true));
+            let mut shown = false;
+            let m = hold_still(&mut r, &calm, 20.0, |r| {
+                shown = reports_late(r);
+                shown
+            });
+            bad.extend(m.into_iter().map(|b| format!("{how}, late line coming: {b}")));
+            assert!(
+                shown,
+                "{how}: the late-scan line never showed (the script is dead)"
+            );
+            let m = hold_still(&mut r, &calm, 1.5, |_| false);
+            bad.extend(m.into_iter().map(|b| format!("{how}, late line showing: {b}")));
+
+            // On time again.
+            LATE.with(|l| l.set(false));
+            let mut gone = false;
+            let m = hold_still(&mut r, &calm, 60.0, |r| {
+                gone = !reports_late(r);
+                gone
+            });
+            bad.extend(m.into_iter().map(|b| format!("{how}, late line going: {b}")));
+            assert!(gone, "{how}: the late-scan line never went");
+            let m = hold_still(&mut r, &calm, 1.5, |_| false);
+            bad.extend(m.into_iter().map(|b| format!("{how}, late line gone: {b}")));
+        }
+    }
+    LATE.with(|l| l.set(false));
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+#[test]
+fn m2_the_first_values_event_landing_after_the_controls_never_moves_a_control() {
+    let mut bad = Vec::new();
+    for size in [Vec2::new(320.0, 844.0), Vec2::new(360.0, 844.0), PHONE, DESK] {
+        LATE.with(|l| l.set(false));
+        let how = format!("{}x{}", size.x, size.y);
+        let mut r = Rig::build_quiet(size, true, [true, true], true);
+        r.until("the controls are drawn", 10.0, |r| r.has("hmi act run_cmd"));
+        r.wait(1.0);
+        assert!(
+            r.quiet && r.heard == 0.0,
+            "{how}: setup: a values event came already"
+        );
+        let before = layout(&r);
+        r.quiet = false;
+        let m = hold_still(&mut r, &before, 5.0, |r| r.heard > 0.0 && r.time > r.heard + 1.0);
+        bad.extend(m.into_iter().map(|b| format!("{how}: {b}")));
+        assert!(r.heard > 0.0, "{how}: the values event never came");
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
