@@ -2719,6 +2719,15 @@ Nick, 2026-12-13: "build out the skipper registry and io map easily so that an H
   id: skipper-connections-for-phones
   asked: 2026-12-13
   by: claude-session
+  notes: 2026-12-15: `SKIPPER=1 make canvas-smoke` now fails on dev itself (at cff60f3d and 32a976aa): "press stopped: the Skipper is running 8 s after the click", after 18 requests were refused for want of a free connection. The smoke can no longer judge a change to the Skipper page until this card lands.
+
+- [ ] **Stand-in Skipper test: a power-cut run once let no deploy through** — helmsman-nodesim `tests/stand_in/hostile.rs` `power_cuts_in_the_middle_of_deploys_leave_a_whole_program` failed once on macOS CI (run 49503433457, PR #797, which did not touch the Skipper): "no deploy got through between the cuts" (line ~550). It passed on Linux in the same run and every time locally. Either the cuts come faster than a deploy can finish on a slow runner (a test whose timing assumes a fast machine) or a deploy that starts right after a cut can never land (a real bug in the restart path). Find which: run it under load with the cut timing logged.
+  result: the cause is written down; the test is either deterministic or the restart bug is fixed
+  est: 2h
+  difficulty: med
+  id: nodesim-power-cut-no-deploy
+  asked: 2026-12-15
+  by: session bf5e6fea
 
 - [ ] **HMI 4: the Skipper as an EtherNet/IP adapter** — the shared values as assemblies a panel or a PLC's scanner connects to (Nick asked for it on 2026-11-25 too, docs/EDGE.md "Sharing values").
   needs: `skipper-enip-vendor-id` answered
