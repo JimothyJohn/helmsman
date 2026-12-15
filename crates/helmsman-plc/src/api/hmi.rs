@@ -274,6 +274,11 @@ pub(super) fn handle(req: &mut Request, ctx: &Ctx) -> Response {
         return logged(ctx, req, peer, 405, "method not allowed. Nothing was changed.")
             .with("Allow", allow.into());
     }
+    if let Err(why) = from_this_page(req) {
+        // A read says so too: nothing was read.
+        let why = why.replace("Nothing was changed.", "Nothing was read or changed.");
+        return logged(ctx, req, peer, 403, &why);
+    }
     match segs.as_slice() {
         ["api", "hmi"] => Response::json(200, &catalogue(ctx)),
         ["api", "hmi", "values", module, param] => write(req, ctx, peer, module, param),
@@ -392,9 +397,6 @@ struct Body {
 /// `PUT /api/hmi/values/{module}/{param}`.
 #[allow(clippy::too_many_lines)]
 fn write(req: &Request, ctx: &Ctx, peer: IpAddr, module: &str, param: &str) -> Response {
-    if let Err(why) = from_this_page(req) {
-        return logged(ctx, req, peer, 403, why);
-    }
     if !is_json(req) {
         return logged(
             ctx,
@@ -592,9 +594,6 @@ fn with_param(running: &ChangeSet, module: &str, param: &str, to: Value) -> Resu
 /// `POST /api/hmi/stop` (`which` `None`: every program) and `POST
 /// /api/hmi/modules/{name}/stop`. Never refused for the budget.
 fn stop(req: &Request, ctx: &Ctx, peer: IpAddr, which: Option<&str>) -> Response {
-    if let Err(why) = from_this_page(req) {
-        return logged(ctx, req, peer, 403, why);
-    }
     let Some(approval) = &ctx.approval else {
         return logged(
             ctx,
