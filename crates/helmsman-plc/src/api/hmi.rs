@@ -628,17 +628,17 @@ fn stop(req: &Request, ctx: &Ctx, peer: IpAddr, which: Option<&str>) -> Response
     let by = format!("open HMI ({peer})");
     let (mut stopped, mut already, mut failed) = (Vec::new(), Vec::new(), Vec::new());
     for (k, name) in names {
-        if view.modules.get(k).is_some_and(|m| m.status == Status::Stopped) {
-            already.push(name);
-            continue;
-        }
-        // Sent whatever the note says (the view is a tick late); one the
-        // box had noted stopped already is no new Stop for the budget.
+        // Always sent: the view is a tick late and indexed by the catalog
+        // a deploy may just have swapped, so a Run or a deploy a moment ago
+        // can still read Stopped. A Stop of a stopped program changes
+        // nothing. It counts as "already" (no new Stop for the budget)
+        // only when the box noted it stopped and the view agrees.
         let noted = ctx
             .stops
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .contains_key(&name);
+            .contains_key(&name)
+            && view.modules.get(k).is_some_and(|m| m.status == Status::Stopped);
         match super::control::act(ctx, &approval.swap, &name, Control::Stop, &by) {
             Ok(_) if noted => already.push(name),
             Ok(_) => stopped.push(name),
