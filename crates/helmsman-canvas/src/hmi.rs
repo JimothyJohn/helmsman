@@ -289,9 +289,6 @@ pub struct Hmi {
     waiting: bool,
     /// Page time of the last list the Skipper answered with.
     read: Option<f64>,
-    /// The tallest the "values are old" line has been: its room stays
-    /// when it goes, so the controls under it do not move.
-    old_h: f32,
     pub ask: Option<Ask>,
     /// The value a change was sent for, until the Skipper answers.
     pub sending: Option<String>,
@@ -538,28 +535,37 @@ impl Hmi {
                 "These values are old ({why}), so nothing can be changed from here until they are current."
             )
         };
-        // The line comes with the first read and goes with it: it keeps
-        // its room, so a tap on a control is not moved by it.
-        let room = if let Some(why) = old {
-            ui.label(RichText::new(old_text(why)).size(small).color(t.muted))
-                .rect
-                .height()
-        } else {
-            let wrap = ui.available_width();
+        // The line comes with the first read and goes with it: its room
+        // stays, laid out at this width, so a tap on a control is not
+        // moved by it.
+        let height = |ui: &egui::Ui, why: &str| {
             let mut job = egui::text::LayoutJob::simple(
-                old_text("the Skipper has not answered for a while"),
+                old_text(why),
                 egui::FontId::proportional(small),
                 t.muted,
-                wrap,
+                ui.available_width(),
             );
             job.wrap.break_anywhere = false;
-            let h = ui.fonts_mut(|f| f.layout_job(job)).size().y;
-            let h = if self.old_h > 0.0 { self.old_h } else { h };
-            // A label's row also takes the gap under it.
-            ui.add_space(h + ui.spacing().item_spacing.y);
-            h
+            ui.fonts_mut(|f| f.layout_job(job)).size().y
         };
-        self.old_h = self.old_h.max(room);
+        let room = height(ui, "the Skipper has not answered for a while");
+        if let Some(why) = old {
+            // A reason that would take more lines than the room is left
+            // to the verdict above, which states it.
+            let why = if height(ui, why) > room {
+                "the Skipper has not answered for a while"
+            } else {
+                why
+            };
+            ui.label(RichText::new(old_text(why)).size(small).color(t.muted));
+            let own = height(ui, why);
+            if room > own {
+                ui.add_space(room - own);
+            }
+        } else {
+            // A label's row also takes the gap under it.
+            ui.add_space(room + ui.spacing().item_spacing.y);
+        }
         let busy = self.sending.is_some();
         let rows: Vec<Row> = self
             .rows

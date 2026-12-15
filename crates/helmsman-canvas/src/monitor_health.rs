@@ -169,6 +169,9 @@ pub struct Health {
     pub headline: String,
     /// "2 programs running · 3 devices connected · updated just now".
     pub sub: String,
+    /// The longest the sub line will read with its counts and the age,
+    /// for the room it is kept (the first values add them).
+    pub sub_room: String,
     /// Worst first.
     pub issues: Vec<Issue>,
     /// What the controller reported for an issue, keyed by the issue's `what`: shown on hover only.
@@ -773,10 +776,19 @@ pub fn health(feed: &dyn Feed, now: f64, unconfirmed: &[String], alarm: &[String
         });
     }
 
+    let mut room = vec![plural(programs.len(), "program", "programs") + " running"];
+    if !sim && !devices.is_empty() {
+        room.push(format!(
+            "{} connected",
+            plural(devices.len(), "device", "devices")
+        ));
+    }
+    room.push("updated just now".to_string());
     Health {
         level,
         headline,
         sub: parts.join(" · "),
+        sub_room: room.join(" · "),
         issues,
         causes,
         cards,

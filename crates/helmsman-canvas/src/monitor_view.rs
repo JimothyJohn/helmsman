@@ -103,9 +103,11 @@ pub fn heading(ui: &mut egui::Ui, text: &str, k: f32) {
 /// answers to the `monitor banner` hit. Hits: `monitor health`,
 /// `monitor issue {i}`.
 ///
-/// `room`: issues that come and go, whose rows' room is kept: the card
-/// is as tall as with them, so what is under it does not move when they
-/// show. Rows beyond the third are not counted.
+/// `room`: the issues that come and go (see `kept_room`), or empty. When
+/// given, one slot after the list holds the page's no-data issue and a
+/// late scan, whichever there are, and is as tall as all of `room` at
+/// this width, drawn or not: what is under the card never moves when
+/// they come or go, however many other issues are listed.
 pub fn verdict(
     ui: &mut egui::Ui,
     h: &Health,
@@ -150,55 +152,56 @@ pub fn verdict(
     };
     let sub_at = Pos2::new(text_x, y + 2.0 * k);
     // The line is there before it has words ("updated just now" comes
-    // with the first values): its row is kept.
-    if let Some(s) = &sub {
-        y += s.size().y + 2.0 * k;
-    } else {
-        y += galley(ui, " ", text_size(k, 15.0), t.muted, inner).size().y + 2.0 * k;
+    // with the first values): under a `room`, its row is as tall as the
+    // longest it will read.
+    let mut sub_h = sub.as_ref().map_or(0.0, |s| s.size().y);
+    if !room.is_empty() {
+        sub_h = sub_h.max(
+            galley(ui, &h.sub_room, text_size(k, 15.0), t.muted, inner)
+                .size()
+                .y,
+        );
+    }
+    if sub.is_some() || sub_h > 0.0 {
+        y += sub_h + 2.0 * k;
     }
     y = y.max(pad + 2.0 * r_mark);
 
-    // The issues, under a hairline, indented under the text.
-    let shown = if *open {
-        h.issues.len()
-    } else {
-        h.issues.len().min(3)
-    };
+    // The issues, under a hairline, indented under the text. With a
+    // `room`, the slot's issue is drawn after the list, in the slot.
     let icon_w = 30.0 * k;
+    let slot: Vec<usize> = if room.is_empty() {
+        Vec::new()
+    } else {
+        let no_data = h.issues.iter().position(|i| i.level == Level::NoData);
+        let late = h.issues.iter().position(|i| i.what.contains(" ran late "));
+        no_data
+            .into_iter()
+            .chain(late.filter(|l| Some(*l) != no_data))
+            .collect()
+    };
+    let listed: Vec<usize> = (0..h.issues.len()).filter(|i| !slot.contains(i)).collect();
+    let shown = if *open { listed.len() } else { listed.len().min(3) };
     let mut rows: Vec<(usize, f32, Arc<Galley>, Arc<Galley>)> = Vec::new();
-    if shown > 0 {
+    if shown > 0 || !room.is_empty() {
         y += 12.0 * k;
     }
-    let rows_from = y;
     let rule_y = y - 6.0 * k;
-    for (i, is) in h.issues.iter().take(shown).enumerate() {
+    let row_of = |ui: &egui::Ui, is: &Issue| {
         let what = galley(ui, &is.what, text_size(k, 18.0), t.fg, inner - icon_w);
         let check = galley(ui, &is.check, text_size(k, 16.0), t.muted, inner - icon_w);
+        (what, check)
+    };
+    for &i in listed.iter().take(shown) {
+        let (what, check) = row_of(ui, &h.issues[i]);
         rows.push((i, y, what.clone(), check.clone()));
         y += what.size().y + 2.0 * k + check.size().y + 12.0 * k;
     }
-    // The kept room: rows drawn as nothing, when the issues shown are
-    // shorter than they.
-    let mut spare = false;
-    if h.issues.len() <= 3 {
-        let mut want = 0.0;
-        for r in room {
-            let what = galley(ui, &r.what, text_size(k, 18.0), t.fg, inner - icon_w);
-            let check = galley(ui, &r.check, text_size(k, 16.0), t.muted, inner - icon_w);
-            want += what.size().y + 2.0 * k + check.size().y + 12.0 * k;
-        }
-        let have = y - rows_from;
-        if want > have + 0.5 {
-            // The gap over the first row comes with it when none showed.
-            y += want - have + if shown == 0 { 12.0 * k } else { 0.0 };
-            spare = true;
-        }
-    }
-    let more_rect = (h.issues.len() > 3).then(|| {
+    let more_rect = (listed.len() > 3).then(|| {
         let label = if *open {
             "Show fewer".to_string()
         } else {
-            format!("+{} more", h.issues.len() - 3)
+            format!("+{} more", listed.len() - 3)
         };
         let g = galley(ui, &label, text_size(k, 17.0), t.accent, inner);
         let r = Rect::from_min_size(
@@ -208,8 +211,25 @@ pub fn verdict(
         y = r.max.y + 4.0 * k;
         (r, g)
     });
+    // The slot: as tall as every row it can hold together, or its
+    // issues if that is taller.
+    if !room.is_empty() {
+        let tall = |ui: &egui::Ui, is: &Issue| {
+            let (what, check) = row_of(ui, is);
+            what.size().y + 2.0 * k + check.size().y + 12.0 * k
+        };
+        let want: f32 = room.iter().map(|r| tall(ui, r)).sum();
+        let mut have = 0.0;
+        for &i in &slot {
+            let (what, check) = row_of(ui, &h.issues[i]);
+            let row_h = what.size().y + 2.0 * k + check.size().y + 12.0 * k;
+            rows.push((i, y + have, what, check));
+            have += row_h;
+        }
+        y += want.max(have);
+    }
     let height = y + pad
-        - if (shown > 0 || spare) && more_rect.is_none() {
+        - if (shown > 0 || !room.is_empty()) && more_rect.is_none() {
             8.0 * k
         } else {
             0.0
@@ -252,7 +272,7 @@ pub fn verdict(
     if let Some(s) = sub {
         p.galley(sub_at + o, s, t.muted);
     }
-    if shown > 0 {
+    if !rows.is_empty() {
         let x0 = text_x + o.x;
         p.line_segment(
             [
@@ -344,9 +364,10 @@ pub fn no_data_line(ui: &mut egui::Ui, why: &str, k: f32, chrome: &mut Chrome) {
     chrome.hit("monitor no data", rect);
 }
 
-/// The summary cards, equal, in as many columns as fit. Hits
+/// The summary cards, equal, in as many columns as fit. `keep_room`: each
+/// is as tall as with the values it will have. Hits
 /// `monitor card {programs|devices|signals|scan}`.
-pub fn cards(ui: &mut egui::Ui, cards: &[Card], k: f32, chrome: &mut Chrome) {
+pub fn cards(ui: &mut egui::Ui, cards: &[Card], keep_room: bool, k: f32, chrome: &mut Chrome) {
     let t = theme(ui);
     let gap = 12.0 * k;
     let width = ui.available_width();
@@ -382,11 +403,15 @@ pub fn cards(ui: &mut egui::Ui, cards: &[Card], k: f32, chrome: &mut Chrome) {
                 );
                 // What the card will say once values come, as tall as
                 // that already: "No current data" is shorter than it.
-                let value_h = value.size().y.max(
-                    galley(ui, c.kind.value_room(), text_size(k, 20.0), t.fg, inner)
-                        .size()
-                        .y,
-                );
+                let value_h = if keep_room {
+                    value.size().y.max(
+                        galley(ui, c.kind.value_room(), text_size(k, 20.0), t.fg, inner)
+                            .size()
+                            .y,
+                    )
+                } else {
+                    value.size().y
+                };
                 let detail =
                     (!c.detail.is_empty()).then(|| galley(ui, &c.detail, text_size(k, 15.0), t.muted, inner));
                 // The word and its lamp go under the title when both

@@ -958,9 +958,11 @@ impl Monitor {
                         // question (Nick, 2026-12-05).
                         if top_level {
                             verdict_at = ui.cursor().top() - start;
-                            // The late-scan line comes and goes: its row
-                            // stays, so the Controls do not slide.
-                            let room = if health.simulated {
+                            // Under Controls, the rows that come and go
+                            // keep their room, so they do not slide.
+                            let room = if health.simulated
+                                || !self.controls.as_ref().is_some_and(crate::hmi::Hmi::any)
+                            {
                                 Vec::new()
                             } else {
                                 crate::monitor_health::kept_room()
@@ -975,7 +977,7 @@ impl Monitor {
                                 chrome,
                             );
                             ui.add_space(12.0 * k);
-                            monitor_view::cards(ui, &health.cards, k, chrome);
+                            monitor_view::cards(ui, &health.cards, !room.is_empty(), k, chrome);
                         }
                         // What someone here may change, over what is
                         // only watched.
