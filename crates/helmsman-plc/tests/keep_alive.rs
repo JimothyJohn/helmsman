@@ -1036,6 +1036,40 @@ fn a_module_stop_shows_in_the_stream_and_in_api_modules_and_run_clears_it() {
     });
 }
 
+/// A control's 200 means the next read shows it: no waiting between the
+/// reply and the read, repeated so that luck cannot pass it.
+#[test]
+fn a_read_right_after_a_stop_or_run_reply_already_shows_it() {
+    let b = BoxProc::start();
+    let session = b.engineer();
+    for round in 0..50 {
+        for (op, state) in [("stop", "stopped"), ("run", "running")] {
+            let r = b.post(&session, &format!("/api/modules/conveyor/{op}"), &json!({}));
+            assert_eq!(r.status, 200, "round {round} {op}: {r:?}");
+            let list = b.get("/api/modules").json();
+            let one = b.get("/api/modules/conveyor").json();
+            for (what, m) in [("/api/modules", &list[0]), ("/api/modules/conveyor", &one)] {
+                assert_eq!(
+                    m["status"]["state"], state,
+                    "round {round}: {what} right after {op}'s 200: {m}"
+                );
+                if op == "stop" {
+                    assert!(
+                        m["status"]["stopped_by"].is_string(),
+                        "round {round}: {what}: {m}"
+                    );
+                }
+            }
+            let mut s = b.events();
+            let (_, ev) = s.values(Duration::from_secs(5)).expect("a first event");
+            assert_eq!(
+                ev["modules"][0]["status"]["state"], state,
+                "round {round}: the first event of a stream opened right after {op}'s 200"
+            );
+        }
+    }
+}
+
 #[test]
 fn two_streams_see_the_same_event_and_a_closed_one_does_not_stall_the_other() {
     let b = BoxProc::start();
