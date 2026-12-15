@@ -520,7 +520,9 @@ fn list_save_allowed(sim: &Sim, boot: &Boot) -> Option<bool> {
 
 /// [`list_save_allowed`] before the request is taken, which answers at
 /// once: with the store held the check is left to the write, which refuses
-/// the same way.
+/// the same way. (The firmware answers busy here; the stand-in's hold also
+/// stands for a write waiting on the store, which the existing hold tests
+/// need taken.)
 fn list_save_allowed_now(sim: &Sim, boot: &Boot) -> Option<bool> {
     if sim.store_held() {
         return Some(true);

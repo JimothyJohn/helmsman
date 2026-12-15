@@ -284,7 +284,8 @@ async fn perform(effect: Effect, ctx: &Ctx) -> Response {
             "this board shares no values, so there is none to change. Nothing was changed.",
         ),
         Effect::SaveIoMap { text, page } => {
-            if !list_save_allowed_now(ctx) {
+            let allowed = list_save_allowed_now(ctx);
+            if allowed == Some(false) {
                 // A store that no longer reads is the truer cause.
                 let bad = ctx
                     .store
@@ -296,7 +297,10 @@ async fn perform(effect: Effect, ctx: &Ctx) -> Response {
                 let why = if bad { UNREADABLE_LIST } else { NOT_LOADED_LIST };
                 return router::io_map_not_saved(page, &ctx.view(), ctx.settings, why);
             }
-            let taken = take(ctx, Ask::Save(Save::Map), Some(Job::Map(text.clone())));
+            let taken = match allowed {
+                None => Err(Refused::Busy),
+                Some(_) => take(ctx, Ask::Save(Save::Map), Some(Job::Map(text.clone()))),
+            };
             let t = match taken {
                 Ok(t) => t,
                 Err(r) if page => {
@@ -446,10 +450,9 @@ async fn list_save_allowed(ctx: &Ctx) -> bool {
 }
 
 /// [`list_save_check`] before the request is taken, which must answer at
-/// once: with the store held by someone else the check is left to the scan
-/// loop, which refuses the write the same way.
-fn list_save_allowed_now(ctx: &Ctx) -> bool {
-    ctx.store.try_lock().map_or(true, |store| {
+/// once: `None` while someone else holds the store, which is busy.
+fn list_save_allowed_now(ctx: &Ctx) -> Option<bool> {
+    ctx.store.try_lock().ok().map(|store| {
         let store = store.borrow();
         list_save_check(ctx, store.as_ref().and_then(|s| s.program()))
     })

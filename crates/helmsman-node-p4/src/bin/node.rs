@@ -425,6 +425,7 @@ async fn main(spawner: Spawner) -> ! {
         fresh: false,
         before: None,
         boot_list: saved_map.clone(),
+        rule_passed: None,
     };
     state::with(shared, |live| live.boot_list.clone_from(&saved_map));
     if let Some((_, _, p)) = program {
@@ -781,6 +782,8 @@ struct Runner {
     /// The list text stored when this boot loaded its list: the list every
     /// program loaded until the next restart runs with.
     boot_list: String,
+    /// The list save whose first write passed the list-save rule.
+    rule_passed: Option<Ticket>,
 }
 
 impl Runner {
@@ -1071,11 +1074,21 @@ impl Runner {
                 kept: false,
             };
         };
-        // A frame written again after its read-back said nothing certain:
-        // flash already holds this very list, and the first write passed the rule.
-        let again = matches!(&j, Some(Job::Map(t)) if s.program().is_some_and(|p| p.map == *t));
+        // The rule is judged on a request's first write; the same frame
+        // written again (its read-back was uncertain) is not judged anew,
+        // for flash then holds the list the first write passed.
+        let refuse = match what {
+            What::Map(t) if self.rule_passed != Some(t) => {
+                let ok = self.list_save_allowed(s.program());
+                if ok {
+                    self.rule_passed = Some(t);
+                }
+                !ok
+            }
+            _ => false,
+        };
         let result = match (what, j) {
-            (What::Map(_), _) if !again && !self.list_save_allowed(s.program()) => {
+            (What::Map(_), _) if refuse => {
                 println!(
                     "flash: list not saved; what is stored is not the program loaded, on the list this boot runs on"
                 );

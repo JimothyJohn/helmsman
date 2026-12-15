@@ -42,6 +42,8 @@ pub struct Runner {
     before: Option<(String, String)>,
     /// The list text stored when this boot loaded its list.
     boot_list: String,
+    /// The list save whose first write passed the list-save rule.
+    rule_passed: Option<Ticket>,
 }
 
 /// What the request with this ticket carries (node.rs:1169-1172).
@@ -72,6 +74,7 @@ impl Runner {
             waiting: None,
             before: None,
             boot_list,
+            rule_passed: None,
         }
     }
 
@@ -369,11 +372,21 @@ impl Runner {
         };
         let sim = Arc::clone(&self.sim);
         let fault = || sim.save_write_fault();
-        // A frame written again after its read-back said nothing certain:
-        // flash already holds this very list, and the first write passed the rule.
-        let again = matches!(&j, Some(Job::Map(t)) if flash.program().is_some_and(|p| p.map == *t));
+        // The rule is judged on a request's first write; the same frame
+        // written again (its read-back was uncertain) is not judged anew,
+        // for flash then holds the list the first write passed.
+        let refuse = match what {
+            What::Map(t) if self.rule_passed != Some(t) => {
+                let ok = self.list_save_allowed(flash.program());
+                if ok {
+                    self.rule_passed = Some(t);
+                }
+                !ok
+            }
+            _ => false,
+        };
         let result = match (what, j) {
-            (What::Map(_), _) if !again && !self.list_save_allowed(flash.program()) => Err(StoreError::Flash),
+            (What::Map(_), _) if refuse => Err(StoreError::Flash),
             (What::Stored, _) => flash.write_flag(stopped),
             (What::Deploy(_), Some(Job::Deploy { name, source })) => {
                 flash.write_record(&name, &source, &self.boot_list, stopped, || None)
