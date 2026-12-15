@@ -361,17 +361,17 @@ fn host_name(host: &str) -> &str {
     }
 }
 
-/// Whether `req` may act: a request a browser sends from a page must come
-/// from the box's own page at the box's own address; anything else (a
-/// panel, a script) sends no `Origin` or `Referer` and is not asked.
+/// Whether `req` may be answered: its `Host` must be the box's own address
+/// (a rebinding page reaches the box under a name of its own, with or
+/// without an `Origin`), and a request a browser sends from a page must
+/// come from the box's own page.
 fn from_this_page(req: &Request) -> Result<(), &'static str> {
     let page = req.header("origin").next().is_some() || req.header("referer").next().is_some();
-    if !page {
-        return Ok(());
+    if page {
+        super::login::same_origin(req).map_err(|_| {
+            "refused: the request came from a web page that is not this box's own; open control is taken only from the box's page or from a screen that is no browser. Nothing was changed."
+        })?;
     }
-    super::login::same_origin(req).map_err(|_| {
-        "refused: the request came from a web page that is not this box's own; open control is taken only from the box's page or from a screen that is no browser. Nothing was changed."
-    })?;
     let host = req.header("host").next().unwrap_or_default();
     let name = host_name(host);
     let me = req.local.map(|l| l.ip().to_canonical());
@@ -383,7 +383,7 @@ fn from_this_page(req: &Request) -> Result<(), &'static str> {
         Ok(())
     } else {
         Err(
-            "refused: open control from a web page needs the page opened at the box's address (https://ADDRESS:PORT), not by a name. Nothing was changed.",
+            "refused: open control answers only a request made to the box's own address (https://ADDRESS:PORT), not to a name. Use the box's address. Nothing was changed.",
         )
     }
 }
