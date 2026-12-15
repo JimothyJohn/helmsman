@@ -466,6 +466,17 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   answer: refuse it too
   answered: 2026-12-13
 
+- [ ] **Monitor: where should the "connection lost" notice go, so the Controls don't jump when the link comes back?** — On the box page's Monitor with a Skipper, a dropped link puts the reconnect notice (about 320 pt on a phone) at the top of the page, above the verdict and the Controls. While it shows, the Controls are inert (values are old). When the link returns, the notice goes and every control jumps up by its height, at the moment they become live again, so a tap then can land on the wrong row. The late-scan line, the first values and standing issues no longer move the Controls (fix/monitor-controls-still); this case was left out because each fix changes the layout you approved.
+  options: overlay — the notice floats over the top of the Monitor, nothing moves; it covers the verdict while shown, and the page needs scroll pass-through under it (tried: 7 tests encode the inline design, and the wheel/drag stopped scrolling under it) | below the Controls — nothing above them moves; the reconnect button sits lower on the page | keep as is — the Controls jump once when the link returns
+  recommend: below the Controls — simplest, no hit-testing tricks, and the verdict already says the link is down at the top
+  stakes: low
+  result: a link coming back does not move a control under a finger
+  est: 2h
+  difficulty: med
+  id: monitor-reconnect-notice-place
+  asked: 2026-12-15
+  by: session bf5e6fea
+
 ## Needs your hands
 
 - [ ] **press-5 does not answer on the bench: power or link** — on 2026-12-13 the Skipper at 192.168.33.56 gave no ARP reply from the Studio (nothing at 192.168.3.56 or 192.168.127.250 either) while the E1213 (.33.60) and the MDrive (.33.1) on the same switch answered. The write log (`hmi-write-log`) and the share guards have only run in host tests; their first run on a board waits on this. The Espressif board on USB that day (`/dev/cu.usbmodem83201`, serial B8:1F:3F:D0:DF:4C) is not press-5 and was left alone.
@@ -2171,15 +2182,6 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   id: features-steps-row-wording
   asked: 2026-12-14
   by: session bf5e6fea
-
-- [ ] **Monitor: the Controls jump under a finger when a line appears above them** — found while fixing the hmi_controls flakes (2026-12-15). Two things above the Controls change the page's height while someone is tapping: the scan card's "fill ran late just now: a scan started after its deadline" line, which comes on a late scan and goes a few seconds later, and the Monitor's cards growing when the Skipper's first values event lands after the Controls are already drawn (traced: the Controls moved 55 pt down in one frame, 0.1 s after they appeared). A tap made during the jump is lost (the tests saw "Set did not ask", a typed number going nowhere because the field never took the focus), and the question's Yes and No, once brought into view, were pushed out of it at 300-360 pt wide ("hmi no ... is not in view"). On a phone that is a missed press, or a press on the row that slid under the finger. The tests now hold both still (the first event comes with the stream's open, the stand-in's scan timing is reported on time), so nothing red pins this yet.
-  result: a line coming or going above the Controls does not move a control or an open question under a finger, or the page keeps the question in view after it
-  needs: a decision on the behaviour (keep the space for the late-scan line, put it below the Controls, or re-anchor the scroll), then a tester's red test with `HMI_SLOW_SKIPPER=1` or a scripted late scan
-  est: 3h
-  difficulty: med
-  id: monitor-controls-layout-jump
-  asked: 2026-12-15
-  by: session bf5e6fea (tester, hmi-controls-flakes)
 
 - [ ] **Describe: three wording nits left by the describe-wording review** — (1) a Stop while step k is being saved keeps step k's Undo; if that save then fails nothing reports it and the Undo is refused as "main.st was edited since", which is not why (same root as describe-stop-save-fails). (2) A refused Send (over 2000 characters, waits_for, held_elsewhere, gone) replaces the current outcome, so an Undo showing for the last change disappears (History still has it); and "An instruction is at most 2000 characters (2001 now)." should also say nothing was sent or changed. (3) The time-limit outcome reads "Main.st is unchanged: it timed out: the answer reached the time limit…", two colons in one sentence. FEATURES.md pins (2) and (3) as written: the tester changes those.
   result: each message says what happened and nothing more
