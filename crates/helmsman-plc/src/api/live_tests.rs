@@ -163,7 +163,7 @@ fn jittered(seed: u64, end: Duration) -> Vec<Duration> {
 /// many as the span they cover holds periods, within 1 %.
 fn assert_no_drift(sent: &[Duration], what: &str) {
     assert!(sent.len() > 2, "{what}: only {} views", sent.len());
-    let span = sent[sent.len() - 1] - sent[0];
+    let span = sent[sent.len() - 1].saturating_sub(sent[0]);
     let gaps = u128::try_from(sent.len() - 1).unwrap();
     let mean_ms = span.as_millis() / gaps;
     let periods = span.as_millis() / EVERY.as_millis();
@@ -200,7 +200,7 @@ fn a_stall_is_not_followed_by_a_burst_of_views() {
     for stall_ms in [250, 1_000, 5_000] {
         let stall = Duration::from_millis(stall_ms);
         let before = Duration::from_secs(2);
-        let resume = before - step + stall;
+        let resume = before.saturating_sub(step) + stall;
         let after = Duration::from_secs(2);
         let mut scans = steady(step, before);
         scans.extend(steady(step, after).into_iter().map(|t| resume + t));
@@ -217,7 +217,7 @@ fn a_stall_is_not_followed_by_a_burst_of_views() {
         // are closer than `EVERY - step`. A burst puts them `step` apart.
         for w in sent.windows(2) {
             assert!(
-                w[1] - w[0] > EVERY - step,
+                w[1].saturating_sub(w[0]) > EVERY.saturating_sub(step),
                 "stall of {stall:?}: views at {:?} then {:?}; views after the \
                  stall {:?}",
                 w[0],
