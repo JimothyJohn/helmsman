@@ -196,6 +196,10 @@ name = "ui"
 required-features = ["box"]
 
 [[test]]
+name = "ui_encoding"
+required-features = ["box"]
+
+[[test]]
 name = "reload"
 required-features = ["box"]
 

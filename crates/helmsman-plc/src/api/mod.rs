@@ -2133,7 +2133,7 @@ fn create(req: &Request, ctx: &Ctx) -> Response {
 /// A file of the canvas (`--ui`); with a site, its page may fetch peers.
 fn ui_file(req: &Request, ctx: &Ctx) -> Reply {
     match &ctx.ui {
-        Some(ui) => match ui.resolve(&req.segments) {
+        Some(ui) => match ui.resolve_for(&req.segments, req.header("accept-encoding").next()) {
             Ok(mut asset) => {
                 if ctx.site.is_some() {
                     asset.allow_peers();

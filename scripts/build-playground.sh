@@ -60,14 +60,11 @@ if [ -n "$accounts" ]; then
     export HELMSMAN_ACCOUNTS_URL="$accounts"
 fi
 rustup target add wasm32-unknown-unknown >/dev/null
-# Smaller wasm for a public page (6.2 MB -> 4.7 MB on 2026-10-31), for this
-# build only: the workspace's release profile (the box) is untouched.
-export CARGO_PROFILE_RELEASE_LTO="${CARGO_PROFILE_RELEASE_LTO:-true}"
-export CARGO_PROFILE_RELEASE_CODEGEN_UNITS="${CARGO_PROFILE_RELEASE_CODEGEN_UNITS:-1}"
-export CARGO_PROFILE_RELEASE_OPT_LEVEL="${CARGO_PROFILE_RELEASE_OPT_LEVEL:-s}"
+# The size-tuned release-wasm profile (workspace Cargo.toml): the box's
+# release profile is untouched. No .gz/.br siblings: the host compresses.
 dist="$PWD/target/playground-dist"
 rm -rf "$dist"
-(cd crates/helmsman-canvas && trunk build --release --public-url "$public_url" --dist "$dist" playground.html)
+(cd crates/helmsman-canvas && trunk build --release --cargo-profile release-wasm --public-url "$public_url" --dist "$dist" playground.html)
 # trunk names the page after its source; the site wants index.html.
 if [ -f "$dist/playground.html" ]; then
     mv "$dist/playground.html" "$dist/index.html"

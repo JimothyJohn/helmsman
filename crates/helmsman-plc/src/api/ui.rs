@@ -68,6 +68,11 @@ pub struct Asset {
     pub csp: Option<String>,
     /// Already read (HTML): sent instead of the file.
     body: Option<Vec<u8>>,
+    /// `Content-Encoding` of the file sent: a precompressed sibling.
+    pub encoding: Option<&'static str>,
+    /// A precompressed sibling exists, so the answer depends on the
+    /// request's `Accept-Encoding` (`Vary`).
+    pub vary: bool,
 }
 
 impl Ui {
@@ -111,6 +116,17 @@ impl Ui {
     /// (one answer, so a probe learns nothing about what exists), 500 if a
     /// file that exists cannot be read.
     pub fn resolve(&self, segments: &[String]) -> Result<Asset, Response> {
+        self.resolve_for(segments, None)
+    }
+
+    /// [`Ui::resolve`] for a client that sent `accept_encoding`: a file
+    /// with a `.br` or `.gz` sibling (`scripts/precompress-dist.sh`) is
+    /// answered with the best one the header allows, when it is smaller
+    /// than the file; otherwise with the file itself.
+    ///
+    /// # Errors
+    /// As [`Ui::resolve`].
+    pub fn resolve_for(&self, segments: &[String], accept_encoding: Option<&str>) -> Result<Asset, Response> {
         let index = [String::from("index.html")];
         let segments = if segments == [""] { &index[..] } else { segments };
         if segments.len() > MAX_DEPTH || !segments.iter().all(|s| safe_segment(s)) {
@@ -145,7 +161,23 @@ impl Ui {
             cache: if hashed(name) { IMMUTABLE } else { REVALIDATE },
             csp: None,
             body: None,
+            encoding: None,
+            vary: false,
         };
+        if !html {
+            let wants = accepted_encodings(accept_encoding);
+            for (coding, ext) in [("br", ".br"), ("gzip", ".gz")] {
+                let Some(sibling) = sibling(&real, ext, asset.len) else {
+                    continue;
+                };
+                asset.vary = true;
+                if asset.encoding.is_none() && wants.contains(&coding) {
+                    asset.file = sibling.0;
+                    asset.len = sibling.1;
+                    asset.encoding = Some(coding);
+                }
+            }
+        }
         if html {
             if asset.len > MAX_HTML {
                 return Err(not_found());
@@ -166,6 +198,62 @@ impl Ui {
         }
         Ok(asset)
     }
+}
+
+/// The content codings `header` (an `Accept-Encoding` value) allows that
+/// this server can send, `br` and `gzip`, with `q=0` refusing one and
+/// `*` allowing both.
+fn accepted_encodings(header: Option<&str>) -> Vec<&'static str> {
+    let mut out = Vec::new();
+    let mut refused = Vec::new();
+    let mut star = false;
+    for part in header.unwrap_or("").split(',') {
+        let mut it = part.split(';');
+        let name = it.next().unwrap_or("").trim().to_ascii_lowercase();
+        // `q` in any case; a weight that does not read refuses the coding
+        // (never sends what a client may have turned down).
+        let q = it
+            .map(str::trim)
+            .find(|p| p.len() >= 2 && p[..2].eq_ignore_ascii_case("q="))
+            .map_or(1.0, |q| q[2..].trim().parse::<f32>().unwrap_or(0.0));
+        let on = q > 0.0;
+        match name.as_str() {
+            "br" | "gzip" | "x-gzip" | "*" => {
+                let coding = if name == "br" { "br" } else { "gzip" };
+                if name == "*" {
+                    star = on;
+                } else if on {
+                    out.push(coding);
+                } else {
+                    refused.push(coding);
+                }
+            }
+            _ => {}
+        }
+    }
+    if star {
+        for c in ["br", "gzip"] {
+            if !refused.contains(&c) && !out.contains(&c) {
+                out.push(c);
+            }
+        }
+    }
+    out
+}
+
+/// `real` with `ext` appended, opened, if it is a plain file no larger
+/// than the file `len` it compresses: its handle and length. Hashed
+/// names change with the content, so a build's siblings are never stale
+/// for the file beside them.
+fn sibling(real: &Path, ext: &str, len: u64) -> Option<(File, u64)> {
+    let mut name = real.as_os_str().to_owned();
+    name.push(ext);
+    let path = PathBuf::from(name);
+    let file = File::open(&path).ok()?;
+    let m = file.metadata().ok()?;
+    // No symlink: the sibling is the file named, as the file itself is.
+    (m.is_file() && m.len() > 0 && m.len() < len && path.canonicalize().ok()? == path)
+        .then_some((file, m.len()))
 }
 
 impl Asset {
@@ -341,8 +429,16 @@ pub fn send_keep(stream: &mut Conn, mut asset: Asset, keep: bool) -> io::Result<
         .csp
         .as_deref()
         .map_or(String::new(), |c| format!("Content-Security-Policy: {c}\r\n"));
+    let encoding = asset
+        .encoding
+        .map_or(String::new(), |e| format!("Content-Encoding: {e}\r\n"));
+    let vary = if asset.vary {
+        "Vary: Accept-Encoding\r\n"
+    } else {
+        ""
+    };
     let head = format!(
-        "HTTP/1.1 200 OK\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: {}\r\n{csp}{security}\r\n",
+        "HTTP/1.1 200 OK\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: {}\r\n{encoding}{vary}{csp}{security}\r\n",
         asset.content_type, asset.len, asset.cache
     );
     stream.write_all(head.as_bytes())?;
