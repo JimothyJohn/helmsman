@@ -1885,8 +1885,8 @@ impl Instruct {
                 o.status = status(&reason).replace(STEPS_KEPT_BOX, STEPS_KEPT);
                 o.problems = notes
                     .into_iter()
-                    .chain(cut.then(|| format!("Why step {} was not done: {whole}.", k + 1)))
                     .chain(not_done)
+                    .chain(cut.then(|| format!("Why step {} was not done: {whole}.", k + 1)))
                     .collect();
             }
             self.keep_notes();
@@ -2842,6 +2842,9 @@ impl Instruct {
         }
         if wrote_steps {
             o.problems.clone_from(&self.step_notes);
+            // The step just written keeps its Undo, whichever way the
+            // plan ends after it (a Stop while the next one is asked).
+            o.undo = self.outcome.as_ref().and_then(|w| w.undo.clone());
         }
         self.outcome = Some(o);
         if back {
@@ -5308,7 +5311,7 @@ fn buttons_ui(
                     )
                 };
                 chrome.hit("agent send", r.rect);
-                if r.clicked() || (enter && why_not.as_ref().is_none_or(|_| unreachable.is_some())) {
+                if r.clicked() || (enter && why_not.as_ref().is_none_or(|_| unreachable.is_some() || refused.is_some())) {
                     if let Some(why) = &unreachable {
                         s.failed(why);
                     } else if let Some(why) = &refused {
