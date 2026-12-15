@@ -11,6 +11,8 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   id: hmi-box-open-controls
   asked: 2026-12-13
   by: claude-session
+  answer: open, per box, off by default
+  answered: 2026-12-13
 
 - [ ] **Open Stop and open values on a Skipper: which web pages may send them?** — you answered (2026-12-13) "open on the plant network", meaning anyone on it. A review found it reaches further: the Skipper answers every web origin (it has to, the Monitor page is served by a box, the site or a dev server, never by the Skipper), so any page open in a browser on the plant network can send the tokenless Stop or change an operator value, without the person at that browser knowing. Before today every write needed the token, which no other page has. Done already (feat/hmi-json-writes): a tokenless write a browser sends must carry the header Helmsman's page sends, which turns away another page's form or link; a page written on purpose to send the header still gets through. Recent Chrome asks the person before a public page reaches a private address; a page served inside the plant network, and other browsers, are not covered.
   options: a list of pages on the Skipper — its settings page gains "pages that may control this Skipper without sign-in" (the box's address, filled in when a box programs it); a tokenless write from a browser page not on the list is refused, a signed-in engineer and a panel that is no browser are unaffected; a few hours | leave it — "open on the plant network" includes the browsers on it; documented in docs/EDGE.md as it stands | operators hold a token — every browser write needs the token; closes it, and undoes the no-sign-in HMI you asked for
@@ -19,6 +21,8 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   id: skipper-open-writes-from-pages
   asked: 2026-12-13
   by: claude-session
+  answer: a list of pages on the Skipper
+  answered: 2026-12-13
 
 - [ ] **EtherNet/IP adapter on the Skipper: whose Vendor ID does it announce?** — you asked (2026-12-13) for outside HMIs to reach a Skipper over EtherNet/IP as well as Modbus TCP. An adapter answers ListIdentity and the Identity object with a Vendor ID, and docs/SOURCES.md ("What this means for the project", point 5, PUB00213 p.27) says a shipped device needs ODVA's Terms of Usage and a Vendor ID of its own. Modbus TCP, the JSON API and the Monitor do not depend on this; the adapter (step 4, last) does.
   options: you get an ODVA Vendor ID — the adapter ships announcing it; costs ODVA membership and time | bench only for now — it is built behind a feature that stays out of the default build, with a placeholder ID, until an ID exists | drop EtherNet/IP for HMIs — Modbus TCP and the JSON API only
@@ -27,29 +31,9 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   id: skipper-enip-vendor-id
   asked: 2026-12-13
   by: claude-session
+  answer: bench only for now
+  answered: 2026-12-13
 
-- [ ] **Relay PR #80 (accounts on AWS) is a draft: mark it ready?** — JimothyJohn/agent-relay#80 holds the whole accounts service with its template and IAM, so it is a draft by the global rule and the session was refused when it tried `gh pr ready`. Production is unchanged with the accounts parameters empty (two empty env vars on the demo functions). Reviewer: five rounds, ready for dev and for a staging deploy at 50/20/20 mails an hour. Staging cannot get accounts until it is in the relay's dev: `make staging` deploys the staging relay from its `staging` branch.
-  options: gh pr ready 80 --repo JimothyJohn/agent-relay | read it first | hold
-  result: accounts merge into the relay's dev, then `make staging` puts them on staging.helmsman.advin.io
-  id: accounts-relay-pr-ready
-  asked: 2026-12-06
-  by: session 18eea7e8
-- [ ] **After sign-out, what stays in the browser?** — Built as: sign-out empties the cache (programs in step with the account leave the browser); one with a change that could not be saved stays as a local project "kept for" its person, never uploaded for anyone else, and goes back to that account at the person's next sign-in. A signed-out reader on the same PC sees a kept project as a plain project, and their edit to it would reach the first person's account at that sign-in (one programmer per browser).
-  options: keep as built | also offer "remove everything of mine from this browser" at sign-out | never keep unsaved work
-  result: the shared-PC rule is yours, not the session's
-  id: accounts-signout-cache
-  asked: 2026-12-06
-  by: session 18eea7e8
-- [ ] **Can an admin remove an owner?** — Built as no: only an owner removes or demotes an owner (accounts-protocol.md, "Organizations").
-  options: no, as built | yes
-  id: accounts-admin-removes-owner
-  asked: 2026-12-06
-  by: session 18eea7e8
-- [ ] **`it@` as a role mailbox for a domain claim?** — Left out: the five names certificate authorities accept are in (admin, administrator, webmaster, hostmaster, postmaster); `it@` was in your interview answer but is on no such list.
-  options: leave out | add it
-  id: accounts-it-mailbox
-  asked: 2026-12-06
-  by: session 18eea7e8
 - [x] **Add a "no video in git" line to the global CLAUDE.md?** — You said 2026-11-26 "I don't want to commit videos of any kind anywhere, they'll be stored on a file server somewhere". Today that rule lives only in Claude's memory and storyboard's CLAUDE.md (generated media), so a session in another repo can miss it. Proposed line under Code and tests: "Media (video especially) never goes in git; it lives on the file server, ~/Movies/<project> until that exists." Related: helmsman render.sh depends on untracked assets (assets/product/plug.mp4, assets/bench/tune.wav, assets/app/*.mp4) whose sources are only in .claude/handoff.md; say if you want them listed in marketing/helmsman-benefits/README.md too.
   options: add the line | memory is enough | add it and list the assets
   result: the rule holds in every repo and session
@@ -452,13 +436,8 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   id: flash-bench-skipper-for-stop-fix
   asked: 2026-12-07
   by: session 18eea7e8
-- [ ] **Monitor: should the bottom trend panel start collapsed?** — the redesigned Monitor (#757) leads with one verdict and four cards; the trend panel under it takes a third of the screen before any signal is picked.
-  options: collapsed — the verdict and tiles get the room, one click opens trends | open — as today
-  recommend: collapsed — an operator reads the verdict first and the panel is empty until signals are picked
-  stakes: low
-  id: monitor-trend-collapsed
-  asked: 2026-12-07
-  by: session 18eea7e8
+  answer: yes
+  answered: 2026-12-13
 - [ ] **Should the staging demo require an account?** — staging.helmsman.advin.io is behind one shared password. `DEMO_REQUIRE=account` would make Describe on staging ask for a signed-in account as production will.
   options: unset — the shared password is enough, as today | account — staging behaves like the release, testers need an account
   recommend: account — staging should show what the release does
@@ -466,19 +445,8 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   id: staging-demo-require-account
   asked: 2026-12-07
   by: session 18eea7e8
-- [ ] **Draft PR #745 `feat/tag-limits`: whose is it, and should it be finished?** — signal display range, warn and alarm limits and decimals; six commits, last touched 2026-12-07, with a 12 GB build directory in worktree `tag-limits`. It is not in this session's notes, so it was left alone.
-  options: finish — tester, review and merge it in the queue | leave — another session owns it | drop — close the PR and remove the worktree
-  stakes: low
-  id: tag-limits-pr-745
-  asked: 2026-12-12
-  by: session 18eea7e8
-- [ ] **Skipper: one `unsafe` attribute in each firmware against the "unsafe only in helmsman-l2" rule** — both node firmwares mark their panic hook `#[unsafe(no_mangle)] custom_halt` (the library needs a symbol by that exact name; the P4's is older, the ESP32's came with #761 so it restarts after a panic). The project rule says every other crate forbids `unsafe`. Nothing calls the operating system there; it is a linker name.
-  options: name the exception — CLAUDE.md says the two firmwares may carry that one attribute and nothing else | move it — a tiny crate beside helmsman-l2 holds the hook, the firmwares stay free of the word
-  recommend: name the exception — it is one attribute the library requires, and a crate for it adds more than it removes
-  stakes: low
-  id: firmware-unsafe-attribute-exception
-  asked: 2026-12-12
-  by: session 18eea7e8
+  answer: account
+  answered: 2026-12-13
 - [ ] **Skipper: refuse a device-list save whenever the stored program is not the loaded one?** — after a storage write fails in a way that leaves stored and running different, #761 refuses a list save through a flag the firmware keeps. Its reviewer preferred a rule with no flag: refuse a list save unless the stored program is the loaded one on the list the node booted with. That is simpler and cannot be missed by a new path, but it also refuses a list save after a deploy that ran and was too big to keep; today that save stores the older program with the new list and restarts onto it.
   options: keep the flag — existing behaviour holds, the guard stays as merged | the simple rule — a list save after a too-big deploy is refused with "deploy a program that fits, or restart, then save the list"
   recommend: the simple rule — storing an older program beside a list edited for the one on screen is the same mix-up the guard exists for
@@ -486,14 +454,8 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   id: skipper-list-save-stateless-rule
   asked: 2026-12-12
   by: session 18eea7e8
-- [ ] **How much of #684 (device names on a Skipper's page) should land now?** — #684 began on 2026-11-29 as five fixes from your screen recording: the project's device and point names survive a deploy, the first edit starts from the list shown, the project's name wins over the Skipper's, + Add I/O offers a known device's points, and point rows get a pencil. Review rounds then grew it into rules for what a deploy to a Skipper may claim (the replay as evidence, what is compared before sending, what the page says after a write whose result is unknown). The branch is 38 commits and 12,500 lines, 535 commits behind dev, and conflicts with dev in ten files. Its code was last green at commit ff563a76 (2026-11-30); the 13 test commits after that pin a ten-section list nobody has built. Part of that list describes a Skipper that answers one request at a time and gives up after 2 s, which #761 replaced on 2026-12-12, so those tests would have to be rewritten against today's firmware (the stand-in from #762 can now play it). Until you answer I am bringing the built part (up to ff563a76) onto today's dev, which every choice but "drop" needs.
-      options: built part now, rest as cards — the five fixes and the replay-before-deploy rules already built land once green on today's dev; the unbuilt list becomes cards rewritten against today's firmware, each its own PR | all of it in one PR — nothing lands until the whole list is rebuilt and re-tested, likely several more days and more review rounds | drop it — close #684; the names bug from the recording stays
-      recommend: built part now, rest as cards — the bug you recorded gets fixed this week, and the rules written for the old firmware are not built twice
-      stakes: high
-      est: 2d
-      id: how-much-of-684-lands-now
-      asked: 2026-12-12
-      by: session 18eea7e8
+  answer: the simple rule
+  answered: 2026-12-13
 - [ ] **Does a hand-written E1213 line with `profile=moxa-e1213` promise the unit's channel list?** — a point on a channel the device does not have is refused by name at deploy when the device comes from the library (`device:`). When the project names the unit by hand (`enip-io ... profile=moxa-e1213`), the page does not treat the profile as a list of what exists: a point on `do:99` there is only held as unwired, with no refusal. Found grading the #684 salvage, 2026-12-12; nothing waits on it.
   options: refuse it too — a `profile=` on a hand-written line is checked against that profile's channels, so a typo is caught before deploy | leave it held — only library devices are checked; a hand-written line is taken as the engineer's word
   recommend: refuse it too — the profile is named on the line, and a point that silently never moves is the costlier mistake at a machine
@@ -501,6 +463,35 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   id: handwritten-profile-channel-check
   asked: 2026-12-12
   by: session 18eea7e8
+  answer: refuse it too
+  answered: 2026-12-13
+
+- [ ] **Monitor: where should the "connection lost" notice go, so the Controls don't jump when the link comes back?** — On the box page's Monitor with a Skipper, a dropped link puts the reconnect notice (about 320 pt on a phone) at the top of the page, above the verdict and the Controls. While it shows, the Controls are inert (values are old). When the link returns, the notice goes and every control jumps up by its height, at the moment they become live again, so a tap then can land on the wrong row. The late-scan line, the first values and standing issues no longer move the Controls (fix/monitor-controls-still); this case was left out because each fix changes the layout you approved.
+  options: overlay — the notice floats over the top of the Monitor, nothing moves; it covers the verdict while shown, and the page needs scroll pass-through under it (tried: 7 tests encode the inline design, and the wheel/drag stopped scrolling under it) | below the Controls — nothing above them moves; the reconnect button sits lower on the page | keep as is — the Controls jump once when the link returns
+  recommend: below the Controls — simplest, no hit-testing tricks, and the verdict already says the link is down at the top
+  stakes: low
+  result: a link coming back does not move a control under a finger
+  est: 2h
+  difficulty: med
+  id: monitor-reconnect-notice-place
+  asked: 2026-12-15
+  by: session bf5e6fea
+
+- [ ] **Box: flush each deploy's snapshot to disk less often?** — crates/helmsman-plc/src/store.rs (~795) sets SQLite `synchronous=FULL` with WAL, so each deploy's commit fsyncs before the 200 reply (about 10-100 ms on an SD card). `synchronous=NORMAL` in WAL stays corruption-safe, but a power cut can lose the last commit.
+  options: keep FULL — every deploy survives a power cut, costs about 10-100 ms per deploy | NORMAL — faster deploys, but the last deploy may be lost on a power cut (the program still runs; the box would boot the previous snapshot)
+  recommend: keep FULL — a box on a plant can lose power, and a deploy that silently reverts at boot is worse than 100 ms
+  stakes: high
+  id: box-deploy-sync-mode
+  asked: 2026-12-15
+  by: session bf5e6fea
+
+- [ ] **Relay: give the Describe functions more memory?** — agent-relay template.yaml sets MemorySize 256 on the boxes and demo functions (~lines 608, 1022). Lambda CPU scales with memory (about 0.15 vCPU at 256, 0.6 at 1024), so more memory means faster cold starts and TLS; cost per invocation rises about 1.3-2x at demo volume (small in absolute terms).
+  options: 1024 — most CPU, the largest cost step | 512 — a middle step | keep 256 — no change | measure first — compare `duration_ms` and `first_text_ms` in the "turn end" log at 512 on staging, then decide
+  recommend: measure first — set 512 on staging and compare the "turn end" timings before paying for more
+  stakes: low
+  id: relay-describe-memory
+  asked: 2026-12-15
+  by: session bf5e6fea
 
 ## Needs your hands
 
@@ -684,6 +675,14 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
 
 ## Next to build
 
+- [ ] **Skipper sequence model: "it scans a program on a list it was not compiled for"** — helmsman-nodecore `tests/sequence.rs` `whatever_happens_the_rule_holds` (proptest) failed on macOS CI (PR #797's run, 2026-12-15) with seed `cc 29d67a79078b9b99df58d32c7a5b47efac1d38344fbfb4a6ecfa8ff4760330d3`: record = None, ops start Ask(DeployMap), Go(Lands, 0), Go(Lands, 34), ... Ask(Stop), ... The node ends up scanning a loaded program whose list differs from the live list (RunState { stopped: false, recorded: Some(false), kept: true }). Reproduces at 1518aec2 (before this round's list-save change), so it is older. Either the firmware sequence lets a deploy of the map land while a program compiled for the old list keeps scanning (a real safety bug: outputs driven by the wrong channel map), or the test's model is wrong. Root-cause it with the seed (add the cc line to tests/sequence.proptest-regressions), red test first.
+  result: the seed passes, and the cause is written down (sequence bug fixed or model corrected)
+  est: 3h
+  difficulty: high
+  id: skipper-sequence-list-mismatch
+  asked: 2026-12-15
+  by: session bf5e6fea
+
 - [ ] **Describe: read the Agent's question aloud** — Nick, 2026-12-12: "eventually hear audio questions back". Decided in the same interview: after dictation, as its own card. Shape to build: where the microphone was used for the instruction (or a setting says so), a question card is spoken with the browser's own speech synthesis (`speechSynthesis`, voices that are local only: `SpeechSynthesisVoice.localService`), the question and its options; picking an answer stays a click or a key at first. Open before building: whether an answer may be spoken ("the second one") and how it is confirmed; whether it speaks only after a spoken instruction or always when on; where the on/off lives (crate::settings follows the person).
   depends: voice-dictation-first-listen
   result: a question asked after a spoken instruction is heard as well as shown
@@ -699,20 +698,6 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
       est: 2h
       difficulty: med
       id: describe-stop-save-fails
-      asked: 2026-12-06
-      by: session 18eea7e8
-- [ ] **Describe: no Undo for the step just written after a mid-plan Stop** — with steps applying themselves (#746), Stop in the middle of a plan leaves the last written step without its Undo button. History still goes back to any version.
-      result: the step written before a Stop keeps Undo, or the outcome line points at History
-      est: 1h
-      difficulty: low
-      id: describe-stop-undo-lost
-      asked: 2026-12-06
-      by: session 18eea7e8
-- [ ] **Describe: Stop after the last step says steps after it were not asked for** — when Stop lands while the plan's last step is being saved, the outcome says the steps after it were not asked for, and there were none.
-      result: Stop on the last step says the plan is complete
-      est: 30m
-      difficulty: low
-      id: describe-stop-after-last-step
       asked: 2026-12-06
       by: session 18eea7e8
 - [ ] **Box page: forward Tab from the Describe box stops in the code editor** — Tab indents there, so the keyboard cannot go on to the buttons after it; Shift+Tab reaches them. Not from #746 (inferred from the code, not bisected), seen while testing its keyboard path.
@@ -1316,14 +1301,6 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   by: claude-session
   audit: 2026-11-25 low-hanging, next wave: cherry-pick f858272c from origin/wip/recovered-devconf-canvas-20261114 onto dev, resolve device_config.rs, land it or delete the branch.
 
-- [ ] **A deploy refused for an unbound output says "Input"** — Why it matters: deploying a program whose OUTPUT port has no signal on the box is refused with "Input o has no signal on this box …". The engineer goes looking for an input that is not there. Seen while testing the starter io.map on 2026-12-02. Name the port by its real direction, and say what to check (the io.map row, or the signal's name on the box).
-  result: the refusal names the output as an output and says what to check
-  est: 1h
-  difficulty: low
-  id: deploy-refusal-names-direction
-  asked: 2026-12-02
-  by: claude-session (board run)
-
 - [ ] **A box cannot run a program with a TIME port or a ULINT or LWORD output** — Why it matters: found on 2026-12-02 while testing that the starter io.map reaches a running program. Such a program builds and then cannot be started on a box. Either carry these types across the port boundary or refuse at build with a message that says which port and why (the errors rule of 2026-12-01).
   result: the program runs, or the build says which port cannot be carried
   est: 4h
@@ -1907,39 +1884,11 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   id: fill-width-helper
   asked: 2026-12-02
   by: session 18df2551
-- [ ] **Describe: the limit sentences say "relay steps" and "model turns"** — when a controller ends a plan's step at its limit of turns (#756), the status reads "It reached the limit of 30 relay steps for one answer…". Both words are internals, and the Voice section says not to feature the relay. Only a rare limit stop on a controller shows it. A test asserts the words "model turns", so the tester changes it with the text.
-      result: the sentence says it in plain words, e.g. the most back-and-forth one answer may take
-      est: 1h
-      difficulty: low
-      id: describe-limit-words
-      asked: 2026-12-12
-      by: session 18eea7e8
-- [ ] **Describe: a "Not done" line can sit under "N checks did not pass:"** — after a plan that ended early is applied with a real failed check as well (#756), the head ends "1 check did not pass:" and the two lines under it are the first two problems, so the second can be "Not done: step 2: …". The count is right; the list under the colon is mixed.
-      result: under the colon only failed checks; the steps not done are listed apart
-      est: 1h
-      difficulty: low
-      id: describe-not-done-under-checks
-      asked: 2026-12-12
-      by: session 18eea7e8
 - [ ] **Describe: after the instruction is put back, emptying the box leaves recall empty** — after a new project that ended early is named (#756) the instruction goes back in the box and the remembered one is cleared so the button shows Send. If the engineer then empties the box, Up brings nothing back until the next Send. The reviewer's way: keep the remembered instruction and give the blank-box check a one-shot flag.
       result: Up still recalls the instruction after it was put back and cleared by hand
       est: 1h
       difficulty: low
       id: describe-recall-after-put-back
-      asked: 2026-12-12
-      by: session 18eea7e8
-- [ ] **Describe: a long reason clips the kept-steps advice from the head line** — the per-step end of a plan (#756) heads with "Step k of n applied; step k+1 was not done and changed nothing. {reason} The steps applied are kept: the green arrow deploys them. Send the instruction again for the rest." A failed head is clipped at 300 characters, so a reason of a few check failures cuts the advice off. Messages has the whole text.
-      result: the advice survives the clip (clip the reason, not the sentence after it)
-      est: 1h
-      difficulty: low
-      id: describe-head-clips-advice
-      asked: 2026-12-12
-      by: session 18eea7e8
-- [ ] **Describe: a single instruction that times out on a controller keeps the controller's wording** — outside a plan, a time stop on a controller reads "… stopped at the time budget; send another message to continue." It does say it timed out (pinned in #756), but "send another message" is the controller's own text, not the page's. Also untested on a controller: a real failed check beside "Not done" lines.
-      result: the page's own sentence: it timed out, nothing was changed, send the instruction again
-      est: 1h
-      difficulty: low
-      id: describe-box-time-stop-wording
       asked: 2026-12-12
       by: session 18eea7e8
 - [ ] **Describe: an error, a timeout or Stop during the automatic retry on a controller adds no "Not done" lines** — when the retry of a failed step itself ends on a relay error, a timeout or Stop (#756), the outcome has no "Not done: step k" lines, unlike the end after two failed tries.
@@ -1983,13 +1932,6 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
       est: 2h
       difficulty: med
       id: monitor-link-advice-by-kind
-      asked: 2026-12-12
-      by: session 18eea7e8
-- [ ] **`wip/sim-points-bench` holds nothing dev lacks** — the branch is only merges of #628 to #632, all in dev. Drop it.
-      result: the branch is deleted
-      est: 10m
-      difficulty: low
-      id: drop-wip-sim-points-bench
       asked: 2026-12-12
       by: session 18eea7e8
 - [ ] **Steering notes: three wordings that can mislead** — from the #759 review. (1) "Your note was not sent: the run ended before Helmsman was asked anything with it" is false when Stop or a lost connection lands while an answer to a request carrying the note is still arriving; counting it as not sent is right, the sentence is not ("Helmsman had not answered with it when the run ended"). (2) "Send it again with the instruction" is wrong after a plan that finished ("All 3 steps applied"): sending the instruction again redoes the plan; say to send it as a new instruction there. During the last step's save, Send's tip still says the note is added to what Helmsman is doing, though nothing more will be asked. (3) Two tips and docs/help/agent.md call a request to the model a "question", beside the question card Helmsman shows the engineer: pick another word.
@@ -2247,6 +2189,32 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   id: playground-eval-references-lint
   asked: 2026-12-12
   by: session 88fb31a1
+
+- [ ] **Describe: send_instruction while a run is out drops the run and says it is still working** — calling `PlaygroundView::send_instruction` with a new draft while an instruction is in flight sends nothing, sets the run to `None` (busy false), and the outcome reads "main.st is unchanged: still working on the last instruction.", so the run is dropped while the tab claims it goes on. The page's own Send and Enter during a run do not reach it (they add a note); only the API does, so nothing a user can hit today. Same on dev before #780; found by the tester of #780 with a throwaway probe.
+  result: a refused send leaves the run in flight as it was
+  needs: a tester's red unit test
+  est: 1h
+  difficulty: med
+  id: describe-send-while-busy-drops-run
+  asked: 2026-12-14
+  by: session bf5e6fea
+
+- [ ] **FEATURES row "A change over one step goes on in steps": one ambiguous sentence** — "Text sent while its plan is asked is a note, no new request; an empty or over-long one is refused and sends nothing" reads as if an over-long note typed during planning were refused; it means a fresh big ask (the cited test covers only that). Start a new sentence: "A big ask that is empty or over the limit is refused and sends nothing." Reviewer's nit on #780; docs/FEATURES.md is the tester's file.
+  result: the row says what its test pins
+  est: 15m
+  difficulty: low
+  id: features-steps-row-wording
+  asked: 2026-12-14
+  by: session bf5e6fea
+
+- [ ] **Describe: three wording nits left by the describe-wording review** — (1) a Stop while step k is being saved keeps step k's Undo; if that save then fails nothing reports it and the Undo is refused as "main.st was edited since", which is not why (same root as describe-stop-save-fails). (2) A refused Send (over 2000 characters, waits_for, held_elsewhere, gone) replaces the current outcome, so an Undo showing for the last change disappears (History still has it); and "An instruction is at most 2000 characters (2001 now)." should also say nothing was sent or changed. (3) The time-limit outcome reads "Main.st is unchanged: it timed out: the answer reached the time limit…", two colons in one sentence. FEATURES.md pins (2) and (3) as written: the tester changes those.
+  result: each message says what happened and nothing more
+  depends: describe-stop-save-fails
+  est: 2h
+  difficulty: med
+  id: describe-wording-review-nits
+  asked: 2026-12-14
+  by: session bf5e6fea
 
 ## Accounts and organizations (interview 2026-12-05)
 
@@ -2761,6 +2729,15 @@ Nick, 2026-12-13: "build out the skipper registry and io map easily so that an H
   id: skipper-connections-for-phones
   asked: 2026-12-13
   by: claude-session
+  notes: 2026-12-15: `SKIPPER=1 make canvas-smoke` now fails on dev itself (at cff60f3d and 32a976aa): "press stopped: the Skipper is running 8 s after the click", after 18 requests were refused for want of a free connection. The smoke can no longer judge a change to the Skipper page until this card lands.
+
+- [ ] **Stand-in Skipper test: a power-cut run once let no deploy through** — helmsman-nodesim `tests/stand_in/hostile.rs` `power_cuts_in_the_middle_of_deploys_leave_a_whole_program` failed once on macOS CI (run 49503433457, PR #797, which did not touch the Skipper): "no deploy got through between the cuts" (line ~550). It passed on Linux in the same run and every time locally. Either the cuts come faster than a deploy can finish on a slow runner (a test whose timing assumes a fast machine) or a deploy that starts right after a cut can never land (a real bug in the restart path). Find which: run it under load with the cut timing logged.
+  result: the cause is written down; the test is either deterministic or the restart bug is fixed
+  est: 2h
+  difficulty: med
+  id: nodesim-power-cut-no-deploy
+  asked: 2026-12-15
+  by: session bf5e6fea
 
 - [ ] **HMI 4: the Skipper as an EtherNet/IP adapter** — the shared values as assemblies a panel or a PLC's scanner connects to (Nick asked for it on 2026-11-25 too, docs/EDGE.md "Sharing values").
   needs: `skipper-enip-vendor-id` answered

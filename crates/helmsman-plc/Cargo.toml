@@ -120,6 +120,10 @@ name = "api"
 required-features = ["box"]
 
 [[test]]
+name = "keep_alive"
+required-features = ["box"]
+
+[[test]]
 name = "features"
 required-features = ["box"]
 
@@ -189,6 +193,10 @@ required-features = ["box"]
 
 [[test]]
 name = "ui"
+required-features = ["box"]
+
+[[test]]
+name = "ui_encoding"
 required-features = ["box"]
 
 [[test]]
@@ -289,4 +297,8 @@ required-features = ["box"]
 
 [[test]]
 name = "display_options"
+required-features = ["box"]
+
+[[test]]
+name = "deploy_reuse"
 required-features = ["box"]

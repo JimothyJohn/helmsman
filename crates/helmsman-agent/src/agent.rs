@@ -11,8 +11,8 @@
 //! - every tool input is parsed strictly and validated before it runs; a
 //!   bad one is answered `is_error` with `{"INVALID_JSON": <text>}`;
 //! - all results for one turn go back in one user message;
-//! - retryable errors are retried with backoff (2 s doubling to 60 s,
-//!   jittered), others are not.
+//! - retryable errors are retried with backoff (2 s doubling to 60 s, jittered; the first wait is 0.4 s
+//!   when the request never reached the relay), others are not.
 //!
 //! What the loop can do is fixed by [`crate::tools`]: no tool applies a
 //! proposal, and nothing in a tool result can add one.
@@ -55,8 +55,23 @@ impl Default for Budget {
 pub struct Retry {
     /// Extra attempts after the first.
     pub attempts: u32,
+    /// The first wait. An `Unreachable` first failure (the request never
+    /// reached the relay) waits at most [`UNREACHABLE_FIRST`] instead.
     pub first: Duration,
     pub cap: Duration,
+}
+
+/// The first wait after a request that never reached the relay: nothing
+/// of it was seen, so there is no relay-side state to wait out.
+const UNREACHABLE_FIRST: Duration = Duration::from_millis(400);
+
+/// The wait before retry number `attempt` (0 for the first).
+fn first_wait(wait: Duration, attempt: u32, e: &RelayError) -> Duration {
+    if attempt == 0 && matches!(e, RelayError::Unreachable(_)) {
+        wait.min(UNREACHABLE_FIRST)
+    } else {
+        wait
+    }
 }
 
 impl Default for Retry {
@@ -401,6 +416,7 @@ impl Agent {
             match relay::turn(&self.relay, messages, &mut forward) {
                 Ok(t) => return Ok(t),
                 Err(e) if e.retryable() && attempt < self.retry.attempts => {
+                    wait = first_wait(wait, attempt, &e);
                     let after = wait + jitter(wait / 2 + Duration::from_millis(1));
                     if Instant::now() + after >= until {
                         return Err(e);
@@ -826,6 +842,7 @@ impl Agent {
             if !e.retryable() || attempt >= self.retry.attempts {
                 return Err(e);
             }
+            wait = first_wait(wait, attempt, &e);
             let after = wait + jitter(wait / 2 + Duration::from_millis(1));
             if Instant::now() + after >= until {
                 return Err(e);

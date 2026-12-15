@@ -21,7 +21,7 @@ CODESYS's default keys where no browser uses them, and nothing on a key a browse
 | Alt Shift U | Release every force on the box |  |
 | Alt ] | Into the picked block instance's diagram; a stopped simulation steps one scan |  |
 | Alt [ | Out to the caller's diagram; a stopped simulation steps one scan |  |
-| Ctrl F | Find in the Structured Text (Enter: next, Esc: close) |  |
+| Ctrl F | Find a name on the diagram, or text in the Structured Text (Enter: next, Esc: close) |  |
 | Ctrl G | The next match |  |
 | Ctrl Shift G | The previous match |  |
 | Alt Shift 0 | The Files tab | Devices |

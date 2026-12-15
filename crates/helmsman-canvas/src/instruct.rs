@@ -943,15 +943,20 @@ impl Instruct {
     pub fn stop_between_steps(&mut self) {
         let Some(run) = self.ahead.take() else { return };
         let Mode::Steps(plan) = &run.mode else { return };
-        let mut o = Outcome::new(
-            Kind::Failed,
-            format!(
-                "Stopped after step {} of {}: it was applied and sent to the box to save, and the steps after it were not asked for.",
-                plan.done + 1,
-                plan.steps.len()
-            ),
+        let (k, n) = (plan.done + 1, plan.steps.len());
+        if k >= n {
+            // The last step was written: the plan is over as it is when
+            // [`Self::advance`] finds no step left. Its outcome stands.
+            self.keep_notes();
+            return;
+        }
+        let status = format!(
+            "Stopped after step {k} of {n}: it was applied and sent to the box to save, and the steps after it were not asked for."
         );
+        let mut o = Outcome::new(Kind::Failed, status);
         o.problems.clone_from(&self.step_notes);
+        // The step just written keeps its Undo.
+        o.undo = self.outcome.take().and_then(|w| w.undo);
         self.outcome = Some(o);
         self.keep_notes();
         self.recall_held(&run.instruction, &run.project);
@@ -1847,16 +1852,42 @@ impl Instruct {
             format!("Steps {} to {}", before + 1, before + k)
         };
         if applied_by_step(plan) && k > 0 {
+            // The advice after the reason must survive the head's clip
+            // ([`MAX_REASON`]): the reason is cut, never the sentence after
+            // it. The whole reason stays in Messages, as a line of its own.
+            let status = |reason: &str| {
+                format!(
+                    "{done} of {n} applied; step {} was not done and changed nothing{after}.{reason} {STEPS_KEPT_BOX} Send the instruction again for the rest.",
+                    k + 1
+                )
+            };
+            let whole = reason.trim().trim_end_matches('.').to_string();
+            let room = MAX_REASON.saturating_sub(status("").chars().count() + 2);
+            let cut = whole.chars().count() > room;
+            let reason = if whole.is_empty() {
+                String::new()
+            } else if cut {
+                format!(" {}", clean(&whole, room.max(1)))
+            } else {
+                format!(" {whole}.")
+            };
+            let reason = if cut && !reason.ends_with(['.', '\u{2026}']) {
+                format!("{reason}.")
+            } else {
+                reason
+            };
             self.steps_kept = true;
             let notes = std::mem::take(&mut self.step_notes);
             self.run = Some(run);
-            self.failed(&tried);
+            self.failed_keeping_undo(&tried);
             if let Some(o) = &mut self.outcome {
-                o.status = format!(
-                    "{done} of {n} applied; step {} was not done and changed nothing{after}.{reason} {STEPS_KEPT} Send the instruction again for the rest.",
-                    k + 1
-                );
-                o.problems = notes.into_iter().chain(not_done).collect();
+                // Not clipped here, so Messages hold what the head cut.
+                o.status = status(&reason).replace(STEPS_KEPT_BOX, STEPS_KEPT);
+                o.problems = notes
+                    .into_iter()
+                    .chain(not_done)
+                    .chain(cut.then(|| format!("Why step {} was not done: {whole}.", k + 1)))
+                    .collect();
             }
             self.keep_notes();
             return Step::Done;
@@ -2774,6 +2805,16 @@ impl Instruct {
     /// The request could not be made, was stopped, or its answer broke:
     /// the instruction ends with nothing written.
     pub fn failed(&mut self, why: &str) {
+        self.ended(why, false);
+    }
+
+    /// [`Self::failed`] for a Stop or a plan's end in the same project: the
+    /// step already written keeps its Undo.
+    pub fn failed_keeping_undo(&mut self, why: &str) {
+        self.ended(why, true);
+    }
+
+    fn ended(&mut self, why: &str, keep_undo: bool) {
         let run = self.run.take();
         self.auto_retried = None;
         let back = run.is_some();
@@ -2811,6 +2852,11 @@ impl Instruct {
         }
         if wrote_steps {
             o.problems.clone_from(&self.step_notes);
+            // The step just written keeps its Undo, whichever way the
+            // plan ends after it (a Stop while the next one is asked).
+            if keep_undo {
+                o.undo = self.outcome.as_ref().and_then(|w| w.undo.clone());
+            }
         }
         self.outcome = Some(o);
         if back {
@@ -3014,8 +3060,8 @@ pub fn limit_reached(why: &str) -> Option<String> {
         return Some("It timed out: the answer reached the time limit before it was finished.".into());
     }
     match what.split_once(' ')? {
-        (_, "model turns" | "relay steps") => Some(format!(
-            "It reached the limit of {what} for one answer before it was finished."
+        (n, "model turns" | "relay steps") => Some(format!(
+            "It reached the most back-and-forth one answer may take ({n} rounds) before it was finished."
         )),
         _ => None,
     }
@@ -4270,16 +4316,27 @@ pub fn answer(o: &Outcome) -> Answer {
     // The engineer's notes all show, whatever else is cut short: each is
     // what they asked for, and whether it was sent.
     let (notes, rest): (Vec<&String>, Vec<&String>) = o.problems.iter().partition(|p| note_line(p));
+    // Under "N checks did not pass:" only the checks that failed: the
+    // steps not done are in Messages, counted in `more`.
+    let checks_headed = head.ends_with("did not pass:") && rest.iter().any(|p| p.starts_with(NOT_DONE));
+    let shown: Vec<&String> = if checks_headed {
+        rest.iter()
+            .copied()
+            .filter(|p| !p.starts_with(NOT_DONE))
+            .collect()
+    } else {
+        rest.clone()
+    };
     let lines = closed
         .into_iter()
-        .chain(rest.iter().take(ANSWER_LINES).map(|p| clean(p, ANSWER_CHARS)))
+        .chain(shown.iter().take(ANSWER_LINES).map(|p| clean(p, ANSWER_CHARS)))
         .chain(notes.iter().map(|p| clean(p, ANSWER_CHARS)))
         .collect();
     Answer {
         tone,
         head,
         lines,
-        more: rest.len().saturating_sub(ANSWER_LINES),
+        more: rest.len().saturating_sub(shown.len().min(ANSWER_LINES)),
     }
 }
 
@@ -5071,6 +5128,13 @@ fn buttons_ui(
         .blocked
         .clone()
         .or_else(|| if empty { None } else { s.refusal() });
+    // A refusal of the instruction itself: the button is off but a click
+    // says why (not while the box is blocked, nor while a run is on).
+    let refused = if v.blocked.is_some() || empty {
+        None
+    } else {
+        s.refusal()
+    };
     // As many buttons as the row holds share its width, none wider than
     // an action button is: four of those do not fit the pane's default.
     let go = deploy_act(s, v);
@@ -5241,6 +5305,8 @@ fn buttons_ui(
                 ui.data_mut(|m| m.remove::<egui::Id>(deploy_id_key()));
                 let r = if let Some(why) = &unreachable {
                     crate::glyphs::send_off(ui, wide).tip(why)
+                } else if let Some(why) = &refused {
+                    crate::glyphs::send_refused(ui, wide).tip(why)
                 } else {
                     crate::glyphs::action_wide(ui, crate::glyphs::Icon::Send, why_not.is_none(), true, wide).tip(
                         why_not.clone().unwrap_or_else(|| {
@@ -5257,8 +5323,13 @@ fn buttons_ui(
                     )
                 };
                 chrome.hit("agent send", r.rect);
-                if r.clicked() || (enter && why_not.as_ref().is_none_or(|_| unreachable.is_some())) {
+                if r.clicked() || (enter && why_not.as_ref().is_none_or(|_| unreachable.is_some() || refused.is_some())) {
                     if let Some(why) = &unreachable {
+                        s.failed(why);
+                    } else if let Some(why) = &refused {
+                        // The reason is only in the tooltip otherwise: a
+                        // click puts it where refusals show. Nothing is sent
+                        // and the file is as it was.
                         s.failed(why);
                     } else if empty {
                         s.failed("Say what it should do first.");

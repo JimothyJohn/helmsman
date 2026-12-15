@@ -530,14 +530,41 @@ impl Hmi {
         if old.is_some() {
             self.ask = None;
         }
-        if let Some(why) = old {
-            ui.label(
-                RichText::new(format!(
-                    "These values are old ({why}), so nothing can be changed from here until they are current."
-                ))
-                .size(small)
-                .color(t.muted),
+        let old_text = |why: &str| {
+            format!(
+                "These values are old ({why}), so nothing can be changed from here until they are current."
+            )
+        };
+        // The line comes with the first read and goes with it: its room
+        // stays, laid out at this width, so a tap on a control is not
+        // moved by it.
+        let height = |ui: &egui::Ui, why: &str| {
+            let mut job = egui::text::LayoutJob::simple(
+                old_text(why),
+                egui::FontId::proportional(small),
+                t.muted,
+                ui.available_width(),
             );
+            job.wrap.break_anywhere = false;
+            ui.fonts_mut(|f| f.layout_job(job)).size().y
+        };
+        let room = height(ui, "the Skipper has not answered for a while");
+        if let Some(why) = old {
+            // A reason that would take more lines than the room is left
+            // to the verdict above, which states it.
+            let why = if height(ui, why) > room {
+                "the reason is stated above"
+            } else {
+                why
+            };
+            ui.label(RichText::new(old_text(why)).size(small).color(t.muted));
+            let own = height(ui, why);
+            if room > own {
+                ui.add_space(room - own);
+            }
+        } else {
+            // A label's row also takes the gap under it.
+            ui.add_space(room + ui.spacing().item_spacing.y);
         }
         let busy = self.sending.is_some();
         let rows: Vec<Row> = self

@@ -175,6 +175,19 @@ pub fn send_off(ui: &mut egui::Ui, width: f32) -> Response {
     r
 }
 
+/// Send while the box holds an instruction it refuses (too long, held for
+/// another file): gray and off as ever, but a click says why in the
+/// answer. The caller tips it with why.
+pub fn send_refused(ui: &mut egui::Ui, width: f32) -> Response {
+    let size = Vec2::new(width, TAP * 0.75);
+    let (rect, r) = ui.allocate_exact_size(size, Sense::click());
+    let t = theme(ui);
+    let painter = ui.painter();
+    painter.rect_filled(rect, CornerRadius::same(5), t.rule.gamma_multiply(0.5));
+    draw(painter, glyph_box(rect), Icon::Send, t.muted.gamma_multiply(0.5));
+    r
+}
+
 /// How wide the Deploy button is, points.
 pub const DEPLOY_W: f32 = ROW * 1.7;
 
