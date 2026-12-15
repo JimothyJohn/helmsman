@@ -929,21 +929,14 @@ impl Monitor {
                 // screen (a level down, or scrolled past), one line over
                 // the scroll says it, since nothing below it is current.
                 let no_data = health.level == Level::NoData || trouble.is_some();
-                let mut held_line: Option<String> = None;
                 if no_data && (!top_level || self.verdict_gone) {
                     let why = health
                         .issues
                         .iter()
                         .find(|i| i.level == Level::NoData)
                         .map_or_else(|| health.headline.clone(), |i| i.what.clone());
-                    if top_level {
-                        // Over the scroll, not above it: its words change
-                        // length and nothing under it may move.
-                        held_line = Some(why);
-                    } else {
-                        monitor_view::no_data_line(ui, &why, k, chrome);
-                        ui.add_space(8.0 * k);
-                    }
+                    monitor_view::no_data_line(ui, &why, k, chrome);
+                    ui.add_space(8.0 * k);
                 }
                 // Where the verdict starts in the scroll.
                 let mut verdict_at = 0.0;
@@ -955,6 +948,12 @@ impl Monitor {
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         start = ui.cursor().top();
+                        // The reconnect notice: a row of the page.
+                        if let Some((p, here)) = self.notice.clone() {
+                            self.notice_act = crate::box_popup::inline(ui, chrome, p, &here, k);
+                            self.notice_drawn = true;
+                            ui.add_space(10.0 * k);
+                        }
                         // Is everything OK, and if not why: the first
                         // question (Nick, 2026-12-05).
                         if top_level {
@@ -1017,36 +1016,6 @@ impl Monitor {
                             ui.add_space(8.0 * k);
                         }
                     });
-                // The reconnect notice and the held no-data line, over the
-                // top of the scroll and not in its flow: a link dropping or
-                // returning, or the line's words changing, moves nothing
-                // under them.
-                let at = scrolled.inner_rect;
-                let ctx = ui.ctx().clone();
-                let mut y = at.min.y;
-                if let Some((p, here)) = self.notice.clone() {
-                    let id = ui.scope_id().with("monitor-notice");
-                    let shown = egui::Area::new(id)
-                        .order(egui::Order::Foreground)
-                        .fixed_pos(egui::pos2(at.min.x, y))
-                        .show(&ctx, |ui| {
-                            ui.set_width(at.width());
-                            crate::box_popup::inline(ui, chrome, p, &here, k)
-                        });
-                    self.notice_act = shown.inner;
-                    self.notice_drawn = true;
-                    y = shown.response.rect.max.y + 8.0 * k;
-                }
-                if let Some(why) = held_line {
-                    let id = ui.scope_id().with("monitor-no-data");
-                    egui::Area::new(id)
-                        .order(egui::Order::Foreground)
-                        .fixed_pos(egui::pos2(at.min.x, y))
-                        .show(&ctx, |ui| {
-                            ui.set_width(at.width());
-                            monitor_view::no_data_line(ui, &why, k, chrome);
-                        });
-                }
                 // Gone once its first line (the level word) has scrolled away.
                 self.verdict_gone = top_level && scrolled.inner_rect.top() - start > verdict_at + 24.0 * k;
             });
