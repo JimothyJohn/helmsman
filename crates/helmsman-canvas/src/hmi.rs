@@ -553,7 +553,7 @@ impl Hmi {
             // A reason that would take more lines than the room is left
             // to the verdict above, which states it.
             let why = if height(ui, why) > room {
-                "the Skipper has not answered for a while"
+                "the reason is stated above"
             } else {
                 why
             };
