@@ -481,7 +481,9 @@ impl Ctx {
     ) -> Option<Vec<helmsman_iec::spec::Verdict>> {
         let runs = self.test_runs.lock().unwrap_or_else(PoisonError::into_inner);
         runs.iter()
-            .find(|r| r.name == name && r.settings == settings && r.files == *files && r.at.elapsed() <= within)
+            .find(|r| {
+                r.name == name && r.settings == settings && r.files == *files && r.at.elapsed() <= within
+            })
             .map(|r| r.verdicts.clone())
     }
 

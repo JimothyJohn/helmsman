@@ -790,13 +790,14 @@ mod helpers {
     pub const PER_RUN: usize = 4;
     static IN_USE: AtomicUsize = AtomicUsize::new(0);
 
-    /// Helper threads in all, whatever the number of calls: two cores
-    /// fewer than the machine has, at least one.
+    /// Helper threads in all, whatever the number of calls: three cores
+    /// fewer than the machine has (the caller's own thread, the scan and
+    /// the I/O link keep theirs), none on three cores or fewer, where the
+    /// tests run one by one on the caller's thread as before.
     fn budget() -> usize {
         std::thread::available_parallelism()
             .map_or(1, std::num::NonZero::get)
-            .saturating_sub(2)
-            .max(1)
+            .saturating_sub(3)
     }
 
     /// Helpers taken for one call, given back on drop.
@@ -843,7 +844,9 @@ fn run_parallel(
             let i = next.fetch_add(1, Ordering::Relaxed);
             let Some(t) = tests.get(i) else { break };
             let v = run(t);
-            done.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push((i, v));
+            done.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push((i, v));
         }
     };
     std::thread::scope(|s| {
@@ -852,7 +855,9 @@ fn run_parallel(
         }
         work();
     });
-    let mut done = done.into_inner().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut done = done
+        .into_inner()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     done.sort_by_key(|(i, _)| *i);
     done.into_iter().map(|(_, v)| v).collect()
 }
