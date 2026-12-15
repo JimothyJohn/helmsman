@@ -662,6 +662,7 @@ impl PlaygroundView {
         // verdicts: a run is repeated only when one of them changed.
         let inputs = (plan, plant.to_owned(), self.session.period_ms);
         if self.tests_of.as_ref() == Some(&inputs) {
+            self.tests_due = None;
             return;
         }
         let v = helmsman_sim::iec::run_all(&inputs.0, self.test_settings(), plant);
@@ -4145,7 +4146,11 @@ impl PlaygroundView {
             // not one in every sixty a second. What animates (a wire's
             // flow, a flip's flash) asks for its own frames.
             #[allow(clippy::cast_precision_loss)]
-            let run = self.session.period_ms.clamp(RUN_FRAME_MIN_MS, RUN_FRAME_MAX_MS) as f64 / 1000.0;
+            let ms = self.session.period_ms.clamp(RUN_FRAME_MIN_MS, RUN_FRAME_MAX_MS);
+            // The scans of a frame are traced only up to `EARLIER` of them
+            // (`Session::advance`): a frame never spans more.
+            let ms = ms.min(self.session.period_ms * crate::playground::EARLIER);
+            let run = ms as f64 / 1000.0;
             wait = Some(wait.map_or(run, |w| w.min(run)));
         }
         if let Some(w) = wait {

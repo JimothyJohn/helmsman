@@ -2213,12 +2213,18 @@ struct Laid {
     font: FontId,
     theme: Theme,
     marks: Vec<(std::ops::Range<usize>, Color32)>,
+    /// The glyph atlas the galley points into: its text options and how
+    /// full it was. Cleared (epaint does it past 80 % full or when the
+    /// options change), it is stale: the ratio is then lower.
+    atlas: (egui::epaint::text::TextOptions, f32),
     galley: std::sync::Arc<egui::Galley>,
 }
 
 impl Laid {
-    fn is(&self, text: &str, wrap: f32, ppp: f32, p: &Paint) -> bool {
-        self.wrap == wrap.to_bits()
+    fn is(&self, text: &str, wrap: f32, ppp: f32, atlas: &(egui::epaint::text::TextOptions, f32), p: &Paint) -> bool {
+        self.atlas.0 == atlas.0
+            && self.atlas.1 <= atlas.1
+            && self.wrap == wrap.to_bits()
             && self.ppp == ppp.to_bits()
             && self.digit == p.digit.to_bits()
             && self.at == p.at
@@ -2261,8 +2267,9 @@ impl RenderCache {
     /// find marks and [`hang`] do, unless the last call had all the same.
     fn galley(&mut self, ui: &egui::Ui, text: &str, wrap: f32, p: &Paint) -> std::sync::Arc<egui::Galley> {
         let ppp = ui.pixels_per_point();
+        let atlas = ui.fonts(|f| (*f.options(), f.font_atlas_fill_ratio()));
         if let Some(l) = &self.laid
-            && l.is(text, wrap, ppp, p)
+            && l.is(text, wrap, ppp, &atlas, p)
         {
             return l.galley.clone();
         }
@@ -2270,7 +2277,9 @@ impl RenderCache {
         let mut job = highlight_runs(text, &runs, p.lines, p.at, p.added, p.font, wrap, p.t);
         crate::find::mark(&mut job, p.marks);
         let galley = hang(ui, job, p.digit);
+        let atlas = ui.fonts(|f| (*f.options(), f.font_atlas_fill_ratio()));
         self.laid = Some(Laid {
+            atlas,
             text: text.to_owned(),
             wrap: wrap.to_bits(),
             ppp: ppp.to_bits(),
@@ -2290,15 +2299,33 @@ impl RenderCache {
     }
 }
 
+/// The caches of the editors drawn lately, by editor id. One map, so an
+/// id that is no longer drawn (a history view per revision) is let go:
+/// what was not asked for in the last two passes goes.
+#[derive(Default)]
+struct RenderCaches {
+    pass: u64,
+    by_id: std::collections::HashMap<egui::Id, (u64, std::sync::Arc<std::sync::Mutex<RenderCache>>)>,
+}
+
 /// The editor `id`'s cache.
 fn render_cache(ui: &egui::Ui, id: egui::Id) -> std::sync::Arc<std::sync::Mutex<RenderCache>> {
-    let key = id.with("render cache");
-    ui.data_mut(|d| {
+    let key = egui::Id::unique("editor render caches");
+    let all = ui.data_mut(|d| {
         d.get_temp_mut_or_insert_with(key, || {
-            std::sync::Arc::new(std::sync::Mutex::new(RenderCache::default()))
+            std::sync::Arc::new(std::sync::Mutex::new(RenderCaches::default()))
         })
         .clone()
-    })
+    });
+    let mut all = all.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let pass = ui.ctx().cumulative_pass_nr();
+    if all.pass != pass {
+        all.pass = pass;
+        all.by_id.retain(|_, (seen, _)| pass.saturating_sub(*seen) <= 1);
+    }
+    let entry = all.by_id.entry(id).or_default();
+    entry.0 = pass;
+    entry.1.clone()
 }
 
 /// `job` laid out so that a wrapped line continues under its own
