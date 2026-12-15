@@ -576,6 +576,35 @@ const WRITE_PATHS: &[&str] = &[
 
 const METHODS: &[&str] = &["POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"];
 
+/// `GET /api/hmi` with no session on a box whose open control is off, as
+/// every box starts: refused, by a name and by the box's address, and
+/// nothing read; by the address it says it is off.
+fn hmi_reads_nothing_while_off(addr: SocketAddr) {
+    for host in ["box".to_string(), addr.to_string()] {
+        let r = send(
+            addr,
+            format!("GET /api/hmi HTTP/1.1\r\nHost: {host}\r\n\r\n").as_bytes(),
+        );
+        assert_eq!(
+            r.status, 403,
+            "GET /api/hmi without a session while off, Host {host}: {r:?}"
+        );
+        assert!(
+            !r.body.contains("speed") && !r.body.contains("\"values\"") && !r.body.contains("conveyor"),
+            "nothing is read while off, Host {host}: {r:?}"
+        );
+    }
+    let r = send(
+        addr,
+        format!("GET /api/hmi HTTP/1.1\r\nHost: {addr}\r\n\r\n").as_bytes(),
+    );
+    assert_eq!(
+        r.json()["open"],
+        false,
+        "by the box's address it says it is off: {r:?}"
+    );
+}
+
 /// Card read-lock (2026-11-08): every read under `/api` needs a session
 /// (the box token counts, as it does for a write), except the route list,
 /// the health route and the site view, which hold nothing a buyer's IT
@@ -588,6 +617,7 @@ fn every_read_but_the_index_health_and_site_needs_a_session() {
     let index = get_bare(b.addr, "/api");
     assert_eq!(index.status, 200, "{index:?}");
     let mut locked = 0;
+    let mut hmi_listed = false;
     for e in index.json()["endpoints"].as_array().unwrap() {
         if e["method"] != "GET" {
             continue;
@@ -601,11 +631,20 @@ fn every_read_but_the_index_health_and_site_needs_a_session() {
             .join("/");
         let bare = concrete.split('?').next().unwrap().to_string();
         let open = ["/api", "/api/health", "/api/login", "/api/site"].contains(&bare.as_str());
+        // Open control (card hmi-box-open-controls) is the one read made
+        // with no session on purpose, and only once an engineer turns it
+        // on. Off, as every box starts, it reads nothing to anyone.
+        let hmi = bare == "/api/hmi";
         assert_eq!(
             e["token"],
-            json!(!open),
+            json!(!open && !hmi),
             "{path}: the route list says what needs a session"
         );
+        if hmi {
+            hmi_listed = true;
+            hmi_reads_nothing_while_off(b.addr);
+            continue;
+        }
         let r = get_bare(b.addr, &bare);
         if bare == "/api/session" {
             // Its own answer: who the session is, or 401 (the box token is
@@ -648,6 +687,10 @@ fn every_read_but_the_index_health_and_site_needs_a_session() {
         );
     }
     assert!(locked > 20, "{locked} locked reads: the route list is the sweep");
+    assert!(
+        hmi_listed,
+        "GET /api/hmi is in the route list: the exception is not dead"
+    );
     // A wrong token on a read is a refusal too, and so is a made-up path
     // (auth first, so nothing can be probed without a session).
     let wrong = format!("Bearer {}", "f".repeat(64));
