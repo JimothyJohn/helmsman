@@ -20,6 +20,7 @@ const FULL_JS: &str = "full-0123456789abcdef.js";
 const GZ_ONLY: &str = "gzonly-0123456789abcdef_bg.wasm";
 const BIG_SIB: &str = "bigsib-0123456789abcdef_bg.wasm";
 const LINKED: &str = "linked-0123456789abcdef_bg.wasm";
+const TMP_ONLY: &str = "tmponly-0123456789abcdef_bg.wasm";
 const PLAIN: &str = "plain-0123456789abcdef_bg.wasm";
 
 const INDEX: &str = "<!doctype html><html><head>\
@@ -50,7 +51,9 @@ fn wasm_bytes() -> Vec<u8> {
 }
 
 fn js_bytes() -> Vec<u8> {
-    "export function f(x) { return x + 1; }\n".repeat(2000).into_bytes()
+    "export function f(x) { return x + 1; }\n"
+        .repeat(2000)
+        .into_bytes()
 }
 
 /// `tool args... < data` into bytes, or None when the tool is not installed.
@@ -120,6 +123,12 @@ fn dist() -> Dist {
     std::fs::write(ui.join(format!("{BIG_SIB}.gz")), &w).unwrap();
 
     std::fs::write(ui.join(PLAIN), &w).unwrap();
+
+    // Only a half-written sibling exists, as precompress leaves it mid-run.
+    std::fs::write(ui.join(TMP_ONLY), &w).unwrap();
+    std::fs::write(ui.join(format!("{TMP_ONLY}.gz.tmp")), gz(&w)).unwrap();
+    std::fs::write(ui.join(format!("{FULL_WASM}.gz.tmp")), b"half-written").unwrap();
+    std::fs::write(ui.join(format!("{FULL_WASM}.br.tmp")), b"half-written").unwrap();
 
     // A smaller, valid sibling, but reached through a symlink.
     std::fs::write(ui.join(LINKED), &w).unwrap();
@@ -202,7 +211,8 @@ impl Resp {
         self.head.split("\r\n").skip(1).any(|l| {
             l.split_once(':').is_some_and(|(k, v)| {
                 k.eq_ignore_ascii_case("vary")
-                    && v.split(',').any(|t| t.trim().eq_ignore_ascii_case("accept-encoding"))
+                    && v.split(',')
+                        .any(|t| t.trim().eq_ignore_ascii_case("accept-encoding"))
             })
         })
     }
@@ -329,10 +339,18 @@ fn a_client_that_does_not_ask_gets_the_original_and_vary_says_why() {
         Some("gzip;q=0, br;q=0"),
         Some("gzip;q=0.0, br;q=0.0"),
         Some("*;q=0"),
+        Some("gzip;Q=0, br;Q=0"),
+        Some("gzip;Q=0.0, br;Q=0.0"),
+        Some("gzip;q=abc, br;q=abc"),
+        Some("gzip;q=, br;q="),
     ] {
         let r = get(p.addr, FULL_WASM, ae);
         assert_identity(&r, &w, &format!("{ae:?}"));
-        assert!(r.vary_has_encoding(), "{ae:?}: identity answers vary too: {}", r.head);
+        assert!(
+            r.vary_has_encoding(),
+            "{ae:?}: identity answers vary too: {}",
+            r.head
+        );
     }
 }
 
@@ -417,7 +435,10 @@ fn html_is_never_encoded_even_with_siblings_beside_it() {
             assert_eq!(r.header("Content-Encoding"), None, "{path} {ae:?}: {}", r.head);
             assert_eq!(r.header("Content-Type"), Some("text/html; charset=utf-8"));
             assert_eq!(r.header("Cache-Control"), Some("no-cache"));
-            assert!(r.header("Content-Security-Policy").is_some(), "{path}: the box still hashes it");
+            assert!(
+                r.header("Content-Security-Policy").is_some(),
+                "{path}: the box still hashes it"
+            );
             assert_eq!(String::from_utf8_lossy(&r.body), INDEX, "{path} {ae:?}");
         }
     }
@@ -435,7 +456,12 @@ fn head_is_either_refused_or_matches_get_headers() {
         let h = request(p.addr, "HEAD", &format!("/{FULL_WASM}"), ae);
         if h.status == 200 {
             assert!(h.body.is_empty(), "{ae:?}: HEAD has no body");
-            for name in ["Content-Encoding", "Content-Length", "Content-Type", "Cache-Control"] {
+            for name in [
+                "Content-Encoding",
+                "Content-Length",
+                "Content-Type",
+                "Cache-Control",
+            ] {
                 assert_eq!(h.header(name), g.header(name), "{ae:?}: {name}");
             }
             assert_eq!(h.vary_has_encoding(), g.vary_has_encoding(), "{ae:?}");
@@ -443,4 +469,47 @@ fn head_is_either_refused_or_matches_get_headers() {
             assert_eq!(h.header("Content-Encoding"), None, "{ae:?}: {}", h.head);
         }
     }
+}
+
+#[test]
+fn an_unreadable_weight_refuses_only_that_coding() {
+    let d = dist();
+    let p = spawn(&d.ui);
+    let w = wasm_bytes();
+    let r = get(p.addr, FULL_WASM, Some("gzip;q=abc"));
+    assert_identity(&r, &w, "gzip;q=abc");
+    let r = get(p.addr, FULL_WASM, Some("br;q="));
+    assert_identity(&r, &w, "br;q=");
+    // The other coding, with a good weight, is still honoured.
+    let r = get(p.addr, FULL_WASM, Some("br;q=, gzip"));
+    assert_eq!(r.header("Content-Encoding"), Some("gzip"), "{}", r.head);
+    let r = get(p.addr, FULL_WASM, Some("gzip;q=abc, br"));
+    assert_eq!(r.header("Content-Encoding"), Some("br"), "{}", r.head);
+    let r = get(p.addr, FULL_WASM, Some("br;Q=0, gzip"));
+    assert_eq!(r.header("Content-Encoding"), Some("gzip"), "{}", r.head);
+}
+
+#[test]
+fn a_half_written_tmp_sibling_is_never_served_or_used() {
+    let d = dist();
+    let p = spawn(&d.ui);
+    let w = wasm_bytes();
+    for ae in [None, Some("gzip, br"), Some("*")] {
+        assert_identity(&get(p.addr, TMP_ONLY, ae), &w, &format!("{ae:?}"));
+    }
+    for name in [
+        format!("{TMP_ONLY}.gz.tmp"),
+        format!("{FULL_WASM}.gz.tmp"),
+        format!("{FULL_WASM}.br.tmp"),
+    ] {
+        for ae in [None, Some("gzip, br")] {
+            let r = get(p.addr, &name, ae);
+            assert_eq!(r.status, 404, "{name} {ae:?}: {}", r.head);
+            assert_eq!(r.header("Content-Encoding"), None, "{name}");
+        }
+    }
+    // The real siblings still win beside the stray tmp files.
+    let r = get(p.addr, FULL_WASM, Some("gzip"));
+    assert_eq!(r.header("Content-Encoding"), Some("gzip"));
+    assert_ne!(r.body, b"half-written");
 }
