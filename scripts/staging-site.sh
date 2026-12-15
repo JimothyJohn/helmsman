@@ -113,10 +113,22 @@ publish() {
       { git -C "$MAIN" worktree remove --force "$wt"; die "the account page could not be pointed at ${accounts%/}; the site is unchanged"; }
   fi
   git -C "$MAIN" worktree remove --force "$wt"
-  aws s3 sync "$OUT/site" "s3://$bucket" --delete --only-show-errors || die "the upload stopped part way; the site may hold a mix of old and new files. Run publish again."
+  # CloudFront stops compressing a file past 10,000,000 bytes, and the
+  # wasm is the page's first download: refuse a build that has outgrown it.
+  local w
+  for w in "$OUT"/site/playground/*.wasm; do
+    [ "$(wc -c <"$w")" -le 9500000 ] ||
+      die "$(basename "$w") is $(wc -c <"$w") bytes, over the 9,500,000 limit (CloudFront compresses nothing past 10,000,000); the site is unchanged"
+  done
+  # Pages revalidate (no-cache); trunk's hashed files never change under
+  # their name, so the second step lets them be kept for a year.
+  aws s3 sync "$OUT/site" "s3://$bucket" --delete --cache-control no-cache --only-show-errors || die "the upload stopped part way; the site may hold a mix of old and new files. Run publish again."
   # The browser compiles the wasm as it downloads only with this type.
   aws s3 cp "$OUT/site" "s3://$bucket" --recursive --exclude '*' --include '*.wasm' \
-    --content-type application/wasm --only-show-errors || die "setting the wasm's type failed; run publish again"
+    --content-type application/wasm --cache-control 'public, max-age=31536000, immutable' --only-show-errors || die "setting the wasm's type failed; run publish again"
+  aws s3 cp "$OUT/site/playground" "s3://$bucket/playground" --recursive --exclude '*' \
+    --include '*-????????????????.js' --include '*-helmsman-canvas-initializer.js' \
+    --cache-control 'public, max-age=31536000, immutable' --only-show-errors || die "setting the scripts' cache lifetime failed; run publish again"
   aws cloudfront create-invalidation --distribution-id "$dist" --paths '/*' \
     --query Invalidation.Id --output text >/dev/null || die "the files are uploaded but the old ones are still cached; run publish again"
   echo "published $ref ($sha) to https://$DOMAIN; the new pages show within a minute or two"
