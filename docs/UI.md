@@ -173,7 +173,11 @@ The canvas must feel alive and professionally built. The theme basics stay
   inputs and outputs a described change adds are pinned at the bottom
   and their lanes pop for a second and a half; at the cap of six the
   oldest pin nobody chose makes room, and the engineer's own stay. It
-  opens 320 pt tall (the diagram keeps about 430 pt at 1280x800).
+  opens 320 pt tall (the diagram keeps about 430 pt at 1280x800). The
+  signals to pin start folded into one button a device, then Simulated
+  and Other, with how many are on, as on the box page (Nick, 2026-12-14:
+  "I want them to be collapsed so they don't take up so much room";
+  `signal_picker::designated_groups`); a click opens a device's signals.
 - **Log**, the bottom panel's second tab beside the trend (Nick,
   2026-11-26: they are historic and run long; under the left pane's tabs
   from 2026-11-23), the two tab glyphs stacked at the panel's left, the

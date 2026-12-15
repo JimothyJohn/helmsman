@@ -100,6 +100,38 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   is a newline and Tab indents while no list is open. A name taken in the
   editor is an edit like any typed one. Neither list widens a side panel.
 
+- **The playground's trend folds its signals by device, as the box's
+  does** (Nick, 2026-12-14: "I want them to be collapsed so they don't
+  take up so much room"). The simulation's Trend (`tab:trend`, the
+  bottom panel): above the lanes, after the "Signals" heading, the
+  program's inputs and outputs start folded into one button a group
+  (`trend group <device>`, the device lowercased): one per device of the
+  project's io.map with a point of the program on it, in io.map's
+  device order, then Simulated (no line, the box's own channels, the
+  screen, `sim`), then Other (another module's output). A device with
+  no point of the program has no button. A button reads `▸ zeta 2`, and
+  `(n on)` after the count when n of its signals are pinned (`▾` while
+  open). A click opens the group and shows its signals as chips (`pin
+  <name>`), and only its own; a click on a chip pins it to the trend or
+  takes it off, at most six, the engineer's own pins kept at the cap; a
+  second click on the button folds it again and leaves the lanes. A
+  point assigned to a device's channel leaves Simulated for that
+  device's group. Folded, a 40-signal program's picker is one row. The
+  picker never takes more than a third of the panel, open or folded, as
+  the old row of chips did (decided 2026-12-14: Nick asked for less
+  room). With a group open, the row of device buttons is its first row;
+  the signals that do not fit in the whole rows left are reached by
+  scrolling the picker (`trend signals`), and a chip is never cut. The
+  panel and the side panels keep their size, and the plot never has
+  less than the old rows of chips left it (104.2 pt at the default
+  size). The box page's Trend and Monitor use
+  the same picker on the box's signals. Tests: helmsman-canvas
+  `ui_tests/sim_trend.rs`, `ui_tests/sim_trend_groups.rs` (the grouping,
+  `signal_picker::designated_groups`, with a property test),
+  `ui_tests/assign.rs`
+  `the_trend_picker_moves_an_assigned_point_from_simulated_to_its_device`,
+  and the box's in `ui_tests/box_trend.rs`.
+
 - **A described change is held.** Describe tab, type an instruction,
   Send (Enter). A checked answer is not written: the tab shows the
   pending change (`agent pending`), its size in blocks and lines (`agent
