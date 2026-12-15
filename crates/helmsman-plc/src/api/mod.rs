@@ -2684,9 +2684,10 @@ fn pump_paced(
 /// publishes.
 const VALUES_GAP: Duration = Duration::from_millis(25);
 
-/// The values stream: an event for each published view, as soon as the
-/// scan has published it ([`Live::wait_newer`]; the scan only rings a
-/// bell), rendered once for all subscribers ([`tick`]).
+/// The values stream: the newest view, as soon as the scan has published
+/// it ([`Live::wait_newer`]; the scan only rings a bell), rendered once for
+/// all subscribers ([`tick`]). A stream that falls behind skips to the
+/// newest view, so its `seq` rises but may jump.
 fn value_stream(stream: &mut Conn, ctx: &Ctx) -> io::Result<()> {
     let mut agent = None;
     let sent = std::cell::Cell::new(None::<u64>);

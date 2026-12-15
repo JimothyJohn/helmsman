@@ -148,9 +148,12 @@ impl Publisher {
         if !self.due(now) {
             return;
         }
-        self.seq += 1;
+        // Taken only once the view is in: a refused offer (a reader held
+        // the slot) is retried on the next scan under the same number, so
+        // a stream never sees a gap that stands for nothing.
+        let seq = self.seq + 1;
         let view = View {
-            seq: self.seq,
+            seq,
             at: now,
             signals: (0..table.len()).map(|i| table.value(i)).collect(),
             errors: (0..table.len())
@@ -171,7 +174,12 @@ impl Publisher {
             outputs: rt.outputs().to_vec(),
         };
         if self.live.offer(Arc::new(view)) {
+            self.seq = seq;
             self.last = Some(now);
         }
     }
 }
+
+#[cfg(test)]
+#[path = "live_tests.rs"]
+mod tests;
