@@ -553,30 +553,48 @@ fn a_check_already_running_is_watched_not_started_again() {
 // ---- time ----
 
 #[test]
-fn the_check_is_read_once_a_second_one_at_a_time_and_given_up_after_two_minutes() {
+fn the_check_is_read_half_a_second_after_each_reply_for_ten_seconds_then_a_second_one_at_a_time_and_given_up_after_two_minutes()
+ {
     let mut ui = NodeMapUi::default();
     ui.set_context(true, true, Some("a\n"));
     ui.edit(MAP.into());
     ui.check();
     ui.take_requests();
     ui.answer(NodeOp::Check, 202, "{\"checking\":true}");
+    let running = json!({"state":"running","text":MAP,"devices":[]}).to_string();
+    let none = |ui: &mut NodeMapUi, why: &str| assert!(ui.take_requests().is_empty(), "{why}");
+    let one = |ui: &mut NodeMapUi, why: &str| assert_eq!(ui.take_requests().len(), 1, "{why}");
     ui.tick(100.0);
-    assert_eq!(ui.take_requests().len(), 1, "the first read at once");
+    one(&mut ui, "the first read at once");
     ui.tick(101.5);
-    assert!(ui.take_requests().is_empty(), "the last read has not come back");
-    ui.answer(
-        NodeOp::Poll,
-        200,
-        &json!({"state":"running","text":MAP,"devices":[]}).to_string(),
-    );
-    ui.tick(100.5);
-    assert!(ui.take_requests().is_empty(), "not twice in a second");
-    ui.tick(101.0);
-    assert_eq!(ui.take_requests().len(), 1);
-    // A read that fails is tried again, until the deadline.
-    ui.answer(NodeOp::Poll, 0, "no route");
+    none(&mut ui, "the last read has not come back");
+    // The gap is measured from the frame after the reply, not from the
+    // read that was sent.
+    ui.answer(NodeOp::Poll, 200, &running);
+    ui.tick(101.5);
+    none(&mut ui, "the frame that sees the reply starts the gap");
+    ui.tick(101.75);
+    none(&mut ui, "a quarter second after the reply is too soon");
     ui.tick(102.0);
-    assert_eq!(ui.take_requests().len(), 1);
+    one(&mut ui, "half a second after the reply");
+    // A slow reply does not bring the next read at once.
+    ui.tick(106.0);
+    none(&mut ui, "one at a time while a read is out");
+    ui.answer(NodeOp::Poll, 200, &running);
+    ui.tick(106.0);
+    none(&mut ui, "no back-to-back read after a slow reply");
+    ui.tick(106.25);
+    none(&mut ui, "still inside the gap");
+    ui.tick(106.5);
+    one(&mut ui, "half a second after the slow reply");
+    // A read that fails is tried again at the same pace.
+    ui.answer(NodeOp::Poll, 0, "no route");
+    ui.tick(106.75);
+    none(&mut ui, "a failed read is paced too");
+    ui.tick(107.0);
+    none(&mut ui, "not yet");
+    ui.tick(107.25);
+    one(&mut ui, "half a second after the failure");
     // The result of an earlier text, read while this one's starts, is not shown.
     ui.answer(
         NodeOp::Poll,
@@ -584,11 +602,35 @@ fn the_check_is_read_once_a_second_one_at_a_time_and_given_up_after_two_minutes(
         &json!({"state":"done","text":"old\n","devices":[]}).to_string(),
     );
     assert!(ui.waiting() && ui.report().is_some_and(|r| r.text == MAP));
+    // Still quick just inside the ten seconds.
+    ui.tick(109.0);
+    none(&mut ui, "the reply's frame");
+    ui.tick(109.5);
+    one(&mut ui, "quick at 9.5 s");
+    ui.answer(NodeOp::Poll, 200, &running);
+    ui.tick(109.75);
+    none(&mut ui, "the reply's frame");
+    // From ten seconds on: a second after the reply.
+    ui.tick(110.0);
+    none(&mut ui, "slow after ten seconds");
+    ui.tick(110.5);
+    none(&mut ui, "half a second is not enough any more");
+    ui.tick(110.75);
+    one(&mut ui, "a second after the reply");
+    ui.tick(113.0);
+    none(&mut ui, "one at a time in the slow pace too");
+    ui.answer(NodeOp::Poll, 200, &running);
+    ui.tick(113.0);
+    none(&mut ui, "no back-to-back read after a slow reply, slow pace too");
+    ui.tick(113.5);
+    none(&mut ui, "not twice in a second");
+    ui.tick(114.0);
+    one(&mut ui, "a second after the reply");
     ui.tick(100.0 + 121.0);
     assert!(!ui.waiting(), "given up");
     assert!(ui.note_text().unwrap().contains("did not finish"));
     ui.tick(100.0 + 123.0);
-    assert!(ui.take_requests().is_empty(), "and no longer asked");
+    none(&mut ui, "and no longer asked");
 }
 
 #[test]

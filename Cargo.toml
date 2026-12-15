@@ -25,3 +25,15 @@ module_name_repetitions = "allow"
 # and `cargo run` are unchanged.
 [profile.test]
 opt-level = 1
+
+# The canvas for the browser (scripts/canvas-web.sh and build-playground.sh
+# pick it with trunk's --cargo-profile): download size is the first-load time,
+# so it trades build time for bytes. The box's own release profile is
+# untouched. panic stays the default: wasm32-unknown-unknown has no unwinding
+# anyway, a panic is a trap the page's loading screen already reports.
+[profile.release-wasm]
+inherits = "release"
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+strip = true

@@ -312,3 +312,102 @@ fn on_a_box_the_io_tab_says_what_is_wired_and_the_picker_asks_the_box() {
         "the record is asked for"
     );
 }
+
+// ---- the playground reads the device library only when something asks ----
+//
+// The library index is the biggest thing the playground could fetch, so
+// it waits for a reader: Search in the picker, a `wired=` value on a
+// point, or the wiring window. These hold that the page asks for nothing
+// at load and the first reader asks for it once. They pass on the
+// code before the latency change too: the fetch was already lazy.
+
+/// What the page would fetch next, as the browser build asks every frame.
+fn due(h: &mut Harness) -> Option<crate::wired::Fetch> {
+    let sim = h.app.sim.as_mut().unwrap();
+    sim.wired_lib
+        .next(helmsman_project::devlib::DEFAULT_URL, &mut sim.devices_ui)
+}
+
+const PLAIN: &str = "in start bool box di:0\nin stop bool box di:1\nout motor bool box do:0\n";
+const E1213: &str = include_str!("../../../../docs/devices/moxa-iologik-e1213.device");
+
+#[test]
+fn a_page_with_nothing_wired_and_no_wiring_window_fetches_no_library_at_load() {
+    let mut h = playground(PLAIN);
+    for _ in 0..5 {
+        h.wait(0.3);
+        assert_eq!(due(&mut h), None, "nothing is asked for");
+    }
+    h.press("pane devices");
+    h.wait(0.5);
+    assert_eq!(due(&mut h), None, "the Devices tab alone asks for nothing");
+}
+
+#[test]
+fn a_wired_value_in_the_map_is_the_first_reader_and_the_index_is_fetched_once() {
+    let mut h = playground(
+        "in part bool box di:0 wired=ifm/if6123\nin near bool box di:1 wired=ifm/if6123\nout motor bool box do:0\n",
+    );
+    h.press("pane devices");
+    h.wait(0.5);
+    assert_eq!(
+        due(&mut h),
+        Some(crate::wired::Fetch::Index(
+            helmsman_project::devlib::DEFAULT_URL.into()
+        )),
+        "the first reader asks for the index"
+    );
+    h.wait(0.3);
+    assert_eq!(due(&mut h), None, "once: the answer has not come back");
+}
+
+#[test]
+fn search_in_the_picker_is_the_first_reader_and_the_index_is_fetched_once() {
+    let mut h = playground(PLAIN);
+    assert_eq!(due(&mut h), None, "nothing before the search");
+    search(&mut h, "start", "IF6124");
+    assert_eq!(
+        due(&mut h),
+        Some(crate::wired::Fetch::Index(
+            helmsman_project::devlib::DEFAULT_URL.into()
+        )),
+        "Search asks for the index"
+    );
+    h.wait(0.3);
+    assert_eq!(due(&mut h), None, "once");
+}
+
+#[test]
+fn the_wiring_window_is_the_first_reader_and_the_index_is_fetched_once() {
+    let mut h = Harness::new(App::sim());
+    {
+        let sim = h.app.sim.as_mut().unwrap();
+        let ex = crate::playground::EXAMPLES
+            .iter()
+            .map(|e| e.src)
+            .find(|src| src.contains("PROGRAM latch"))
+            .map(|src| crate::sim_projects::example_project(src).0)
+            .expect("the latch example");
+        sim.open_project(&ex);
+        sim.proj.create("mine", Some(&ex));
+        sim.proj.add_file("moxa-iologik-e1213.device", E1213.into());
+        sim.proj.add_file(
+            helmsman_project::IO_MAP,
+            "device rio device:moxa-iologik-e1213 cip=991:515:0x00e12130\nin start bool rio ch:DI-05\nin stop bool rio ch:DI-01\nout motor bool rio ch:DO-00\n".into(),
+        );
+    }
+    h.press("pane devices");
+    h.wait(0.5);
+    assert_eq!(due(&mut h), None, "nothing before the window opens");
+    h.app.sim.as_mut().unwrap().devices_ui.open_wire_it("rio");
+    h.wait(0.5);
+    assert_eq!(
+        due(&mut h),
+        Some(crate::wired::Fetch::Index(
+            helmsman_project::devlib::DEFAULT_URL.into()
+        )),
+        "the window asks for the index"
+    );
+    h.wait(0.3);
+    assert_eq!(due(&mut h), None, "once");
+}

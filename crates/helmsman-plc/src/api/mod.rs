@@ -352,6 +352,15 @@ impl std::fmt::Debug for Tls {
 /// A traced scan's number and its JSON.
 type Rendered = (u64, Arc<Json>);
 
+/// One finished requirement-test run, with everything it depended on.
+struct TestRun {
+    name: String,
+    files: helmsman_project::Files,
+    settings: helmsman_iec::spec::Settings,
+    verdicts: Vec<helmsman_iec::spec::Verdict>,
+    at: Instant,
+}
+
 struct Ctx {
     cfg: Config,
     /// Its `catalog`, `running` and `approval` are moved out to the fields
@@ -361,6 +370,13 @@ struct Ctx {
     catalog: RwLock<Arc<Catalog>>,
     /// The change set the box runs; replaced when an apply lands.
     running: Mutex<Option<ChangeSet>>,
+    /// The last few requirement-test runs (`POST .../tests`), which a
+    /// deploy right after one may use instead of running them again.
+    test_runs: Mutex<Vec<TestRun>>,
+    /// The running set's module names as it last compiled, with the
+    /// snapshot and defaults it compiled under: a deploy's carry is told
+    /// against them without compiling the running set again.
+    running_names: Mutex<Option<(SnapshotId, crate::spec::Defaults, carry::Names)>>,
     approval: Option<Approval>,
     replays: Replays,
     /// The table and recording the box runs, for replays; replaced by a
@@ -542,6 +558,58 @@ impl Ctx {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
+    }
+
+    /// The verdicts of a run of project `name` at `files` and `settings`
+    /// that finished within `within`, if there was one.
+    fn reuse_test_run(
+        &self,
+        name: &str,
+        files: &helmsman_project::Files,
+        settings: helmsman_iec::spec::Settings,
+        within: Duration,
+    ) -> Option<Vec<helmsman_iec::spec::Verdict>> {
+        let runs = self.test_runs.lock().unwrap_or_else(PoisonError::into_inner);
+        runs.iter()
+            .find(|r| {
+                r.name == name && r.settings == settings && r.files == *files && r.at.elapsed() <= within
+            })
+            .map(|r| r.verdicts.clone())
+    }
+
+    fn keep_test_run(
+        &self,
+        name: &str,
+        files: helmsman_project::Files,
+        settings: helmsman_iec::spec::Settings,
+        verdicts: Vec<helmsman_iec::spec::Verdict>,
+    ) {
+        let mut runs = self.test_runs.lock().unwrap_or_else(PoisonError::into_inner);
+        runs.retain(|r| r.name != name);
+        runs.push(TestRun {
+            name: name.to_string(),
+            files,
+            settings,
+            verdicts,
+            at: Instant::now(),
+        });
+        // A few projects at most are tried in a minute.
+        if runs.len() > 4 {
+            runs.remove(0);
+        }
+    }
+
+    /// The names `running` compiled to under `defaults`, if kept for
+    /// exactly that snapshot and those defaults.
+    fn running_names(&self, id: SnapshotId, defaults: &crate::spec::Defaults) -> Option<carry::Names> {
+        let kept = self.running_names.lock().unwrap_or_else(PoisonError::into_inner);
+        kept.as_ref()
+            .filter(|(i, d, _)| *i == id && d == defaults)
+            .map(|(_, _, n)| n.clone())
+    }
+
+    fn keep_running_names(&self, id: SnapshotId, defaults: crate::spec::Defaults, names: carry::Names) {
+        *self.running_names.lock().unwrap_or_else(PoisonError::into_inner) = Some((id, defaults, names));
     }
 
     fn set_running(&self, cs: ChangeSet, catalog: Catalog) {
@@ -808,6 +876,8 @@ impl Api {
             chat,
             catalog: RwLock::new(Arc::new(std::mem::take(&mut shared.catalog))),
             running: Mutex::new(shared.running.take()),
+            running_names: Mutex::new(None),
+            test_runs: Mutex::new(Vec::new()),
             shape: Mutex::new(shared.approval.as_ref().map(|a| approve::Shape {
                 table: a.plant.table.clone(),
                 record: a.plant.record.clone(),
@@ -2063,7 +2133,7 @@ fn create(req: &Request, ctx: &Ctx) -> Response {
 /// A file of the canvas (`--ui`); with a site, its page may fetch peers.
 fn ui_file(req: &Request, ctx: &Ctx) -> Reply {
     match &ctx.ui {
-        Some(ui) => match ui.resolve(&req.segments) {
+        Some(ui) => match ui.resolve_for(&req.segments, req.header("accept-encoding").next()) {
             Ok(mut asset) => {
                 if ctx.site.is_some() {
                     asset.allow_peers();
