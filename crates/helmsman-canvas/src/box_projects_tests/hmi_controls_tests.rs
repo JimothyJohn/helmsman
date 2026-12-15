@@ -3270,7 +3270,23 @@ fn m3_with_other_issues_standing_a_late_scan_coming_and_going_moves_no_control()
             assert!(r.asking(), "{how}: setup: the tap did not ask");
             let issues = r.keys().iter().filter(|k| k.starts_with("monitor issue")).count();
             eprintln!("M3 {how}: {issues} issues drawn, more={}", r.has("monitor more"));
-            r.wait(2.0);
+            // Frames with the standing issues put back before each (the page
+            // replaces its signals whenever an event carries them), so the
+            // calm layout is taken with them drawn.
+            let end = r.time + 2.0;
+            while r.time < end {
+                stand(&mut r, down, forced);
+                r.frame(vec![]);
+            }
+            stand(&mut r, down, forced);
+            r.frame(vec![]);
+            let standing = usize::from(down > 0) + usize::from(forced > 0);
+            let drawn = r.keys().iter().filter(|k| k.starts_with("monitor issue")).count();
+            assert!(
+                drawn >= standing,
+                "{how}: setup: {drawn} issues drawn, {standing} standing ones expected: {:?}",
+                r.keys()
+            );
             let calm = layout(&r);
             bad.extend(late_cycle(&mut r, &calm, &how, (down, forced)));
         }
