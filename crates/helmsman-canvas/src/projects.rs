@@ -1189,6 +1189,13 @@ pub trait Workspace {
     fn find_on_diagram(&mut self) -> bool {
         false
     }
+    /// The diagram drawn has its find box open and holding the keyboard.
+    fn diagram_find_focused(&mut self, _ctx: &egui::Context) -> bool {
+        false
+    }
+    /// Ctrl G / Ctrl Shift G with the diagram's find box holding the
+    /// keyboard: steps its matches.
+    fn step_diagram_find(&mut self, _by: isize) {}
     /// Sets or clears a breakpoint on the picked block (Shift F9); whether
     /// there was a block to put one on. Only the simulation stops.
     fn toggle_breakpoint(&mut self) -> bool {

@@ -5147,7 +5147,9 @@ impl Body for PlaygroundView {
             let act =
                 crate::change_ui::banner(ui, chrome, refusal.as_deref(), warning.as_deref(), off.as_deref());
             if let Some(sh) = &mut self.shown_change {
+                sh.viewer.find_salt = 1;
                 sh.viewer.canvas(ui, None);
+                chrome.hits.append(&mut sh.viewer.find_hits);
             }
             if let Some(a) = act {
                 self.change_act(a, &ui.ctx().clone());
@@ -6859,6 +6861,17 @@ fn map_input_ui(ui: &mut egui::Ui, rect: egui::Rect, p: &Point, k: usize) -> Map
 const TYPE_HINT: &str =
     "type a value, then Enter (Esc puts it back); double-click to simulate it as a device";
 
+impl PlaygroundView {
+    /// The viewer the diagram pane draws now: the proposed change's while
+    /// one is on show, else the program's.
+    fn find_viewer(&mut self) -> Option<&mut Viewer> {
+        match &mut self.shown_change {
+            Some(sh) => Some(&mut sh.viewer),
+            None => self.viewer.as_mut(),
+        }
+    }
+}
+
 impl Workspace for PlaygroundView {
     fn dirty(&self) -> bool {
         self.proj.dirty()
@@ -6905,7 +6918,17 @@ impl Workspace for PlaygroundView {
     }
 
     fn find_on_diagram(&mut self) -> bool {
-        self.viewer.as_mut().map(Viewer::open_find).is_some()
+        self.find_viewer().map(Viewer::open_find).is_some()
+    }
+
+    fn diagram_find_focused(&mut self, ctx: &egui::Context) -> bool {
+        self.find_viewer().is_some_and(|v| v.find_focused(ctx))
+    }
+
+    fn step_diagram_find(&mut self, by: isize) {
+        if let Some(v) = self.find_viewer() {
+            v.step_find(by);
+        }
     }
 
     fn force_picked(&mut self, ctx: &egui::Context) -> bool {

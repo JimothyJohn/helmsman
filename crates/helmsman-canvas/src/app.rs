@@ -1409,16 +1409,27 @@ impl App {
         }
     }
 
+    /// The workspace whose diagram is on screen: `workspace`, and a box
+    /// page with no projects too, which draws the diagram all the same.
+    fn diagram_workspace(&mut self) -> Option<&mut dyn Workspace> {
+        match self.source {
+            Source::Box => self.boxv.as_mut().map(|b| b as &mut dyn Workspace),
+            Source::Sim => self.sim.as_mut().map(|s| s as &mut dyn Workspace),
+        }
+    }
+
     /// Whether Ctrl F is the diagram's: the diagram's find box has the
     /// keyboard, or no field has it and the pointer is over the diagram.
     /// Anything else (the code's editor, the instruction field, the
     /// pointer over the code or off the diagram) is the code's find.
-    fn find_goes_to_diagram(&self, ctx: &egui::Context) -> bool {
+    fn find_goes_to_diagram(&mut self, ctx: &egui::Context) -> bool {
         if self.screen != Screen::Editor || self.chrome.diagram == Rect::NOTHING {
             return false;
         }
         if ctx.egui_wants_keyboard_input() {
-            return ctx.memory(egui::Memory::focused) == Some(crate::st_view::find_box_id());
+            return self
+                .diagram_workspace()
+                .is_some_and(|w| w.diagram_find_focused(ctx));
         }
         ctx.input(|i| i.pointer.hover_pos())
             .is_some_and(|p| self.chrome.diagram.contains(p))
@@ -1513,21 +1524,24 @@ impl App {
                 // The diagram's own find when the diagram has the keyboard
                 // or the pointer, else the code's.
                 let on_diagram = self.find_goes_to_diagram(ctx)
-                    && match self.workspace() {
-                        Some(w) => w.find_on_diagram(),
-                        // A box page with no projects has no workspace, but
-                        // draws the diagram and its magnifier all the same.
-                        None => {
-                            self.source == Source::Box
-                                && self.boxv.as_mut().is_some_and(Workspace::find_on_diagram)
-                        }
-                    };
+                    && self.diagram_workspace().is_some_and(|w| w.find_on_diagram());
                 if !on_diagram {
                     self.chrome.show_code();
                     crate::find::Find::open(&mut self.chrome.find);
                 }
             }
             Action::FindNext | Action::FindPrevious => {
+                // The diagram's find box holding the keyboard steps its
+                // own matches.
+                let by = if a == Action::FindNext { 1 } else { -1 };
+                if self.screen == Screen::Editor
+                    && ctx.egui_wants_keyboard_input()
+                    && let Some(w) = self.diagram_workspace()
+                    && w.diagram_find_focused(ctx)
+                {
+                    w.step_diagram_find(by);
+                    return;
+                }
                 self.chrome.show_code();
                 crate::find::Find::step(&mut self.chrome.find, if a == Action::FindNext { 1 } else { -1 });
             }

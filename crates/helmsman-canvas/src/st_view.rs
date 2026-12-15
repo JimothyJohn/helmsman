@@ -353,6 +353,14 @@ pub struct Viewer {
     /// What the find box drew this frame, by the names the tests drive it
     /// by; the host hands them to its chrome after [`Self::canvas`].
     pub find_hits: Vec<(String, Rect)>,
+    /// Which viewer on screen this is, for the find box's ids: 0 is the
+    /// main diagram (the plain ids); a viewer drawn beside or over it
+    /// takes another, so two boxes never share an id in a frame.
+    pub find_salt: u8,
+    /// No find on this viewer (the deploy sheet's): no magnifier, no box.
+    pub find_off: bool,
+    /// The matches of the last frame, by what they were found with.
+    find_cache: std::cell::RefCell<Option<(u64, Vec<find_box::Match>)>>,
     /// The program is running: live TRUE wires carry dots.
     pub flow: bool,
 }
@@ -704,6 +712,9 @@ impl Viewer {
             hand: false,
             search: None,
             find_hits: Vec::new(),
+            find_salt: 0,
+            find_off: false,
+            find_cache: std::cell::RefCell::new(None),
             flow: false,
         };
         v.reshow();
@@ -2643,7 +2654,7 @@ impl Viewer {
             self.grab = Some(match at {
                 None => Grab::Idle,
                 Some(_) if middle || space => Grab::Pan,
-                Some(p) if corner.contains(p) => Grab::Idle,
+                Some(p) if controls.contains(p) => Grab::Idle,
                 Some(_) if !primary => Grab::Idle,
                 Some(p) => match self.grab_at(cam, p) {
                     Grab::Empty if self.on_pin(cam, p) => Grab::Idle,
@@ -4370,6 +4381,7 @@ mod zoom_fold;
 
 #[path = "st_find.rs"]
 mod find_box;
+#[cfg_attr(not(test), allow(unused_imports))]
 pub use find_box::find_box_id;
 
 #[cfg(test)]

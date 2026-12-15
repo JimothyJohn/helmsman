@@ -81,7 +81,8 @@ fn drawn_name(kind: &NodeKind) -> Option<&str> {
     }
 }
 
-/// The id of the find box's text field: the one a Ctrl F routes by.
+/// The id of the main diagram's find box text field. A viewer asks for
+/// its own ([`Viewer::find_text_id`]); this is salt 0, the main one.
 #[must_use]
 pub fn find_box_id() -> egui::Id {
     egui::Id::NULL.with("diagram find box")
@@ -91,15 +92,47 @@ impl Viewer {
     /// Ctrl F over the diagram, or the magnifier: the find box opens, or
     /// takes the keyboard again.
     pub fn open_find(&mut self) {
+        if self.find_off {
+            return;
+        }
         match &mut self.search {
             Some(s) => s.focus = true,
             None => self.search = Some(Search::new()),
         }
     }
 
+    /// The id of this viewer's find box text field: what a Ctrl F routes
+    /// by. Plain for the main diagram, salted for any other on screen.
+    #[must_use]
+    pub fn find_text_id(&self) -> egui::Id {
+        match self.find_salt {
+            0 => find_box_id(),
+            k => egui::Id::NULL.with(("diagram find box", k)),
+        }
+    }
+
+    /// Whether this viewer's find box has the keyboard.
+    #[must_use]
+    pub fn find_focused(&self, ctx: &egui::Context) -> bool {
+        self.search.is_some() && ctx.memory(egui::Memory::focused) == Some(self.find_text_id())
+    }
+
+    /// Moves the current match by `by` when next drawn (Ctrl G, Ctrl
+    /// Shift G while the find box has the keyboard).
+    pub fn step_find(&mut self, by: isize) {
+        if let Some(s) = &mut self.search {
+            s.step += by;
+            s.reveal = true;
+        }
+    }
+
     /// Where the find button sits: left of the corner controls `at`.
     #[allow(clippy::unused_self)]
     pub(super) fn find_button_rect(&self, at: Rect) -> Rect {
+        if self.find_off {
+            // No button: a rect inside the controls, adding nothing.
+            return Rect::from_min_size(at.min, Vec2::ZERO);
+        }
         Rect::from_min_size(
             Pos2::new(at.left() - CORNER_GAP - TAP, at.top()),
             Vec2::splat(TAP),
@@ -109,6 +142,9 @@ impl Viewer {
     /// The magnifier beside the corner controls `at`: opens the box, or
     /// shuts it.
     pub(super) fn find_button(&mut self, ui: &mut egui::Ui, at: Rect) {
+        if self.find_off {
+            return;
+        }
         let place = self.find_button_rect(at);
         let mut cell = ui.new_child(
             egui::UiBuilder::new()
@@ -143,6 +179,33 @@ impl Viewer {
         if s.find.query.is_empty() {
             return Vec::new();
         }
+        // What the matches depend on: the query, the toggle, the scope,
+        // the source and the blocks as drawn (folds included). The same
+        // key gives the last frame's matches.
+        let key = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            s.find.query.hash(&mut h);
+            s.find.whole_words().hash(&mut h);
+            self.scope.hash(&mut h);
+            self.src.hash(&mut h);
+            for sn in &self.shown().nodes {
+                (sn.id.0, sn.stmt.0, sn.rect.x.to_bits(), sn.rect.y.to_bits()).hash(&mut h);
+            }
+            h.finish()
+        };
+        if let Some((k, m)) = &*self.find_cache.borrow()
+            && *k == key
+        {
+            return m.clone();
+        }
+        let found = self.find_matches_uncached(s);
+        *self.find_cache.borrow_mut() = Some((key, found.clone()));
+        found
+    }
+
+    /// [`Self::find_matches`] without the cache.
+    fn find_matches_uncached(&self, s: &Search) -> Vec<Match> {
         let d = self.diagram();
         let vars = self.module.pous.get(self.scopes[self.scope].pou).map(|p| &p.vars);
         let written: std::collections::HashSet<String> = d
@@ -219,6 +282,10 @@ impl Viewer {
     /// current match and starts the view easing over to it.
     pub(super) fn find_ui(&mut self, ui: &mut egui::Ui, area: Rect, now: f64) -> Vec<Match> {
         self.find_hits.clear();
+        if self.find_off {
+            self.search = None;
+            return Vec::new();
+        }
         if self.search.is_none() {
             return Vec::new();
         }
@@ -238,9 +305,13 @@ impl Viewer {
             area.top() + GLYPH_BAND + 4.0,
         );
         let mut hits: Vec<(String, Rect)> = Vec::new();
+        let text_id = self.find_text_id();
         s.current = s.current.min(n.saturating_sub(1));
         let current_before = s.current;
-        let shown = egui::Area::new(egui::Id::NULL.with("diagram find"))
+        let shown = egui::Area::new(match self.find_salt {
+            0 => egui::Id::NULL.with("diagram find"),
+            k => egui::Id::NULL.with(("diagram find", k)),
+        })
             .order(egui::Order::Foreground)
             .fixed_pos(at)
             .constrain_to(area)
@@ -252,7 +323,7 @@ impl Viewer {
                     let r = ui
                         .add(
                             egui::TextEdit::singleline(&mut s.find.query)
-                                .id(find_box_id())
+                                .id(text_id)
                                 .hint_text("find a name")
                                 .desired_width(field),
                         )
@@ -331,13 +402,19 @@ impl Viewer {
                             .max_height(row_h * LIST_ROWS)
                             .min_scrolled_height(row_h * shown_rows)
                             .auto_shrink([false, true])
-                            .show(ui, |ui| {
-                                for (k, m) in matches.iter().enumerate() {
-                                    let text = format!("{}   {}", m.name, m.what);
+                            .show_rows(ui, row_h - ui.spacing().item_spacing.y, n, |ui, range| {
+                                for k in range {
+                                    let m = &matches[k];
+                                    // The kind stays whole at the right; a
+                                    // long name is what is cut.
                                     let row = ui
                                         .with_layout(egui::Layout::top_down_justified(egui::Align::LEFT), |ui| {
-                                            ui.add(egui::Button::selectable(k == current_before, text).truncate())
-                                                .tip(format!("Goes to this {} on the diagram.", m.what))
+                                            ui.add(
+                                                egui::Button::selectable(k == current_before, m.name.as_str())
+                                                    .right_text(RichText::new(m.what).weak())
+                                                    .truncate(),
+                                            )
+                                            .tip(format!("{}: goes to this {} on the diagram.", m.name, m.what))
                                         })
                                         .inner;
                                     hits.push((format!("diagram find row {k}"), row.rect));
@@ -354,7 +431,7 @@ impl Viewer {
         hits.push(("diagram find".to_string(), shown.response.rect));
         self.find_hits.extend(hits);
         if refocus {
-            ui.ctx().memory_mut(|m| m.request_focus(find_box_id()));
+            ui.ctx().memory_mut(|m| m.request_focus(text_id));
         }
         if close {
             // The current match stays picked and selected: it was when
