@@ -5620,22 +5620,18 @@ impl PlaygroundView {
         let groups = crate::signal_picker::designated_groups(&points, &self.devices_ui.map);
         // The heading shares the signals' row: on a line of its own it
         // and the slider left the plot the smallest part of the panel.
-        // The rows wrap, and scroll past a third of the tab: an Agent's
-        // program has dozens of points, and unbounded their rows took the
-        // whole panel and left the plot no height (Nick, 2026-11-22; the
-        // third, 2026-11-23).
+        // The rows wrap, and scroll past a third of the tab, open or
+        // folded: an Agent's program has dozens of points, and unbounded
+        // their rows took the whole panel and left the plot no height
+        // (Nick, 2026-11-22; the third, 2026-11-23). With the groups
+        // folded a handful of devices show at once; an open group's
+        // overflow scrolls.
         // Whole rows only: a cap that cuts a row in half shows a sliver.
         let (row, gap) = (
             (ui.text_style_height(&egui::TextStyle::Button) + 2.0 * ui.spacing().button_padding.y).ceil(),
             ui.spacing().item_spacing.y,
         );
-        // Three rows while they take no more than half the tab: a handful
-        // of signals all show (Nick, 2026-11-23) at the width the wider
-        // left pane leaves (2026-11-26), where a third held two.
-        let three = 3.0 * (row + gap) - gap;
-        let cap = (ui.available_height() * SIGNAL_ROWS_SHARE)
-            .max(three.min(ui.available_height() * 0.5))
-            .max(SIGNAL_ROWS_MIN);
+        let cap = (ui.available_height() * SIGNAL_ROWS_SHARE).max(SIGNAL_ROWS_MIN);
         let rows = ((cap + gap) / (row + gap)).floor().max(1.0);
         let rows_h = rows * (row + gap) - gap;
         let legend = egui::ScrollArea::vertical()
