@@ -3079,7 +3079,7 @@ fn hold_still(
     r: &mut Rig,
     was: &[(String, Rect)],
     secs: f64,
-    mut stop: impl FnMut(&Rig) -> bool,
+    mut stop: impl FnMut(&mut Rig) -> bool,
 ) -> Vec<String> {
     let end = r.time + secs;
     let mut bad = Vec::new();
@@ -3183,5 +3183,222 @@ fn m2_the_first_values_event_landing_after_the_controls_never_moves_a_control() 
         bad.extend(m.into_iter().map(|b| format!("{how}: {b}")));
         assert!(r.heard > 0.0, "{how}: the values event never came");
     }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+/// The Skipper's page with `down` devices that do not answer and `forced`
+/// signals set by hand listed beside the program (standing issues).
+fn stand(r: &mut Rig, down: usize, forced: usize) {
+    let b = r.bv();
+    b.state.devices = (0..down)
+        .map(|i| crate::remote::DeviceRow {
+            name: format!("dev{i}"),
+            state: "down".into(),
+            error: Some("no answer".into()),
+            address: None,
+            transport: None,
+            health: None,
+        })
+        .collect();
+    b.state.signals = (0..forced)
+        .map(|i| crate::remote::SignalRow {
+            name: format!("sig{i}"),
+            dir: "in".into(),
+            unit: None,
+            value: None,
+            quality: "good".into(),
+            point_error: None,
+            forced: true,
+            sim: false,
+        })
+        .collect();
+}
+
+/// Late scan on, off, as m1 does it, against `calm`; what moved.
+fn late_cycle(r: &mut Rig, calm: &[(String, Rect)], how: &str, standing: (usize, usize)) -> Vec<String> {
+    let mut bad = Vec::new();
+    LATE.with(|l| l.set(true));
+    let mut shown = false;
+    let m = hold_still(r, calm, 20.0, |r| {
+        stand(r, standing.0, standing.1);
+        shown = reports_late(r);
+        shown
+    });
+    bad.extend(m.into_iter().map(|b| format!("{how}, late line coming: {b}")));
+    assert!(
+        shown,
+        "{how}: the late-scan line never showed (the script is dead)"
+    );
+    let m = hold_still(r, calm, 1.5, |r| {
+        stand(r, standing.0, standing.1);
+        false
+    });
+    bad.extend(m.into_iter().map(|b| format!("{how}, late line showing: {b}")));
+    LATE.with(|l| l.set(false));
+    let mut gone = false;
+    let m = hold_still(r, calm, 60.0, |r| {
+        stand(r, standing.0, standing.1);
+        gone = !reports_late(r);
+        gone
+    });
+    bad.extend(m.into_iter().map(|b| format!("{how}, late line going: {b}")));
+    assert!(gone, "{how}: the late-scan line never went");
+    let m = hold_still(r, calm, 1.5, |r| {
+        stand(r, standing.0, standing.1);
+        false
+    });
+    bad.extend(m.into_iter().map(|b| format!("{how}, late line gone: {b}")));
+    bad
+}
+
+#[test]
+fn m3_with_other_issues_standing_a_late_scan_coming_and_going_moves_no_control() {
+    let mut bad = Vec::new();
+    // (devices down, signals forced): with the late scan, 2, 3, 4 and
+    // many issues listed.
+    for (down, forced) in [(1, 0), (1, 1), (2, 1), (3, 6)] {
+        for size in [Vec2::new(320.0, 844.0), Vec2::new(360.0, 844.0)] {
+            LATE.with(|l| l.set(false));
+            let how = format!("{down} devices down, {forced} forced at {}x{}", size.x, size.y);
+            let mut r = Rig::new(size, true);
+            stand(&mut r, down, forced);
+            r.wait(1.0);
+            r.type_in("sp", "5");
+            r.tap("hmi act sp");
+            stand(&mut r, down, forced);
+            r.frame(vec![]);
+            assert!(r.asking(), "{how}: setup: the tap did not ask");
+            let issues = r.keys().iter().filter(|k| k.starts_with("monitor issue")).count();
+            eprintln!("M3 {how}: {issues} issues drawn, more={}", r.has("monitor more"));
+            r.wait(2.0);
+            let calm = layout(&r);
+            bad.extend(late_cycle(&mut r, &calm, &how, (down, forced)));
+        }
+    }
+    LATE.with(|l| l.set(false));
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+#[test]
+fn m4_after_a_width_change_a_late_line_or_old_values_coming_and_going_move_no_control() {
+    let mut bad = Vec::new();
+    for (name, widths) in [
+        ("320 to 700 and back", [320.0, 700.0, 320.0]),
+        ("360 to 900 and back", [360.0, 900.0, 360.0]),
+    ] {
+        LATE.with(|l| l.set(false));
+        let mut r = Rig::new(Vec2::new(widths[0], 844.0), true);
+        for w in &widths[1..] {
+            r.size = Vec2::new(*w, 844.0);
+            r.wait(2.0);
+        }
+        r.type_in("sp", "5");
+        r.tap("hmi act sp");
+        assert!(r.asking(), "{name}: setup: the tap did not ask");
+        r.wait(2.0);
+        let calm = layout(&r);
+        bad.extend(late_cycle(&mut r, &calm, name, (0, 0)));
+    }
+    // The values go old (nothing heard for longer than the page waits) and
+    // come current again, no question open (it closes by itself when the
+    // list goes old).
+    for (name, width) in [("320", 320.0), ("360", 360.0)] {
+        let mut r = Rig::new(Vec2::new(width, 844.0), true);
+        for w in [700.0, width] {
+            r.size = Vec2::new(w, 844.0);
+            r.wait(2.0);
+        }
+        r.reveal("hmi act sp");
+        r.wait(1.0);
+        let calm = layout(&r);
+        r.quiet = true;
+        let m = hold_still(&mut r, &calm, 8.0, |_| false);
+        bad.extend(m.into_iter().map(|b| format!("{name}, values going old: {b}")));
+        r.quiet = false;
+        let m = hold_still(&mut r, &calm, 5.0, |_| false);
+        bad.extend(
+            m.into_iter()
+                .map(|b| format!("{name}, values current again: {b}")),
+        );
+    }
+    LATE.with(|l| l.set(false));
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
+
+/// What origin/dev (4fcf1206, before the Controls kept their place) draws
+/// for a box that watches no Skipper, at the sizes tried, with and
+/// without a late scan: the verdict card, its issues and the cards under
+/// it, as `key=rect` (measured by running this test's probe there).
+const BOX_ONLY: &[(&str, bool, &str)] = &[
+    (
+        "320x844",
+        false,
+        "monitor card devices=[[12.0 578.0] - [308.0 651.0]] ; monitor card programs=[[12.0 485.0] - [308.0 558.0]] ; monitor card scan=[[12.0 764.0] - [308.0 837.0]] ; monitor card signals=[[12.0 671.0] - [308.0 744.0]] ; monitor health=[[12.0 207.0] - [308.0 465.0]] ; monitor issue 0=[[107.0 327.0] - [296.0 449.0]]",
+    ),
+    (
+        "320x844",
+        true,
+        "monitor card devices=[[12.0 734.0] - [308.0 807.0]] ; monitor card programs=[[12.0 641.0] - [308.0 714.0]] ; monitor card scan=[[12.0 920.0] - [308.0 993.0]] ; monitor card signals=[[12.0 827.0] - [308.0 900.0]] ; monitor health=[[12.0 207.0] - [308.0 621.0]] ; monitor issue 0=[[107.0 327.0] - [296.0 449.0]] ; monitor issue 1=[[107.0 461.0] - [296.0 605.0]]",
+    ),
+    (
+        "390x844",
+        false,
+        "monitor card devices=[[201.0 421.0] - [378.0 515.0]] ; monitor card programs=[[12.0 421.0] - [189.0 515.0]] ; monitor card scan=[[201.0 535.0] - [378.0 632.0]] ; monitor card signals=[[12.0 535.0] - [189.0 632.0]] ; monitor health=[[12.0 207.0] - [378.0 401.0]] ; monitor issue 0=[[107.0 304.0] - [366.0 385.0]]",
+    ),
+    (
+        "390x844",
+        true,
+        "monitor card devices=[[201.0 536.0] - [378.0 630.0]] ; monitor card programs=[[12.0 536.0] - [189.0 630.0]] ; monitor card scan=[[201.0 650.0] - [378.0 747.0]] ; monitor card signals=[[12.0 650.0] - [189.0 747.0]] ; monitor health=[[12.0 207.0] - [378.0 516.0]] ; monitor issue 0=[[107.0 304.0] - [366.0 385.0]] ; monitor issue 1=[[107.0 397.0] - [366.0 500.0]]",
+    ),
+    (
+        "1400x1000",
+        false,
+        "monitor card devices=[[361.3 365.3] - [692.4 457.5]] ; monitor card programs=[[15.0 365.3] - [346.0 457.5]] ; monitor card scan=[[1054.0 365.3] - [1385.0 457.5]] ; monitor card signals=[[707.6 365.3] - [1038.7 457.5]] ; monitor health=[[15.0 173.0] - [1385.0 342.0]] ; monitor issue 0=[[135.9 266.1] - [1369.7 321.6]]",
+    ),
+    (
+        "1400x1000",
+        true,
+        "monitor card devices=[[361.3 436.1] - [692.4 528.3]] ; monitor card programs=[[15.0 436.1] - [346.0 528.3]] ; monitor card scan=[[1054.0 436.1] - [1385.0 528.3]] ; monitor card signals=[[707.6 436.1] - [1038.7 528.3]] ; monitor health=[[15.0 173.0] - [1385.0 412.8]] ; monitor issue 0=[[135.9 266.1] - [1369.7 321.6]] ; monitor issue 1=[[135.9 336.9] - [1369.7 392.5]]",
+    ),
+];
+
+#[test]
+fn m5_a_box_without_a_skipper_lays_the_monitor_out_as_it_always_did() {
+    let mut bad = Vec::new();
+    for size in [Vec2::new(320.0, 844.0), PHONE, DESK] {
+        for late in [false, true] {
+            LATE.with(|l| l.set(late));
+            let mut r = Rig::on_box(size);
+            r.wait(3.0);
+            let mut v: Vec<String> = r
+                .app
+                .chrome
+                .hits
+                .iter()
+                .filter(|(k, _)| {
+                    k.starts_with("monitor health")
+                        || k.starts_with("monitor issue")
+                        || k == "monitor more"
+                        || k == "monitor no data"
+                        || k.starts_with("monitor card")
+                })
+                .map(|(k, h)| format!("{k}={h:?}"))
+                .collect();
+            v.sort();
+            let want = BOX_ONLY
+                .iter()
+                .find(|(s, l, _)| *s == format!("{}x{}", size.x, size.y) && *l == late)
+                .unwrap()
+                .2;
+            let got = v.join(" ; ");
+            if got != want {
+                bad.push(format!(
+                    "{}x{} late={late}:\n  drawn  {got}\n  was    {want}",
+                    size.x, size.y
+                ));
+            }
+        }
+    }
+    LATE.with(|l| l.set(false));
     assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
