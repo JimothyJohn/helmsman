@@ -17,6 +17,12 @@ use std::io::{self, Read, Write};
 use std::net::{Shutdown, TcpStream};
 use std::time::{Duration, Instant};
 
+/// How long a kept connection waits for its next request.
+pub const IDLE: Duration = Duration::from_secs(10);
+
+/// Most requests one connection serves before it is closed.
+pub const MAX_REQUESTS: usize = 100;
+
 /// Bounds on what one connection may cost.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
@@ -526,8 +532,44 @@ fn body_cap(req: &Request, limits: &Limits) -> usize {
 /// # Errors
 /// See [`ReadError`].
 pub fn read_request(stream: &mut Conn, limits: &Limits, accepted: Instant) -> Result<Request, ReadError> {
+    read_next(stream, limits, accepted, &mut Vec::new()).map(|(req, _)| req)
+}
+
+/// Whether the connection may carry another request after this one: the
+/// head says `HTTP/1.1` and no `Connection: close`. (`HTTP/1.0` is
+/// answered and closed.)
+fn head_keeps(head: &[u8]) -> bool {
+    let Ok(head) = std::str::from_utf8(head) else {
+        return false;
+    };
+    let mut lines = head.split("\r\n");
+    if !lines.next().is_some_and(|l| l.ends_with(" HTTP/1.1")) {
+        return false;
+    }
+    !lines
+        .filter_map(|l| l.split_once(':'))
+        .filter(|(n, _)| n.eq_ignore_ascii_case("connection"))
+        .any(|(_, v)| v.split(',').any(|t| t.trim().eq_ignore_ascii_case("close")))
+}
+
+/// [`read_request`] on a connection that may carry more: `carry` holds
+/// bytes already read past the last request (a pipelined next one) and
+/// takes what this read goes past, so a request is never cut or misread.
+/// Also says whether the client allows the connection to stay open.
+///
+/// The body is exactly `Content-Length` bytes (`Transfer-Encoding` is
+/// refused in [`parse_head`]), so where one request ends is never a guess.
+///
+/// # Errors
+/// See [`ReadError`]; after any, the connection is to be closed.
+pub fn read_next(
+    stream: &mut Conn,
+    limits: &Limits,
+    accepted: Instant,
+    carry: &mut Vec<u8>,
+) -> Result<(Request, bool), ReadError> {
     let deadline = accepted + limits.deadline;
-    let mut buf = Vec::with_capacity(1024);
+    let mut buf = std::mem::take(carry);
     fill(stream, &mut buf, deadline, limits.head, |b| {
         find(b, b"\r\n\r\n").is_some()
     })?;
@@ -536,13 +578,22 @@ pub fn read_request(stream: &mut Conn, limits: &Limits, accepted: Instant) -> Re
         return Err(ReadError::Status(431, "request head too large"));
     }
     let (mut req, length) = parse_head(&buf[..end], limits)?;
+    let keeps = head_keeps(&buf[..end]);
     let mut body = buf.split_off(end + 4);
     fill(stream, &mut body, deadline, body_cap(&req, limits), |b| {
         b.len() >= length
     })?;
-    body.truncate(length);
+    *carry = body.split_off(length);
     req.body = body;
-    Ok(req)
+    Ok((req, keeps))
+}
+
+/// Waits up to `idle` for the first byte of the next request on a kept
+/// connection (into `carry`). `false`: none came, or the client closed.
+pub fn await_next(stream: &mut Conn, carry: &mut Vec<u8>, idle: Duration) -> bool {
+    carry.is_empty()
+        .then(|| fill(stream, carry, Instant::now() + idle, usize::MAX, |b| !b.is_empty()))
+        .is_none_or(|r| r.is_ok())
 }
 
 /// What to send back.
@@ -625,8 +676,30 @@ pub const SECURITY: &str = concat!(
 /// # Errors
 /// The socket's.
 pub fn respond(stream: &mut Conn, r: &Response) -> io::Result<()> {
+    respond_keep(stream, r, false)
+}
+
+/// The fixed headers as [`SECURITY`], saying the connection stays open
+/// for `idle` more when `keep`.
+#[must_use]
+pub fn security(keep: bool, idle: Duration) -> String {
+    if keep {
+        let rest = SECURITY.strip_prefix("Connection: close\r\n").unwrap_or(SECURITY);
+        format!("Connection: keep-alive\r\nKeep-Alive: timeout={}\r\n{rest}", idle.as_secs())
+    } else {
+        SECURITY.to_string()
+    }
+}
+
+/// [`respond`], leaving the connection open for the next request when
+/// `keep` (see [`IDLE`]).
+///
+/// # Errors
+/// The socket's.
+pub fn respond_keep(stream: &mut Conn, r: &Response, keep: bool) -> io::Result<()> {
+    let security = security(keep, IDLE);
     let mut head = format!(
-        "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\n{SECURITY}Cache-Control: no-store\r\n",
+        "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\n{security}Cache-Control: no-store\r\n",
         r.status,
         reason(r.status),
         r.content_type,
