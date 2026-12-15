@@ -383,7 +383,7 @@ fn from_this_page(req: &Request) -> Result<(), &'static str> {
         Ok(())
     } else {
         Err(
-            "refused: open control answers only a request made to the box's own address (https://ADDRESS:PORT), not to a name. Use the box's address. Nothing was changed.",
+            "refused: open control answers only a request made to the box's own IP address, not to a name. Use the box's address. Nothing was changed.",
         )
     }
 }
