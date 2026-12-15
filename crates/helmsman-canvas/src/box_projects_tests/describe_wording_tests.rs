@@ -8,8 +8,8 @@
 //! page puts on the screen.
 
 use super::too_big_steps_tests::{
-    answer, answer_and_hold_the_save, answered, asked, box_page, box_step_one_asked,
-    box_step_two_asked, box_stopped, gap_ends, has, noted, saves, screen_text, status,
+    answer, answer_and_hold_the_save, answered, asked, box_page, box_step_one_asked, box_step_two_asked,
+    box_stopped, gap_ends, has, noted, saves, screen_text, status,
 };
 use super::*;
 use crate::instruct::{Kind, Outcome};
@@ -118,13 +118,21 @@ fn stopped_mid_plan(b: &Bench, jar: &Jar, h: &mut Harness, sent: &mut Vec<PReq>,
 /// file back as it was before that step.
 fn on_a_box_the_step_written_before_a_stop_keeps_its_undo_and_it_works_when(saving: bool) {
     {
-        let when = if saving { "Stop while the step saves" } else { "Stop while step 2 is asked" };
+        let when = if saving {
+            "Stop while the step saves"
+        } else {
+            "Stop while step 2 is asked"
+        };
         let b = Bench::new();
         let jar = Jar::default();
         let mut h = box_page(&b, &jar);
         let mut sent = Vec::new();
         stopped_mid_plan(&b, &jar, &mut h, &mut sent, saving);
-        assert_eq!(on_box(&b, "line", "main.st"), noted(10), "{when}: step 1 is saved");
+        assert_eq!(
+            on_box(&b, "line", "main.st"),
+            noted(10),
+            "{when}: step 1 is saved"
+        );
         assert!(!h.bv().instruct.busy(), "{when}: the plan ended");
         assert!(
             h.bv().instruct.undo().is_some(),
@@ -158,7 +166,11 @@ fn on_a_box_the_step_written_before_a_stop_keeps_its_undo_and_it_works_while_the
 /// since (the box's file is left as it is), and while an instruction runs.
 fn on_a_box_the_undo_kept_after_a_stop_is_refused_when_the_file_was_edited_since_when(saving: bool) {
     {
-        let when = if saving { "Stop while the step saves" } else { "Stop while step 2 is asked" };
+        let when = if saving {
+            "Stop while the step saves"
+        } else {
+            "Stop while step 2 is asked"
+        };
         let b = Bench::new();
         let jar = Jar::default();
         let mut h = box_page(&b, &jar);
@@ -196,7 +208,8 @@ fn on_a_box_the_undo_kept_after_a_stop_is_refused_when_the_file_was_edited_since
 }
 
 #[test]
-fn on_a_box_the_undo_kept_after_a_stop_is_refused_when_the_file_was_edited_since_while_the_next_step_is_asked() {
+fn on_a_box_the_undo_kept_after_a_stop_is_refused_when_the_file_was_edited_since_while_the_next_step_is_asked()
+ {
     on_a_box_the_undo_kept_after_a_stop_is_refused_when_the_file_was_edited_since_when(false);
 }
 
@@ -260,7 +273,10 @@ fn on_a_box_one_instruction_at_the_turn_limit_says_the_most_back_and_forth_and_t
     assert_eq!(more, 0, "nothing more asked");
     let said = outcome_text(&mut h);
     // After "main.st is unchanged:" the page's sentence reads on in lower case.
-    let want = format!("main.st is unchanged: {} Send the instruction again.", LIMIT_SENTENCE.replacen("It", "it", 1));
+    let want = format!(
+        "main.st is unchanged: {} Send the instruction again.",
+        LIMIT_SENTENCE.replacen("It", "it", 1)
+    );
     assert!(said.contains(&want), "{said}");
     no_internal_words(&said);
     no_internal_words(&screen_text(&h));

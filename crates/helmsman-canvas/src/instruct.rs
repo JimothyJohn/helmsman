@@ -945,7 +945,9 @@ impl Instruct {
         let Mode::Steps(plan) = &run.mode else { return };
         let (k, n) = (plan.done + 1, plan.steps.len());
         let status = if k >= n {
-            format!("Stopped after step {k} of {n}, the last: it was applied and sent to the box to save, so the plan is complete.")
+            format!(
+                "Stopped after step {k} of {n}, the last: it was applied and sent to the box to save, so the plan is complete."
+            )
         } else {
             format!(
                 "Stopped after step {k} of {n}: it was applied and sent to the box to save, and the steps after it were not asked for."
@@ -1869,7 +1871,11 @@ impl Instruct {
             } else {
                 format!(" {whole}.")
             };
-            let reason = if cut && !reason.ends_with('.') { format!("{reason}.") } else { reason };
+            let reason = if cut && !reason.ends_with('.') {
+                format!("{reason}.")
+            } else {
+                reason
+            };
             self.steps_kept = true;
             let notes = std::mem::take(&mut self.step_notes);
             self.run = Some(run);
@@ -4299,7 +4305,10 @@ pub fn answer(o: &Outcome) -> Answer {
     // steps not done are in Messages, counted in `more`.
     let checks_headed = head.ends_with("did not pass:") && rest.iter().any(|p| p.starts_with(NOT_DONE));
     let shown: Vec<&String> = if checks_headed {
-        rest.iter().copied().filter(|p| !p.starts_with(NOT_DONE)).collect()
+        rest.iter()
+            .copied()
+            .filter(|p| !p.starts_with(NOT_DONE))
+            .collect()
     } else {
         rest.clone()
     };
@@ -5106,7 +5115,11 @@ fn buttons_ui(
         .or_else(|| if empty { None } else { s.refusal() });
     // A refusal of the instruction itself: the button is off but a click
     // says why (not while the box is blocked, nor while a run is on).
-    let refused = if v.blocked.is_some() || empty { None } else { s.refusal() };
+    let refused = if v.blocked.is_some() || empty {
+        None
+    } else {
+        s.refusal()
+    };
     // As many buttons as the row holds share its width, none wider than
     // an action button is: four of those do not fit the pane's default.
     let go = deploy_act(s, v);
