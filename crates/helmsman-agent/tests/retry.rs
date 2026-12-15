@@ -1,7 +1,9 @@
 //! How long the agent waits before it tries a retryable relay error
-//! again, with the default [`Retry`]: the first retry after about 400 ms
-//! (plus up to half again of jitter), the second after about 800 ms, two
-//! retries at most, and none at all for an error the relay says is final.
+//! again, with the default [`Retry`]: the first retry after about 2 s and
+//! the second after about 4 s (each plus up to half again of jitter), but
+//! 400 ms and 800 ms when the first failure is a relay that was never
+//! reached. Two retries at most, and none at all for an error the relay
+//! says is final.
 //!
 //! The relay is a loopback socket that answers each request from a script
 //! and notes when it arrived. The crate has no fake clock, so these wait
@@ -131,19 +133,20 @@ fn run(relay: Config) -> Run {
     }
 }
 
-/// The default's two retries: the first wait is 400 ms and up to 200 ms
-/// of jitter, the second 800 ms and up to 400 ms.
-fn assert_default_waits(r: &Run) {
+/// The default's two retries: the first wait is `first` ms and up to half
+/// again of jitter, the second twice that.
+fn assert_waits(r: &Run, first: u128) {
     let ms = |d: &Duration| d.as_millis();
     assert_eq!(r.waits.len(), 2, "two retries, no more: {:?}", r.waits);
     assert!(
-        (400..=601).contains(&ms(&r.waits[0])),
-        "first retry after about 400 ms: {:?}",
+        (first..=first * 3 / 2 + 1).contains(&ms(&r.waits[0])),
+        "first retry after about {first} ms: {:?}",
         r.waits
     );
     assert!(
-        (800..=1201).contains(&ms(&r.waits[1])),
-        "second retry after about 800 ms: {:?}",
+        (first * 2..=first * 3 + 1).contains(&ms(&r.waits[1])),
+        "second retry after about {} ms: {:?}",
+        first * 2,
         r.waits
     );
     assert!(
@@ -161,7 +164,7 @@ fn assert_default_waits(r: &Run) {
 }
 
 #[test]
-fn a_retryable_refusal_is_tried_again_after_about_400_ms_then_800_ms_and_the_third_failure_is_final() {
+fn a_retryable_refusal_is_tried_again_after_about_2_s_then_4_s_and_the_third_failure_is_final() {
     let (cfg, server) = relay_of(vec![
         refusal(503, "upstream_unavailable", true),
         refusal(503, "upstream_unavailable", true),
@@ -170,16 +173,16 @@ fn a_retryable_refusal_is_tried_again_after_about_400_ms_then_800_ms_and_the_thi
     let r = run(cfg);
     let arrived = server.join().unwrap();
     assert_eq!(arrived.len(), 3, "the first try and two retries");
-    assert_default_waits(&r);
+    assert_waits(&r, 2000);
     // What the relay saw agrees with what the agent said.
     let g1 = arrived[1] - arrived[0];
     let g2 = arrived[2] - arrived[1];
     assert!(
-        g1 >= Duration::from_millis(400) && g1 < r.waits[0] + SLACK,
+        g1 >= Duration::from_millis(2000) && g1 < r.waits[0] + SLACK,
         "{g1:?}"
     );
     assert!(
-        g2 >= Duration::from_millis(800) && g2 < r.waits[1] + SLACK,
+        g2 >= Duration::from_millis(4000) && g2 < r.waits[1] + SLACK,
         "{g2:?}"
     );
     let Stop::Relay(Error::Status { status: 503, .. }) = r.stop else {
@@ -188,10 +191,10 @@ fn a_retryable_refusal_is_tried_again_after_about_400_ms_then_800_ms_and_the_thi
 }
 
 #[test]
-fn a_relay_that_cannot_be_reached_is_retried_on_the_same_clock() {
+fn a_relay_that_cannot_be_reached_is_retried_after_about_400_ms_then_800_ms() {
     // Port 1 is never bound by another test's server.
     let r = run(config("http://127.0.0.1:1"));
-    assert_default_waits(&r);
+    assert_waits(&r, 400);
     assert!(
         matches!(r.stop, Stop::Relay(Error::Unreachable(_))),
         "{:?}",
@@ -200,19 +203,19 @@ fn a_relay_that_cannot_be_reached_is_retried_on_the_same_clock() {
 }
 
 #[test]
-fn a_relay_that_stays_silent_is_retried_on_the_same_clock() {
+fn a_relay_that_stays_silent_is_retried_after_about_2_s_then_4_s() {
     let (cfg, server) = relay_of(vec![Answer::Silent, Answer::Silent, Answer::Silent]);
     let r = run(cfg);
     let _ = server.join().unwrap();
     // The idle timeout (200 ms) is spent three times on top of the waits.
     assert_eq!(r.waits.len(), 2, "{:?}", r.waits);
-    assert!((400..=601).contains(&r.waits[0].as_millis()), "{:?}", r.waits);
-    assert!((800..=1201).contains(&r.waits[1].as_millis()), "{:?}", r.waits);
+    assert!((2000..=3001).contains(&r.waits[0].as_millis()), "{:?}", r.waits);
+    assert!((4000..=6001).contains(&r.waits[1].as_millis()), "{:?}", r.waits);
     assert!(matches!(r.stop, Stop::Relay(Error::Timeout)), "{:?}", r.stop);
 }
 
 #[test]
-fn a_stream_that_ends_before_it_began_is_retried_on_the_same_clock() {
+fn a_stream_that_ends_before_it_began_is_retried_after_about_2_s_then_4_s() {
     let empty = || Answer::Reply {
         status: 200,
         content_type: "text/event-stream",
@@ -221,7 +224,7 @@ fn a_stream_that_ends_before_it_began_is_retried_on_the_same_clock() {
     let (cfg, server) = relay_of(vec![empty(), empty(), empty()]);
     let r = run(cfg);
     let _ = server.join().unwrap();
-    assert_default_waits(&r);
+    assert_waits(&r, 2000);
     assert!(matches!(r.stop, Stop::Relay(Error::CutOff)), "{:?}", r.stop);
 }
 
