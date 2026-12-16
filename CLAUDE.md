@@ -270,8 +270,9 @@ unmanaged switch has no table to read.
 
 | Device | Address | MAC |
 |---|---|---|
-| Skipper (`press-5`, the second P4) | 192.168.33.56 (:8080), beside the MDrive since 2026-11-24 | e8:f6:0a:eb:37:b0 |
-| First P4 node | was 192.168.3.56 (:8080); no answer on 2026-11-29 | e8:f6:0a:e8:16:e1 |
+| Bench Skipper (the first P4; its settings name is `press-5`) | 192.168.3.56 (:8080), the switch's last port since 2026-12-16 | e8:f6:0a:e8:16:e1 |
+| Second P4 (also named `press-5`) | unplugged, not retired (Nick, 2026-12-16); was 192.168.33.56 | e8:f6:0a:eb:37:b0 |
+| ESP32-S3 on USB | `/dev/cu.usbmodem83201`, serial B8:1F:3F:D0:DF:4C; not a Skipper, never flash it as one | |
 | Moxa E1213 | 192.168.33.60 since 2026-11-24 (was 192.168.3.60; on the Skipper's subnet, Nick) | 00:90:e8:7e:af:be |
 | Novanta MDrive | 192.168.33.1, its default (reach it with the en0 alias above) | 8c:1f:64:ad:89:20 |
 | Bench Pi (parked) | 192.168.3.20, and 10.0.0.56 on the same port | 98:fe:54:51:5c:7d |
