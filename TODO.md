@@ -4,6 +4,14 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
 
 ## Open questions for Nick
 
+- [ ] **Two old wip branches with code in them: keep or drop?** — six `wip/recovered-*` snapshots were older than 7 days on 2026-12-16. Four hold nothing new (one patch is on dev, one landed as #615, two are copies of one screenshot, now in scratch/recovered/); deleting them was refused to the session, so `zsh /tmp/drop-wip.sh` deletes them after checking each again. Two hold unfinished code: `wip/history-summary` (2026-11-23: a summary of a file's oldest changes; two of its tests fail because the page keeps only 20 revisions, so the summary store has to outlive revisions before it can work) and `wip/recovered-devconf-canvas-20261114` (two small fixes on the device Configuration section, a failed re-read keeps the last configuration beside the error and a new watchdog draft starts at 60 s, plus a browser smoke against the simulated E1200; the file has moved since, so it does not apply as is).
+  options: drop both — the session writes the two devconf fixes and the smoke as a task card first, then deletes both branches locally and on GitHub | keep both — they stay as they are, and this card comes back in 7 days | keep history-summary only — devconf becomes a task card, the summary branch waits for a design
+  recommend: drop both — the devconf fixes are faster to redo on today's file than to rebase, and the summary needs a design before its code is any use
+  stakes: low
+  id: wip-branches-keep-or-drop
+  asked: 2026-12-16
+  by: session bf5e6fea
+
 - [x] **Add a "no video in git" line to the global CLAUDE.md?** — You said 2026-11-26 "I don't want to commit videos of any kind anywhere, they'll be stored on a file server somewhere". Today that rule lives only in Claude's memory and storyboard's CLAUDE.md (generated media), so a session in another repo can miss it. Proposed line under Code and tests: "Media (video especially) never goes in git; it lives on the file server, ~/Movies/<project> until that exists." Related: helmsman render.sh depends on untracked assets (assets/product/plug.mp4, assets/bench/tune.wav, assets/app/*.mp4) whose sources are only in .claude/handoff.md; say if you want them listed in marketing/helmsman-benefits/README.md too.
   options: add the line | memory is enough | add it and list the assets
   result: the rule holds in every repo and session
