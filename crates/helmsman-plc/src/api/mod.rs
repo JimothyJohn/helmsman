@@ -2684,6 +2684,9 @@ fn pump_paced(
 /// publishes.
 const VALUES_GAP: Duration = Duration::from_millis(25);
 
+/// The longest a stream waits for the scan's bell before it looks again.
+const WAIT_SLICE: Duration = Duration::from_millis(20);
+
 /// The values stream: the newest view, as soon as the scan has published
 /// it ([`Live::wait_newer`]; the scan only rings a bell), rendered once for
 /// all subscribers ([`tick`]). A stream that falls behind skips to the
@@ -2718,14 +2721,30 @@ fn value_stream(stream: &mut Conn, ctx: &Ctx) -> io::Result<()> {
             vec![("values", Sent::Raw(Arc::clone(&t.event)))]
         },
         || {
-            if let Some(left) = VALUES_GAP.checked_sub(woke.elapsed()) {
-                thread::sleep(left);
-            }
-            // A bell missed in the instant a reader was between looking
-            // and sleeping costs one of these, not a period.
+            let live = &ctx.box_.live;
+            let seen = sent.get().unwrap_or(0);
             let every = ctx.cfg.stream_every.min(Duration::from_millis(100));
-            *woken.borrow_mut() = Some(ctx.box_.live.wait_newer(sent.get().unwrap_or(0), every));
-            woke = Instant::now();
+            let end = Instant::now() + every;
+            // Waits first and in short slices: a bell missed in the
+            // instant a reader was between looking and sleeping costs one
+            // slice, not a period, and a sleep that runs long on a busy
+            // machine is not spent before the wait.
+            let mut view = live.wait_newer(seen, WAIT_SLICE);
+            while view.seq <= seen && Instant::now() < end {
+                view = live.wait_newer(seen, WAIT_SLICE);
+            }
+            // The least gap between two events, only when the view came
+            // that soon (a scan right after a late one).
+            if view.seq > seen
+                && let Some(left) = VALUES_GAP.checked_sub(woke.elapsed())
+            {
+                thread::sleep(left);
+                view = live.view();
+            }
+            if view.seq > seen {
+                woke = Instant::now();
+            }
+            *woken.borrow_mut() = Some(view);
         },
     )
 }
