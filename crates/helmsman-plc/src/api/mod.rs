@@ -67,6 +67,8 @@
 //! GET  /api/desk                        a session: that person's desk; PUT sets it (see [`desk`])
 //! GET  /api/pane-layouts                the box's named pane layouts; PUT and DELETE need an engineer session (see [`pane_layouts`])
 //! GET  /api/drivers ...                   the box's WASM driver files; list, PUT and DELETE need an engineer session (see [`drivers`])
+//! GET  /api/hmi ...                      open control: no session, off unless an engineer turned it on (see [`hmi`])
+//! GET  /api/settings/open-hmi             a session: open control's setting; PUT needs an engineer session (see [`hmi`])
 //! POST /mcp                               token: MCP Streamable HTTP, the agent's tools for an engineer's own client (see [`mcp`])
 //! GET  /, /{file}                          the canvas (with --ui DIR; see [`ui`])
 //! ```
@@ -95,7 +97,9 @@
 //! reached the socket. The reads that stay open are the canvas's own files,
 //! `GET /api` (the route list), `GET /api/health` (up and the build),
 //! `GET /api/login` (how to sign in) and `GET /api/site`
-//! ([`read_is_open`]). A mutating call on the cookie needs
+//! ([`read_is_open`]). The one exception that changes anything is open
+//! control ([`hmi`]): `/api/hmi`, off unless an engineer turned it on,
+//! takes no credential for its param writes and Stop. A mutating call on the cookie needs
 //! a same-origin proof too ([`login::same_origin`]); a read on the cookie
 //! does not (it changes nothing, the cookie is `SameSite=Strict`, and an
 //! `EventSource` cannot send a header). An `Authorization` header, when
@@ -145,6 +149,7 @@ pub mod dropin;
 pub mod explain;
 pub mod forces;
 pub mod help;
+pub mod hmi;
 pub mod http;
 pub mod live;
 pub mod login;
@@ -306,6 +311,9 @@ pub struct More {
     /// The DHCP server on the device port (`--dhcp`, [`crate::dhcp`]):
     /// `GET /api/dhcp`. `None`: that route answers 404.
     pub dhcp: Option<crate::dhcp::Handle>,
+    /// Open control's setting ([`hmi`], `<state-dir>/open-hmi.json`).
+    /// `None`: kept in memory only, off at every start.
+    pub open_hmi: Option<std::path::PathBuf>,
     /// How the box scans its network for devices and where its device
     /// library is (see [`discover`]). The default sweeps the LAN's
     /// broadcast and reads the public library.
@@ -441,6 +449,8 @@ struct Ctx {
     devconf: Option<devconf::State>,
     /// The DHCP server on the device port; `None`: 404.
     dhcp: Option<crate::dhcp::Handle>,
+    /// Open control: screens with no sign-in ([`hmi`]).
+    hmi: hmi::Open,
     /// Connections held open between requests (see [`serve`]); they do
     /// not count against [`http::Limits::workers`].
     idle: AtomicUsize,
@@ -839,6 +849,7 @@ impl Api {
     ///
     /// # Errors
     /// The bind fails.
+    #[allow(clippy::too_many_lines)] // one constructor: a line per field of `Ctx`
     pub fn start_secure(
         cfg: Config,
         mut shared: Shared,
@@ -864,7 +875,18 @@ impl Api {
             devconf,
             dhcp,
             discovery,
+            open_hmi,
         } = more;
+        let hmi = match open_hmi {
+            Some(file) => {
+                let (open, warning) = hmi::Open::in_file(file);
+                if let Some(w) = warning {
+                    (cfg.log)(&format!("api: {w}"));
+                }
+                open
+            }
+            None => hmi::Open::default(),
+        };
         let listener = TcpListener::bind(cfg.bind)?;
         let addr = listener.local_addr()?;
         let stop = Arc::new(AtomicBool::new(false));
@@ -915,6 +937,7 @@ impl Api {
             tls,
             devconf: devconf.map(devconf::State::new),
             dhcp,
+            hmi,
             idle: AtomicUsize::new(0),
             ticks: Mutex::new(None),
         });
@@ -1228,6 +1251,8 @@ fn serve(stream: TcpStream, peer: SocketAddr, ctx: &Ctx, accepted: Instant) {
                 }
                 Ok((mut req, keeps)) => {
                     req.tls = stream.is_tls();
+                    req.peer = Some(peer);
+                    req.local = stream.tcp().local_addr().ok();
                     let head = req.method == "HEAD";
                     // A `HEAD` is answered and closed: nothing it could get
                     // back is worth a client's guess at the framing.
@@ -1403,6 +1428,10 @@ fn handle(req: &mut Request, ctx: &Ctx) -> Reply {
             )
             .with("Allow", "POST".into()),
         );
+    }
+    // Open control: no credential needed or read; off, it answers 403.
+    if req.segments.len() >= 2 && req.segments[0] == "api" && req.segments[1] == "hmi" {
+        return Reply::Once(hmi::handle(req, ctx));
     }
     if req.method == "GET" {
         if !read_is_open(&req.segments) {
@@ -1776,6 +1805,7 @@ fn mutate(req: &Request, ctx: &Ctx) -> Response {
         (_, ["api", "device-profile", ..]) => return device_profile::mutate(req, ctx, &segs[2..]),
         ("PUT", ["api", "trends", "pins"]) => return trend::put_pins(req, ctx),
         ("PUT", ["api", "desk"]) => return desk::put(req, ctx),
+        ("PUT", ["api", "settings", "open-hmi"]) => return hmi::put_setting(req, ctx),
         ("PUT", ["api", "pane-layouts"]) => return pane_layouts::put(req, ctx),
         ("DELETE", ["api", "pane-layouts", name]) => return pane_layouts::delete(req, ctx, name),
         ("POST", ["api", "proposals"]) => return create(req, ctx),
@@ -1830,7 +1860,10 @@ fn allowed(path: &[&str]) -> Option<&'static str> {
         ["api", "drivers" | "trends"] => return Some("GET"),
         ["api", "devices", _, "config", "password"] => return Some("PUT, DELETE, POST"),
         ["api", "drivers", _] => return Some("PUT, DELETE"),
-        ["api", "signals", _] | ["api", "trends", "pins"] | ["api", "desk" | "pane-layouts"] => {
+        ["api", "signals", _]
+        | ["api", "trends", "pins"]
+        | ["api", "desk" | "pane-layouts"]
+        | ["api", "settings", "open-hmi"] => {
             return Some("GET, PUT");
         }
         _ => {}
@@ -2241,6 +2274,7 @@ fn get(req: &Request, ctx: &Ctx) -> Reply {
         ["api", "drivers"] => drivers::list(req, ctx),
         ["api", "trends", rest @ ..] => trend::get(req, ctx, rest),
         ["api", "desk"] => desk::get(req, ctx),
+        ["api", "settings", "open-hmi"] => hmi::get_setting(ctx),
         ["api", "pane-layouts"] => pane_layouts::get(ctx),
         ["api", "dropins", rest @ ..] => dropin::get(ctx, req, rest),
         ["api", "chat", "status"] => Response::json(200, &chat_status(ctx)),
@@ -2429,6 +2463,12 @@ fn index(agent: bool) -> Json {
             e("GET", "/api/drivers", true, "engineer session: the box's WASM driver files (drivers/NAME.wasm): name, bytes, sha256, problems"),
             e("PUT", "/api/drivers/{name}", true, "engineer session: the driver's .wasm bytes, checked as a load checks them, written atomically; runs from the next deploy or map reload"),
             e("DELETE", "/api/drivers/{name}", true, "engineer session: delete a driver file (not one the running map loads from the box)"),
+            e("GET", "/api/hmi", false, "open control (off unless an engineer turned it on; 403 while off): the running programs' params a screen may see and change, with value, type, min, max, unit and write (open or null), and each program's status"),
+            e("PUT", "/api/hmi/values/{module}/{param}", false, "open control: {value}: one param, inside its limits, with no sign-in; audited with the screen's address; refused from another web page"),
+            e("POST", "/api/hmi/stop", false, "open control: stop every program, with no sign-in; audited with the screen's address"),
+            e("POST", "/api/hmi/modules/{name}/stop", false, "open control: stop one program, with no sign-in; audited with the screen's address"),
+            e("GET", "/api/settings/open-hmi", true, "whether open control is on, who set it last and when"),
+            e("PUT", "/api/settings/open-hmi", true, "engineer session: {open: true | false}: turn open control on or off; audited"),
             e("GET", "/api/running", true,"the project deployed last, its snapshot, and whether it is what runs"),
             e("POST", "/mcp", true,"MCP (Streamable HTTP, 2026-07-28 or 2025-11-25): the agent's read, draft, check, simulate and propose tools for an engineer's own client; no apply"),
         ],

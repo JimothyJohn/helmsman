@@ -192,6 +192,10 @@ name = "policy"
 required-features = ["box"]
 
 [[test]]
+name = "open_hmi"
+required-features = ["box"]
+
+[[test]]
 name = "ui"
 required-features = ["box"]
 

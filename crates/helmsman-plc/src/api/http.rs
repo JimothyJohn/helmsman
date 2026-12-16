@@ -109,6 +109,12 @@ pub struct Request {
     pub source: &'static str,
     /// It came over TLS (the box's HTTPS, [`Conn::Tls`]): set by the API.
     pub tls: bool,
+    /// The address the connection came from, and the box's own address it
+    /// reached: set by the API for a request off the socket, `None` for
+    /// one made in process (MCP). The open HMI ([`super::hmi`]) audits
+    /// the first and pins a browser page's `Host` to the second.
+    pub peer: Option<std::net::SocketAddr>,
+    pub local: Option<std::net::SocketAddr>,
 }
 
 /// One accepted connection: plain TCP, or the box's HTTPS over it
@@ -443,6 +449,8 @@ pub fn parse_head(head: &[u8], limits: &Limits) -> Result<(Request, usize), Read
         headers: Vec::new(),
         source: "api",
         tls: false,
+        peer: None,
+        local: None,
     };
     let mut length: Option<usize> = None;
     let mut count = 0;

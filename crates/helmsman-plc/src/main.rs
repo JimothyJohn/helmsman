@@ -1319,6 +1319,7 @@ fn start_api(
         trend_pins: Some(dir.join("trend-pins")),
         desks: Some(dir.join("desks")),
         pane_layouts: Some(dir.join("pane-layouts.json")),
+        open_hmi: Some(dir.join(api::hmi::FILE)),
         devconf: Some(devconf_setup(o, &dir)),
         dhcp,
         discovery: api::discover::Discovery::lan(match o.devices_index.as_deref() {
