@@ -948,12 +948,6 @@ impl Monitor {
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         start = ui.cursor().top();
-                        // The reconnect notice: a row of the page.
-                        if let Some((p, here)) = self.notice.clone() {
-                            self.notice_act = crate::box_popup::inline(ui, chrome, p, &here, k);
-                            self.notice_drawn = true;
-                            ui.add_space(10.0 * k);
-                        }
                         // Is everything OK, and if not why: the first
                         // question (Nick, 2026-12-05).
                         if top_level {
@@ -985,6 +979,17 @@ impl Monitor {
                             monitor_view::heading(ui, "Controls", k);
                             c.ui(ui, k, chrome, self.token, trouble.as_deref());
                             ui.add_space(8.0 * k);
+                        }
+                        // The reconnect notice: a row of the page, under the
+                        // Controls, so nothing above it moves when the link
+                        // comes back and the controls are live again
+                        // (2026-12-16, card monitor-reconnect-notice-place).
+                        // The verdict at the top already says the link is
+                        // down.
+                        if let Some((p, here)) = self.notice.clone() {
+                            self.notice_act = crate::box_popup::inline(ui, chrome, p, &here, k);
+                            self.notice_drawn = true;
+                            ui.add_space(10.0 * k);
                         }
                         // The choice of what to watch leads the outputs (Nick,
                         // 2026-11-26), under the verdict and the cards.
