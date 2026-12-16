@@ -2090,12 +2090,12 @@ fn on_a_box_a_step_stopped_by_the_time_turn_or_step_budget_ends_the_plan_saying_
         (
             "model turns",
             "stopped at the 24 model turns budget; send another message to continue",
-            &["model turns"][..],
+            &["most back-and-forth one answer may take (24 rounds)"][..],
         ),
         (
             "relay steps",
             "stopped at the 24 relay steps budget; send another message to continue",
-            &["relay steps"][..],
+            &["most back-and-forth one answer may take (24 rounds)"][..],
         ),
     ] {
         let b = Bench::new();
@@ -2133,6 +2133,13 @@ fn on_a_box_a_step_stopped_by_the_time_turn_or_step_budget_ends_the_plan_saying_
             says.iter().any(|w| low.contains(w)),
             "{limit}: says which limit it hit ({says:?}): {o:?}"
         );
+        // Describe-limit-words (2026-12-14): no word of the box's inside.
+        for internal in ["relay", "model turns", "send another message"] {
+            assert!(
+                !low.contains(internal),
+                "{limit}: no internal word {internal:?}: {o:?}"
+            );
+        }
         for wrong in ["too big", "could not be split", "out of room", "cut off"] {
             assert!(
                 !low.contains(wrong),

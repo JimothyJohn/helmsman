@@ -119,7 +119,12 @@
 //!
 //! **Bounded.** Thread per connection, at most [`Limits::workers`] at
 //! once (503 beyond), event streams at most [`Limits::streams`] of those.
-//! One request per connection. The whole request must arrive within
+//! One request per connection, unless the client sends `Connection:
+//! keep-alive` (browsers do): then up to [`http::MAX_REQUESTS`], each
+//! within [`http::IDLE`] of the last. The waiting ones do not count
+//! against `workers`, and at most `workers` of them wait: up to twice
+//! `workers` threads, and a waiting connection that sends its next
+//! request is not checked against the cap again. The whole request must arrive within
 //! [`Limits::deadline`] (one refused for that or for its size is read
 //! from for [`Limits::linger`] more, so the refusal reaches a client
 //! that is still sending); a stalled writer is dropped after
@@ -355,6 +360,15 @@ impl std::fmt::Debug for Tls {
 /// A traced scan's number and its JSON.
 type Rendered = (u64, Arc<Json>);
 
+/// One finished requirement-test run, with everything it depended on.
+struct TestRun {
+    name: String,
+    files: helmsman_project::Files,
+    settings: helmsman_iec::spec::Settings,
+    verdicts: Vec<helmsman_iec::spec::Verdict>,
+    at: Instant,
+}
+
 struct Ctx {
     cfg: Config,
     /// Its `catalog`, `running` and `approval` are moved out to the fields
@@ -364,6 +378,13 @@ struct Ctx {
     catalog: RwLock<Arc<Catalog>>,
     /// The change set the box runs; replaced when an apply lands.
     running: Mutex<Option<ChangeSet>>,
+    /// The last few requirement-test runs (`POST .../tests`), which a
+    /// deploy right after one may use instead of running them again.
+    test_runs: Mutex<Vec<TestRun>>,
+    /// The running set's module names as it last compiled, with the
+    /// snapshot and defaults it compiled under: a deploy's carry is told
+    /// against them without compiling the running set again.
+    running_names: Mutex<Option<(SnapshotId, crate::spec::Defaults, carry::Names)>>,
     approval: Option<Approval>,
     replays: Replays,
     /// The table and recording the box runs, for replays; replaced by a
@@ -430,6 +451,91 @@ struct Ctx {
     dhcp: Option<crate::dhcp::Handle>,
     /// Open control: screens with no sign-in ([`hmi`]).
     hmi: hmi::Open,
+    /// Connections held open between requests (see [`serve`]); they do
+    /// not count against [`http::Limits::workers`].
+    idle: AtomicUsize,
+    /// The newest view rendered once for all its readers ([`tick`]).
+    ticks: Mutex<Option<Arc<Tick>>>,
+}
+
+/// One published view, rendered once: what the values stream sends every
+/// subscriber and what `GET /api/signals` and `/api/modules` answer. Good
+/// for as long as nothing it was made from has changed.
+struct Tick {
+    seq: u64,
+    catalog: Arc<Catalog>,
+    /// [`crate::force::Forces::generation`] it was marked with.
+    forces: u64,
+    /// The stopped modules it was marked with.
+    stops: control::Stops,
+    signals: String,
+    modules: String,
+    /// The `values` event's data, ready to send.
+    event: Arc<str>,
+}
+
+/// What a stream sends as one event's data: a value to serialize, or text
+/// already serialized.
+enum Sent {
+    Json(Json),
+    Raw(Arc<str>),
+}
+
+impl From<Json> for Sent {
+    fn from(j: Json) -> Self {
+        Self::Json(j)
+    }
+}
+
+/// `view` rendered, or the render of it (or of a newer view) that is
+/// still true: same catalog, same forces, same stopped modules.
+fn tick(ctx: &Ctx, view: &View) -> Arc<Tick> {
+    let c = ctx.catalog();
+    let forces = ctx.forces.as_ref().map_or(0, |f| f.generation());
+    let stops = ctx.stops.lock().unwrap_or_else(PoisonError::into_inner).clone();
+    let mut slot = ctx.ticks.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(t) = &*slot
+        && t.seq >= view.seq
+        && t.forces == forces
+        && Arc::ptr_eq(&t.catalog, &c)
+        && t.stops == stops
+    {
+        return Arc::clone(t);
+    }
+    let signals = forces::mark(ctx, render::signals(&c, view)).to_string();
+    let modules = control::modules(ctx, &c, view).to_string();
+    // The keys in the order `json!` gave them (sorted), so the wire is
+    // what it was.
+    let event = format!(
+        "{{\"at_ms\":{},\"forces\":{},\"modules\":{modules},\"outputs\":{},\"seq\":{},\"signals\":{signals}}}",
+        u64::try_from(view.at.as_millis()).unwrap_or(u64::MAX),
+        forces::list(ctx),
+        Json::from(view.outputs.clone()),
+        view.seq,
+    );
+    let t = Arc::new(Tick {
+        seq: view.seq,
+        catalog: c,
+        forces,
+        stops,
+        signals,
+        modules,
+        event: event.into(),
+    });
+    *slot = Some(Arc::clone(&t));
+    t
+}
+
+/// A JSON body already serialized, as [`Response::json`] would send it.
+fn json_text(status: u16, text: &str) -> Response {
+    let mut body = text.as_bytes().to_vec();
+    body.push(b'\n');
+    Response {
+        status,
+        content_type: "application/json",
+        headers: Vec::new(),
+        body,
+    }
 }
 
 impl Ctx {
@@ -462,6 +568,58 @@ impl Ctx {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
+    }
+
+    /// The verdicts of a run of project `name` at `files` and `settings`
+    /// that finished within `within`, if there was one.
+    fn reuse_test_run(
+        &self,
+        name: &str,
+        files: &helmsman_project::Files,
+        settings: helmsman_iec::spec::Settings,
+        within: Duration,
+    ) -> Option<Vec<helmsman_iec::spec::Verdict>> {
+        let runs = self.test_runs.lock().unwrap_or_else(PoisonError::into_inner);
+        runs.iter()
+            .find(|r| {
+                r.name == name && r.settings == settings && r.files == *files && r.at.elapsed() <= within
+            })
+            .map(|r| r.verdicts.clone())
+    }
+
+    fn keep_test_run(
+        &self,
+        name: &str,
+        files: helmsman_project::Files,
+        settings: helmsman_iec::spec::Settings,
+        verdicts: Vec<helmsman_iec::spec::Verdict>,
+    ) {
+        let mut runs = self.test_runs.lock().unwrap_or_else(PoisonError::into_inner);
+        runs.retain(|r| r.name != name);
+        runs.push(TestRun {
+            name: name.to_string(),
+            files,
+            settings,
+            verdicts,
+            at: Instant::now(),
+        });
+        // A few projects at most are tried in a minute.
+        if runs.len() > 4 {
+            runs.remove(0);
+        }
+    }
+
+    /// The names `running` compiled to under `defaults`, if kept for
+    /// exactly that snapshot and those defaults.
+    fn running_names(&self, id: SnapshotId, defaults: &crate::spec::Defaults) -> Option<carry::Names> {
+        let kept = self.running_names.lock().unwrap_or_else(PoisonError::into_inner);
+        kept.as_ref()
+            .filter(|(i, d, _)| *i == id && d == defaults)
+            .map(|(_, _, n)| n.clone())
+    }
+
+    fn keep_running_names(&self, id: SnapshotId, defaults: crate::spec::Defaults, names: carry::Names) {
+        *self.running_names.lock().unwrap_or_else(PoisonError::into_inner) = Some((id, defaults, names));
     }
 
     fn set_running(&self, cs: ChangeSet, catalog: Catalog) {
@@ -570,6 +728,10 @@ pub struct Api {
     thread: Option<JoinHandle<()>>,
     /// The chat's relay watcher ([`chat::Chat::watch`]).
     watcher: Option<JoinHandle<()>>,
+    /// Sweeps forces and samples trends ([`tick_loop`]).
+    ticker: Option<JoinHandle<()>>,
+    /// The listener again, to make it non-blocking at the stop.
+    listener: Option<TcpListener>,
 }
 
 impl std::fmt::Debug for Api {
@@ -726,7 +888,6 @@ impl Api {
         };
         let listener = TcpListener::bind(cfg.bind)?;
         let addr = listener.local_addr()?;
-        listener.set_nonblocking(true)?;
         let stop = Arc::new(AtomicBool::new(false));
         let chat = shared
             .chat
@@ -736,6 +897,8 @@ impl Api {
             chat,
             catalog: RwLock::new(Arc::new(std::mem::take(&mut shared.catalog))),
             running: Mutex::new(shared.running.take()),
+            running_names: Mutex::new(None),
+            test_runs: Mutex::new(Vec::new()),
             shape: Mutex::new(shared.approval.as_ref().map(|a| approve::Shape {
                 table: a.plant.table.clone(),
                 record: a.plant.record.clone(),
@@ -774,17 +937,35 @@ impl Api {
             devconf: devconf.map(devconf::State::new),
             dhcp,
             hmi,
+            idle: AtomicUsize::new(0),
+            ticks: Mutex::new(None),
         });
         ctx.bind_saved_passwords();
         let watcher = ctx.chat.as_ref().map(|c| c.watch(Arc::clone(&stop)));
-        let thread = thread::Builder::new()
+        let timer = Arc::clone(&ctx);
+        let ticker = thread::Builder::new()
+            .name("api-tick".into())
+            .spawn(move || tick_loop(&timer))?;
+        let again = listener.try_clone().ok();
+        let thread = match thread::Builder::new()
             .name("api".into())
-            .spawn(move || accept(&listener, &ctx))?;
+            .spawn(move || accept(&listener, &ctx))
+        {
+            Ok(t) => t,
+            Err(e) => {
+                stop.store(true, Ordering::Release);
+                ticker.thread().unpark();
+                let _ = ticker.join();
+                return Err(e);
+            }
+        };
         Ok(Self {
             addr,
             stop,
             thread: Some(thread),
             watcher,
+            ticker: Some(ticker),
+            listener: again,
         })
     }
 
@@ -797,8 +978,29 @@ impl Api {
 impl Drop for Api {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
+        // However the wake below goes, an accept that returns later finds
+        // nothing to take and sees the stop.
+        if let Some(l) = &self.listener {
+            let _ = l.set_nonblocking(true);
+        }
+        if let Some(t) = self.ticker.take() {
+            t.thread().unpark();
+            join_within(t, SHUTDOWN_WAIT);
+        }
         if let Some(t) = self.thread.take() {
-            let _ = t.join();
+            // The acceptor waits in `accept`: one connection to ourselves
+            // wakes it to see the stop.
+            let ip = if self.addr.ip().is_unspecified() {
+                match self.addr {
+                    SocketAddr::V4(_) => std::net::Ipv4Addr::LOCALHOST.into(),
+                    SocketAddr::V6(_) => std::net::Ipv6Addr::LOCALHOST.into(),
+                }
+            } else {
+                self.addr.ip()
+            };
+            let _ =
+                TcpStream::connect_timeout(&SocketAddr::new(ip, self.addr.port()), Duration::from_secs(1));
+            join_within(t, SHUTDOWN_WAIT);
         }
         if let Some(t) = self.watcher.take() {
             let _ = t.join();
@@ -806,11 +1008,33 @@ impl Drop for Api {
     }
 }
 
-fn accept(listener: &TcpListener, ctx: &Arc<Ctx>) {
-    let workers = Arc::new(AtomicUsize::new(0));
+/// The longest [`Api`]'s drop waits for one of its threads.
+const SHUTDOWN_WAIT: Duration = Duration::from_secs(2);
+
+/// Joins `t` if it ends within `limit`; otherwise lets it go (it ends by
+/// itself at its next look at the stop flag), so a stop never hangs.
+fn join_within(t: JoinHandle<()>, limit: Duration) {
+    let end = Instant::now() + limit;
+    while !t.is_finished() && Instant::now() < end {
+        thread::sleep(Duration::from_millis(5));
+    }
+    if t.is_finished() {
+        let _ = t.join();
+    }
+}
+
+/// Forces swept every second, trends sampled every stream period, on a
+/// thread of their own so neither waits behind (or holds up) an accept.
+fn tick_loop(ctx: &Ctx) {
     let mut swept = Instant::now();
     let mut sampled = Instant::now();
     while !ctx.stop.load(Ordering::Acquire) {
+        let to_sweep = Duration::from_secs(1).saturating_sub(swept.elapsed());
+        let to_sample = ctx.cfg.stream_every.saturating_sub(sampled.elapsed());
+        thread::park_timeout(to_sweep.min(to_sample).max(Duration::from_millis(1)));
+        if ctx.stop.load(Ordering::Acquire) {
+            break;
+        }
         if swept.elapsed() >= Duration::from_secs(1) {
             forces::sweep(ctx);
             swept = Instant::now();
@@ -819,24 +1043,31 @@ fn accept(listener: &TcpListener, ctx: &Arc<Ctx>) {
             trend::sample(ctx);
             sampled = Instant::now();
         }
+    }
+}
+
+fn accept(listener: &TcpListener, ctx: &Arc<Ctx>) {
+    let workers = Arc::new(AtomicUsize::new(0));
+    while !ctx.stop.load(Ordering::Acquire) {
         let (stream, peer) = match listener.accept() {
             Ok(s) => s,
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
-                thread::sleep(Duration::from_millis(5));
-                continue;
-            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
             Err(_) => {
                 thread::sleep(Duration::from_millis(50));
                 continue;
             }
         };
-        let accepted = Instant::now();
-        // Accepted sockets inherit non-blocking on BSDs; workers use timeouts.
-        if stream.set_nonblocking(false).is_err() {
-            continue;
+        if ctx.stop.load(Ordering::Acquire) {
+            break;
         }
+        let accepted = Instant::now();
         let limits = ctx.cfg.limits;
-        if workers.load(Ordering::Acquire) >= limits.workers {
+        // A connection waiting between requests is a thread and a socket,
+        // not a request being served: only the working ones count.
+        let working = workers
+            .load(Ordering::Acquire)
+            .saturating_sub(ctx.idle.load(Ordering::Acquire));
+        if working >= limits.workers {
             // Over HTTPS the client may be mid-handshake: a plain 503 would
             // be noise to it, and a handshake here would stall accepting.
             if !ctx.serves_tls() {
@@ -994,6 +1225,12 @@ fn to_https(req: &Request) -> Response {
     }
 }
 
+/// Serves a connection: its requests, one after another, while the
+/// client keeps it open (HTTP/1.1), it is quiet for less than
+/// [`http::IDLE`], and it has sent fewer than [`http::MAX_REQUESTS`]. A
+/// reply that leaves the connection in an unknown state (a request not
+/// read to its end, a stream, a write that failed) closes it, and so does
+/// a box already holding as many idle connections as it has workers.
 fn serve(stream: TcpStream, peer: SocketAddr, ctx: &Ctx, accepted: Instant) {
     let limits = ctx.cfg.limits;
     if stream.set_write_timeout(Some(limits.write_timeout)).is_err() {
@@ -1002,68 +1239,101 @@ fn serve(stream: TcpStream, peer: SocketAddr, ctx: &Ctx, accepted: Instant) {
     let Some((mut stream, channel)) = open(stream, peer, ctx, accepted + limits.deadline) else {
         return;
     };
-    let reply = match http::read_request(&mut stream, &limits, accepted) {
-        Ok(req) if channel == Channel::Redirected => Reply::Once(to_https(&req)),
-        Ok(mut req) => {
-            req.tls = stream.is_tls();
-            req.peer = Some(peer);
-            req.local = stream.tcp().local_addr().ok();
-            handle(&mut req, ctx)
-        }
-        // A TLS client that never finished its handshake gets nothing.
-        Err(_) if stream.handshaking() => return,
-        // The client may still be sending what was refused: see `linger`.
-        Err(http::ReadError::Status(code, why)) => {
-            if http::respond(&mut stream, &Response::error(code, why)).is_ok() {
-                stream.linger(limits.linger);
+    let mut carry = Vec::new();
+    let mut accepted = accepted;
+    let mut served = 0;
+    loop {
+        let (reply, client_keeps, head_only) =
+            match http::read_next(&mut stream, &limits, accepted, &mut carry) {
+                Ok((req, _)) if channel == Channel::Redirected => {
+                    (Reply::Once(to_https(&req)), false, req.method == "HEAD")
+                }
+                Ok((mut req, keeps)) => {
+                    req.tls = stream.is_tls();
+                    req.peer = Some(peer);
+                    req.local = stream.tcp().local_addr().ok();
+                    let head = req.method == "HEAD";
+                    // A `HEAD` is answered and closed: nothing it could get
+                    // back is worth a client's guess at the framing.
+                    (handle(&mut req, ctx), keeps && !head, head)
+                }
+                // A TLS client that never finished its handshake gets nothing.
+                Err(_) if stream.handshaking() => return,
+                // The client may still be sending what was refused: see `linger`.
+                Err(http::ReadError::Status(code, why)) => {
+                    if http::respond(&mut stream, &Response::error(code, why)).is_ok() {
+                        stream.linger(limits.linger);
+                    }
+                    return;
+                }
+                Err(http::ReadError::Closed) => return,
+            };
+        served += 1;
+        let _ = stream.set_read_timeout(None);
+        // Only a whole answer with a length can leave the connection
+        // open; `hold` is the idle slot it will take up.
+        let hold = (client_keeps
+            && served < http::MAX_REQUESTS
+            && !ctx.stop.load(Ordering::Acquire)
+            && matches!(reply, Reply::Once(_) | Reply::File(_)))
+        .then(|| take(&ctx.idle, limits.workers))
+        .flatten();
+        let keep = hold.is_some();
+        match reply {
+            Reply::Once(r) => {
+                if http::respond_as(&mut stream, &r, keep, head_only).is_err() {
+                    return;
+                }
             }
+            Reply::Explain(job) => {
+                if let Some(chat) = &ctx.chat {
+                    explain::serve(chat, &mut stream, job);
+                }
+            }
+            Reply::Design(job) => {
+                if let Some(chat) = &ctx.chat {
+                    design::serve(ctx, chat, &mut stream, job);
+                }
+            }
+            Reply::Chat(taken) => {
+                if let Some(chat) = &ctx.chat {
+                    chat.serve(&mut stream, taken, &ctx.catalog());
+                }
+            }
+            Reply::Requirement(job) => requirements::serve(ctx, &mut stream, &job),
+            Reply::Help(job) => help::serve(ctx, &mut stream, &job),
+            Reply::File(asset) => {
+                if ui::send_keep(&mut stream, asset, keep).is_err() {
+                    return;
+                }
+            }
+            Reply::Values | Reply::Traces(_) | Reply::AllTraces => {
+                let Some(_slot) = take(&ctx.streams, limits.streams) else {
+                    let _ = http::respond(&mut stream, &Response::error(503, "too many event streams"));
+                    return;
+                };
+                let _ = match reply {
+                    Reply::Traces(k) => trace_stream(&mut stream, ctx, k),
+                    Reply::AllTraces => all_traces_stream(&mut stream, ctx),
+                    Reply::Values => value_stream(&mut stream, ctx),
+                    Reply::Once(_)
+                    | Reply::Chat(_)
+                    | Reply::Explain(_)
+                    | Reply::Design(_)
+                    | Reply::Requirement(_)
+                    | Reply::Help(_)
+                    | Reply::File(_) => Ok(()),
+                };
+            }
+        }
+        let Some(idle) = hold else {
+            return;
+        };
+        if !http::await_next(&mut stream, &mut carry, http::IDLE) {
             return;
         }
-        Err(http::ReadError::Closed) => return,
-    };
-    let _ = stream.set_read_timeout(None);
-    match reply {
-        Reply::Once(r) => {
-            let _ = http::respond(&mut stream, &r);
-        }
-        Reply::Explain(job) => {
-            if let Some(chat) = &ctx.chat {
-                explain::serve(chat, &mut stream, job);
-            }
-        }
-        Reply::Design(job) => {
-            if let Some(chat) = &ctx.chat {
-                design::serve(ctx, chat, &mut stream, job);
-            }
-        }
-        Reply::Chat(taken) => {
-            if let Some(chat) = &ctx.chat {
-                chat.serve(&mut stream, taken, &ctx.catalog());
-            }
-        }
-        Reply::Requirement(job) => requirements::serve(ctx, &mut stream, &job),
-        Reply::Help(job) => help::serve(ctx, &mut stream, &job),
-        Reply::File(asset) => {
-            let _ = ui::send(&mut stream, asset);
-        }
-        Reply::Values | Reply::Traces(_) | Reply::AllTraces => {
-            let Some(_slot) = take(&ctx.streams, limits.streams) else {
-                let _ = http::respond(&mut stream, &Response::error(503, "too many event streams"));
-                return;
-            };
-            let _ = match reply {
-                Reply::Traces(k) => trace_stream(&mut stream, ctx, k),
-                Reply::AllTraces => all_traces_stream(&mut stream, ctx),
-                Reply::Values => value_stream(&mut stream, ctx),
-                Reply::Once(_)
-                | Reply::Chat(_)
-                | Reply::Explain(_)
-                | Reply::Design(_)
-                | Reply::Requirement(_)
-                | Reply::Help(_)
-                | Reply::File(_) => Ok(()),
-            };
-        }
+        drop(idle);
+        accepted = Instant::now();
     }
 }
 
@@ -1895,7 +2165,7 @@ fn create(req: &Request, ctx: &Ctx) -> Response {
 /// A file of the canvas (`--ui`); with a site, its page may fetch peers.
 fn ui_file(req: &Request, ctx: &Ctx) -> Reply {
     match &ctx.ui {
-        Some(ui) => match ui.resolve(&req.segments) {
+        Some(ui) => match ui.resolve_for(&req.segments, req.header("accept-encoding").next()) {
             Ok(mut asset) => {
                 if ctx.site.is_some() {
                     asset.allow_peers();
@@ -1924,7 +2194,7 @@ fn get(req: &Request, ctx: &Ctx) -> Reply {
     let r = match segs.as_slice() {
         ["api"] => Response::json(200, &index(ctx.chat.is_some())),
         ["api", route @ ("health" | "login")] => open_read(route, ctx),
-        ["api", "signals"] => Response::json(200, &forces::mark(ctx, render::signals(c, &view))),
+        ["api", "signals"] => json_text(200, &tick(ctx, &view).signals),
         ["api", "signals", name] => match c.signal(name) {
             Some(i) => Response::json(
                 200,
@@ -1939,7 +2209,7 @@ fn get(req: &Request, ctx: &Ctx) -> Reply {
             ),
             None => Response::error(404, "no such signal"),
         },
-        ["api", "modules"] => Response::json(200, &control::modules(ctx, c, &view)),
+        ["api", "modules"] => json_text(200, &tick(ctx, &view).modules),
         ["api", "modules", name] => match module(name) {
             Some(k) => Response::json(200, &control::detail(ctx, c, &view, k)),
             None => Response::error(404, "no such module"),
@@ -2390,9 +2660,14 @@ fn latest_trace(ctx: &Ctx, k: usize) -> Option<Rendered> {
     traces.get(&m.name).cloned()
 }
 
-fn event(stream: &mut Conn, name: &str, data: &Json) -> io::Result<()> {
-    let body = serde_json::to_string(data).unwrap_or_default();
-    write!(stream, "event: {name}\ndata: {body}\n\n")?;
+fn event(stream: &mut Conn, name: &str, data: &Sent) -> io::Result<()> {
+    match data {
+        Sent::Json(j) => {
+            let body = serde_json::to_string(j).unwrap_or_default();
+            write!(stream, "event: {name}\ndata: {body}\n\n")?;
+        }
+        Sent::Raw(body) => write!(stream, "event: {name}\ndata: {body}\n\n")?,
+    }
     stream.flush()
 }
 
@@ -2401,7 +2676,7 @@ fn event(stream: &mut Conn, name: &str, data: &Json) -> io::Result<()> {
 fn pump(
     stream: &mut Conn,
     ctx: &Ctx,
-    mut next: impl FnMut() -> Option<(&'static str, Json)>,
+    mut next: impl FnMut() -> Option<(&'static str, Sent)>,
 ) -> io::Result<()> {
     pump_many(stream, ctx, || next().into_iter().collect())
 }
@@ -2410,7 +2685,18 @@ fn pump(
 fn pump_many(
     stream: &mut Conn,
     ctx: &Ctx,
-    mut next: impl FnMut() -> Vec<(&'static str, Json)>,
+    next: impl FnMut() -> Vec<(&'static str, Sent)>,
+) -> io::Result<()> {
+    pump_paced(stream, ctx, next, || thread::sleep(ctx.cfg.stream_every))
+}
+
+/// [`pump_many`], with `pause` between two looks for something new (it
+/// returns early when there is, and must return within a stream period).
+fn pump_paced(
+    stream: &mut Conn,
+    ctx: &Ctx,
+    mut next: impl FnMut() -> Vec<(&'static str, Sent)>,
+    mut pause: impl FnMut(),
 ) -> io::Result<()> {
     http::start_stream(stream)?;
     stream.write_all(b"retry: 2000\n\n")?;
@@ -2428,40 +2714,59 @@ fn pump_many(
             stream.flush()?;
             quiet = Instant::now();
         }
-        thread::sleep(ctx.cfg.stream_every);
+        pause();
     }
     Ok(())
 }
 
+/// The least time between two `values` events, however often the scan
+/// publishes.
+const VALUES_GAP: Duration = Duration::from_millis(25);
+
+/// The values stream: the newest view, as soon as the scan has published
+/// it ([`Live::wait_newer`]; the scan only rings a bell), rendered once for
+/// all subscribers ([`tick`]). A stream that falls behind skips to the
+/// newest view, so its `seq` rises but may jump.
 fn value_stream(stream: &mut Conn, ctx: &Ctx) -> io::Result<()> {
-    let mut last = None;
     let mut agent = None;
-    pump(stream, ctx, || {
-        if let Some(c) = &ctx.chat {
-            let seq = c.status_seq();
-            if agent != Some(seq) {
-                agent = Some(seq);
-                return Some(("agent", c.status()));
+    let sent = std::cell::Cell::new(None::<u64>);
+    // The view the pause woke on, for the next look to use.
+    let woken = std::cell::RefCell::new(None::<Arc<View>>);
+    let mut woke = Instant::now();
+    pump_paced(
+        stream,
+        ctx,
+        || {
+            if let Some(c) = &ctx.chat {
+                let seq = c.status_seq();
+                if agent != Some(seq) {
+                    agent = Some(seq);
+                    return vec![("agent", c.status().into())];
+                }
             }
-        }
-        let view = ctx.box_.live.view();
-        if last == Some(view.seq) {
-            return None;
-        }
-        last = Some(view.seq);
-        let c = &*ctx.catalog();
-        Some((
-            "values",
-            json!({
-                "seq": view.seq,
-                "at_ms": u64::try_from(view.at.as_millis()).unwrap_or(u64::MAX),
-                "signals": forces::mark(ctx, render::signals(c, &view)),
-                "modules": control::modules(ctx, c, &view),
-                "outputs": view.outputs,
-                "forces": forces::list(ctx),
-            }),
-        ))
-    })
+            let view = woken.borrow_mut().take().unwrap_or_else(|| ctx.box_.live.view());
+            if sent.get() >= Some(view.seq) {
+                return Vec::new();
+            }
+            // What the tick says it is (it may be of a newer view).
+            let t = tick(ctx, &view);
+            if sent.get() >= Some(t.seq) {
+                return Vec::new();
+            }
+            sent.set(Some(t.seq));
+            vec![("values", Sent::Raw(Arc::clone(&t.event)))]
+        },
+        || {
+            if let Some(left) = VALUES_GAP.checked_sub(woke.elapsed()) {
+                thread::sleep(left);
+            }
+            // A bell missed in the instant a reader was between looking
+            // and sleeping costs one of these, not a period.
+            let every = ctx.cfg.stream_every.min(Duration::from_millis(100));
+            *woken.borrow_mut() = Some(ctx.box_.live.wait_newer(sent.get().unwrap_or(0), every));
+            woke = Instant::now();
+        },
+    )
 }
 
 fn trace_stream(stream: &mut Conn, ctx: &Ctx, k: usize) -> io::Result<()> {
@@ -2472,7 +2777,7 @@ fn trace_stream(stream: &mut Conn, ctx: &Ctx, k: usize) -> io::Result<()> {
             return None;
         }
         last = Some(scan);
-        Some(("trace", with_forces(ctx, &j)))
+        Some(("trace", with_forces(ctx, &j).into()))
     })
 }
 
@@ -2494,7 +2799,7 @@ fn all_traces_stream(stream: &mut Conn, ctx: &Ctx) -> io::Result<()> {
                 continue;
             }
             last.insert(name.clone(), scan);
-            out.push(("trace", with_forces(ctx, &j)));
+            out.push(("trace", with_forces(ctx, &j).into()));
         }
         out
     })

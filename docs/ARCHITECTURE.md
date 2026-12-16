@@ -1756,13 +1756,16 @@ and MCP (`POST /mcp`, below) (`api/`; contract in `tests/api.rs`). Endpoints are
   policy (below). A project deploy (`projects`, below) is an apply of
   the project's build, through the same path, by an engineer's session.
 - **The scan never waits on it.** The scheduler publishes a view (signal
-  values, module status and stats, `%Q`) at most every 100 ms with a
-  `try_lock`, dropping it if a reader holds the slot; the API reads only
+  values, module status and stats, `%Q`) every 100 ms on a fixed grid
+  with a `try_lock`, retried on the next scan if a reader holds the slot; the API reads only
   that, the catalog fixed at startup, the trace taps, and the snapshot
   store (its own SQLite connection, on API threads only). While the API
   runs the scan loop wakes at least every 100 ms to publish.
 - **Bounded.** Hand-rolled on `std::net` (no new crates; `serde_json`, already
-  in the workspace, for JSON): one request per connection, 32 at once (503
+  in the workspace, for JSON): one request per connection unless the client sends
+  `Connection: keep-alive` (then up to 100, 10 s idle; waiting connections do not
+  count toward the cap, but at most as many as the cap wait, so up to twice
+  the cap in threads, and one that sends its next request is not checked again), 32 at once (503
   beyond), 8 event streams, 16 KiB head, 64 headers, 1 MiB body,
   `Content-Length` only, 5 s for the whole request however slowly it
   arrives, 2 s for any write before a client is dropped, 10 min for an
@@ -2565,7 +2568,7 @@ in `relay_usage`; the box treats it as a label.
   fails (`relay_error`, the model API's `error`, a stream that ends without
   `relay_usage`, malformed events, a timeout) is discarded whole and none
   of its tools run; `refusal` runs nothing; a `max_tokens` turn's tool
-  calls are answered unrun. Retryable failures are retried (2 s doubling,
+  calls are answered unrun. Retryable failures are retried (2 s doubling, 0.4 s first when the request never reached the relay,
   jittered). Budgets per message: 24 model turns, 200k output tokens, 16
   tool calls per turn, 15 minutes; a spent budget leaves the tool results
   last, so the next message continues.

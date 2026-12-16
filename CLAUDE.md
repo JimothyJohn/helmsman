@@ -49,7 +49,11 @@ board). Branch flow and everything general is in ~/.claude/CLAUDE.md.
   safety comment. It reaches a binary only through helmsman-plc's
   `profinet-io` feature, which stays out of `default` until a real
   PROFINET device has passed the bench (TODO.md `mdrive-bringup`), as
-  `enip-io` did (2026-11-11).
+  `enip-io` did (2026-11-11). One named exception (Nick, 2026-12-13):
+  each node firmware's panic hook carries `#[unsafe(no_mangle)]` on
+  `custom_halt` (crates/helmsman-node-p4 and crates/helmsman-node
+  `src/lib.rs`), a linker name the panic library requires. That one
+  attribute and nothing else; no `unsafe` block or other attribute.
 - **Test helpers that start the binary** (`plc()` in tests/bin.rs and its
   copies) pass `--opcua off`; a subcommand (`account`, `bundle`) must be the
   first argument, so those helpers build a bare `Command`. A box a test

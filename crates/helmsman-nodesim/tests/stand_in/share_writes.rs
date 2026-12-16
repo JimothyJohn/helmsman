@@ -1264,37 +1264,113 @@ fn turned_away(r: &Reply, what: &str) {
     refused(r, 403, what);
 }
 
-/// A Stop from another page with no token is 403 and the program runs
-/// on; with Helmsman's header, the token, or no `Origin` it stops.
+/// The page that may control the Skipper in these tests, as its list
+/// holds it (docs/EDGE.md, "Pages that may control the Skipper without
+/// sign-in").
+const OURS: &str = "http://helmsman.example:8081";
+
+/// Pages with Helmsman's header that are not [`OURS`]: another site, a
+/// file or a sandbox (`null`), and one that also carries a token that is
+/// not the Skipper's.
+const OTHER_PAGES: [&str; 4] = [
+    "Origin: http://evil.example\r\nX-Helmsman-Request: 1\r\n",
+    "Origin: null\r\nx-helmsman-request: 1\r\n",
+    "ORIGIN: http://evil.example\r\nX-HELMSMAN-REQUEST: 1\r\n",
+    "Origin: http://evil.example\r\nAuthorization: Bearer wrong\r\nX-Helmsman-Request: 1\r\n",
+];
+
+/// docs/EDGE.md, the refusals for a page the list does not let through:
+/// 403, says nothing was changed, never shows the token.
+#[track_caller]
+fn not_let_through(r: &Reply, what: &str) -> String {
+    assert_eq!(r.status, 403, "{what}: {}", r.text());
+    let e = r.json()["error"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{what}: no error text in {}", r.text()))
+        .to_string();
+    assert!(e.contains(END), "{what}: {e:?}");
+    assert!(!e.contains(TOKEN), "{what}: {e:?}");
+    e
+}
+
+/// A Stop from another page with no token and no header is 403 and the
+/// program runs on. With Helmsman's header it stops the program from any
+/// page, listed or not, and with an empty list or [`OURS`] listed alike
+/// (docs/EDGE.md: the Stop is open, the list guards the value writes);
+/// the token, or no `Origin`, stops it either way.
 #[test]
 fn a_tokenless_stop_from_another_page_is_turned_away_and_the_program_runs_on() {
     let sim = fill().start_running();
+    assert_eq!(
+        sim.get("/api/settings")["pages"],
+        json!([]),
+        "a fresh list is empty"
+    );
+    let runs_on = |what: &str| {
+        let before = sim.scans();
+        sim.wait_scans(10);
+        let s = sim.state();
+        assert_eq!(s["run"], "running", "{what}: {s}");
+        assert!(sim.scans() >= before + 10, "{what}: it scans on");
+        assert_eq!(sim.stopped(), Value::Null, "{what}: no stop recorded");
+    };
+    let stops = |head: &str| {
+        let r = send(&sim, "POST", "/api/modules/fill/stop", head, "");
+        assert_eq!(r.status, 200, "{head:?}: {}", r.text());
+        sim.wait_run("stopped");
+        sim.run("fill");
+    };
     for head in FOREIGN {
         for name in ["fill", "nobody"] {
             let r = send(&sim, "POST", &format!("/api/modules/{name}/stop"), head, "");
             turned_away(&r, &format!("stop {name} with {head:?}"));
         }
     }
-    let before = sim.scans();
-    sim.wait_scans(10);
-    let s = sim.state();
-    assert_eq!(s["run"], "running", "{s}");
-    assert!(sim.scans() >= before + 10, "it scans on");
-    assert_eq!(sim.stopped(), Value::Null, "no stop recorded");
-
+    runs_on("without the header");
+    let ours = format!("Origin: {OURS}\r\nX-Helmsman-Request: 1\r\n");
+    let with_header = |when: &str| {
+        // Whatever name is sent, as an open Stop already is.
+        for head in OTHER_PAGES.iter().copied().chain([ours.as_str()]) {
+            for name in ["fill", "nobody"] {
+                let r = send(&sim, "POST", &format!("/api/modules/{name}/stop"), head, "");
+                assert_eq!(r.status, 200, "{when}: {name} with {head:?}: {}", r.text());
+                sim.wait_run("stopped");
+                sim.run("fill");
+                sim.wait_run("running");
+            }
+        }
+    };
+    with_header("empty list");
     for head in [
-        "Origin: http://evil.example\r\nX-Helmsman-Request: 1\r\n",
-        "Origin: null\r\nx-helmsman-request: 1\r\n",
-        "ORIGIN: http://evil.example\r\nX-HELMSMAN-REQUEST: 1\r\n",
         "Origin: http://evil.example\r\nAuthorization: Bearer tok-7f3a91c2\r\n",
-        "Origin: http://evil.example\r\nAuthorization: Bearer wrong\r\nX-Helmsman-Request: 1\r\n",
         "",
         "Authorization: Bearer wrong\r\n",
     ] {
+        stops(head);
+    }
+
+    assert_eq!(sim.list_pages(&[OURS]), json!([OURS]));
+    sim.run("fill");
+    for head in FOREIGN
+        .iter()
+        .chain(["Origin: http://helmsman.example:8081\r\n"].iter())
+    {
+        if head.contains("Authorization") {
+            continue;
+        }
         let r = send(&sim, "POST", "/api/modules/fill/stop", head, "");
-        assert_eq!(r.status, 200, "{head:?}: {}", r.text());
-        sim.wait_run("stopped");
-        sim.run("fill");
+        assert_eq!(r.status, 403, "listed {OURS}: {head:?}: {}", r.text());
+    }
+    runs_on("no header, with our page listed");
+    with_header("our page listed");
+    for head in [
+        "ORIGIN: HTTP://HELMSMAN.EXAMPLE:8081\r\nX-HELMSMAN-REQUEST: 1\r\n",
+        "Origin: http://helmsman.example:8081\r\nAuthorization: Bearer wrong\r\nX-Helmsman-Request: 1\r\n",
+        "Origin: http://evil.example\r\nAuthorization: Bearer tok-7f3a91c2\r\n",
+        "",
+        "Authorization: Bearer wrong\r\n",
+    ] {
+        stops(head);
     }
 }
 
@@ -1322,8 +1398,10 @@ fn run_and_restart_from_a_page_still_take_the_token() {
 
 /// A write from another page with no token is 403 and writes nothing,
 /// to an open value or a locked one, with a body that would be taken or
-/// not, to a name that is shared or not. Helmsman's header or the token
-/// lets it through to the guards a write always meets.
+/// not, to a name that is shared or not; so is one with Helmsman's header
+/// while the list is empty, or from a page not on it. Helmsman's header
+/// from a listed page, or the token from any page, lets it through to the
+/// guards a write always meets.
 #[test]
 fn a_tokenless_write_from_another_page_is_turned_away() {
     let sim = fill().start_running();
@@ -1351,8 +1429,40 @@ fn a_tokenless_write_from_another_page_is_turned_away() {
         }
     }
     as_set_up(&sim, "after the writes from another page");
+    let ours = format!("Origin: {OURS}\r\nX-Helmsman-Request: 1\r\n");
+    let other_pages = || OTHER_PAGES.iter().copied().chain([ours.as_str()]);
+    for head in other_pages() {
+        for (name, body) in [
+            ("fill_weight", value(130)),
+            ("run_cmd", value(true)),
+            ("recipe", value(9)),
+        ] {
+            not_let_through(
+                &put_auth(&sim, name, &body, head),
+                &format!("empty list: {name} {body} {head:?}"),
+            );
+        }
+    }
+    as_set_up(&sim, "after the writes with an empty list");
 
-    let page = "Origin: http://evil.example\r\nX-Helmsman-Request: 1\r\n";
+    assert_eq!(sim.list_pages(&[OURS]), json!([OURS]));
+    sim.run("fill");
+    set_up(&sim);
+    for head in OTHER_PAGES {
+        for (name, body) in [("fill_weight", value(130)), ("run_cmd", value(true))] {
+            not_let_through(
+                &put_auth(&sim, name, &body, head),
+                &format!("listed {OURS}: {name} {body} {head:?}"),
+            );
+        }
+    }
+    turned_away(
+        &put_auth(&sim, "fill_weight", &value(130), &format!("Origin: {OURS}\r\n")),
+        "our page without the header",
+    );
+    as_set_up(&sim, "after the writes from pages not listed");
+
+    let page = ours.as_str();
     written(&put_auth(&sim, "fill_weight", &value(130), page), "fill_weight");
     wait_held(&sim, "level", 260.0);
     refused(
@@ -1403,6 +1513,215 @@ fn reads_and_preflights_from_a_page_are_answered() {
             .unwrap_or("")
             .to_lowercase();
         assert!(allowed.contains("x-helmsman-request"), "{}", r.head);
+    }
+}
+
+// ------------------------------------- the pages that may control it
+
+/// `PUT /api/settings` with `body` and `auth` as written.
+#[track_caller]
+fn put_settings(sim: &Sim, auth: &str, body: &str) -> Reply {
+    send(sim, "PUT", "/api/settings", auth, body)
+}
+
+/// The page's form, `fields` as a browser encodes them.
+#[track_caller]
+fn post_form(sim: &Sim, fields: &str) -> Reply {
+    sim.ask(
+        "POST",
+        "/settings",
+        None,
+        Some("application/x-www-form-urlencoded"),
+        fields,
+    )
+}
+
+/// The list as `GET /api/settings` reads it.
+#[track_caller]
+fn pages(sim: &Sim) -> Value {
+    sim.get("/api/settings")["pages"].clone()
+}
+
+fn refused_list_saves(sim: &Sim, auth: &str) {
+    for (head, body, status) in [
+        ("", json!({ "pages": ["https://evil.example"] }), 401),
+        (
+            "Authorization: Bearer wrong\r\n",
+            json!({ "pages": ["https://evil.example"] }),
+            401,
+        ),
+        (
+            "Origin: https://evil.example\r\nX-Helmsman-Request: 1\r\n",
+            json!({ "pages": ["https://evil.example"] }),
+            401,
+        ),
+        (
+            auth,
+            json!({ "pages": ["http://a", "http://b", "http://c", "http://d", "http://e"] }),
+            422,
+        ),
+        (auth, json!({ "pages": ["null"] }), 422),
+        (auth, json!({ "pages": ["file:///hmi.html"] }), 422),
+        (auth, json!({ "pages": ["http://user@hmi.example"] }), 422),
+        (auth, json!({ "pages": ["http://hmi.example:65536"] }), 422),
+        (
+            auth,
+            json!({ "pages": [format!("https://{}", "a".repeat(80))] }),
+            422,
+        ),
+    ] {
+        let r = put_settings(sim, head, &body.to_string());
+        assert_eq!(r.status, status, "{head:?} {body}: {}", r.text());
+        if status == 422 {
+            let e = r.json()["error"].as_str().unwrap_or_default().to_string();
+            assert!(e.starts_with("pages: "), "{body}: {e:?}");
+        }
+    }
+}
+
+/// docs/EDGE.md: the list is set with `PUT /api/settings` and the token,
+/// or on the Skipper's own page, one address a line; each address is kept
+/// as the browser names it in `Origin`; what it cannot hold is 422 and
+/// saves nothing; without the token nothing is saved; a save restarts the
+/// Skipper, and the list survives a power cut.
+#[test]
+fn the_list_is_set_with_the_token_read_back_as_a_browser_names_each_page_and_kept() {
+    let sim = fill().start();
+    assert_eq!(pages(&sim), json!([]));
+    let auth = format!("Authorization: Bearer {TOKEN}\r\n");
+    let boots = sim.boots();
+    refused_list_saves(&sim, &auth);
+    assert_eq!(sim.boots(), boots, "nothing refused restarted it");
+    assert_eq!(pages(&sim), json!([]), "nothing refused was saved");
+
+    let listed = sim.list_pages(&[
+        "HTTPS://HMI.Example:443/monitor/?x=1#y",
+        "http://192.168.3.10:8081/",
+        "https://hmi.example",
+        "http://[::1]:80",
+    ]);
+    assert_eq!(
+        listed,
+        json!(["https://hmi.example", "http://192.168.3.10:8081", "http://[::1]"])
+    );
+    assert_eq!(sim.boots(), boots + 1, "one save, one restart");
+    sim.power_cycle();
+    assert_eq!(pages(&sim), listed, "kept through a power cut");
+
+    // The page's form: one a line, CRLF as a browser sends a textarea,
+    // blank lines and space ignored; without the current token, nothing.
+    let lines = "pages=%0D%0Ahttp%3A%2F%2FHelmsman.Example%3A8081%2Fhmi%0D%0A%0D%0A++https%3A%2F%2Fhmi.example%3A443++%0D%0A";
+    let boots = sim.boots();
+    for fields in [
+        lines.to_string(),
+        format!("{lines}&auth=wrong"),
+        format!("{lines}&auth="),
+    ] {
+        let r = post_form(&sim, &fields);
+        assert_eq!(r.status, 401, "{fields}: {}", r.text());
+    }
+    let r = post_form(&sim, &format!("{lines}&auth={TOKEN}%0D%0Anull"));
+    assert_eq!(r.status, 401, "a token with more after it is not the token");
+    let r = post_form(&sim, &format!("pages=https%3A%2F%2Fa%0D%0Anull&auth={TOKEN}"));
+    assert_eq!(r.status, 422, "{}", r.text());
+    assert!(
+        r.text().contains("&quot;null&quot;"),
+        "names the line: {}",
+        r.text()
+    );
+    assert_eq!(sim.boots(), boots, "nothing refused restarted it");
+    assert_eq!(pages(&sim), listed, "nothing refused was saved");
+
+    let r = post_form(&sim, &format!("{lines}&auth={TOKEN}"));
+    assert_eq!(r.status, 303, "{}", r.text());
+    sim.wait_boot(boots + 1);
+    assert_eq!(pages(&sim), json!([OURS, "https://hmi.example"]));
+    let page = sim.ask("GET", "/settings", None, None, "").text();
+    assert!(
+        page.contains(&format!("{OURS}\nhttps://hmi.example"))
+            || page.contains(&format!("{OURS}\r\nhttps://hmi.example")),
+        "the page shows the list, one a line: {page}"
+    );
+    assert!(!page.contains(TOKEN), "{page}");
+
+    // A save that leaves the list out keeps it; an empty field empties it.
+    let r = put_settings(&sim, &auth, r#"{"name":"press-5"}"#);
+    assert_eq!(r.status, 200, "{}", r.text());
+    sim.wait_boot(boots + 2);
+    assert_eq!(pages(&sim), json!([OURS, "https://hmi.example"]));
+    let r = post_form(&sim, &format!("pages=&auth={TOKEN}"));
+    assert_eq!(r.status, 303, "{}", r.text());
+    sim.wait_boot(boots + 3);
+    assert_eq!(pages(&sim), json!([]));
+    assert_eq!(sim.boots(), boots + 3, "one restart a save, none for a refusal");
+}
+
+/// With pages listed, no value write a page that is not on the list
+/// sends with no token changes anything: the program runs on, every
+/// value holds, and the write log has no entry for it. A page on the
+/// list, its address written as a browser might (case, the scheme's own
+/// port), may. The Stop is open: one from a page not on the list, with
+/// Helmsman's header, stops the program (docs/EDGE.md).
+#[test]
+fn a_page_not_on_the_list_changes_nothing_and_a_listed_one_may() {
+    let sim = fill().start();
+    assert_eq!(
+        sim.list_pages(&[OURS, "https://hmi.example"]),
+        json!([OURS, "https://hmi.example"])
+    );
+    sim.run("fill");
+    set_up(&sim);
+    let logged = log(&sim).len();
+    for origin in [
+        // The other scheme of a listed page, both ways.
+        "https://helmsman.example:8081",
+        "http://hmi.example",
+        // Another port, none, the scheme's own of the other scheme.
+        "http://helmsman.example",
+        "http://helmsman.example:8082",
+        "https://hmi.example:80",
+        // Names that start or end like a listed one.
+        "http://helmsman.example.evil.example:8081",
+        "https://hmi.example.evil.example",
+        "https://evilhmi.example",
+        "https://hmi.exampl",
+        // Not a page's address.
+        "null",
+        "",
+        "file://",
+        "https://user@hmi.example",
+        "https://hmi.example:0",
+    ] {
+        for auth in ["", "Authorization: Bearer junk\r\n", "Authorization: Bearer \r\n"] {
+            let head = format!("Origin: {origin}\r\n{auth}X-Helmsman-Request: 1\r\n");
+            for (name, body) in [("fill_weight", value(130)), ("run_cmd", value(true))] {
+                not_let_through(&put_auth(&sim, name, &body, &head), &format!("{name} {head:?}"));
+            }
+        }
+    }
+    as_set_up(&sim, "after the requests from pages not on the list");
+    let s = sim.state();
+    assert_eq!(s["run"], "running", "{s}");
+    assert_eq!(sim.stopped(), Value::Null, "no stop recorded");
+    assert_eq!(log(&sim).len(), logged, "none of them is in the write log");
+
+    // The listed pages, as a browser or a person might write them.
+    for (origin, v, level) in [
+        ("HTTPS://HMI.EXAMPLE:443", 130, 260.0),
+        ("https://Hmi.Example", 135, 270.0),
+        ("HTTP://HELMSMAN.EXAMPLE:8081", 140, 280.0),
+    ] {
+        let head = format!("Origin: {origin}\r\nX-Helmsman-Request: 1\r\n");
+        written(&put_auth(&sim, "fill_weight", &value(v), &head), "fill_weight");
+        wait_held(&sim, "level", level);
+    }
+    assert_eq!(log(&sim).len(), logged + 3, "each write is logged");
+    for origin in ["HTTPS://hmi.example:443", "http://evil.example", "null"] {
+        let head = format!("Origin: {origin}\r\nX-Helmsman-Request: 1\r\n");
+        let r = send(&sim, "POST", "/api/modules/fill/stop", &head, "");
+        assert_eq!(r.status, 200, "{origin}: {}", r.text());
+        sim.wait_run("stopped");
+        sim.run("fill");
     }
 }
 

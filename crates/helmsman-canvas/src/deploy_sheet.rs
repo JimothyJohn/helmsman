@@ -743,6 +743,9 @@ fn body(ui: &mut egui::Ui, chrome: &mut Chrome, sheet: &Sheet, c: &mut Context<'
         let r = ui
             .allocate_ui(size, |ui| {
                 ui.set_min_size(size);
+                // The main diagram is drawn under this sheet: the sheet's
+                // has no find, or the two would share a box.
+                v.find_off = true;
                 v.canvas(ui, None);
             })
             .response;

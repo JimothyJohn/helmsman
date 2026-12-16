@@ -959,7 +959,7 @@ out run    bool drive out:0.0
 
 The `drive` line is the MDrive's connection from docs/devices/novanta-mdrive.md
 (assemblies 100 and 112, the 4-byte run/idle header on O->T) written without
-an EDS. The E1213's own line is `profile=moxa-e1213`; docs/devices/moxa-iologik-e1213.md
+an EDS. The E1213's own line is `profile=moxa-e1213`; its channels are checked: a point on `di:12` or `do:8` or later, or a `profile=` that names nothing built in, is refused by name before anything is sent (the page, the box and the node each refuse it, in their own words); docs/devices/moxa-iologik-e1213.md
 holds what the unit allows (one Class 1 connection of either kind, so the E1213
 is on Modbus or on EtherNet/IP in a map, not both). The protocol claims are the
 ones the box's drivers already cite in docs/SOURCES.md (the Modbus Application
@@ -1417,23 +1417,99 @@ held and read when it runs.
 
 `POST /api/modules/{name}/stop` needs no token either: anyone who can
 reach the Skipper can stop the machine (Nick, 2026-12-13: Stop open, Run
-guarded). `run` and `restart` take the token as before. A Stop is saved
+guarded), from any web page that sends Helmsman's header (below), listed
+or not. `run` and `restart` take the token as before. A Stop is saved
 and survives a restart ("A Stop survives any restart"), so a machine
 somebody stopped stays stopped until the engineer runs it.
 A Stop also calls off a Run, a Restart or a first deploy that is still
 under way, as it always has; now anyone can send it.
 
-A request with no token that a browser sends from a web page (it names
-the page's `Origin`) is acted on only when it carries the header
+A request with no valid token that a browser sends from a web page (it
+names the page's `Origin`) is acted on only when it carries the header
 Helmsman's own page sends, `X-Helmsman-Request: 1`; without it the answer
 is 403 and nothing is changed. The header counts whatever its value.
 The Skipper answers so before it reads the name or the body, and such a
 request is not in the write log, which lists only requests that reached
-a shared value. That turns away a form or a link on some other page. It does not turn away a page written to send the header: the
-Skipper answers every origin's preflight, because the page that shows it
-is served from elsewhere. Which pages may send an open write is card
-`skipper-open-writes-from-pages`. A panel or a script that is no browser
-sends no `Origin` and needs no header.
+a shared value. That turns away a form or a link on some other page. A
+panel or a script that is no browser sends no `Origin` and needs no
+header.
+
+**Pages that may control the Skipper without sign-in** (Nick, 2026-12-13,
+card `skipper-open-writes-from-pages`). The header alone does not turn
+away a page written to send it, so the Skipper keeps a list of the web
+pages that may change an open shared value with no token, in its
+settings. A `PUT /api/registers/{name}` with no valid token that a
+browser sends is acted on only when the page's `Origin` is on that list
+and the request carries the header; any other page gets 403 and nothing
+is changed. Nothing else moves: the Stop stays open to every page that
+sends the header (a page that may stop the machine is no harm, and the
+Monitor on an unlisted page must still be able to), a request with the
+token is acted on from any page, a request with no `Origin` (a Modbus
+master, a panel, a script) is not asked, and the reads stay open from
+every page.
+
+- **An empty list means no web page may.** A fresh Skipper, and one
+  whose settings were written before the list existed, has an empty list,
+  so from a browser an open value write needs the token until an
+  engineer names a page. A page in a browser is the one way a person can
+  be made to send a request without knowing it, so the list starts
+  closed. Stored list bytes this firmware cannot read as a list are read
+  as an empty one, and the rest of the settings (the token too) stand.
+- **Where it is set.** The Skipper's own page, field "Pages that may
+  control this Skipper without sign-in", one address a line, saved with
+  the other settings (the current token is needed, and the Skipper
+  restarts, as for any settings save); or `PUT /api/settings` with the
+  token and `"pages": ["https://192.168.3.10:8081", ...]`. `GET
+  /api/settings` lists it as `pages`.
+- **What an entry is.** A page's address as the browser names it in
+  `Origin`: `http://` or `https://`, the host in lower case, and the port
+  when it is not the scheme's own (`https://box:443` is kept as
+  `https://box`). A whole page address may be given; what follows the
+  host is dropped. A user name, another scheme and `null` (a page opened
+  from a file, or a sandboxed one) are refused with 422, and a page named
+  twice is kept once.
+- **Limits.** Up to 4 pages, 85 characters of addresses in all: about
+  three addresses like `https://192.168.33.100:8081`, four only when they
+  are shorter. A save over either limit is refused with 422 "pages: up to
+  4 pages, 85 characters in all (about three addresses like
+  https://192.168.33.100:8081)". The list lives in bytes of the settings
+  record that were reserved and written as zeros, so the record keeps its
+  size and layout version, and an older firmware reads a newer record (it
+  ignores the list).
+- **The refusals** (403, the body's `error`). TOKEN is "it carried no
+  token", or "the token it carried is not this Skipper's" when it carried
+  a wrong one; ORIGIN is the request's `Origin` as the list would hold
+  it:
+  - the list is empty: "the web page at ORIGIN may not control this
+    Skipper without sign-in, and TOKEN: no page is on the Skipper's list
+    of pages that may, so it did not act on this request. Nothing was
+    changed. To control the Skipper from that page without signing in,
+    add its address on the Skipper's own page under "Pages that may
+    control this Skipper without sign-in"; or sign in with the Skipper's
+    token.";
+  - the page is not on it: "the web page at ORIGIN is not on this
+    Skipper's list of pages that may control it without sign-in, and
+    TOKEN, so it did not act on this request. Nothing was changed." and
+    the same last sentence;
+  - an `Origin` that is no page's address (`null`): "this request came
+    from a web page whose address the Skipper cannot check (a page opened
+    from a file, or one in a sandbox), and TOKEN, so the Skipper did not
+    act on it. Nothing was changed. Open the page from its http:// or
+    https:// address, or sign in with the Skipper's token.";
+  - no `X-Helmsman-Request` (a Stop too): "this request came from a web
+    page that is not Helmsman's, and TOKEN, so the Skipper did not act on
+    it. Nothing was changed.", whatever the list says.
+
+  Like the header's refusal, these come before the name or the body is
+  read and are not in the write log.
+- **Preflights are answered for every origin, as before.** A preflight
+  carries no token, so the Skipper cannot tell from it whether the write
+  that follows is an engineer's (any page, with the token) or a tokenless
+  one; refusing the preflight would refuse the engineer too. The write
+  itself is refused, before anything is changed.
+
+**Not built yet:** a box or the Editor that programs a Skipper does not
+add its own page to the list; the engineer adds it on the Skipper's page.
 
 **The write log.** Every Modbus write request the Skipper answers goes
 into a list it keeps, refused or written (FC 5, 6, 15 and 16, and FC 22
@@ -1636,6 +1712,8 @@ became of the zeros: `answered` (the device answered the write), `sent`
 (EtherNet/IP: sent, with no answer to prove it arrived), `not_sent`,
 `link_down` or `no_outputs`. A Stop is never refused and never waits behind a start.
 
+decided: keep the reply after the flash write (2026-12-15, session bf5e6fea): outputs are zeroed before it; the page can show Stopped from the values stream
+
 **Why it is stopped.** `GET /api/node` has `stopped: {"why", "saved"}`, or
 null while the program runs. `why` is one of `asked` (Stop was pressed),
 `fault`, `unexpected_restart` (it was running when the node restarted),
@@ -1688,12 +1766,32 @@ and the other unreadable. A deploy with a new list, or a list save, then
 says the new record is stored and loads at the next restart, instead of
 that nothing changed. The program in memory stays stopped on the list it
 was running with. A plain deploy before the restart is written beside that
-list, never beside the stored one, and so replaces the stored record. A
-list save before the restart is refused before anything else happens: it
-changes nothing and stops nothing, and the reply says that what is stored
-differs from what runs, to restart the node and then save the list. The
-same holds after a plain deploy whose write failed that way, once the
-program before it is loaded again.
+list, never beside the stored one, and so replaces the stored record.
+
+**A list save needs flash to hold the loaded program.** The node keeps no
+flag for this; it looks. A list save is taken only when the program stored
+in flash is the program that is loaded (same name and source) and flash
+holds it on the list this boot started with. A record with no
+program in it only has to hold that list. Otherwise nothing is written and nothing
+is changed, the program is not stopped, and the reply says the stored
+program is not the one the node is running, since a deploy did not fit or
+a save could not be confirmed, and to deploy a program that fits, or
+restart the node, then save the list again. That covers a deploy that ran
+but was too big to keep (the older program is still stored, on the older
+list), a write that landed in one copy only, and any path added later,
+because the rule reads flash and what runs, not a record of how they
+parted. If the same refusal comes after the program was already stopped
+(flash changed between the check and the write), the reply says so.
+
+A stored list that does not read, or a stored program that did not compile
+at this boot, is let through: nothing is loaded and flash still holds what
+was last saved, so a list that works is how the node comes back. Nothing
+loaded for any other reason (a deploy that did not fit and left nothing
+running) is refused, since flash then holds the older program. A write repeated
+because its read-back was uncertain is not judged again (the node tracks
+which request's first write passed); a first write of an unchanged list is.
+While another task holds the store, a list save is answered busy at once:
+nothing was changed or stopped.
 
 **A stored program that cannot be read** (neither flash copy reads, and
 they are not blank) is never written over by anything but a deploy. A Stop

@@ -960,7 +960,14 @@ pub(super) fn apply(req: &Request, ctx: &Ctx, target_ref: Target<'_>) -> Respons
         }
     }
     let defaults = &appr.plant.defaults;
-    let (old, new) = match (compile_set(&running, defaults), compile_set(&target, defaults)) {
+    // The running set compiled when it landed (or at the last deploy),
+    // and a compile is deterministic in the set and the defaults: its
+    // module names are kept, so only the target is compiled again.
+    let kept = ctx.running_names(running.id(), defaults);
+    let (before, new) = match (
+        kept.map_or_else(|| compile_set(&running, defaults).map(|o| carry::names(&o)), Ok),
+        compile_set(&target, defaults),
+    ) {
         (Ok(o), Ok(n)) => (o, n),
         (_, Err(e)) | (Err(e), _) => {
             return refuse(
@@ -990,8 +997,8 @@ pub(super) fn apply(req: &Request, ctx: &Ctx, target_ref: Target<'_>) -> Respons
     };
     let loaded_drivers = layout.as_ref().map(|l| l.drivers.clone());
     // What the swap does to state is told against these (`carry`).
-    let before = carry::names(&old);
     let after: Vec<String> = new.iter().map(|m| m.name.clone()).collect();
+    let landed_names = carry::names(&new);
     if let Some(l) = &layout {
         let fits = crate::Runtime::with_signals(appr.plant.i_len, appr.plant.q_len, new.clone(), &l.table);
         if let Err(errs) = fits {
@@ -1072,7 +1079,11 @@ pub(super) fn apply(req: &Request, ctx: &Ctx, target_ref: Target<'_>) -> Respons
         }
     };
     if let Err(e) = committed {
-        let back = swap_back(appr, ctx, old, &running, &running_drivers, reloaded.is_some());
+        // Only a refused commit needs the running modules again, so they
+        // are compiled here and not on every deploy.
+        let back = compile_set(&running, defaults)
+            .map_err(|e| e.join("; "))
+            .and_then(|old| swap_back(appr, ctx, old, &running, &running_drivers, reloaded.is_some()));
         let undone = match &back {
             Ok(()) => "the running box was swapped back".to_string(),
             Err(e) => format!("SWAPPING BACK FAILED ({e}): the box runs the new change set uncommitted"),
@@ -1091,7 +1102,9 @@ pub(super) fn apply(req: &Request, ctx: &Ctx, target_ref: Target<'_>) -> Respons
         // The running map, its drivers and the running project change as
         // one for whoever reads them together.
         let _view = ctx.view.write().unwrap_or_else(PoisonError::into_inner);
+        let landed_id = target.id();
         ctx.set_running(target, catalog);
+        ctx.keep_running_names(landed_id, *defaults, landed_names);
         if let Some(d) = loaded_drivers {
             ctx.set_running_drivers(d);
         }

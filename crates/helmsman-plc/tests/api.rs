@@ -1289,6 +1289,86 @@ fn a_slowloris_client_is_cut_off_at_the_deadline_and_cannot_starve_others() {
     Bench::wait("a free worker", || get(b.addr, "/api").status == 200);
 }
 
+/// Keep-alive (`perf/box-api`): a connection that sits idle between requests
+/// takes no worker, a connection in the middle of a request does.
+#[test]
+fn idle_keep_alive_connections_take_no_worker_but_working_ones_still_hit_the_cap() {
+    let b = Bench::with(Setup {
+        limits: Limits {
+            deadline: Duration::from_secs(3),
+            workers: 3,
+            ..Limits::default()
+        },
+        ..Setup::default()
+    });
+    let ka = format!(
+        "GET /api HTTP/1.1\r\nHost: box\r\nAuthorization: {}\r\nConnection: keep-alive\r\n\r\n",
+        bearer()
+    );
+    let read_one = |s: &mut TcpStream| -> Option<Resp> {
+        s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 4096];
+        loop {
+            if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                let r = parse(&buf);
+                let len: usize = r
+                    .header("content-length")
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(0);
+                if buf.len() >= i + 4 + len {
+                    return Some(r);
+                }
+            }
+            match s.read(&mut chunk) {
+                Ok(0) | Err(_) => return None,
+                Ok(n) => buf.extend_from_slice(&chunk[..n]),
+            }
+        }
+    };
+    // More idle connections than workers.
+    let mut idle = Vec::new();
+    for n in 0..3 {
+        let mut s = TcpStream::connect(b.addr).unwrap();
+        s.write_all(ka.as_bytes()).unwrap();
+        let r = read_one(&mut s).unwrap_or_else(|| panic!("connection {n}: no answer"));
+        assert_eq!(r.status, 200, "connection {n}: {r:?}");
+        assert!(
+            r.header("connection")
+                .is_some_and(|v| v.to_ascii_lowercase().contains("keep-alive")),
+            "connection {n} was not kept: {}",
+            r.head
+        );
+        idle.push(s);
+    }
+    // They hold the cap's worth of workers if they counted: a new client is still served.
+    let r = get(b.addr, "/api");
+    assert_eq!(r.status, 200, "idle connections took the workers: {r:?}");
+    for (n, s) in idle.iter_mut().enumerate() {
+        s.write_all(ka.as_bytes()).unwrap();
+        let r = read_one(s).unwrap_or_else(|| panic!("idle connection {n} was dropped"));
+        assert_eq!(r.status, 200, "idle connection {n}");
+    }
+    // Connections in the middle of a request still take workers: three
+    // dribblers fill the cap and the next client is told so.
+    let dribblers: Vec<TcpStream> = (0..3)
+        .map(|_| {
+            let mut s = TcpStream::connect(b.addr).unwrap();
+            s.write_all(b"GET /api HTTP/1.1\r\nX-Slow: ").unwrap();
+            s
+        })
+        .collect();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut status = 0;
+    while Instant::now() < deadline && status != 503 {
+        status = get(b.addr, "/api").status;
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(status, 503, "a box with every worker working must answer 503");
+    drop(dribblers);
+    Bench::wait("a free worker", || get(b.addr, "/api").status == 200);
+}
+
 /// A refusal sent while the client is still sending must reach it. A
 /// socket closed with bytes unread, or one that gets bytes after it
 /// closed, answers with a reset, and a reset throws away what the client

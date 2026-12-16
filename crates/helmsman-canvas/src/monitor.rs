@@ -958,16 +958,26 @@ impl Monitor {
                         // question (Nick, 2026-12-05).
                         if top_level {
                             verdict_at = ui.cursor().top() - start;
+                            // Under Controls, the rows that come and go
+                            // keep their room, so they do not slide.
+                            let room = if health.simulated
+                                || !self.controls.as_ref().is_some_and(crate::hmi::Hmi::any)
+                            {
+                                Vec::new()
+                            } else {
+                                crate::monitor_health::kept_room()
+                            };
                             monitor_view::verdict(
                                 ui,
                                 &health,
+                                &room,
                                 trouble.is_some(),
                                 &mut self.issues_open,
                                 k,
                                 chrome,
                             );
                             ui.add_space(12.0 * k);
-                            monitor_view::cards(ui, &health.cards, k, chrome);
+                            monitor_view::cards(ui, &health.cards, !room.is_empty(), k, chrome);
                         }
                         // What someone here may change, over what is
                         // only watched.

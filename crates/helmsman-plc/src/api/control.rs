@@ -17,8 +17,11 @@
 //! stopped, and the box restarting starts every module running. Reads
 //! show it: `state: "stopped"` with `stopped_by` and `stopped_at` on the
 //! module (`/api/modules`, `/api/modules/{name}`, the values stream).
+//! The reply waits for the scan's next published view, so a read sent
+//! after it shows the change ([`seen_by_reads`]).
 
 use std::collections::BTreeMap;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value as Json, json};
 
@@ -133,7 +136,31 @@ pub(super) fn act(
     } else {
         stops.remove(name);
     }
+    drop(stops);
+    seen_by_reads(ctx);
     Ok((status, at))
+}
+
+/// The longest a control's reply waits for the reads to show it.
+const SEEN_WITHIN: Duration = Duration::from_millis(500);
+
+/// Waits (this request's thread only; the scan thread is never held) for
+/// the first view published after a control the scan thread has taken,
+/// so every read sent after the reply shows it. The reply comes the
+/// moment the control is taken, but the reads answer from the view the
+/// scan publishes every [`super::PUBLISH_EVERY`]: a list read right after
+/// a Stop's reply could still say running. Every view published after
+/// the one current now was built after the control.
+fn seen_by_reads(ctx: &Ctx) {
+    let live = &ctx.box_.live;
+    let seen = live.view().seq;
+    // Nothing published yet: no scan feeds this box's reads to wait for.
+    if seen == 0 {
+        return;
+    }
+    let end = Instant::now() + SEEN_WITHIN;
+    // Short waits: a bell missed between a look and the sleep costs one.
+    while live.wait_newer(seen, Duration::from_millis(20)).seq <= seen && Instant::now() < end {}
 }
 
 /// `module` (one rendered module: `name`, `status.state`) with who
