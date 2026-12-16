@@ -140,7 +140,20 @@ impl Harness {
     }
 
     fn press(&mut self, key: &str) {
-        let at = if key.starts_with("tile ") || key.starts_with("outputs ") {
+        let at = if key.starts_with("popup ") {
+            // The notice sits under the Controls: scroll to it, and wait
+            // for the scroll to come to rest before pressing.
+            let mut at = self.reveal(key);
+            for _ in 0..120 {
+                let was = self.rect(key);
+                self.frame(vec![]);
+                if self.rect(key) == was {
+                    break;
+                }
+                at = self.reveal(key);
+            }
+            at
+        } else if key.starts_with("tile ") || key.starts_with("outputs ") {
             self.reveal(key)
         } else {
             self.rect(key).center()
