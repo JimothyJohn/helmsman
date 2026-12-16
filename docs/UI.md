@@ -57,9 +57,9 @@ The canvas must feel alive and professionally built. The theme basics stay
   clearly muted, and body text, labels and port names each have a level of
   their own. Light mode is the same in reverse; the `ink()` contrast tests
   hold.
-- **TRUE glows, FALSE is flat, everywhere.** One look for each on every
-  surface: wires, block chips, I/O cards, lamps, Signals traces, status
-  text (a lamp's FALSE is red: below). TRUE is green at full brightness with a glow (two wide faint
+- **TRUE glows, FALSE is flat.** One look for each on wires, block
+  chips, I/O cards, lamps and status text (a lamp's FALSE is red: below;
+  a Trend lane takes its own colour: "Signals pane" below). TRUE is green at full brightness with a glow (two wide faint
   under-strokes, about 5x width at 8% and 2.5x at 18%, under the core) and
   slow even dots flowing source to sink along a live TRUE wire. FALSE is a
   thin flat muted grey: no glow, no motion. A chip eases or flashes briefly
@@ -69,14 +69,16 @@ The canvas must feel alive and professionally built. The theme basics stay
   off-screen wires are culled before the glow is drawn.
 - **TRUE is green, never yellow.** Yellow is brand, selection and focus
   only (the wordmark, the active tab, Deploy, a selected item), never a
-  signal state. Green is also "running" and a lamp on. TRUE and FALSE are
+  signal state. The one exception is a Trend lane, which takes its own
+  lane colour whatever that is ("Signals pane" below). Green is also
+  "running" and a lamp on. TRUE and FALSE are
   told apart by glow, weight and motion as well as hue; a fault on a wire,
   if ever shown, is dashed as well as red.
 - **Lamps are green on, red off** (Nick, 2026-11-27): a lamp (an output's
   card in the I/O tab, a lamp on the Monitor) is green when TRUE and red
   when FALSE, whatever its name says (a lamp named `yellow` is green when
   on). Lit on a soft disc when on, dimmed when off. Everything else that is
-  FALSE stays flat grey.
+  FALSE stays flat grey, except a Trend lane.
 - **An I/O card at rest is its point** (Nick, 2026-11-27): icon, name and
   value on one line. Its three glyphs (code, diagram, Trend) show while the
   pointer is over the card or it is open, drawn over the right end of the
@@ -85,12 +87,20 @@ The canvas must feel alive and professionally built. The theme basics stay
   keeps its width as the pointer enters, and a click on a glyph goes to the
   glyph, not to the control under it. A simulated input's
   icon is lit when on and dimmed when off, as an output's is.
+- **A BOOL's glyph shows its state in its shape too** (Nick, 2026-12-02):
+  in the I/O tab, in the list and in the grid, an input drawn as a switch
+  or a selector is thrown to one side when on and to the other when off
+  or unknown; a lamp has its rays only when on and is a bare disc when off
+  or unknown. Pinned by `ui_tests::io_glyph_state`.
 - **A dot grid** on the canvas, panned and zoomed with the diagram, one or
   two levels above the ground, fading out as the zoom gets small.
 - **Signals pane.** Thin lane separators and gridlines; a gradient under
-  each trace (alpha about 0.25 to 0). A BOOL lane is the TRUE/FALSE look
-  (a green filled step when TRUE, a flat grey line when FALSE), its axis
-  TRUE/FALSE or unlabelled, not 1.0/0.0. The pane is no taller than it
+  each trace (alpha about 0.25 to 0). Every lane is its own colour, the
+  palette colour picked for it or the one its place gives (Nick,
+  2026-12-01): a BOOL lane too, not the green and grey of a wire. Its
+  name, its head and the value beside the head are that colour; TRUE is a
+  filled step in it, FALSE a flat thin line in a muted shade of it. Its axis
+  reads TRUE/FALSE or is unlabelled, not 1.0/0.0. The pane is no taller than it
   needs to be.
 - **Restraint.** Motion on live TRUE wires and value flips only: no ambient
   animation, no animated chrome.
@@ -123,7 +133,8 @@ The canvas must feel alive and professionally built. The theme basics stay
 
 ## Editor (desktop and tablet; a phone opens the Monitor)
 
-- **One header row (48 pt):** on the left the brand wordmark (the
+- **One header row (48 pt, in a card with 8 pt above and below it, so
+  the row's middle is the card's middle):** on the left the brand wordmark (the
   stencil encoder mark and "Helmsman", a link to the site; the name is in
   the canvas's own text face until the brand's face is bundled) and one
   menu, a three-line glyph (Nick, 2026-11-23): File (New project, Copy
@@ -162,7 +173,11 @@ The canvas must feel alive and professionally built. The theme basics stay
   inputs and outputs a described change adds are pinned at the bottom
   and their lanes pop for a second and a half; at the cap of six the
   oldest pin nobody chose makes room, and the engineer's own stay. It
-  opens 320 pt tall (the diagram keeps about 430 pt at 1280x800).
+  opens 320 pt tall (the diagram keeps about 430 pt at 1280x800). The
+  signals to pin start folded into one button a device, then Simulated
+  and Other, with how many are on, as on the box page (Nick, 2026-12-14:
+  "I want them to be collapsed so they don't take up so much room";
+  `signal_picker::designated_groups`); a click opens a device's signals.
 - **Log**, the bottom panel's second tab beside the trend (Nick,
   2026-11-26: they are historic and run long; under the left pane's tabs
   from 2026-11-23), the two tab glyphs stacked at the panel's left, the
@@ -237,6 +252,11 @@ The canvas must feel alive and professionally built. The theme basics stay
   it does not, which goes to the first error's line (Nick 2026-11-23).
   Ctrl F is the program's find even with the keyboard off the canvas
   (loading/loading.js hands the key over),
+  In the Code tab's editor a list of the project's names drops down under
+  the caret as a word is typed (two characters, matched anywhere in the
+  name; Tab or a click takes the highlighted one, Up and Down choose, Esc
+  closes it, Enter stays a new line; Nick, 2026-12-13, `crate::complete`, the Describe tab's
+  rules above). Closed, Tab indents and Enter breaks the line as before.
   Devices (Nick, 2026-11-02: the I/O map's devices as a tree like the file
   system's, each with its points under it, live values and the link's
   state, which on a box says the protocol a device by its profile is
@@ -365,7 +385,8 @@ The canvas must feel alive and professionally built. The theme basics stay
   writes with each change are the tests. `test_NAME.st` files still run,
   after every build change and before Deploy and "Use this code" in the
   page, when a project opens, after each save and before a deploy on a
-  box; a red one refuses both, naming the test. Test files stay out of
+  box; a red one refuses neither: it is said with the deploy as a
+  warning that names the test. Test files stay out of
   the Files list.) Agent (Nick, 2026-11-05, `crate::instruct`, the
   same on the page and on a box: no conversation. The tab is an
   instruction box, Send or Stop, Undo, and after an answer a status line
@@ -377,15 +398,52 @@ The canvas must feel alive and professionally built. The theme basics stay
   been and took no click, and he could not find where to type). A click on
   the answer area puts the keyboard in the box. A question is a card in
   the accent colour between the buttons and the answer area, never a row
-  inside the answer. No example prompts in the empty tab (he found them
+  inside the answer. A question that has arrived stays until the engineer
+  answers it, sends a new instruction (its card replaces this one) or opens
+  another project (Nick, 2026-12-01: "the user should always have the
+  opportunity to answer a mandatory question"). Stop, a failed run, a
+  refusal or a held change do not remove it, and one that arrives after the
+  run has ended is shown. While the instruction is not under way the card
+  says the question can still be answered; the answer then sends the
+  instruction again with it, as a new run (a change held for Apply stays
+  held until the new one takes its place; Apply or Discard of that change
+  closes a question nobody answered). The first answer is the one to
+  take: it wears the Enter symbol, and a new press of Enter (no modifier,
+  not a repeat, the key up before it; a key that was already down is not) picks it while
+  the box is empty or holds only the instruction put back after a failed
+  run, untouched. Who had the keyboard when the frame began decides (another
+  field's Enter is its own; no menu open), the key must have been seen up
+  since the window gained focus and since the question opened, and Enter
+  does nothing at all for 0.5 s after the question shows. The press that
+  sent the instruction never answers a question that comes after it; with
+  text in the box Enter sends the text. A question whose instruction ended
+  with a reply or a failure is not answered by itself: a reply in words or
+  a failure leaves it open, and one more click or Enter sends the
+  instruction with the answer. No example prompts in the empty tab (he found them
   confusing). The output can be selected. The arrows restore the prompt and the output of the step
-  shown and log nothing; the clock beside them turns the answer area into
+  shown and log nothing; the clock after them turns the answer area into
   the searchable list of versions. No "Stop and reset" checkbox: a
   described change runs at once in the simulation unless View › Reset
   after a described change is on. Shift
   or Ctrl Enter goes on with a list (`- `, `* `, `1. `, ending it on an
   empty item) and Tab indents; while the Agent works the box shows the
-  instruction sent, greyed. "Design a machine…" takes the description and, in the same window, pasted
+  instruction sent, greyed.
+  **Names as you type** (Nick, 2026-12-13, `crate::complete`; the Code
+  tab's editor has the same): the word before the caret, from two
+  characters, is looked for inside the names of the open project and the
+  I/O (anywhere in a name, not only its start, any case); up to eight show
+  over the caret (under it when there is no room above; under it in the
+  editor) and follow it, exact match first, then those that start with
+  it, then the rest, each with its kind (`BOOL input`, `TON`), in the
+  spelling the program declares. The list opens only while typing, never
+  with the caret inside a name and never in a read-only editor; a name
+  taken in the editor is an edit like any other.
+  The list is drawn on its own layer, so a panel never widens for it. Up and Down
+  choose, Tab or a click puts the name in place of the word, Esc closes it
+  until the word changes (the field keeps the keyboard). Enter is never
+  the list's (decided 2026-12-13): it sends, answers or deploys exactly as
+  before, and closes the list. While the list is open its Tab is taken, so
+  it indents nothing. Closed, every key does what it did. "Design a machine…" takes the description and, in the same window, pasted
   text or `.md` and `.txt` files (`crate::documents`, Nick, 2026-11-23: one
   entry, not a second "From a spec" button), with the total against the cap.
   "Design a machine…" (`crate::design_step`, `crate::design_ui`;
@@ -468,6 +526,27 @@ The canvas must feel alive and professionally built. The theme basics stay
   longer pans the diagram: Space and a drag, or the middle button, do; the
   arrow keys too, and the wheel zooms (no W A S D since 2026-11-26: those
   letters are view keys). Hovering empty space says nothing.
+- **Find on the diagram (Nick, 2026-12-14: "a search feature that allows
+  the user to find instances of a node/variable/IO point whatever on the
+  canvas like you can do with the Find and Replace feature on the code ...
+  quickly jump to points of interest, when highlighted it will show parent
+  and children connections like when you click on them now").** Ctrl F
+  opens it when the diagram has the keyboard or the pointer (the Code
+  tab's find when the editor has it), and so does a magnifier left of the
+  corner controls. A box over the diagram's top right: the query, "3 of 7"
+  or "No matches", next and previous, a whole-words toggle (off at first,
+  unlike the code's), close, and under it a scrolling list of the matches,
+  each row the name and what it is (input, output, variable, block
+  instance). Names only, as drawn (not block types, literals or comments),
+  anywhere in the name, any case; each place a name is drawn is one match,
+  in reading order, in the scope on screen only. Enter / Shift Enter step,
+  a click on a row jumps, Esc closes with the current match left selected.
+  The current match is picked as a click on its block picks it (what drives
+  it and what it feeds lit, the rest dimmed) and the view eases to it, no
+  closer than the current zoom; the others are outlined in violet
+  (`Theme::find`). `st_find.rs`; hit names `diagram find` (box), `diagram
+  find box`, `... next`, `... previous`, `... whole`, `... close`, `...
+  row N`, `diagram find magnifier`.
 - **The zoom only scales (Nick, 2026-11-26).** The zoom ladder of
   2026-11-23 (cards per statement, section and program, a rung picker,
   clicks that flew in) was removed: it was broken, and the diagram is
@@ -559,10 +638,24 @@ The canvas must feel alive and professionally built. The theme basics stay
   unsaved; on a box into the open project's io.map buffer, which goes to the
   box with Save or Deploy. An I/O tab row's tooltip says where the point is:
   "On rio, DI-04" or "Simulated: not assigned to a device yet".
+- **Simulated is one entry in the Devices tab** (Nick, 2026-12-05: "All
+  of the simulated variables should be under their own Simulated device
+  so that they can be organized easier"; `devices::group_simulated`).
+  The map's points on `box`, `screen` and `sim`, then the program's
+  inputs and outputs io.map has no line for, are listed under
+  **Simulated**, last, with no Edit, Delete or + Add I/O. A right-click
+  on one offers *Assign to device I/O…* (the I/O tab's item); a point
+  with a line keeps Remove, Rename and What is wired here. The agent's
+  text of the devices (`devices::describe`) keeps the map's own ids.
 - **Inputs on the diagram:** in the simulation, an input's block switches
   or presses it, or takes a typed number (written on Enter). On a Pi, the same click **forces** the input, for an
   engineer only: the block shows FORCED in the warning colour, a banner
   lists every force with "release all", and forces end on logout or deploy.
+  In the simulation a BOOL input named like a run permissive (`run`, `enable`,
+  `en`, `auto`, `permit`, `allow`, or with one of them as a `_` part; `ready`
+  only as the whole name, since `part_ready` is a sensor)
+  starts on when its declaration gives no initial value (2026-12-13); `:= FALSE`
+  keeps it off, and the push-button names (`start`, `stop`) are never on.
 
 ## Show Changes (Nick, 2026-11-27)
 
@@ -576,30 +669,204 @@ staged and slowly implemented specs.
   (checked by `verify::check` as before) becomes the pending change:
   nothing is written, saved, run or deployed. The Agent tab shows its
   reason, its size ("3 blocks, 12 lines") and every output whose logic it
-  changes by name ("switches MOTOR, LAMP"), then Show Changes, Apply and
-  Discard. Send is off while a change is pending ("Apply or Discard the
-  change first"). A pending change lives in the page; a reload drops it.
+  changes by name ("switches MOTOR, LAMP"), then Show Changes and
+  Discard (the green arrow by Send applies it; the Apply tick shows only
+  where the arrow cannot, deploy off or refused). Send stays on while a change is pending, and its tip says that
+  a new change will replace it (Nick, 2026-11-29: "add on top", not
+  "throwing it all away"): the new instruction goes with what the pending
+  change was (its instruction, that it was proposed and not applied, and
+  every line of its warning and refusal) so the next answer can build on
+  it. The pending change stays, and Apply still writes it, until an answer
+  brings a new change to hold; after Stop, a failed request, a refused
+  answer or a reply that is only words, it is still pending and the reply
+  is shown. A pending change lives in the page; a reload drops it.
+- **Speak instead of typing** (Nick, 2026-12-12: "simply describe
+  what's happening"; `crate::dictate`). Where the browser recognises
+  speech on the device itself, a microphone is the first button at the
+  left of the Describe tab's row. A press listens (a red ring breathes
+  round the button while the microphone is open), the next press stops.
+  The words are typed at the end of the box as they are heard, the ones
+  the recogniser may still change replaced as it settles on them; the
+  box can be edited meanwhile. Speaking sends nothing: Send or Enter
+  does, as for typed text, and that stops the listening (so does a note
+  sent while the Agent works, and a question that takes the box, whose
+  answer comes first). On-device only (Nick, the same day): the
+  recogniser is asked for with `processLocally`, and a browser that
+  cannot promise it (no `SpeechRecognition.available`, no
+  `processLocally`, a page that is not a secure context such as a
+  Skipper's) gets no microphone and no word about one. Whether the
+  browser has a speech pack for its language (else for en-US) is asked
+  at the first press and never at load: a headless Chromium 145 lost
+  its whole page to that question (2026-12-13), so a page nobody
+  speaks to does not ask it. While it is asked, and while a pack that
+  is not installed yet downloads, the button is off; then it listens,
+  or after a download the next press does. A browser that answers it
+  has no pack loses the microphone and says so once. A press that ends in no words
+  says why in plain words (microphone refused, none found, nothing
+  heard, pack not downloaded), that nothing was added or sent, and what
+  to check: on a red line of its own above the answer, which stays as
+  it was with its offers (a microphone that failed is no outcome of an
+  instruction), in the button's tip, and in Messages; the line goes at
+  the next press or Send. A wait that runs out says it timed out and
+  gives the button back: 15 s for the browser's answer, 5 minutes for
+  a pack. The words the recogniser may still change are taken back only
+  where the engineer's edits left them whole (typing after them leaves
+  them in place, typing before them moves them), so the same words
+  typed elsewhere are never removed, and nothing is taken back from a
+  box the page itself refilled. Any send closes the microphone, by
+  Send, an offer or a plan's button. The
+  microphone closes when the Describe tab is not on show, since nothing
+  would say that it listens. Reading the Agent's questions aloud is
+  a later card (TODO.md `describe-read-aloud`).
+- **Enter for the instruction, Enter for the answer, Enter for the
+  deployment** (Nick, 2026-12-03: "Buttery smooth"). **One button** sits
+  at the right end of the Describe tab's row (Nick, 2026-12-05: "even
+  having 2 to me is tacky"): Stop while the Agent works with the box
+  empty, and Send once something is typed in it, which adds a note to
+  steer the run (Nick, 2026-12-05: "type up another response or an
+  addendum that I can send while it's working"; `Instruct::add_note`):
+  Enter or the button sends it, clearing the box brings Stop back. The
+  box shows the instruction as its hint while it works. Nothing in flight
+  is thrown away: every request after the note carries it (a plan's next
+  step, a fix of what failed, a split), and an answer that would end the
+  run and arrived after the note is held and asked again with it, a
+  reply of words only (a question) and the answer to the request for a
+  plan included. A note sent while a box plan's last step is being saved
+  is not asked again (decided 2026-12-12): the plan ends as it would have,
+  and its outcome lists the note as not sent. A plan is under way until it ends, the
+  moment a step is being saved included: text typed then is a note too,
+  which the next step carries, and a new instruction is Stop, then Send;
+  the instruction put back unedited (Up) is no note, and Stop stays.
+  Between steps the tab shows the wait line and the notes, not the
+  step's outcome. On a box the note goes with every turn after it in the
+  box's conversation. While the question card waits for its answer the
+  box takes no note and its tip says to answer first; while the
+  question is being asked, and once it is answered, it takes notes. A
+  note is one line. A note is sent once a request carrying it got an
+  answer from the service, an error status of its own included; a
+  request that never reached it sent nothing (`Instruct::carried` at
+  send, `Instruct::heard` on the answer). The tab lists each note as
+  "You added: ..."; the change's History entry keeps the sent ones; a
+  run that ends by any path, a plan on a copy that ends early included
+  (held, named or applied), lists every note with its outcome and says
+  which were not sent; those lines always show and are never counted as
+  checks that did not pass. Up to
+  8 a run. The green arrow
+  (the Code header's black arrow on a solid green button at Send's
+  height, `glyphs::deploy_wide`, "agent deploy") when the box is empty or
+  holds only the instruction put back, and a change is held or an
+  applied one waits for a deploy; Send otherwise. The arrow always
+  breathes. With a change held, one press applies it as a version in
+  History and goes on to deploy it ("run" in the page, `Act::ApplyDeploy`),
+  so the held change has no Apply tick of its own while the arrow can do
+  it. A plan with steps still to come shows no arrow: its steps write
+  themselves. Re-deploying what already runs is the Code header's Deploy,
+  not this button. Enter with the box empty is that button: a new press,
+  never a repeat, not for 0.5 s after there first was something to
+  deploy, not while a question is open (Enter is the answer's), a menu is
+  open or the Agent works. Tab to the button, then Enter or Space,
+  follows the same rule. In the page the deploy happens at once. On a
+  box the press opens "What changes on the machine", after the applied
+  change has been saved, and Enter there deploys once the sheet has been
+  up 0.5 s (a new press again; with the keyboard on Cancel, Enter
+  cancels); its Deploy button is green too.
+- **A change with checks that did not pass reads as a warning, and says
+  it can be deployed** (Nick, 2026-12-03). The held change lists them
+  under "Warning: N check(s) did not pass. You can still apply and deploy
+  this change." in the warning ink; after Apply the status line starts
+  "Warning: the change is in the program and can be deployed, but …". A
+  refusal stays red and is never deployable.
 - **Show Changes** puts the proposed version on screen without running it:
   the Code tab shows the proposed file read-only with its lines marked as a
   diff draws (`+` green tint, `−` red tint), and the canvas shows the
   proposed diagram with blocks marked as Proposals marks them (added,
   changed, removed), with no live values, since it is not running. A
   banner over the canvas says "Proposed change, not applied: the machine
-  runs the current program", with Show current, Apply and Discard. The
-  machine (the simulation or the box) keeps running the current program
-  the whole time.
+  runs the current program", with Show current, Apply and Discard, and
+  beside its Apply the warning for an output the instruction does not
+  name, as the Agent tab shows it. The machine (the simulation or the
+  box) keeps running the current program the whole time.
 - **One step is small.** The Agent is told to make the smallest change that
-  does the one thing asked. A change can't be applied when it adds,
-  changes or removes more than 8 blocks or 30 lines, or when it changes
-  the logic of an output the instruction does not name (by its name, any
-  case, `_` or space, or by the block in focus). Apply is off and the tab
-  says why: "Too big for one step: 12 blocks, 48 lines (one step is at most
-  8 blocks or 30 lines). Ask for part of it." or "It changes VALVE, which
-  the instruction does not name. Name it, or ask for less."
+  does the one thing asked. One step adds, changes or removes at most 8
+  blocks or 30 lines. An answer over that is not refused and nothing is
+  typed again (Nick, 2026-12-02): the Agent plans the change in steps
+  and each step that passes its checks is written by itself as a
+  version in History and the next step asked for (Nick, 2026-12-05: "I
+  don't want them to have to hit enter a million times"), until the
+  last, whose outcome reads "All 3 steps applied. Step 3 of 3: ...". The
+  marks (`agent_marks::PlanFrom`) compare every step with the file and
+  diagram before step 1, so they grow as the steps come and end on the
+  whole plan. A step Apply would refuse (a change that cannot be worked
+  out, Apply off on a box) stays held, saying why. A step that is itself
+  over the size is split once by the Agent; if no smaller steps come
+  back (Stop aside) it is written as it is, and the outcome keeps "Step
+  k: This step is bigger than usual: ... applied as it came. Look it
+  over." to the end, as it keeps a step's warning for an output the
+  instruction does not name. A step that fails its checks, or whose
+  answer ran out of room and cannot be split, is tried again by itself
+  once (Nick, 2026-12-05: "you should automatically try this step again
+  and if it fails find a way to deploy what's been done with notes";
+  `Instruct::retry_or_end`). Failing again, the plan ends there: the
+  steps written are kept and run (on a box the arrow deploys them), and
+  the outcome says which step was not done and why, with a "Not done:
+  step k: ..." line for it and each step after it. Only a design's batch
+  and a new project still run every step on a copy and write once; one
+  that ends this way writes the steps it finished, with the same notes.
+  A change of the logic
+  of an output the instruction does not name is shown with a warning that
+  names the output, and Apply stays on (Nick, 2026-11-29). The
+  instruction names an output by its name (any case, `_` or space), by a
+  plural or -ed/-ing form of it ("enabled" names ENABLE), by the name of
+  the device the output belongs to in the project's io.map or, on a
+  Skipper's page, the Skipper's I/O list ("turn on the motor" names the
+  motor's ENABLE), or by the block in focus. A longer identifier is
+  another name: `motor_speed_limit` does not name MOTOR_SPEED, nor
+  `motor_2` the device `motor`. io.map's reserved words (box, screen, sim,
+  module) are not devices and name nothing ("when the box starts" names
+  no output on `box`), and neither does a device token that is no device
+  name. Only -s, -es, -ed, -d and -ing count as forms of a name: "runner",
+  "faster", "stopped" are other words.
 - **Apply** writes it as before: in the simulation one revision that runs
   at once; on a box the project's file (a PUT), which runs only once
   deployed. Apply refuses if the file changed since Send. Discard drops it
-  and changes nothing. Undo after Apply stays as it is.
+  and changes nothing. Undo after Apply stays as it is. While an
+  instruction sent over a pending change is waiting for its answer, Apply
+  is off in the Agent tab and on the banner, and its tip says it waits
+  for the answer (Nick's review, 2026-11-29: an Apply then threw the
+  answer away); Discard stays on and leaves the request alone. Once the
+  answer comes or Stop is pressed, Apply is on again for whatever is
+  pending. Discard, or Apply refused for a moved file, puts the pending
+  change's own instruction back in the empty box. A pending change goes
+  only with instructions in its own project. With another project open,
+  Apply for it is off in the tab and on the banner, and its tip names the
+  project to open; Send in the other project is refused with a reason
+  that names the pending change's project, since the page holds one
+  pending change and a new one would replace it unseen; Discard still
+  discards it and leaves the open project's box as it is (Nick's review,
+  2026-11-29).
+- **A change can become discard-only.** A change is made for a project by
+  its name, and a name can be taken by another project. When this page asks
+  to rename, delete or replace a project (a Replace of an upload, or a
+  rename to or from its name), or a plain upload takes its name while the page still listed it, a change
+  held for that name can never be shown or applied again, even if the
+  request is refused, never answered, or the name is given back. Show
+  Changes and Apply go off, the change stays held, and Discard still works;
+  the tip on both says what happened and what to do: "This change is for
+  MOTOR. This page asked to rename MOTOR to OLD after it was made: it can
+  only be discarded. Discard it and describe the change again." (an
+  upload says "A project named MOTOR was uploaded after it was made"). An
+  instruction under way in that project ends the same way, with the same
+  reason in its outcome, and nothing of it is held or written. A rename the
+  page can see will fail (to the project's own name, or to a name the list
+  shows as taken) is refused before anything is sent, with a note. While
+  the box has not answered a rename, delete or Replace of the open
+  project, Send and a kept design's Build are off and say to try again when
+  it has answered. A new project of the same name afterwards works as any
+  other.
+- **Build waits for a pending change.** With a change pending, Build on a
+  kept design is off on both pages, and its tip says to apply or discard
+  the pending change first, so a build never drops it; with nothing
+  pending Build is as before.
 - **Deploy on a box opens "What changes on the machine"** and never deploys
   straight from the button or Ctrl Shift Enter. The sheet compares the
   project with the program the box runs now: each file's diff, the
@@ -738,7 +1005,7 @@ focused text field alone, never to the editor's history as well
 | Alt Shift U | Release every force (box, engineer) | (Ctrl Shift U is Edge's Read aloud) |
 | Alt ] | Into the picked block instance's diagram; a stopped simulation steps one scan | (Ctrl ] is Forward) |
 | Alt [ | Out to the caller's diagram, the instance left picked; a stopped simulation steps one scan | (Ctrl [ is Back) |
-| Ctrl F | Find in the ST: every match marked, the current one brighter and scrolled to; Enter / Shift Enter next / previous, Esc closes with the match selected | |
+| Ctrl F | Find: on the diagram when it has the keyboard or the pointer (names, outlined; a list; Enter / Shift Enter next / previous), else in the ST: every match marked, the current one brighter and scrolled to; Esc closes with the match selected | |
 | Ctrl G, Ctrl Shift G | Next / previous match | |
 | Alt ↑ | Up one level in the diagram | |
 | . , | The next or the previous function block call, IF, CASE or loop on the diagram, zoomed in and framed (pointer over the diagram, nothing typed in) | (keys of our own; E and Q until 2026-11-26) |
@@ -748,15 +1015,83 @@ Each menu item prints its key. Reserved, not built (TODO card
 
 ## Monitor (phone to wall TV; replaces Andon)
 
-- **Header (Nick, 2026-11-26):** each program's name with its state's
-  lamp (green running, red faulted, yellow held, grey stopped or stale)
-  and the state in a word, where the Editor shows its own status. The
-  tooltip has the fault, who stopped it and, with "Scan detail" on, the
-  scan period, counts and load (card `monitor-scan-time`): too low level
-  for the wall otherwise.
-- **Content:** the device picker first, then the tile of the program's
-  outputs and one tile per top-level instance with its key outputs,
-  green or red. No status card.
+- **Why it was redone (Nick, 2026-12-05):** "Let's talk about the
+  monitor, it is TRASH... it just looks bad... just fix it so that it
+  looks professional, well-organized/thought-out, and something that's
+  designed to be helpful for the layman that just wants to know if
+  everything is ok and if not why". The first question is "is everything
+  OK, and if not, why", so the page answers it before it shows anything
+  else. Top to bottom:
+- **Verdict (hit `monitor health`).** One full-width card: a coloured
+  stripe, a large status mark (a tick, !, an X or a ? in a circle,
+  painted, not a font glyph), the level in words (All good, Needs
+  attention, Problem, No data) and a headline ("Everything is running
+  normally"). Under it, at every level, the counts the page knows ("2
+  programs running · 3 devices connected · updated just now"): a program
+  with no current data is counted apart ("1 program with no current
+  data"), never as not running, and under No data the line gives only
+  how old the data is. Colour is never the only carrier: the word says it
+  too. Up to three issues follow as rows (`monitor issue {i}`): what
+  happened in plain words, then what to check in muted text, with no
+  prefix; "+N more" opens the rest. The verdict is
+  `monitor_health::health`, a pure function of the feed, so it is tested
+  without a screen. Its sources: the box link (No data, grey: stale data
+  is never green; the old red NO DATA banner is this card, hit
+  `monitor banner` kept); each program (a fault is a Problem, stopped,
+  held and starting need attention, no new data is No data); a Stop sent
+  and not confirmed (a Problem; the red alarm under the toolbar stays);
+  each device (not answering or lost is a Problem; slow, not reported
+  yet, and restarting on purpose need attention: a restart the controller
+  makes for the device's configuration, `restarting` in `/api/devices`,
+  gives no wiring advice);
+  signals set by hand and signals with no reading (need attention); an
+  overrun in the last minute (needs attention: "once is harmless; if it
+  repeats, the controller is too busy"). The worst level wins, a Problem over
+  No data over Needs attention. The simulation adds a neutral chip that
+  says it runs in this browser with no machine connected.
+- **No data stays in view (hit `monitor no data`).** While the verdict
+  is No data or the controller cannot be reached, and the verdict card
+  is not on screen (a level down, or scrolled past its first line), one
+  line over the scroll says "No data" and why.
+- **Summary cards (`monitor card programs|devices|signals|scan`).** Three
+  or four equal cards under the verdict, two or one to a row on a narrow
+  screen: Programs ("2 of 2 running"), Devices ("3 of 3 connected"; in the
+  simulation "Simulated", neutral), Signals (a box only: "none set by
+  hand" or "2 set by hand") and Scan ("on time" or "ran late 20 s ago").
+  Each has a lamp and a word; its tooltip lists the detail. A program
+  with no current data is counted apart ("1 running · 1 no current
+  data"). The engineer's "Scan detail" numbers (scan time, jitter,
+  overruns; card `monitor-scan-time`) are, with the toggle on, in the Scan
+  card's tooltip and its detail line; an operator never sees them (an
+  overrun in the last minute shows for everyone).
+- **Toolbar.** Crumbs on the left (the top one reads "All programs"), the
+  transport right after them in one framed group, then "Scan detail" (an
+  engineer's): the same controls, keys and tooltips as before. On a phone
+  it goes under the crumbs.
+- **Devices (box only; `monitor device {name}`), last on the page.** One
+  row per device: lamp, name, Connected, Slow, Restarting, Checking or
+  Not answering, and under it, in plain
+  words, what to check (wiring, power, address) for a device that does
+  not answer, or where the controller found it. What the controller
+  reported (the driver's or the system's own words) is only in the row's
+  tooltip, after "What the controller reported:". The reconnect notice is
+  a wrapped row of the page above the verdict, never a window over it, and
+  says "controller".
+- **Watch more signals.** The picker, then the tile of the points picked.
+  Nick asked on 2026-11-26 for the picker at the top; health is the first
+  question now, so it sits right after the verdict and the summary cards,
+  and before Outputs; the device list comes after the outputs.
+- **Outputs.** A tile per program (its own outputs) and one per top-level
+  instance with its key outputs, in a grid of tiles 280 to 420 pt wide,
+  never one across the whole page. A BOOL is a lamp, green for TRUE and
+  red for FALSE (card `monitor-lamp-polarity`), and the row says ON or OFF
+  in words as well; a number shows its value. A tile's second line is the
+  instance's type, or nothing; at the top level with more than one
+  program it also names the program ("station in line"), since two
+  programs can have an instance of the same name. The program's state also stays in the
+  app's header: each program's name with its state's lamp (green running,
+  red faulted, yellow held, grey stopped or stale) and the state in a
+  word, its tooltip with the fault, who stopped it and the scan load.
 - **Bottom:** the Editor's own Log and Trend panel, one open or
   shut state and one tab between the two screens.
 - **Tap a tile:** the same tiles one level down (that instance's instances
@@ -769,9 +1104,50 @@ Each menu item prints its key. Reserved, not built (TODO card
   they act on the program shown, or on every program at the top level,
   through the box's audited routes (card `monitor-box-run-stop`, Nick
   2026-11-06). A stopped program's header says STOPPED, and its tooltip
-  "outputs at safe values" and who stopped it. For anyone else the Monitor writes
+  "not scanning" and who stopped it (it said "outputs at safe values"
+  until 2026-11-30: a reply does not say what the outputs are, card
+  `stop-press-page`). For anyone else the Monitor writes
   nothing. The Editor's glyph strip carries the same Stop or Run and
-  Restart for every program the box runs; no key does it on a box.
+  Restart for what the Monitor's act on. Space asks first on a box
+  (Nick, 2026-11-26); no other key does it.
+- **Space over a side pane (Nick, 2026-12-01).** "Spacebar to snap the
+  active pane to match the max width of the item inside the container."
+  With the pointer over an open left or right pane, a Space (pressed and
+  released with no modifier, no drag and no field holding the keyboard)
+  sets that pane's width to its shown tab's widest row in view on one
+  line, plus the pane's padding, never under 120 pt and never past the
+  page less 40 pt (less the other pane too, so the diagram keeps 40 pt).
+  Prose counts for at most 480 pt, and a name cut inside a fixed-width
+  grid tile does not count. It neither runs nor stops. A second Space
+  while the pane still has that width, on that tab, puts back the width
+  it had, also when the snap moved the pane's edge out from under a
+  pointer that has since moved no more than 4 pt; a drag of the edge or
+  another tab makes the next Space snap again. The width is saved like a
+  dragged one. Elsewhere Space runs or stops as before. The row's width
+  is read from the text the tab drew that frame, laid out again with no
+  width to wrap or cut at (`editor::natural_right`), so it does not
+  follow the width the pane has. With Show hotkeys on, an open pane wears
+  a Space badge.
+- **Stop (card `stop-press-page`, 2026-11-30).** Beside Run/Stop, on both
+  screens, is a control that is always Stop and never moves: what the
+  page knows of a machine can be old, and a person at the machine can
+  see that it runs. It is neutral like the rest (red is a state). Stop
+  is sent as the press begins, not on a click (which egui drops after
+  0.8 s or 6 pt), and only when the control is the top thing under the
+  pointer: a menu or window lying over it has the press. On the Editor
+  it sits in the glyph strip between Run/Stop and Restart; on the
+  Monitor, in the header row after the crumb. For two seconds after the
+  last Stop press, and until the Stop has settled, Run/Stop shows Stop
+  and Restart is held. While a Stop is not confirmed a red alarm
+  (`stop alarm`) under the strip says so, names the programs and the box
+  or Skipper, says to use the machine's own stop and why, and that Run
+  stays off for every program until a read shows each of these stopped.
+  Its tooltips (the Monitor's Restart too) on a Skipper page say Skipper,
+  not "the box", and claim no audit. It is drawn whatever the page shows,
+  the simulation too; it covers no run control, and no program in it is
+  called STOPPED anywhere on the page. A program gone from the list
+  keeps its line, with the one button there is ("Checked at the
+  machine"). docs/FEATURES.md has the rules.
 
 As built (step 3): a group per PROGRAM (a module on a box), its status
 in the header (RUNNING, FAULTED with the fault, HELD, STOPPED; the scan
@@ -779,19 +1155,19 @@ period and count only while an engineer is signed in and this browser's
 "Scan detail" is on, kept with the Editor's layout), a tile of the PROGRAM's own outputs (`VAR_OUTPUT`s
 and located `%Q` variables), then a tile per user function block
 instance in declaration order (standard blocks such as TON are not
-tiles). A BOOL output is a lamp (TRUE green, FALSE red; card
-`monitor-lamp-polarity`), a number its value. Stale data is never a colour: a
-program with no new scan for 3 s, or every program while the box is out
-of reach, goes grey with "stale" and the age, under a red NO DATA banner
-when the box itself is the problem; a stopped simulation is grey too.
+tiles). Stale data is never a colour: a program with no new scan for 3 s,
+or every program while the box is out of reach, goes grey with its age
+("No new data from line for 12 s"), and the verdict says No data; a
+stopped simulation is grey too.
 
 Scan load (card `scan-stats`): on a box, "Scan detail" also puts three
-lines in the program's header tooltip, each saying what it means and
+lines in the program's header tooltip and the Scan card's, each saying what it means and
 what is normal: the scan time (average and peak over the module's last
 1000 scans; the tooltip adds the p99 and the shortest), the jitter (how
 late each scan started after its deadline, the same way), and the
 overruns with how long ago the last one was. An overrun in the last
-minute shows there for everyone, Scan detail or not.
+minute shows for everyone, Scan detail or not: the Scan card says
+"ran late" and the verdict lists it.
 The simulation runs in the page on no real clock and shows none of
 these.
 Phones (under 600 points wide), `?monitor` and the old `?andon` open on

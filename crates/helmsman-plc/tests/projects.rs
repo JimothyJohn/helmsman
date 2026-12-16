@@ -22,14 +22,17 @@ use std::time::{Duration, Instant};
 
 use helmsman_iec::{ImageSizes, compile};
 use helmsman_io::Value;
+use helmsman_io::local::Channels;
+use helmsman_plc::api::swap::Scene;
 use helmsman_plc::api::{
     Api, Approval, Catalog, Config, Devices, Extras, Limits, Live, MemAudit, MemProposals, ModuleInfo, More,
     Plant, Publisher, Shared, swap,
 };
 use helmsman_plc::force::{self, Forces};
+use helmsman_plc::link::LinkSet;
 use helmsman_plc::manifest::ModuleDir;
 use helmsman_plc::policy::account::{self, Accounts, Logins};
-use helmsman_plc::policy::pin::{Gate, Pins};
+use helmsman_plc::policy::pin::{Gate, MIN_ITERATIONS, Pins};
 use helmsman_plc::policy::{FLOOR, Policy, Role};
 use helmsman_plc::project::build::{self, Shape};
 use helmsman_plc::project::{self, Files, Projects};
@@ -163,8 +166,15 @@ impl Bench {
         Self::with_policy(FLOOR)
     }
 
-    #[allow(clippy::too_many_lines)]
     fn with_policy(policy: Policy) -> Self {
+        Self::build(policy, false)
+    }
+
+    /// `links`: run device links as the real binary does, so a deploy may
+    /// change the I/O map (its `box` channels are in memory: no device).
+    /// Without them `start` is held on.
+    #[allow(clippy::too_many_lines)]
+    fn build(policy: Policy, links: bool) -> Self {
         let d = defaults();
         let md = ModuleDir::from_text(Path::new("conveyor"), MANIFEST, SOURCE.into(), &d).unwrap();
         let sizes = ImageSizes {
@@ -199,7 +209,7 @@ impl Bench {
         a.add("bob", Role::Operator, BOB, 1, [2; 16]).unwrap();
         a.add("carol", Role::Integrator, CAROL, 1, [3; 16]).unwrap();
         a.save(&state).unwrap();
-        let mut recorder = Recorder::new(&table, RecordConfig::default(), None);
+        let recorder = Recorder::new(&table, RecordConfig::default(), None);
         let (handle, swapper) = swap::channel(Duration::from_secs(5));
         let t0 = Instant::now();
         let clock = Arc::new(AtomicU64::new(0));
@@ -224,6 +234,19 @@ impl Bench {
             swap: handle,
         };
         let table = Arc::new(Mutex::new(table));
+        let devices = Arc::new(Devices::new(["box".to_string()]));
+        let mut approval = approval;
+        if links {
+            let dv = Arc::clone(&devices);
+            let mut set = LinkSet::new(
+                Arc::clone(&table),
+                Arc::new(helmsman_io::open),
+                Arc::new(|| Box::new(Channels::new())),
+                Arc::new(move |r: &helmsman_plc::link::LinkReport| dv.set(&r.name, r.error.clone())),
+            );
+            set.start(&parsed.map).unwrap();
+            approval.swap = approval.swap.with_links(Arc::new(Mutex::new(set)));
+        }
         let live = Arc::new(Live::default());
         let cfg = Config {
             bind: "127.0.0.1:0".parse().unwrap(),
@@ -236,7 +259,7 @@ impl Bench {
         let shared = Shared {
             catalog,
             live: Arc::clone(&live),
-            devices: Arc::new(Devices::new(["box".to_string()])),
+            devices,
             audit: Box::new(MemAudit::new(100_000)),
             proposals: Box::new(MemProposals::new(1000)),
             running: Some(running()),
@@ -260,17 +283,30 @@ impl Bench {
             let (forces, image) = (Arc::clone(&forces), Arc::clone(&image));
             let mut publisher = Publisher::new(live, Duration::from_millis(5));
             let mut reader = force::Reader::default();
+            let mut scene = Scene {
+                calendar: None,
+                recorder: Some(recorder),
+                wall: None,
+            };
             thread::spawn(move || {
                 while !stop.load(Ordering::Relaxed) {
                     {
                         let mut t = table.lock().unwrap_or_else(PoisonError::into_inner);
                         // The I/O read: start is held on, the image zero.
-                        t.set_input(start, Some(Value::Bool(true)));
+                        if !links {
+                            t.set_input(start, Some(Value::Bool(true)));
+                        }
                         let mut inputs = vec![0u8; 32];
-                        swapper.serve(&mut rt, &mut t);
+                        if links {
+                            swapper.serve_scene(&mut rt, &mut t, Some(&mut scene));
+                        } else {
+                            swapper.serve(&mut rt, &mut t);
+                        }
                         reader.apply(&forces, &mut inputs, &mut t);
                         let now = t0.elapsed();
-                        recorder.observe(now, &t);
+                        if let Some(r) = &mut scene.recorder {
+                            r.observe(now, &t);
+                        }
                         rt.tick_with(now, &inputs, &mut t);
                         publisher.publish(now, &rt, &t);
                         image
@@ -1589,6 +1625,232 @@ END_PROGRAM
     assert_eq!(b.head(), head);
 }
 
+/// One file holding the RETAIN function block and the program that uses
+/// it: a module's whole source, and a project's `main.st`.
+const RETAIN_MODULE: &str = "\
+FUNCTION_BLOCK Latch
+VAR_INPUT set : BOOL; reset : BOOL; END_VAR
+VAR_OUTPUT q : BOOL; END_VAR
+VAR RETAIN kept : INT; END_VAR
+  q := (q OR set) AND NOT reset;
+  kept := kept + 1;
+END_FUNCTION_BLOCK
+
+PROGRAM conveyor
+VAR_INPUT start : BOOL; END_VAR
+VAR_OUTPUT lamp : BOOL; END_VAR
+VAR l : Latch; END_VAR
+  l(set := start, reset := FALSE);
+  lamp := l.q;
+END_PROGRAM
+";
+
+/// A draft's check lists the warnings the project's check lists for the
+/// same source, a clean source lists none, and an error is a refusal.
+#[test]
+fn a_drafts_check_lists_the_same_warnings_as_the_projects_check() {
+    let b = Bench::new();
+    let s = b.alice();
+    b.project(&s, "same", &[("main.st", RETAIN_MODULE), ("io.map", MAP)]);
+    let project = post_json(b.addr, "/api/projects/same/check", Some(&s), &json!({})).json();
+    let pw = project["warnings"].as_array().unwrap();
+    assert_eq!(pw.len(), 1, "{project}");
+
+    let draft = |source: &str| {
+        post_json(
+            b.addr,
+            "/api/proposals/check",
+            Some(&s),
+            &json!({ "kind": "module", "manifest": MANIFEST, "source": source }),
+        )
+    };
+    let r = draft(RETAIN_MODULE);
+    assert_eq!(r.status, 200, "{r:?}");
+    let j = r.json();
+    let dw = j["warnings"].as_array().expect("a warnings list");
+    assert_eq!(dw.len(), 1, "{j}");
+    assert_eq!(dw[0]["severity"], "warning", "{j}");
+    assert_eq!(dw[0]["line"], pw[0]["line"], "{j} vs {project}");
+    assert_eq!(dw[0]["message"], pw[0]["message"], "{j} vs {project}");
+    assert!(
+        dw[0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("RETAIN inside a function block"),
+        "{j}"
+    );
+
+    // A clean source lists none, and the field is still there.
+    let r = draft(SOURCE);
+    assert_eq!(r.status, 200, "{r:?}");
+    assert_eq!(r.json()["warnings"], json!([]), "{:?}", r.json());
+
+    // An error is a refusal, not a warning.
+    let broken = RETAIN_MODULE.replace("lamp := l.q;", "lamp := undefined_thing;");
+    let r = draft(&broken);
+    assert_eq!(r.status, 422, "{r:?}");
+    assert!(r.json().get("ok").is_none_or(|ok| ok != &json!(true)), "{r:?}");
+}
+
+/// The deploy route's own answer lists the warnings, not only the check
+/// before it, and a clean project lists none.
+#[test]
+fn a_projects_deploy_answer_lists_its_warnings() {
+    let b = Bench::new();
+    let s = b.alice();
+    b.project(&s, "warned", &[("main.st", RETAIN_MODULE), ("io.map", MAP)]);
+    let check = post_json(b.addr, "/api/projects/warned/check", Some(&s), &json!({})).json();
+    let r = b.deploy(&s, "warned");
+    assert_eq!(r.status, 200, "{r:?}");
+    let j = r.json();
+    assert_eq!(j["warnings"], check["warnings"], "{j}");
+    let w = j["warnings"].as_array().unwrap();
+    assert_eq!(w.len(), 1, "{j}");
+    assert_eq!(w[0]["severity"], "warning", "{j}");
+    assert_eq!(w[0]["file"], "main.st", "{j}");
+    wait("the module running", || b.modules() == ["conveyor"]);
+
+    b.project(
+        &s,
+        "clean",
+        &[("main.st", MAIN), ("blocks.st", BLOCKS), ("io.map", MAP)],
+    );
+    let r = b.deploy(&s, "clean");
+    assert_eq!(r.status, 200, "{r:?}");
+    assert_eq!(r.json()["warnings"], json!([]), "{:?}", r.json());
+}
+
+/// #345 and #346 together: a file kept from a newer release arrives in
+/// the check answer's `warnings` and in the deploy's.
+#[test]
+fn a_kept_file_is_listed_as_not_used_by_the_check_and_the_deploy() {
+    let b = Bench::new();
+    let s = b.alice();
+    b.project(
+        &s,
+        "orig",
+        &[("main.st", MAIN), ("blocks.st", BLOCKS), ("io.map", MAP)],
+    );
+    std::fs::write(
+        b.projects_root().join("orig/pump-curves.json"),
+        "{\"curve\": [0.0, 1.5]}\n",
+    )
+    .unwrap();
+    let check = post_json(b.addr, "/api/projects/orig/check", Some(&s), &json!({})).json();
+    assert_eq!(check["ok"], true, "{check}");
+    let kept = |j: &Json| -> Vec<Json> {
+        j["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|w| w["file"] == "pump-curves.json")
+            .cloned()
+            .collect()
+    };
+    let k = kept(&check);
+    assert_eq!(k.len(), 1, "{check}");
+    assert_eq!(k[0]["severity"], "warning", "{check}");
+    assert!(k[0]["message"].as_str().unwrap().contains("not used"), "{check}");
+    let r = b.deploy(&s, "orig");
+    assert_eq!(r.status, 200, "{r:?}");
+    assert_eq!(kept(&r.json()), k, "{:?}", r.json());
+}
+
+/// Applying a stored proposal answers with the warnings the proposal
+/// lists, and a clean one with none.
+#[test]
+fn a_proposals_apply_answer_lists_the_warnings_the_proposal_lists() {
+    let b = Bench::new();
+    let s = b.alice();
+    let apply = |source: &str| {
+        let made = post_json(
+            b.addr,
+            "/api/proposals",
+            Some(&s),
+            &json!({ "kind": "module", "manifest": MANIFEST, "source": source }),
+        );
+        assert_eq!(made.status, 201, "{made:?}");
+        let made = made.json();
+        let id = made["id"].as_u64().unwrap();
+        let r = post_json(
+            b.addr,
+            &format!("/api/proposals/{id}/replay"),
+            Some(&s),
+            &json!({}),
+        );
+        assert_eq!(r.status, 201, "{r:?}");
+        let n = r.json()["replay"].as_u64().unwrap();
+        let r = post_json(
+            b.addr,
+            &format!("/api/proposals/{id}/apply"),
+            Some(&s),
+            &json!({ "replay": n }),
+        );
+        assert_eq!(r.status, 200, "{r:?}");
+        (made, r.json())
+    };
+    let (made, applied) = apply(RETAIN_MODULE);
+    let listed = made["warnings"].as_array().unwrap();
+    assert_eq!(listed.len(), 1, "the proposal lists its warning: {made}");
+    assert_eq!(applied["warnings"], made["warnings"], "{applied}");
+    let (made, applied) = apply(SOURCE);
+    assert_eq!(made["warnings"], json!([]), "{made}");
+    assert_eq!(applied["warnings"], json!([]), "{applied}");
+}
+
+/// A rollback never claims an empty list it has not computed: it lists
+/// the snapshot project's warnings, or has no `warnings` key.
+#[test]
+fn a_rollback_never_claims_no_warnings_for_a_project_that_has_one() {
+    let b = Bench::new();
+    let s = b.alice();
+    b.project(
+        &s,
+        "orig",
+        &[("main.st", MAIN), ("blocks.st", BLOCKS), ("io.map", MAP)],
+    );
+    std::fs::write(
+        b.projects_root().join("orig/pump-curves.json"),
+        "{\"curve\": [0.0, 1.5]}\n",
+    )
+    .unwrap();
+    let r = b.deploy(&s, "orig");
+    assert_eq!(r.status, 200, "{r:?}");
+    let with_kept = r.json()["snapshot"].as_str().unwrap().to_string();
+    b.project(&s, "other", &[("main.st", RETAIN_MODULE), ("io.map", MAP)]);
+    let r = b.deploy(&s, "other");
+    assert_eq!(r.status, 200, "{r:?}");
+    assert_ne!(r.json()["snapshot"], json!(with_kept));
+
+    let n = post_json(
+        b.addr,
+        &format!("/api/snapshots/{with_kept}/replay"),
+        Some(&s),
+        &json!({}),
+    )
+    .json()["replay"]
+        .as_u64()
+        .unwrap();
+    let r = post_json(
+        b.addr,
+        &format!("/api/snapshots/{with_kept}/rollback"),
+        Some(&s),
+        &json!({ "replay": n }),
+    );
+    assert_eq!(r.status, 200, "{r:?}");
+    let j = r.json();
+    match j.get("warnings") {
+        None => {}
+        Some(w) => assert!(
+            w.as_array()
+                .unwrap()
+                .iter()
+                .any(|x| x["file"] == "pump-curves.json"),
+            "a list that omits the kept file's entry claims too much: {j}"
+        ),
+    }
+}
+
 #[test]
 fn concurrent_saves_never_tear_a_file() {
     let b = Arc::new(Bench::new());
@@ -2057,9 +2319,15 @@ fn plc_projects(state: &Path) -> Plc {
         .unwrap();
     let mut stderr = BufReader::new(child.stderr.take().unwrap());
     let mut addr = None;
+    let mut said = String::new();
     while addr.is_none() {
         let mut line = String::new();
-        assert!(stderr.read_line(&mut line).unwrap() > 0, "PLC exited");
+        assert!(
+            stderr.read_line(&mut line).unwrap() > 0,
+            "PLC exited ({:?}) before it said where its API is:\n{said}",
+            child.wait()
+        );
+        said.push_str(&line);
         if let Some(rest) = line
             .strip_prefix("helmsman-plc: API on https://")
             .or_else(|| line.strip_prefix("helmsman-plc: API on http://"))
@@ -2319,11 +2587,11 @@ fn forces_end_on_logout_on_expiry_and_on_deploy() {
     assert_eq!(left[0]["address"], "%IX0.1");
     wait("the lamp on", || b.cmd("lamp") == Some(Value::Bool(true)));
     assert!(b.audited("released by the box (its session ended): signal start"));
-    // Idle past the limit: the sweep ends Carol's.
-    b.clock
-        .fetch_add(account::SESSION_IDLE.as_secs(), Ordering::SeqCst);
-    wait("the expired session's force gone", || b.forces().is_empty());
-    assert!(b.audited("released by the box (its session ended): %IX0.1"));
+    // Carol's session left unused for 15 min (it stays signed in for its
+    // 12 h): the sweep ends her force.
+    b.clock.fetch_add(ABANDONED_S, Ordering::SeqCst);
+    wait("the abandoned session's force gone", || b.forces().is_empty());
+    assert_quiet_reason(&b, "%IX0.1");
     // A deploy ends every force.
     let a = b.alice();
     b.project(
@@ -2340,6 +2608,283 @@ fn forces_end_on_logout_on_expiry_and_on_deploy() {
     wait("the lamp on under the new program", || {
         b.cmd("lamp") == Some(Value::Bool(true))
     });
+}
+
+/// How long a force outlives the last request of the session that made
+/// it: 15 min, whatever that session's own limits (an account's session
+/// lasts 12 h since 2026-11-29; a force left behind by a closed laptop
+/// must not), plus a second.
+const ABANDONED_S: u64 = 15 * 60 + 1;
+
+/// The session `s` asks the box something: a request of its own.
+fn touch(b: &Bench, s: &str) -> Resp {
+    send(b.addr, "GET", "/api/session", Some(s), "application/json", b"")
+}
+
+/// The forces of signal `name`.
+fn forced(b: &Bench, name: &str) -> usize {
+    b.forces().iter().filter(|f| f["signal"] == name).count()
+}
+
+/// A sweep of the forces has run at the box's clock now: Carol signs in,
+/// forces %IX0.1 and logs out (a logout sweeps), and her force is gone.
+fn swept(b: &Bench) {
+    let c = b.login("carol", CAROL);
+    let r = force(b.addr, &c, &json!({ "address": "%IX0.1", "value": true }));
+    assert_eq!(r.status, 201, "{r:?}");
+    let r = post_json(b.addr, "/api/logout", Some(&c), &json!({}));
+    assert_eq!(r.status, 200, "{r:?}");
+    assert!(
+        b.forces().iter().all(|f| f["address"] != "%IX0.1"),
+        "the witness's force went with its logout: {:?}",
+        b.forces()
+    );
+}
+
+/// How long a force lasts however active its session (the old session
+/// lifetime, kept as the force's own since 2026-11-29).
+const FORCE_HOUR_S: u64 = 3600;
+
+/// The forces at address `addr`.
+fn forced_at(b: &Bench, addr: &str) -> usize {
+    b.forces().iter().filter(|f| f["address"] == addr).count()
+}
+
+/// The box's own release lines for `what` (`signal start`, `%IX0.2`).
+fn releases(b: &Bench, what: &str) -> Vec<String> {
+    get(b.addr, "/api/audit?limit=1000")
+        .json()
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|e| e["detail"].as_str().map(str::to_string))
+        .filter(|d| d.contains("released by the box") && d.contains(what))
+        .collect()
+}
+
+/// `what`'s last release by the box says its session went quiet: no
+/// request for 15 minutes, not that the session ended.
+fn assert_quiet_reason(b: &Bench, what: &str) {
+    let lines = releases(b, what);
+    let last = lines
+        .last()
+        .unwrap_or_else(|| panic!("no release of {what} audited"));
+    let l = last.to_lowercase();
+    assert!(
+        !l.contains("session ended") && (l.contains("15 min") || l.contains("no request")),
+        "the release of {what} says its session went quiet, which did not end: {last:?}"
+    );
+}
+
+/// `what`'s last release by the box says the force reached its hour.
+fn assert_hour_reason(b: &Bench, what: &str) {
+    let lines = releases(b, what);
+    let last = lines
+        .last()
+        .unwrap_or_else(|| panic!("no release of {what} audited"));
+    let l = last.to_lowercase();
+    assert!(
+        !l.contains("session ended") && (l.contains("hour") || l.contains("1 h")),
+        "the release of {what} says the force reached its hour: {last:?}"
+    );
+}
+
+/// The box's clock moved on to `t` s from the start, `now` where it was.
+fn to(b: &Bench, now: &mut u64, t: u64) {
+    assert!(t >= *now, "{t} < {now}");
+    b.clock.fetch_add(t - *now, Ordering::SeqCst);
+    *now = t;
+}
+
+/// An open page: alice asks the box every 5 min from `from` to `until`
+/// (exclusive), and after each request a sweep has run; `ok` holds at
+/// every look.
+fn asks_every_5_min(b: &Bench, a: &str, now: &mut u64, until: u64, ok: impl Fn(&Bench, u64) -> bool) {
+    while *now + 300 < until {
+        let t = *now + 300;
+        to(b, now, t);
+        let r = touch(b, a);
+        assert_eq!(r.status, 200, "{t} s: {r:?}");
+        swept(b);
+        assert!(ok(b, t), "{t} s in: {:?}", b.forces());
+    }
+}
+
+#[test]
+fn an_abandoned_sessions_force_goes_after_15_minutes_while_the_session_stays_signed_in() {
+    let b = Bench::new();
+    let a = b.alice();
+    let r = force(b.addr, &a, &json!({ "signal": "start", "value": false }));
+    assert_eq!(r.status, 201, "{r:?}");
+    wait("the lamp off", || b.cmd("lamp") == Some(Value::Bool(false)));
+    // 14 min 59 s with no request from Alice: still forced.
+    b.clock.fetch_add(ABANDONED_S - 2, Ordering::SeqCst);
+    swept(&b);
+    assert_eq!(forced(&b, "start"), 1, "14 min 59 s unused: {:?}", b.forces());
+    assert_eq!(b.cmd("lamp"), Some(Value::Bool(false)));
+    // 15 min 1 s: released by the box, the lamp follows the read again.
+    b.clock.fetch_add(2, Ordering::SeqCst);
+    wait("the abandoned force released", || forced(&b, "start") == 0);
+    wait("the lamp on", || b.cmd("lamp") == Some(Value::Bool(true)));
+    assert_quiet_reason(&b, "signal start");
+    // Alice herself is still signed in, and may force again.
+    let r = touch(&b, &a);
+    assert_eq!(r.status, 200, "the session outlives its force: {r:?}");
+    let r = force(b.addr, &a, &json!({ "signal": "start", "value": false }));
+    assert_eq!(r.status, 201, "{r:?}");
+}
+
+/// An open page keeps its session busy (the Devices tab reads every 5 s),
+/// so the session's own activity cannot be what ends a force: a force
+/// lasts 1 h from when it was made however busy (the reviewer's second
+/// read of PR #682; before it, the 1 h session lifetime bounded every
+/// force).
+#[test]
+fn an_active_sessions_force_goes_an_hour_after_it_was_made() {
+    let b = Bench::new();
+    let a = b.alice();
+    let mut now = b.clock.load(Ordering::SeqCst);
+    let made = now;
+    let r = force(b.addr, &a, &json!({ "signal": "start", "value": false }));
+    assert_eq!(r.status, 201, "{r:?}");
+    wait("the lamp off", || b.cmd("lamp") == Some(Value::Bool(false)));
+    asks_every_5_min(&b, &a, &mut now, made + FORCE_HOUR_S - 1, |b, _| {
+        forced(b, "start") == 1
+    });
+    // 59 min 59 s: still forced.
+    to(&b, &mut now, made + FORCE_HOUR_S - 1);
+    assert_eq!(touch(&b, &a).status, 200);
+    swept(&b);
+    assert_eq!(
+        forced(&b, "start"),
+        1,
+        "59 min 59 s after it was made: {:?}",
+        b.forces()
+    );
+    assert_eq!(b.cmd("lamp"), Some(Value::Bool(false)));
+    // 1 h 0 min 1 s, asked a second ago: released, and told why.
+    to(&b, &mut now, made + FORCE_HOUR_S + 1);
+    assert_eq!(touch(&b, &a).status, 200);
+    wait("the force released at its hour", || forced(&b, "start") == 0);
+    wait("the lamp on", || b.cmd("lamp") == Some(Value::Bool(true)));
+    assert_hour_reason(&b, "signal start");
+    // Still signed in; forcing again starts a new hour.
+    let r = touch(&b, &a);
+    assert_eq!(r.status, 200, "the session outlives its force: {r:?}");
+    let again = now;
+    let r = force(b.addr, &a, &json!({ "signal": "start", "value": false }));
+    assert_eq!(r.status, 201, "{r:?}");
+    asks_every_5_min(&b, &a, &mut now, again + FORCE_HOUR_S - 1, |b, _| {
+        forced(b, "start") == 1
+    });
+    to(&b, &mut now, again + FORCE_HOUR_S + 1);
+    assert_eq!(touch(&b, &a).status, 200);
+    wait("the new force released at its own hour", || {
+        forced(&b, "start") == 0
+    });
+}
+
+#[test]
+fn forcing_again_at_50_minutes_starts_a_new_hour_for_that_input() {
+    let b = Bench::new();
+    let a = b.alice();
+    let mut now = b.clock.load(Ordering::SeqCst);
+    let made = now;
+    let r = force(b.addr, &a, &json!({ "signal": "start", "value": false }));
+    assert_eq!(r.status, 201, "{r:?}");
+    asks_every_5_min(&b, &a, &mut now, made + 50 * 60 + 1, |b, _| {
+        forced(b, "start") == 1
+    });
+    to(&b, &mut now, made + 50 * 60);
+    let r = force(b.addr, &a, &json!({ "signal": "start", "value": false }));
+    assert_eq!(r.status, 201, "forced again at 50 min: {r:?}");
+    let again = now;
+    // Past the first force's hour and on to 1 h 49 min 59 s: still forced.
+    asks_every_5_min(&b, &a, &mut now, again + FORCE_HOUR_S - 1, |b, _| {
+        forced(b, "start") == 1
+    });
+    to(&b, &mut now, again + FORCE_HOUR_S - 1);
+    assert_eq!(touch(&b, &a).status, 200);
+    swept(&b);
+    assert_eq!(forced(&b, "start"), 1, "1 h 49 min 59 s: {:?}", b.forces());
+    assert_eq!(b.cmd("lamp"), Some(Value::Bool(false)));
+    // 1 h 50 min 1 s: the second force's hour is up.
+    to(&b, &mut now, again + FORCE_HOUR_S + 1);
+    assert_eq!(touch(&b, &a).status, 200);
+    wait("released an hour after it was forced again", || {
+        forced(&b, "start") == 0
+    });
+    assert_hour_reason(&b, "signal start");
+}
+
+#[test]
+fn two_forces_made_30_minutes_apart_go_30_minutes_apart() {
+    let b = Bench::new();
+    let a = b.alice();
+    let mut now = b.clock.load(Ordering::SeqCst);
+    let first = now;
+    let r = force(b.addr, &a, &json!({ "signal": "start", "value": false }));
+    assert_eq!(r.status, 201, "{r:?}");
+    asks_every_5_min(&b, &a, &mut now, first + 30 * 60 + 1, |b, _| {
+        forced(b, "start") == 1
+    });
+    to(&b, &mut now, first + 30 * 60);
+    let second = now;
+    let r = force(b.addr, &a, &json!({ "address": "%IX0.2", "value": true }));
+    assert_eq!(r.status, 201, "{r:?}");
+    let both = |b: &Bench, _| forced(b, "start") == 1 && forced_at(b, "%IX0.2") == 1;
+    asks_every_5_min(&b, &a, &mut now, first + FORCE_HOUR_S - 1, both);
+    to(&b, &mut now, first + FORCE_HOUR_S - 1);
+    assert_eq!(touch(&b, &a).status, 200);
+    swept(&b);
+    assert!(both(&b, now), "59 min 59 s after the first: {:?}", b.forces());
+    // The first's hour: it goes, the second stays.
+    to(&b, &mut now, first + FORCE_HOUR_S + 1);
+    assert_eq!(touch(&b, &a).status, 200);
+    wait("the first force released", || forced(&b, "start") == 0);
+    swept(&b);
+    assert_eq!(
+        forced_at(&b, "%IX0.2"),
+        1,
+        "the second has 30 min left: {:?}",
+        b.forces()
+    );
+    asks_every_5_min(&b, &a, &mut now, second + FORCE_HOUR_S - 1, |b, _| {
+        forced_at(b, "%IX0.2") == 1
+    });
+    to(&b, &mut now, second + FORCE_HOUR_S - 1);
+    assert_eq!(touch(&b, &a).status, 200);
+    swept(&b);
+    assert_eq!(
+        forced_at(&b, "%IX0.2"),
+        1,
+        "59 min 59 s after the second: {:?}",
+        b.forces()
+    );
+    // 30 min after the first went, the second goes.
+    to(&b, &mut now, second + FORCE_HOUR_S + 1);
+    assert_eq!(touch(&b, &a).status, 200);
+    wait("the second force released", || forced_at(&b, "%IX0.2") == 0);
+    assert_hour_reason(&b, "%IX0.2");
+}
+
+#[test]
+fn a_force_ends_with_its_revoked_session_and_says_so() {
+    let b = Bench::new();
+    let a = b.alice();
+    let r = force(b.addr, &a, &json!({ "signal": "start", "value": false }));
+    assert_eq!(r.status, 201, "{r:?}");
+    let mut accounts = Accounts::load(&b.state, 1).unwrap().unwrap();
+    accounts.set_disabled("alice", true).unwrap();
+    accounts.save(&b.state).unwrap();
+    wait("the revoked session's force released", || {
+        forced(&b, "start") == 0
+    });
+    let lines = releases(&b, "signal start");
+    assert!(
+        lines.last().is_some_and(|l| l.contains("session ended")),
+        "a session that ended says so: {lines:?}"
+    );
 }
 
 fn seed(state: &Path, args: &[&str]) -> (bool, String) {
@@ -3016,4 +3561,1133 @@ fn a_blocking_lint_refuses_the_deploy_and_a_reasoned_pragma_lets_it_through_on_r
         b.audited("HELMSMAN-L1 at main.st:6 overridden: \"the branch is the enable\""),
         "the reason is on the audit trail"
     );
+}
+
+// ---- the replay's own I/O list (Nick, 2026-11-29, PR #684) ----
+//
+// `POST /api/projects/{p}/replay` takes an optional string `io_map`: that
+// one replay runs on that text in place of the project's stored io.map,
+// which it never writes. Absent (or `{}`), the replay is as before. A
+// text that does not load is refused as an unloadable stored map is. A
+// page deploying to a Skipper replays on the map the Skipper will run.
+
+/// A program reading `extra`, which the stored map (`MAP`) does not name.
+const READS_EXTRA: &str = "\
+PROGRAM conveyor
+VAR_INPUT start : BOOL; extra : BOOL; END_VAR
+VAR_OUTPUT lamp : BOOL; END_VAR
+  lamp := start AND extra;
+END_PROGRAM
+";
+
+/// `MAP` with `extra` as a placeholder.
+fn with_extra() -> String {
+    format!("{MAP}in  extra bool sim\n")
+}
+
+impl std::fmt::Display for Resp {
+    /// The status and the body as text, for a failure's message.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} {}", self.status, String::from_utf8_lossy(&self.body))
+    }
+}
+
+fn replay_with(b: &Bench, s: Option<&str>, body: &Json) -> Resp {
+    post_json(b.addr, "/api/projects/p/replay", s, body)
+}
+
+/// The stored io.map, byte for byte, and everything under the projects.
+fn stored(b: &Bench) -> (Vec<u8>, Vec<String>) {
+    let r = file(b.addr, "p", "io.map");
+    assert_eq!(r.status, 200, "{r}");
+    (r.body, tree(&b.projects_root()))
+}
+
+#[test]
+fn a_replay_with_an_io_map_binds_a_port_the_stored_map_lacks_and_stores_nothing() {
+    let b = Bench::new();
+    let s = b.login("alice", ALICE);
+    b.project(&s, "p", &[("main.st", READS_EXTRA), ("io.map", MAP)]);
+    let before = stored(&b);
+
+    // Without the field: as today, the port has no signal.
+    for body in [json!({}), json!({ "replay": null })] {
+        let r = replay_with(&b, Some(&s), &body);
+        assert_eq!(r.status, 422, "{body}: {r}");
+        assert!(r.error().contains("EXTRA"), "{body}: {}", r.error());
+    }
+    // With it: the replay runs on that text, binds `extra` and answers a
+    // replay id.
+    let r = replay_with(&b, Some(&s), &json!({ "io_map": with_extra() }));
+    assert_eq!(r.status, 201, "{r}");
+    assert!(r.json()["replay"].as_u64().is_some(), "{}", r.json());
+    // Nothing is stored: io.map byte for byte, and no file anywhere.
+    assert_eq!(
+        stored(&b),
+        before,
+        "the stored io.map and the projects are as they were"
+    );
+    // And the next replay without the field is as before.
+    let r = replay_with(&b, Some(&s), &json!({}));
+    assert_eq!(r.status, 422, "{r}");
+    assert!(r.error().contains("EXTRA"), "{}", r.error());
+}
+
+/// What a text that does not load gets: a refusal in words, never a 500
+/// or a closed socket, and nothing stored. Where the same text can
+/// be stored as io.map, the replay of the stored file is the yardstick:
+/// the field is refused (or taken) as the stored file is.
+#[test]
+fn a_replay_io_map_that_does_not_load_is_refused_cleanly_and_stores_nothing() {
+    let b = Bench::new();
+    let s = b.login("alice", ALICE);
+    // A program the stored map binds whole: a field that is ignored would
+    // replay the stored map and answer 201.
+    b.project(&s, "p", &[("main.st", SOURCE), ("io.map", MAP)]);
+    assert_eq!(
+        replay_with(&b, Some(&s), &json!({})).status,
+        201,
+        "the stored map replays"
+    );
+    let before = stored(&b);
+    let bad: Vec<(&str, String)> = vec![
+        ("a NUL", format!("{MAP}in  extra bool sim\0\n")),
+        ("a line that does not parse", format!("{MAP}in  extra bool\n")),
+        ("a megabyte of text", "x".repeat(1 << 20)),
+        ("a byte-order mark", format!("\u{feff}{}", with_extra())),
+    ];
+    for (what, text) in &bad {
+        let r = replay_with(&b, Some(&s), &json!({ "io_map": text }));
+        assert!(r.status != 0 && r.status != 500, "{what}: answered cleanly: {r}");
+        // The stored file's own fate, where it can be stored at all.
+        let q = format!("q{}", what.len());
+        let made = post_json(b.addr, "/api/projects", Some(&s), &json!({ "name": q }));
+        assert_eq!(made.status, 201, "{made}");
+        assert_eq!(put_file(b.addr, &s, &q, "main.st", SOURCE, None).status, 200);
+        let put = put_file(b.addr, &s, &q, "io.map", text, None);
+        if put.status == 200 {
+            let stored_replay = post_json(b.addr, &format!("/api/projects/{q}/replay"), Some(&s), &json!({}));
+            assert_eq!(
+                r.status / 100,
+                stored_replay.status / 100,
+                "{what}: the field is taken as the stored file is: field {r}, stored {stored_replay}"
+            );
+        } else {
+            assert!(
+                (400..500).contains(&r.status),
+                "{what}: a text no io.map may hold is refused: {r}"
+            );
+        }
+        if r.status != 201 {
+            assert!(!r.error().is_empty(), "{what}: said in words: {r}");
+        }
+        let after = file(b.addr, "p", "io.map");
+        assert_eq!(after.body, before.0, "{what}: the stored io.map is as it was");
+    }
+    // These two never load, whatever the yardstick says.
+    for (what, text) in &bad[..2] {
+        let r = replay_with(&b, Some(&s), &json!({ "io_map": text }));
+        assert!((400..500).contains(&r.status), "{what}: refused: {r}");
+    }
+    // A field of the wrong kind is refused, not ignored into a replay of
+    // the stored map.
+    for v in [json!(7), json!(["in extra bool sim"]), json!({ "text": "x" })] {
+        let r = replay_with(&b, Some(&s), &json!({ "io_map": v }));
+        assert!((400..500).contains(&r.status), "{v}: refused: {r}");
+    }
+    assert_eq!(file(b.addr, "p", "io.map").body, before.0);
+}
+
+/// Who may replay is as before: the field opens nothing.
+#[test]
+fn a_replay_io_map_from_a_caller_who_may_not_replay_gets_what_the_route_gives_today() {
+    let b = Bench::new();
+    let s = b.login("alice", ALICE);
+    b.project(&s, "p", &[("main.st", READS_EXTRA), ("io.map", MAP)]);
+    let bob = b.login("bob", BOB);
+    let before = stored(&b);
+    let body = json!({ "io_map": with_extra() });
+    let plain = json!({});
+    for (who, cred) in [
+        ("signed out", None),
+        ("the box token", Some(TOKEN)),
+        ("an operator", Some(bob.as_str())),
+    ] {
+        let with = replay_with(&b, cred, &body);
+        let without = replay_with(&b, cred, &plain);
+        assert_eq!(with.status, without.status, "{who}: {with} vs {without}");
+        assert!(with.status == 401 || with.status == 403, "{who}: {with}");
+    }
+    assert_eq!(stored(&b), before);
+}
+
+/// The route list documents the field.
+#[test]
+fn the_route_list_documents_the_replays_io_map() {
+    let b = Bench::new();
+    let index = get(b.addr, "/api").json();
+    let e = index["endpoints"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["method"] == "POST" && e["path"] == "/api/projects/{p}/replay")
+        .cloned()
+        .expect("the replay route is listed");
+    assert!(e.to_string().contains("io_map"), "{e}");
+}
+
+// ---- what a replay on its own I/O list is evidence of ----
+
+/// A box whose policy says in so many words that an output-affecting
+/// change needs a replay (not left to the floor's own defaults).
+fn replay_policy() -> Bench {
+    Bench::with_policy(Policy::parse("helmsman-policy 1\noutput-affecting engineer replay=yes\n").unwrap())
+}
+
+/// Project `p`, an output-affecting change to the box's program with the
+/// map the box runs: [`replay_policy`] wants a replay of exactly it.
+fn wants_a_replay(b: &Bench, s: &str) {
+    b.project(
+        s,
+        "p",
+        &[("main.st", MAIN), ("blocks.st", BLOCKS), ("io.map", MAP)],
+    );
+    let check = post_json(b.addr, "/api/projects/p/check", Some(s), &json!({}));
+    assert_eq!(check.status, 200, "{check}");
+    let j = check.json();
+    assert_eq!(j["approval"]["tier"], "output-affecting", "{j}");
+    assert_eq!(j["approval"]["needs"]["replay"], true, "{j}");
+    let r = post_json(b.addr, "/api/projects/p/deploy", Some(s), &json!({}));
+    assert_eq!(r.status, 428, "a deploy that cites no replay: {r}");
+}
+
+/// The replay id a replay answered with 201.
+fn replayed(b: &Bench, s: &str, body: &Json) -> u64 {
+    let r = replay_with(b, Some(s), body);
+    assert_eq!(r.status, 201, "{body}: {r}");
+    r.json()["replay"]
+        .as_u64()
+        .unwrap_or_else(|| panic!("no replay id: {r}"))
+}
+
+fn deploy_citing(b: &Bench, s: &str, replay: u64) -> Resp {
+    post_json(
+        b.addr,
+        "/api/projects/p/deploy",
+        Some(s),
+        &json!({ "replay": replay }),
+    )
+}
+
+/// What a deploy changes: the store's head and history, the project the
+/// box says it runs, the program it runs, and the project's files.
+fn deployed_state(b: &Bench) -> (String, Json, Json, Json, (Vec<u8>, Vec<String>)) {
+    (
+        b.head(),
+        get(b.addr, "/api/snapshots").json()["log"].clone(),
+        get(b.addr, "/api/running").json(),
+        get(b.addr, "/api/modules/conveyor").json()["source"].clone(),
+        stored(b),
+    )
+}
+
+/// A deploy citing `replay` is refused because that replay was of other
+/// content (not for a short window or an unknown id, which are 428 too),
+/// and nothing is applied, stored or run.
+#[track_caller]
+fn refused_as_other_content(b: &Bench, s: &str, replay: u64, what: &str) {
+    let before = deployed_state(b);
+    let r = deploy_citing(b, s, replay);
+    assert_eq!(r.status, 428, "{what}: {r}");
+    assert!(r.error().contains("different content"), "{what}: {r}");
+    assert_eq!(r.json()["changed"], false, "{what}: {r}");
+    assert_eq!(
+        deployed_state(b),
+        before,
+        "{what}: nothing applied, stored or run"
+    );
+}
+
+#[test]
+fn a_replay_on_another_io_map_is_no_evidence_to_deploy_the_stored_one() {
+    let b = replay_policy();
+    let s = b.login("alice", ALICE);
+    wants_a_replay(&b, &s);
+    let other = replayed(&b, &s, &json!({ "io_map": with_extra() }));
+    refused_as_other_content(&b, &s, other, "a replay on another map");
+    // A replay of what is stored does not make the first one evidence.
+    let own = replayed(&b, &s, &json!({}));
+    assert_ne!(own, other);
+    refused_as_other_content(&b, &s, other, "the other map's, after the stored one's");
+    // Its own id is accepted, and that program is what runs.
+    let r = deploy_citing(&b, &s, own);
+    assert_eq!(r.status, 200, "a replay of the stored map: {r}");
+    assert_eq!(r.json()["snapshot"], b.head(), "{r}");
+    wait("the deployed program", || {
+        get(b.addr, "/api/modules/conveyor").json()["source"]
+            .as_str()
+            .is_some_and(|t| t.contains("l(set := start"))
+    });
+}
+
+#[test]
+fn a_replay_on_the_stored_io_map_given_byte_for_byte_is_evidence_to_deploy_it() {
+    let b = replay_policy();
+    let s = b.login("alice", ALICE);
+    wants_a_replay(&b, &s);
+    let same = replayed(&b, &s, &json!({ "io_map": MAP }));
+    let r = deploy_citing(&b, &s, same);
+    assert_eq!(r.status, 200, "the same content: {r}");
+    assert_eq!(r.json()["snapshot"], b.head(), "{r}");
+}
+
+/// The content id is of the text, not of what it means: a map that binds
+/// the same points with another comment or another newline at its end is
+/// other content, so its replay is no evidence for the stored one.
+#[test]
+fn a_replay_on_an_io_map_that_differs_in_a_comment_or_a_newline_is_no_evidence() {
+    let b = replay_policy();
+    let s = b.login("alice", ALICE);
+    wants_a_replay(&b, &s);
+    for (what, text) in [
+        ("a comment more", format!("# the same points\n{MAP}")),
+        ("a newline more", format!("{MAP}\n")),
+        ("a newline less", MAP.trim_end().to_string()),
+    ] {
+        let n = replayed(&b, &s, &json!({ "io_map": text }));
+        refused_as_other_content(&b, &s, n, what);
+    }
+}
+
+// ---- what a replay's body may be, and which map it ran (Nick, 2026-11-29) ----
+//
+// PR #684 round five, case E. A body the box does not read whole replayed
+// the stored map and answered 201: a misspelt `io_map` was evidence for a
+// map that never ran. A project replay now refuses (400) what it does not
+// know, says in `io_map_sha256` which map text it ran, and its audit line
+// carries that hash and none of the text. A proposal's or a snapshot's
+// replay takes no `io_map`.
+
+/// The SHA-256 of `text`, as lower-case hex.
+fn sha256(text: &str) -> String {
+    use sha2::Digest as _;
+    use std::fmt::Write as _;
+    sha2::Sha256::digest(text.as_bytes())
+        .iter()
+        .fold(String::new(), |mut out, b| {
+            let _ = write!(out, "{b:02x}");
+            out
+        })
+}
+
+/// [`MAP`]'s SHA-256, as `shasum -a 256` gives it: not this file's own
+/// arithmetic.
+const MAP_SHA256: &str = "7cc3f7c04d7eba01843cd77bfaf6880d8074af930082c300900b74f3481bfce7";
+
+/// A replay of project `p` with `body` byte for byte.
+fn replay_raw(b: &Bench, s: Option<&str>, body: &[u8]) -> Resp {
+    send(
+        b.addr,
+        "POST",
+        "/api/projects/p/replay",
+        s,
+        "application/json",
+        body,
+    )
+}
+
+/// The audit entries of project `p`'s replays, oldest first.
+fn replay_audit(b: &Bench) -> Vec<Json> {
+    get(b.addr, "/api/audit?limit=1000")
+        .json()
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["path"] == "/api/projects/p/replay")
+        .cloned()
+        .collect()
+}
+
+/// Bodies no replay may take as "replay what is stored".
+fn bad_bodies() -> Vec<(&'static str, Vec<u8>)> {
+    let json = |j: Json| j.to_string().into_bytes();
+    vec![
+        ("cut-off JSON", b"{".to_vec()),
+        ("a cut-off io_map", b"{\"io_map\": \"in  start".to_vec()),
+        ("no JSON at all", b"not json".to_vec()),
+        ("two objects", b"{}{}".to_vec()),
+        ("not UTF-8", vec![0xff, 0xfe, 0x00]),
+        ("an array", b"[]".to_vec()),
+        ("a null", b"null".to_vec()),
+        ("a string", b"\"io_map\"".to_vec()),
+        ("a number", b"7".to_vec()),
+        ("a boolean", b"true".to_vec()),
+        ("a misspelt io_map", json(json!({ "iomap": MAP }))),
+        ("io_map in capitals", json(json!({ "IO_MAP": MAP }))),
+        (
+            "an unknown key beside io_map",
+            json(json!({ "io_map": MAP, "note": "x" })),
+        ),
+        ("an unknown key alone", json(json!({ "note": "x" }))),
+        ("a null io_map", json(json!({ "io_map": null }))),
+        ("a number for io_map", json(json!({ "io_map": 7 }))),
+    ]
+}
+
+#[test]
+fn a_project_replay_refuses_a_body_it_does_not_know_and_replays_nothing() {
+    let b = Bench::new();
+    let s = b.login("alice", ALICE);
+    // The stored map binds this program whole: a body passed over would
+    // replay it and answer 201.
+    b.project(&s, "p", &[("main.st", SOURCE), ("io.map", MAP)]);
+    let first = replayed(&b, &s, &json!({}));
+    let before = stored(&b);
+    let mut wrong = Vec::new();
+    for (what, body) in bad_bodies() {
+        let r = replay_raw(&b, Some(&s), &body);
+        if r.status != 400 {
+            wrong.push(format!("{what}: {}", r.status));
+            continue;
+        }
+        assert!(!r.error().is_empty(), "{what}: said in words: {r}");
+        assert_eq!(r.json()["replay"], Json::Null, "{what}: no evidence: {r}");
+    }
+    assert!(wrong.is_empty(), "answered other than 400: {wrong:#?}");
+    assert_eq!(stored(&b), before, "nothing is stored");
+    // No refused body made evidence: the next id is the next one.
+    assert_eq!(replayed(&b, &s, &json!({})), first + 1);
+}
+
+#[test]
+fn a_project_replay_takes_every_body_sent_to_it_today() {
+    let b = Bench::new();
+    let s = b.login("alice", ALICE);
+    b.project(&s, "p", &[("main.st", SOURCE), ("io.map", MAP)]);
+    for (what, body) in [
+        ("an empty body", Vec::new()),
+        ("an empty object", b"{}".to_vec()),
+        ("an object with spaces", b" {\r\n} ".to_vec()),
+        ("a null replay", br#"{"replay": null}"#.to_vec()),
+        ("a replay number", br#"{"replay": 7}"#.to_vec()),
+        ("a map", json!({ "io_map": MAP }).to_string().into_bytes()),
+    ] {
+        let r = replay_raw(&b, Some(&s), &body);
+        assert_eq!(r.status, 201, "{what}: {r}");
+        assert!(r.json()["replay"].as_u64().is_some(), "{what}: {r}");
+    }
+}
+
+/// Who may replay is asked first: a body that would be refused tells a
+/// caller who may not replay nothing more than a good one does.
+#[test]
+fn a_bad_replay_body_from_a_caller_who_may_not_replay_is_refused_for_that() {
+    let b = Bench::new();
+    let s = b.login("alice", ALICE);
+    b.project(&s, "p", &[("main.st", SOURCE), ("io.map", MAP)]);
+    let bob = b.login("bob", BOB);
+    for (what, body) in bad_bodies() {
+        for (who, cred, want) in [
+            ("signed out", None, 401),
+            ("the box token", Some(TOKEN), 403),
+            ("an operator", Some(bob.as_str()), 403),
+        ] {
+            let r = replay_raw(&b, cred, &body);
+            assert_eq!(r.status, want, "{what}, {who}: {r}");
+        }
+    }
+}
+
+/// A text a stored file may not hold, or that does not read as a map, is
+/// still 422: the body was read, the map was not.
+#[test]
+fn a_replay_io_map_that_fails_the_stored_files_check_is_still_422() {
+    let b = Bench::new();
+    let s = b.login("alice", ALICE);
+    b.project(&s, "p", &[("main.st", SOURCE), ("io.map", MAP)]);
+    for (what, text) in [
+        ("a NUL", format!("{MAP}in  extra bool sim\0\n")),
+        ("a line that does not parse", format!("{MAP}in  extra bool\n")),
+    ] {
+        let r = replay_with(&b, Some(&s), &json!({ "io_map": text }));
+        assert_eq!(r.status, 422, "{what}: {r}");
+    }
+}
+
+#[test]
+fn a_project_replay_says_which_map_text_it_ran_by_its_sha256() {
+    assert_eq!(sha256(MAP), MAP_SHA256, "this file's own hash");
+    let b = Bench::new();
+    let s = b.login("alice", ALICE);
+    b.project(&s, "p", &[("main.st", SOURCE), ("io.map", MAP)]);
+    let hash_of = |body: &Json| {
+        let r = replay_with(&b, Some(&s), body);
+        assert_eq!(r.status, 201, "{body}: {r}");
+        r.json()["io_map_sha256"].clone()
+    };
+    // The stored map, when none is given.
+    assert_eq!(hash_of(&json!({})), MAP_SHA256, "the stored map's");
+    // The text given, byte for byte: no tidying first.
+    for (what, text) in [
+        ("as stored", MAP.to_string()),
+        ("a newline more", format!("{MAP}\n")),
+        ("a newline less", MAP.trim_end().to_string()),
+        ("CRLF line ends", MAP.replace('\n', "\r\n")),
+        (
+            "a comment in UTF-8",
+            format!("# d\u{e9}marrage \u{2192} 1\n{MAP}"),
+        ),
+    ] {
+        assert_eq!(
+            hash_of(&json!({ "io_map": text })),
+            sha256(&text).as_str(),
+            "{what}"
+        );
+    }
+    // And the stored one's again after another map's.
+    assert_eq!(hash_of(&json!({})), MAP_SHA256, "the stored map's, after others");
+}
+
+/// No map at all is a `null` that is there; an empty map is a text.
+#[test]
+fn a_project_replay_with_no_map_says_null_and_an_empty_map_is_hashed() {
+    let b = Bench::new();
+    let s = b.login("alice", ALICE);
+    // No ports: it replays with no map.
+    b.project(&s, "p", &[("main.st", COUNTER)]);
+    let r = replay_with(&b, Some(&s), &json!({}));
+    assert_eq!(r.status, 201, "{r}");
+    assert_eq!(
+        r.json().get("io_map_sha256"),
+        Some(&Json::Null),
+        "there, and null: {r}"
+    );
+    let r = replay_with(&b, Some(&s), &json!({ "io_map": "" }));
+    assert_eq!(r.status, 201, "{r}");
+    assert_eq!(r.json()["io_map_sha256"], sha256("").as_str(), "{r}");
+}
+
+/// The audit line of a replay on a map it was given says so, with the
+/// map's hash, whether it ran or was refused, and carries none of the
+/// text; a replay of the stored map claims none was given.
+#[test]
+fn the_audit_of_a_replay_on_a_given_map_has_its_hash_and_none_of_its_text() {
+    const MARK: &str = "zqx_marker";
+    let b = Bench::new();
+    let s = b.login("alice", ALICE);
+    b.project(&s, "p", &[("main.st", SOURCE), ("io.map", MAP)]);
+    let runs = format!("{MAP}# {MARK} replay 99: applied\nin  {MARK}_in bool sim\n");
+    let refused = format!("{MAP}in  {MARK}_bad {MARK}_type {MARK}_dev\n");
+    let unbound = format!("in  {MARK}_only bool sim\n");
+    for (what, text, status) in [
+        ("one that ran", &runs, 201),
+        ("one that does not read", &refused, 422),
+        ("one that binds no port", &unbound, 422),
+    ] {
+        let seen = replay_audit(&b).len();
+        let r = replay_with(&b, Some(&s), &json!({ "io_map": text }));
+        assert_eq!(r.status, status, "{what}: {r}");
+        let log = replay_audit(&b);
+        assert_eq!(log.len(), seen + 1, "{what}: one line: {log:?}");
+        let e = log.iter().max_by_key(|e| e["seq"].as_u64()).unwrap();
+        assert_eq!(e["status"], status, "{what}: {e}");
+        assert_eq!(e["user"], "alice", "{what}: {e}");
+        let d = e["detail"].as_str().unwrap();
+        assert!(d.contains("map"), "{what}: says a map was given: {d}");
+        assert!(d.contains(&sha256(text)), "{what}: with its SHA-256: {d}");
+        assert!(!d.contains('\n') && !d.contains('\r'), "{what}: one line: {d:?}");
+        let whole = get(b.addr, "/api/audit?limit=1000").json().to_string();
+        assert!(!whole.contains(MARK), "{what}: none of its text: {e}");
+    }
+    let r = replay_with(&b, Some(&s), &json!({}));
+    assert_eq!(r.status, 201, "{r}");
+    let log = replay_audit(&b);
+    let e = log.iter().max_by_key(|e| e["seq"].as_u64()).unwrap();
+    assert!(
+        !e["detail"].as_str().unwrap().contains("map"),
+        "the stored map's claims none was given: {e}"
+    );
+}
+
+/// A proposal's replay and a rollback's run on their own maps: any
+/// `io_map` is refused (400), and every other body is taken as it is today
+/// (seen on d173941d, 2026-11-29: each of these answers 201).
+#[test]
+fn proposal_and_snapshot_replays_refuse_any_io_map_and_take_the_rest_as_today() {
+    let b = Bench::new();
+    let s = b.login("alice", ALICE);
+    let made = post_json(
+        b.addr,
+        "/api/proposals",
+        Some(TOKEN),
+        &json!({ "kind": "module", "manifest": MANIFEST,
+            "source": SOURCE.replace("lamp := start", "lamp := NOT start") }),
+    );
+    assert_eq!(made.status, 201, "{made}");
+    let id = made.json()["id"].clone();
+    let head = b.head();
+    let mut wrong = Vec::new();
+    for path in [
+        format!("/api/proposals/{id}/replay"),
+        format!("/api/snapshots/{head}/replay"),
+    ] {
+        let ask = |body: &[u8]| send(b.addr, "POST", &path, Some(&s), "application/json", body);
+        for body in [
+            json!({ "io_map": MAP }),
+            json!({ "io_map": "" }),
+            json!({ "io_map": null }),
+            json!({ "io_map": 7 }),
+            json!({ "io_map": format!("{MAP}\0") }),
+            json!({ "replay": null, "io_map": MAP }),
+        ] {
+            let r = ask(body.to_string().as_bytes());
+            if r.status != 400 {
+                wrong.push(format!("{path:.16}.. {body}: {}", r.status));
+            }
+        }
+        for body in [
+            &b""[..],
+            b"{}",
+            br#"{"replay": null}"#,
+            br#"{"replay": 7}"#,
+            br#"{"note": "x"}"#,
+            b"{",
+            b"[]",
+            b"null",
+        ] {
+            let r = ask(body);
+            assert_eq!(
+                r.status,
+                201,
+                "{path} {}: as today: {r}",
+                String::from_utf8_lossy(body)
+            );
+        }
+    }
+    assert!(wrong.is_empty(), "an io_map answered other than 400: {wrong:#?}");
+}
+
+/// The route list says what the answer carries.
+#[test]
+fn the_route_list_documents_the_replayed_maps_hash() {
+    let b = Bench::new();
+    let index = get(b.addr, "/api").json();
+    let e = index["endpoints"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["method"] == "POST" && e["path"] == "/api/projects/{p}/replay")
+        .cloned()
+        .expect("the replay route is listed");
+    assert!(e.to_string().contains("io_map_sha256"), "{e}");
+}
+
+// ---- a replay for a Skipper runs on stand-ins (Nick, 2026-11-30) ----
+//
+// PR #684 round five, case F1. A project replay given its `io_map` runs
+// every real input a module reads, and the recording does not have as it
+// is in that map, at FALSE, 0 or 0.0. The 201 says which (`stand_ins`:
+// sorted signal names, `[]` when none) and whether every module ran
+// (`every_module_ran`: true only when there is a module and each one
+// scanned at least once). Both are on the stored evidence too. The content
+// id does not say a replay used stand-ins, so the evidence must: such a
+// replay never lets anything be deployed or applied on this box. A replay
+// with no `io_map` is as it was: what it lacks is missing, and its readers
+// are held.
+
+/// Lit only by a scan on zeros and on the recorded `start` (held on).
+const ON_ZEROS: &str = "\
+PROGRAM conveyor
+VAR_INPUT start : BOOL; extra : BOOL; level : INT; rate : REAL; END_VAR
+VAR_OUTPUT lamp : BOOL; END_VAR
+  lamp := start AND NOT extra AND level = 0 AND rate = 0.0;
+END_PROGRAM
+";
+
+/// Its map: `rate`, `extra` and `level` are real and not recorded here,
+/// `unread` is read by nothing and `knob` is a placeholder. The device is
+/// loopback's closed port 1: a replay opens nothing.
+const ON_ZEROS_MAP: &str = "\
+device rio modbus-tcp 127.0.0.1:1 unit=1
+in  start  bool box di:0
+in  rate   real rio ir:4:f32
+in  extra  bool box di:1
+in  level  int  rio ir:0
+in  unread bool box di:2
+in  knob   int  sim
+out lamp   bool box do:0 safe=false
+";
+
+/// The values the proposed program drove `signal` to, in order.
+fn driven(j: &Json, signal: &str) -> Vec<Json> {
+    j["signals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["signal"] == signal)
+        .and_then(|s| s["proposed_track"]["steps"].as_array().cloned())
+        .unwrap_or_default()
+        .into_iter()
+        .map(|step| step[1].clone())
+        .collect()
+}
+
+#[test]
+fn a_replay_on_a_given_map_runs_unrecorded_inputs_at_zero_and_names_them() {
+    let b = Bench::new();
+    let s = b.login("alice", ALICE);
+    b.project(&s, "p", &[("main.st", ON_ZEROS), ("io.map", ON_ZEROS_MAP)]);
+    let r = replay_with(&b, Some(&s), &json!({ "io_map": ON_ZEROS_MAP }));
+    assert_eq!(r.status, 201, "{r}");
+    let j = r.json();
+    let lamp = driven(&j, "lamp");
+    assert!(
+        !lamp.is_empty() && lamp.iter().all(|v| v == true),
+        "the program ran on zeros and the recorded start for the whole replay: {lamp:?}: {r}"
+    );
+    assert_eq!(j["stand_ins"], json!(["extra", "level", "rate"]), "{r}");
+    assert_eq!(j["recorded_inputs"], json!(["start"]), "{r}");
+    assert_eq!(j["every_module_ran"], true, "{r}");
+    assert_eq!(j["faults"], json!([]), "{r}");
+    // It does not say the opposite beside them.
+    let note = j["reload"]["note"].as_str().unwrap_or_default();
+    assert!(
+        !note.contains("held") && !note.contains("fed every signal"),
+        "nothing was held, and the recording did not feed them: {note}"
+    );
+    assert_ne!(j["reload"]["complete"], true, "{r}");
+    // What is kept says so too.
+    let kept = get(b.addr, &format!("/api/replays/{}", j["replay"])).json();
+    assert_eq!(kept["stand_ins"], j["stand_ins"], "kept: {kept}");
+    assert_eq!(kept["recorded_inputs"], j["recorded_inputs"], "kept: {kept}");
+    assert_eq!(kept["every_module_ran"], true, "kept: {kept}");
+}
+
+/// Recorded under its name as another type, or as an output: not its
+/// recording, so it is at zero.
+#[test]
+fn an_input_recorded_as_another_type_or_as_an_output_is_a_stand_in() {
+    for (what, program, map, name) in [
+        (
+            "another type",
+            "PROGRAM conveyor\nVAR_INPUT start : INT; END_VAR\nVAR_OUTPUT lamp : BOOL; END_VAR\nlamp := start = 0;\nEND_PROGRAM\n",
+            "device rio modbus-tcp 127.0.0.1:1 unit=1\nin  start int rio ir:0\nout lamp bool box do:0 safe=false\n",
+            "start",
+        ),
+        (
+            "an output",
+            "PROGRAM conveyor\nVAR_INPUT horn : BOOL; END_VAR\nVAR_OUTPUT lamp : BOOL; END_VAR\nlamp := NOT horn;\nEND_PROGRAM\n",
+            "in  horn bool box di:3\nout lamp bool box do:0 safe=false\n",
+            "horn",
+        ),
+    ] {
+        let b = Bench::new();
+        let s = b.login("alice", ALICE);
+        b.project(&s, "p", &[("main.st", program), ("io.map", map)]);
+        let r = replay_with(&b, Some(&s), &json!({ "io_map": map }));
+        assert_eq!(r.status, 201, "{what}: {r}");
+        let j = r.json();
+        let lamp = driven(&j, "lamp");
+        assert!(
+            !lamp.is_empty() && lamp.iter().all(|v| v == true),
+            "{what}: it ran at zero: {lamp:?}: {r}"
+        );
+        assert_eq!(j["stand_ins"], json!([name]), "{what}: {r}");
+        assert_eq!(j["recorded_inputs"], json!([]), "{what}: {r}");
+        assert_eq!(j["every_module_ran"], true, "{what}: {r}");
+    }
+}
+
+/// Nothing to stand in for: a recorded input, a placeholder (which starts
+/// at zero by itself) and another module's output, which the replay works
+/// out.
+#[test]
+fn recorded_inputs_placeholders_and_module_outputs_are_no_stand_ins() {
+    let b = Bench::new();
+    let s = b.login("alice", ALICE);
+    let reader = "PROGRAM reader\nVAR_INPUT count : INT; knob : INT; END_VAR\nVAR_OUTPUT horn : BOOL; END_VAR\nhorn := count > 0 AND knob = 0;\nEND_PROGRAM\n";
+    let counts = "PROGRAM conveyor\nVAR_INPUT start : BOOL; END_VAR\nVAR_OUTPUT lamp : BOOL; count : INT; END_VAR\nlamp := start;\ncount := 5;\nEND_PROGRAM\n";
+    let map = format!("{MAP}in  count int module conveyor\nin  knob int sim\n");
+    b.project(
+        &s,
+        "p",
+        &[("main.st", counts), ("reader.st", reader), ("io.map", &map)],
+    );
+    let r = replay_with(&b, Some(&s), &json!({ "io_map": map }));
+    assert_eq!(r.status, 201, "{r}");
+    let j = r.json();
+    assert_eq!(
+        driven(&j, "horn").last(),
+        Some(&json!(true)),
+        "the reader saw the module's own output: {r}"
+    );
+    assert_eq!(j["stand_ins"], json!([]), "{r}");
+    assert_eq!(j["recorded_inputs"], json!(["start"]), "{r}");
+    assert_eq!(j["every_module_ran"], true, "{r}");
+}
+
+/// A module that never scanned did not run, whatever the rest did: here
+/// the reader of one that faults on its first scan. (Two that wait for
+/// each other are refused before any replay.)
+#[test]
+fn a_module_that_never_scanned_is_not_said_to_have_run() {
+    let bad = "PROGRAM bad\nVAR_OUTPUT flag : BOOL; END_VAR\nVAR n : INT; z : INT; END_VAR\nn := 10 / z;\nflag := TRUE;\nEND_PROGRAM\n";
+    let reader = "PROGRAM reader\nVAR_INPUT flag : BOOL; END_VAR\nVAR_OUTPUT lamp : BOOL; END_VAR\nlamp := flag;\nEND_PROGRAM\n";
+    let map = "in  flag bool module bad\nout lamp bool box do:0 safe=false\n";
+    let b = Bench::new();
+    let s = b.login("alice", ALICE);
+    b.project(
+        &s,
+        "p",
+        &[("bad.st", bad), ("reader.st", reader), ("io.map", map)],
+    );
+    let r = replay_with(&b, Some(&s), &json!({ "io_map": map }));
+    assert_eq!(r.status, 201, "setup: {r}");
+    let j = r.json();
+    assert_eq!(j["faults"][0]["module"], "bad", "setup: {r}");
+    assert_eq!(j["every_module_ran"], false, "the reader never scanned: {r}");
+    assert_eq!(j["stand_ins"], json!([]), "a module's output is none: {r}");
+}
+
+/// With no `io_map` nothing changes: the module that reads what the
+/// recording lacks is held for the whole replay, and no field says it ran.
+#[test]
+fn a_replay_with_no_given_map_still_holds_on_an_unrecorded_input() {
+    let b = Bench::new();
+    let s = b.login("alice", ALICE);
+    b.project(&s, "p", &[("main.st", ON_ZEROS), ("io.map", ON_ZEROS_MAP)]);
+    for body in [json!({}), json!({ "replay": null })] {
+        let r = replay_with(&b, Some(&s), &body);
+        assert_eq!(r.status, 201, "{body}: {r}");
+        let j = r.json();
+        let mut missing: Vec<&str> = j["reload"]["unrecorded"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|u| u["signal"].as_str().unwrap())
+            .collect();
+        missing.sort_unstable();
+        assert_eq!(missing, ["extra", "level", "rate"], "{body}: {r}");
+        assert_eq!(j["reload"]["complete"], false, "{body}: {r}");
+        assert!(
+            j["reload"]["note"].as_str().unwrap().contains("held"),
+            "{body}: {r}"
+        );
+        assert!(
+            driven(&j, "lamp").iter().all(|v| v != true),
+            "{body}: the held program drove nothing on: {r}"
+        );
+        assert!(
+            j["stand_ins"].as_array().is_none_or(Vec::is_empty),
+            "{body}: none stood in: {r}"
+        );
+        assert_ne!(j["every_module_ran"], true, "{body}: {r}");
+    }
+}
+
+/// Refused because the replay cited ran on stand-ins, in words, with
+/// nothing applied, stored or run.
+#[track_caller]
+fn refused_for_stand_ins(b: &Bench, what: &str, cite: impl Fn() -> Resp) {
+    let before = deployed_state(b);
+    let r = cite();
+    assert_eq!(r.status, 428, "{what}: {r}");
+    assert_eq!(r.json()["changed"], false, "{what}: {r}");
+    let why = r.error().to_lowercase();
+    assert!(
+        ["simulated", "stand-in", "no recording", "not recorded"]
+            .iter()
+            .any(|w| why.contains(w)),
+        "{what}: says why: {r}"
+    );
+    assert_eq!(
+        deployed_state(b),
+        before,
+        "{what}: nothing applied, stored or run"
+    );
+}
+
+/// The trap: the replay is given the stored map byte for byte, so its
+/// content id is the deploy's own. With a stand-in in it, it is no
+/// evidence to deploy the project or to roll to the snapshot of that
+/// content, before or after a replay that is. A replay with no stand-ins
+/// is evidence for both, as it was.
+#[test]
+fn a_replay_on_stand_ins_is_no_evidence_for_any_apply_on_the_box() {
+    let policy = Policy::parse("helmsman-policy 1\noutput-affecting engineer replay=yes\n").unwrap();
+    let b = Bench::build(policy, true);
+    let s = b.login("alice", ALICE);
+    let map = format!("{MAP}in  extra bool box di:1\n");
+    b.project(&s, "p", &[("main.st", READS_EXTRA), ("io.map", &map)]);
+    let first = b.head();
+    let given = json!({ "io_map": map });
+    let ask = |path: &str, body: &Json| {
+        let mut r = post_json(b.addr, path, Some(&s), body);
+        // Right after an apply there is no window yet.
+        wait("a recorded window", || {
+            if r.status != 201 {
+                assert_eq!(r.status, 409, "{path}: {r}");
+                r = post_json(b.addr, path, Some(&s), body);
+            }
+            r.status == 201
+        });
+        r.json()
+    };
+    let roll = |to: &str, replay: &Json| {
+        post_json(
+            b.addr,
+            &format!("/api/snapshots/{to}/rollback"),
+            Some(&s),
+            &json!({ "replay": replay }),
+        )
+    };
+    let project = "/api/projects/p/replay";
+
+    let stood_in = ask(project, &given)["replay"].as_u64().unwrap();
+    refused_for_stand_ins(&b, "deploy", || deploy_citing(&b, &s, stood_in));
+    let plain = ask(project, &json!({}));
+    let kept = get(b.addr, &format!("/api/replays/{stood_in}")).json();
+    assert_eq!(kept["content"], plain["content"], "setup: the same content id");
+    assert_eq!(kept["stand_ins"], json!(["extra"]), "kept with it: {kept}");
+    refused_for_stand_ins(&b, "deploy, after a replay that is evidence", || {
+        deploy_citing(&b, &s, stood_in)
+    });
+    let r = deploy_citing(&b, &s, plain["replay"].as_u64().unwrap());
+    assert_eq!(r.status, 200, "no stand-ins: as it was: {r}");
+    let second = b.head();
+    assert_ne!(first, second, "setup: deployed");
+
+    // Back to the first, and the same replay again: its content is the
+    // second snapshot's.
+    let back = ask(&format!("/api/snapshots/{first}/replay"), &json!({}));
+    let r = roll(&first, &back["replay"]);
+    assert_eq!(r.status, 200, "{r}");
+    wait("the first program", || b.head() == first);
+    let again = ask(project, &given);
+    assert_eq!(again["content"], second.as_str(), "setup: the snapshot's content");
+    refused_for_stand_ins(&b, "rollback", || roll(&second, &again["replay"]));
+    // The snapshot's own replay holds the module and is evidence, as before.
+    let own = ask(&format!("/api/snapshots/{second}/replay"), &json!({}));
+    assert_eq!(own["reload"]["complete"], false, "held, as before: {own}");
+    assert!(
+        own["stand_ins"].as_array().is_none_or(Vec::is_empty),
+        "a snapshot's replay has none: {own}"
+    );
+    let r = roll(&second, &own["replay"]);
+    assert_eq!(r.status, 200, "as it was: {r}");
+}
+
+/// The bench: a box that runs no module replays a program on the map for
+/// a Skipper, with almost nothing recorded and with a second of it. Every
+/// replay that scanned says so, and one that did not does not.
+#[test]
+fn a_box_that_runs_nothing_replays_for_a_skipper_with_little_or_more_recorded() {
+    let state = tmp("no-module");
+    let mut a = Accounts::default();
+    a.add("alice", Role::Engineer, ALICE, MIN_ITERATIONS, [1; 16])
+        .unwrap();
+    a.save(&state).unwrap();
+    let plc = plc_projects(&state);
+    assert_eq!(get(plc.addr, "/api/modules").json(), json!([]), "setup");
+    let login = send(
+        plc.addr,
+        "POST",
+        "/api/login",
+        None,
+        "application/json",
+        json!({ "user": "alice", "password": ALICE })
+            .to_string()
+            .as_bytes(),
+    );
+    assert_eq!(login.status, 200, "{login}");
+    let s = login.json()["token"].as_str().unwrap().to_string();
+    let made = post_json(plc.addr, "/api/projects", Some(&s), &json!({ "name": "p" }));
+    assert_eq!(made.status, 201, "{made}");
+    assert_eq!(
+        put_file(plc.addr, &s, "p", "main.st", READS_EXTRA, None).status,
+        200
+    );
+    let map = "device rio modbus-tcp 127.0.0.1:1 unit=1\nin  start bool rio di:0\nin  extra bool rio di:1\nout lamp bool rio coil:0\n";
+    let mut replays = 0;
+    wait("a replay of a second", || {
+        let r = post_json(
+            plc.addr,
+            "/api/projects/p/replay",
+            Some(&s),
+            &json!({ "io_map": map }),
+        );
+        if r.status == 409 {
+            return false;
+        }
+        assert_eq!(r.status, 201, "{r}");
+        replays += 1;
+        let j = r.json();
+        assert_eq!(j["stand_ins"], json!(["extra", "start"]), "{r}");
+        let scanned = j["ticks"].as_u64().unwrap() > 0;
+        assert_eq!(j["every_module_ran"], scanned, "replay {replays}: {r}");
+        scanned && j["window_ms"].as_u64().unwrap() >= 1000
+    });
+    assert!(replays > 1, "the first had almost nothing recorded");
+}
+
+// ---- which recorded values count for a real input (Nick, 2026-11-30) ----
+//
+// Case G1. A recorded value counts for a real input only when it came from
+// a real device: the box's running map has the point on one, the device
+// gave it a value, and nobody forced it in the recording. Anything else is
+// a stand-in. `recorded_inputs` (sorted, `[]` for none) names the real
+// inputs a module read from the box's recording.
+//
+// What the box knows: a recording has each signal's name, type and role
+// and no source. A `sim` input is not recorded, and a reload starts the
+// recording again without its value. A point on a device that never
+// answered is recorded with no value, and a forced one with the forced
+// value, as if the device had read it.
+
+/// `lamp` follows `extra`, `horn` is its opposite: on zeros `horn` is lit,
+/// held neither is, and any TRUE of `extra` lights `lamp`.
+const FOLLOWS_EXTRA: &str = "\
+PROGRAM conveyor
+VAR_INPUT extra : BOOL; END_VAR
+VAR_OUTPUT lamp : BOOL; horn : BOOL; END_VAR
+  lamp := extra;
+  horn := NOT extra;
+END_PROGRAM
+";
+
+/// The Skipper's map: `extra` is real there, on loopback's closed port 1.
+const SKIPPERS_EXTRA: &str = "\
+device rio modbus-tcp 127.0.0.1:1 unit=1
+in  extra bool rio di:0
+out lamp  bool rio coil:0
+out horn  bool rio coil:1
+";
+
+/// `extra` on `at` (a device and a point, or `sim`), on the box.
+fn extra_on(at: &str) -> String {
+    format!(
+        "device rio modbus-tcp 127.0.0.1:1 unit=1\nin  extra bool {at}\nout lamp bool sim\nout horn bool sim\n"
+    )
+}
+
+/// A box running `p` ([`FOLLOWS_EXTRA`]) with `extra` on `at`.
+fn extra_bench(at: &str) -> (Bench, String) {
+    let b = Bench::build(FLOOR, true);
+    let s = b.login("alice", ALICE);
+    b.project(&s, "p", &[("main.st", FOLLOWS_EXTRA), ("io.map", &extra_on(at))]);
+    let r = b.deploy(&s, "p");
+    assert_eq!(r.status, 200, "setup: {r}");
+    (b, s)
+}
+
+/// The replay for the Skipper, once the recording has at least `ms` of it.
+fn for_the_skipper(b: &Bench, s: &str, ms: u64) -> Json {
+    let mut j = Json::Null;
+    wait("a recorded window", || {
+        let r = replay_with(b, Some(s), &json!({ "io_map": SKIPPERS_EXTRA }));
+        if r.status == 409 {
+            return false;
+        }
+        assert_eq!(r.status, 201, "{r}");
+        j = r.json();
+        j["window_ms"].as_u64().unwrap() >= ms
+    });
+    j
+}
+
+/// `extra` was at zero for the whole replay, named, and the module ran.
+#[track_caller]
+fn stood_in(j: &Json, what: &str) {
+    let (lamp, horn) = (driven(j, "lamp"), driven(j, "horn"));
+    assert!(
+        lamp.iter().all(|v| v != true),
+        "{what}: `extra` was never on: lamp {lamp:?}"
+    );
+    assert!(
+        !horn.is_empty() && horn.iter().all(|v| v == true),
+        "{what}: the program ran at zero throughout: horn {horn:?}: {}",
+        j["reload"]
+    );
+    assert_eq!(j["stand_ins"], json!(["extra"]), "{what}");
+    assert_eq!(j["recorded_inputs"], json!([]), "{what}");
+    assert_eq!(j["every_module_ran"], true, "{what}");
+    assert!(
+        !j["reload"]["note"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("fed every signal"),
+        "{what}: {}",
+        j["reload"]
+    );
+}
+
+/// The box had `extra` as a placeholder set on, and a reload then put it
+/// on a real device that has not answered: neither the value set nor the
+/// empty recording after it counts.
+#[test]
+fn a_value_recorded_while_the_point_was_simulated_never_counts_after_a_reload() {
+    let (b, s) = extra_bench("sim");
+    let r = send(
+        b.addr,
+        "PUT",
+        "/api/signals/extra",
+        Some(&s),
+        "application/json",
+        br#"{"value": true}"#,
+    );
+    assert_eq!(r.status, 200, "setup: {r}");
+    wait("the program on that value", || {
+        b.cmd("lamp") == Some(Value::Bool(true))
+    });
+    stood_in(&for_the_skipper(&b, &s, 50), "a placeholder on the box");
+    let r = put_file(b.addr, &s, "p", "io.map", &extra_on("rio di:0"), None);
+    assert_eq!(r.status, 200, "setup: {r}");
+    let r = b.deploy(&s, "p");
+    assert_eq!(r.status, 200, "setup: the reload: {r}");
+    // At once, with almost nothing recorded, and after a while.
+    for ms in [0, 100] {
+        stood_in(
+            &for_the_skipper(&b, &s, ms),
+            "after the reload onto a real device",
+        );
+    }
+}
+
+/// A real device that never answered gave no value to count.
+#[test]
+fn an_input_of_a_device_that_never_answered_is_a_stand_in() {
+    let (b, s) = extra_bench("rio di:0");
+    stood_in(&for_the_skipper(&b, &s, 100), "never answered");
+}
+
+/// A forced value is a person's, not the device's: while the force holds
+/// and, released, while it is still in the recording. Before it, the
+/// device's own values count. A replay with no `io_map` is as it was.
+#[test]
+fn a_forced_value_never_counts_as_a_recording_of_the_real_input() {
+    let (b, s) = extra_bench("box di:0");
+    let mut before = Json::Null;
+    wait("the device's own values", || {
+        before = for_the_skipper(&b, &s, 50);
+        driven(&before, "horn").last() == Some(&json!(true))
+    });
+    let r = force(b.addr, &s, &json!({ "signal": "extra", "value": true }));
+    assert_eq!(r.status, 201, "setup: {r}");
+    wait("the force in the recording", || {
+        let r = replay_with(&b, Some(&s), &json!({}));
+        assert_eq!(r.status, 201, "with no io_map, as it was: {r}");
+        driven(&r.json(), "lamp").contains(&json!(true))
+    });
+    stood_in(&for_the_skipper(&b, &s, 0), "while it is forced");
+    let r = release(b.addr, &s, "/api/forces");
+    assert_eq!(r.status, 200, "setup: {r}");
+    wait("the release", || b.forces().is_empty());
+    stood_in(&for_the_skipper(&b, &s, 0), "released, still in the recording");
+    assert_eq!(
+        before["recorded_inputs"],
+        json!(["extra"]),
+        "before the force: {}",
+        before["reload"]
+    );
+    assert_eq!(before["stand_ins"], json!([]), "before the force");
 }

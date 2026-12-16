@@ -3,6 +3,8 @@
 //! staying folded across a restart of the view, at the panel's default
 //! width.
 
+use eframe::egui;
+
 use super::{App, Harness};
 use crate::editor::Chrome;
 use crate::projects::Place;
@@ -137,4 +139,115 @@ fn a_box_with_projects_lists_no_running_modules_and_one_without_still_does() {
             assert!(!h.drew("Running"), "no Running section on a box with projects");
         }
     }
+}
+
+/// A zip of `files` handed to the playground page by the browser's file
+/// picker, as `name`.zip; the Files tab shown afterwards.
+fn upload(h: &mut Harness, name: &str, files: &[(&str, &str)]) {
+    let zip = helmsman_project::Files(
+        files
+            .iter()
+            .map(|(f, t)| ((*f).to_string(), (*t).to_string()))
+            .collect(),
+    )
+    .to_zip()
+    .unwrap();
+    h.app.uploaded(vec![(format!("{name}.zip"), zip)]);
+    h.wait(0.3);
+    h.app.chrome.show_files();
+    h.wait(0.3);
+    let sim = h.app.sim.as_ref().unwrap();
+    assert_eq!(sim.proj.open, name, "{:?}", sim.proj.notice);
+}
+
+const README: (&str, &str) = ("README.md", "KEPT-README-BODY\n");
+const MAP: (&str, &str) = ("io.map", "in start bool box di:0\n");
+const MAIN: (&str, &str) = (
+    "main.st",
+    "PROGRAM main\nVAR\n  lamp : BOOL;\nEND_VAR\nlamp := TRUE;\nEND_PROGRAM\n",
+);
+const EXTRA: (&str, &str) = ("extra.st", "FUNCTION f : INT\n  f := 1;\nEND_FUNCTION\n");
+
+/// The file the playground shows now.
+fn shown(h: &Harness) -> String {
+    h.app.sim.as_ref().unwrap().proj.current.clone()
+}
+
+/// Delete `file` on screen by its right-click menu, confirmed.
+fn delete(h: &mut Harness, file: &str) {
+    let row = h.rect(&format!("file {file}"));
+    h.right_click(row.center());
+    h.press("menu delete");
+    h.frame(vec![]);
+    assert_eq!(
+        h.app.sim.as_ref().unwrap().files_ui.confirm,
+        Some(crate::projects::Act::DeleteFile(file.into())),
+        "asked to delete {file}"
+    );
+    h.press("confirm yes");
+    h.wait(0.3);
+    let sim = h.app.sim.as_ref().unwrap();
+    assert!(
+        !sim.proj.files.contains_key(file),
+        "{file} deleted: {:?}",
+        sim.proj.notice
+    );
+}
+
+/// The playground's Files tab shares the box's kept row (reviewer, round
+/// 2): a zip holding only `io.map` and `README.md` lists the kept file
+/// and puts none of it in the editor, and deleting the file shown never
+/// lands on it.
+#[test]
+fn a_playground_zip_of_only_a_map_and_a_kept_file_never_shows_the_kept_one() {
+    let mut h = Harness::new(App::sim());
+    upload(&mut h, "only", &[MAP, README]);
+    assert!(
+        h.app.sim.as_ref().unwrap().proj.files.contains_key(README.0),
+        "the playground keeps the kept file with the project"
+    );
+    assert!(h.has(&format!("file {}", README.0)), "listed");
+    assert_ne!(shown(&h), README.0, "the kept file opened");
+    assert!(!h.drew(README.1.trim()), "its text is on the page");
+    h.press(&format!("file {}", README.0));
+    h.press(&format!("file {}", README.0));
+    h.wait(0.3);
+    assert_ne!(shown(&h), README.0, "a double click opened it");
+
+    delete(&mut h, MAP.0);
+    assert_ne!(
+        shown(&h),
+        README.0,
+        "deleting io.map put the kept file in the editor"
+    );
+    h.app.chrome.show_code();
+    h.wait(0.5);
+    assert!(!h.drew(README.1.trim()), "its text is on the page");
+    assert_eq!(h.app.sim.as_ref().unwrap().proj.files[README.0], README.1);
+}
+
+/// In the playground, deleting the program on screen shows `main.st`
+/// next, never the kept `README.md` that sorts before it; typing then
+/// changes no kept file.
+#[test]
+fn a_playground_delete_of_the_shown_program_never_lands_on_a_kept_file() {
+    let mut h = Harness::new(App::sim());
+    upload(&mut h, "line", &[README, MAP, MAIN, EXTRA]);
+    h.press(&format!("file {}", EXTRA.0));
+    h.wait(0.3);
+    assert_eq!(shown(&h), EXTRA.0);
+    delete(&mut h, EXTRA.0);
+    assert_eq!(shown(&h), MAIN.0, "the program left is shown");
+
+    h.app.chrome.show_code();
+    h.wait(0.5);
+    let ed = h.rect("st editor");
+    h.click(ed.left_top() + egui::Vec2::new(60.0, 6.0));
+    h.frame(vec![egui::Event::Text("x".into())]);
+    h.wait(0.2);
+    assert_eq!(
+        h.app.sim.as_ref().unwrap().proj.files[README.0],
+        README.1,
+        "typing reached the kept file"
+    );
 }

@@ -23,6 +23,8 @@
     clippy::similar_names
 )]
 
+mod account_sync;
+mod accounts;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod agent_ladder_tests;
 mod agent_marks;
@@ -56,6 +58,7 @@ mod chat_about;
 mod chat_about_tests;
 mod claude;
 mod commit;
+mod complete;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod debugger_tests;
 mod deploy_sheet;
@@ -73,6 +76,7 @@ mod device_proposal;
 mod device_vendor;
 mod devices;
 mod diagram_menu;
+mod dictate;
 mod diff_ui;
 mod documents;
 mod editor;
@@ -88,6 +92,7 @@ mod glyph_lib;
 mod glyphs;
 mod help;
 mod history_ui;
+mod hmi;
 mod hotkeys;
 mod icons;
 mod install_review;
@@ -107,8 +112,10 @@ mod lint_shipped_tests;
 mod md_view;
 mod messages;
 mod monitor;
+mod monitor_health;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod monitor_tests;
+mod monitor_view;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod node_api_tests;
 mod node_map;
@@ -126,6 +133,8 @@ mod placeholders_tests;
 mod plant;
 mod playground;
 #[cfg(all(test, not(target_arch = "wasm32")))]
+mod playground_eval_tests;
+#[cfg(all(test, not(target_arch = "wasm32")))]
 mod playground_tests;
 mod playground_view;
 mod projects;
@@ -138,6 +147,7 @@ mod review_view;
 mod scope;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod scope_tests;
+mod settings;
 mod signal_picker;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod sim_plant_tests;
@@ -147,6 +157,7 @@ mod sim_popup_tests;
 mod sim_projects;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod sim_projects_tests;
+mod skipper_clock;
 mod skipper_map;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod skipper_map_tests;
@@ -163,6 +174,7 @@ mod start_state_tests;
 mod steps;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod steps_tests;
+mod stop_watch;
 #[cfg(test)]
 mod test_programs;
 mod theme;

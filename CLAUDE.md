@@ -25,6 +25,11 @@ board). Branch flow and everything general is in ~/.claude/CLAUDE.md.
   `make canvas-smoke` (`BOX=1` for the box-served page too) drives the
   browser build headless and leaves a screenshot per step in
   target/canvas-smoke/ to look at (2026-11-08).
+- One full gate or browser run on the machine at a time. Three at once
+  on 2026-12-02 starved each other into timeouts that were no finding.
+  A shell that waits for one is bounded and watches a pid or a marker
+  file: `pgrep -f` on a pattern its own command line contains matches
+  itself, and sixteen such waiters kept each other alive for a day.
 
 ## Rules that cost a day to learn
 
@@ -44,7 +49,11 @@ board). Branch flow and everything general is in ~/.claude/CLAUDE.md.
   safety comment. It reaches a binary only through helmsman-plc's
   `profinet-io` feature, which stays out of `default` until a real
   PROFINET device has passed the bench (TODO.md `mdrive-bringup`), as
-  `enip-io` did (2026-11-11).
+  `enip-io` did (2026-11-11). One named exception (Nick, 2026-12-13):
+  each node firmware's panic hook carries `#[unsafe(no_mangle)]` on
+  `custom_halt` (crates/helmsman-node-p4 and crates/helmsman-node
+  `src/lib.rs`), a linker name the panic library requires. That one
+  attribute and nothing else; no `unsafe` block or other attribute.
 - **Test helpers that start the binary** (`plc()` in tests/bin.rs and its
   copies) pass `--opcua off`; a subcommand (`account`, `bundle`) must be the
   first argument, so those helpers build a bare `Command`. A box a test
@@ -68,8 +77,10 @@ board). Branch flow and everything general is in ~/.claude/CLAUDE.md.
   and `dev` only, so a promotion is gated by its PR's checks.
 - **dev no longer requires branches to be up to date** (turned off
   2026-11-06): a green PR lands without re-running behind each merge; the
-  push run on dev catches a clash. .github/workflows/update-branches.yml
-  still updates auto-merge PRs when dev moves.
+  push run on dev catches a clash. Nothing updates an open PR when dev
+  moves any more (update-branches.yml, removed 2026-12-03: each merge
+  restarted every other open PR's 20-minute gate), so a PR's checks ran
+  against the dev it was cut from.
 - **Protocol claims** get a docs/SOURCES.md entry and a § / page citation.
   Language claims too, but IEC 61131-3 itself is not held (Nick,
   2026-11-08): cite the secondary references in its SOURCES.md entry,
@@ -101,6 +112,15 @@ board). Branch flow and everything general is in ~/.claude/CLAUDE.md.
   (`horizontal_wrapped`), cap widths to the column, leave 12 pt for the
   bar, and keep `every_tab_leaves_the_panels_their_width` (ui_tests.rs)
   green: it visits every tab and asserts the panels stayed put.
+- **egui does three things nobody asked for** (2026-12-02, the question
+  card and the Space snap). Space or Enter on a focused button is a
+  click, so a rule about keys that only reads key events is bypassed
+  by Tab then Enter: test the keyboard path to every button the rule
+  covers. A temp value under one id is shared by everything drawn in
+  the frame, so two panes that collect into it read each other's rows:
+  clear it before each pane's body and read it right after. A truncated
+  label reports the width it was cut to, so the width a name needs is
+  measured where the label is laid out, from the whole text.
 
 ## Voice (anything a user reads: the site, README intro, UI text, release notes)
 
@@ -126,6 +146,17 @@ conformance claim and no logo. Never mention Rust, crates, the Raspberry Pi or t
 by name. Claims must be true of what is built. Write like an engineer, with
 no AI tells: no "you don't X, you Y", "X, not Y" contrasts used as flourish,
 staccato fragments ("On purpose."), triplets or semicolon-chained slogans.
+
+## Errors a user meets (Nick, 2026-12-01)
+
+Every failure the box, the Skipper or the page reports says what happened
+in plain words, so the engineer understands it: what was not done, and
+whether anything was changed. A wait that runs out says it timed out; it
+never looks like a result, and never like "nothing changed" unless that is
+known. When the cause is in the software, a fault the Agent can reach, the
+Agent tries to fix it. When it is not (wiring, power, an address, a device
+that will not answer), the error says what to check, so the engineer can
+help the Agent or fix it at the machine. Text follows the Voice section above.
 
 ## Checkouts and services (Nick, 2026-11-06)
 
@@ -191,6 +222,16 @@ staccato fragments ("On purpose."), triplets or semicolon-chained slogans.
     a shared cargo `build-dir` was tried the same day and broke every
     test that starts a binary (cargo reuses one worktree's compiled test,
     with another worktree's paths in it), so do not share it.
+  - Staging site, `https://staging.helmsman.advin.io` (Nick, 2026-12-02:
+    "a public, internet (but restricted) facing instance, not a local
+    server"): CloudFormation stack `helmsman-staging-site`
+    (infra/staging-site.yaml, us-east-1) with the relay's
+    `agent-relay-staging` beside it, one shared password. Nothing runs
+    on the Studio. `make staging` updates it; by hand
+    `scripts/staging-site.sh deploy|publish|check|password`
+    (docs/PARITY.md, "The staging site"). Stop for good: `aws
+    cloudformation delete-stack --stack-name helmsman-staging-site`
+    after emptying its bucket, and the same for `agent-relay-staging`.
   - A new service (board, mock-up server) gets its own entry here first.
   - Anything else running is a leftover: `scripts/dev-processes.sh` lists
     every Helmsman process with its port and checkout, `--stop` stops all
@@ -222,12 +263,15 @@ staccato fragments ("On purpose."), triplets or semicolon-chained slogans.
 One unmanaged PoE switch carries the bench, supervictor's PoE rack and the
 uplink to the house router since 2026-11-19, so 192.168.3.0/24 and the
 house DHCP LAN (10.0.0.0/24) share one wire. The Studio is 192.168.3.10
-static on en0 (Wi-Fi en1 is on 10.0.0.x). Ports are not recorded: an
+static on en0 (Wi-Fi en1 is on 10.0.0.x, a DHCP lease: 10.0.0.41 became
+10.0.0.10 on 2026-11-29 and the bench page's URL went with it, so read
+`ipconfig getifaddr en1`, never a saved address). Ports are not recorded: an
 unmanaged switch has no table to read.
 
 | Device | Address | MAC |
 |---|---|---|
-| P4 node | 192.168.3.56 (:8080) | e8:f6:0a:e8:16:e1 |
+| Skipper (`press-5`, the second P4) | 192.168.33.56 (:8080), beside the MDrive since 2026-11-24 | e8:f6:0a:eb:37:b0 |
+| First P4 node | was 192.168.3.56 (:8080); no answer on 2026-11-29 | e8:f6:0a:e8:16:e1 |
 | Moxa E1213 | 192.168.33.60 since 2026-11-24 (was 192.168.3.60; on the Skipper's subnet, Nick) | 00:90:e8:7e:af:be |
 | Novanta MDrive | 192.168.33.1, its default (reach it with the en0 alias above) | 8c:1f:64:ad:89:20 |
 | Bench Pi (parked) | 192.168.3.20, and 10.0.0.56 on the same port | 98:fe:54:51:5c:7d |

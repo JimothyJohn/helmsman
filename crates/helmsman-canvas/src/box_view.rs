@@ -52,6 +52,8 @@ struct BoxSeen {
 #[allow(clippy::struct_excessive_bools)]
 pub struct BoxView {
     pub state: BoxState,
+    /// The watched Skipper's wall clock (card skipper-wall-clock).
+    pub clock: crate::skipper_clock::SkipperClock,
     /// The Messages tab's log.
     pub log: crate::messages::Log,
     /// What the log last saw, to report changes once.
@@ -68,9 +70,17 @@ pub struct BoxView {
     /// edited, and on the diagram once the box runs it
     /// ([`crate::agent_marks`]).
     pub agent_change: Option<crate::agent_marks::AgentChange>,
+    /// Where the marks of the plan being written start.
+    plan_from: Option<crate::agent_marks::PlanFrom>,
     /// The change held in the Agent tab, drawn while Show Changes is on
     /// ([`crate::change_ui`]); the box keeps running the program it runs.
     shown_change: Option<crate::change_ui::Shown>,
+    /// The file an applied step of a plan is being saved to: the next
+    /// step is asked for once the box has it ([`Self::step_after_save`]).
+    next_after_save: Option<String>,
+    /// Deploy was pressed on a held change: the sheet opens once the box
+    /// has saved it ([`Self::deploy_after_save`]).
+    deploy_when_saved: Option<(String, String)>,
     /// The Deploy sheet's diagram: the source it draws and its viewer.
     sheet_diagram: Option<(String, crate::st_view::Viewer)>,
     /// The Trend tab: pinned signals from the box's history.
@@ -102,6 +112,11 @@ pub struct BoxView {
     pub help_sent: Vec<crate::box_agent::Request>,
     /// The agent turn [`Self::settle_agent`] last took.
     answered_seq: u64,
+    /// Page time the request under way went, s (the Describe clock).
+    asked_at: f64,
+    /// Page time this wait for the Agent began, s: through a retry and
+    /// a plan's steps until the engineer is needed.
+    wait_from: f64,
     /// Page time of the last frame, s (for Messages).
     agent_at: f64,
     /// A proposal the Agent tab asked to open under Proposals; the app
@@ -166,12 +181,20 @@ pub struct BoxView {
     pub node_token: bool,
     /// The page watches a node by address (`?box=`): Deploy sends there.
     pub watches_node: bool,
+    /// The Monitor's controls over the watched Skipper's shared values.
+    pub hmi: crate::hmi::Hmi,
     /// The Agent's last answer was written and has not been deployed: the
     /// Agent tab's Deploy pulses.
     pub(crate) agent_pending: bool,
     /// A project New project made, until it is deployed or another opens:
     /// the diagram (what runs, another program) is not shown for it.
     fresh: Option<String>,
+    /// A Run waiting for the Skipper's source, read afresh.
+    run_read: Option<RunRead>,
+    /// Counts the Runs' reads: an answer belongs to the press that asked.
+    run_seq: u64,
+    /// `state.list_read` as the Stops last looked at it.
+    stops_seq: u64,
     /// The revision Back and Forward (the Agent tab, the Code tab) last
     /// showed; `None`: the newest.
     history_at: Option<u32>,
@@ -205,6 +228,24 @@ pub fn is_engineer(s: Option<&Session>) -> Result<(), String> {
             s.label()
         )),
     }
+}
+
+/// The Skipper's map as a project's first io.map takes it: its real devices
+/// and their points, not the simulated placeholders (`device sim`, its
+/// points and their comment).
+fn without_sim(map: &str) -> String {
+    let mut out = String::new();
+    for l in map.lines() {
+        let one = helmsman_project::iomap::skim(l.split('#').next().unwrap_or(""));
+        let sim = one.devices.first().is_some_and(|d| d.name == "sim")
+            || one.signals.first().is_some_and(|p| p.device == "sim")
+            || l.trim() == crate::placeholders::HEADER;
+        if !sim {
+            out.push_str(l);
+            out.push('\n');
+        }
+    }
+    out
 }
 
 impl BoxView {
@@ -266,6 +307,7 @@ impl BoxView {
     fn put_back(&mut self, d: crate::desk::Desk, keep_here: bool) {
         if !keep_here || self.instruct.draft.is_empty() {
             self.instruct.draft.clone_from(&d.agent);
+            self.instruct.dictation.settle();
         }
         let has_conversation = !self.agent.turns.is_empty() || self.instruct.outcome.is_some();
         let keep_conversation = keep_here && has_conversation;
@@ -299,7 +341,7 @@ impl BoxView {
     fn start_afresh(&mut self, name: String) {
         self.agent.stop();
         self.agent.turns.clear();
-        self.instruct = crate::instruct::Instruct::default();
+        self.instruct = crate::instruct::Instruct::with_gens(self.projects.gens.clone());
         self.agent_pending = false;
         self.projects.deploy = Deploy::Idle;
         self.history_at = None;
@@ -314,7 +356,7 @@ impl BoxView {
     fn start_over(&mut self) {
         self.agent.stop();
         self.agent.turns.clear();
-        self.instruct = crate::instruct::Instruct::default();
+        self.instruct = crate::instruct::Instruct::with_gens(self.projects.gens.clone());
         self.devices_ui.adding = None;
         self.desk_screen = None;
         self.desk_user.clear();
@@ -393,18 +435,23 @@ impl BoxView {
     /// the Trend's pins (signed out) in `pins`.
     #[must_use]
     pub fn with_stores(tweaks: Box<dyn Storage>, pins: Box<dyn Storage>) -> Self {
+        let projects = BoxProjects::new();
         Self {
+            instruct: crate::instruct::Instruct::with_gens(projects.gens.clone()),
             trend: BoxTrend::new(pins),
             log: crate::messages::Log::default(),
             seen: BoxSeen::default(),
             state: BoxState::new(),
-            projects: BoxProjects::new(),
+            projects,
             files_ui: FilesUi::default(),
             devices_ui: crate::devices::DevicesUi::default(),
             session: None,
             view: None,
             agent_change: None,
+            plan_from: None,
             shown_change: None,
+            next_after_save: None,
+            deploy_when_saved: None,
             sheet_diagram: None,
             layers: Layers::load(tweaks),
             generation: 0,
@@ -424,7 +471,6 @@ impl BoxView {
             #[cfg(not(target_arch = "wasm32"))]
             chat_sent: Vec::new(),
             agent: crate::box_agent::BoxAgent::new(),
-            instruct: crate::instruct::Instruct::default(),
             design: crate::design_step::Designer::boxed(),
             #[cfg(target_arch = "wasm32")]
             design_http: crate::web::ChatHttp::default(),
@@ -440,6 +486,8 @@ impl BoxView {
             #[cfg(not(target_arch = "wasm32"))]
             help_sent: Vec::new(),
             answered_seq: 0,
+            asked_at: 0.0,
+            wait_from: 0.0,
             agent_at: 0.0,
             wants_review: None,
             decided: std::collections::BTreeMap::new(),
@@ -456,8 +504,13 @@ impl BoxView {
             psent: Vec::new(),
             node_token: false,
             watches_node: false,
+            hmi: crate::hmi::Hmi::default(),
+            clock: crate::skipper_clock::SkipperClock::default(),
             agent_pending: false,
             fresh: None,
+            run_read: None,
+            run_seq: 0,
+            stops_seq: 0,
             history_at: None,
             code_at: None,
         }
@@ -480,6 +533,13 @@ impl BoxView {
             self.start_afresh(name);
         }
         let open = self.projects.open.as_ref().map(|o| o.name.as_str());
+        match &self.projects.deploy {
+            Deploy::Failed(_) if self.projects.deploy_project.is_none() => {
+                self.projects.deploy_project = open.map(str::to_string);
+            }
+            Deploy::Idle | Deploy::Done(_) => self.projects.deploy_project = None,
+            _ => {}
+        }
         if self.fresh.as_deref() != open || matches!(self.projects.deploy, Deploy::Done(_)) {
             self.fresh = None;
         }
@@ -492,6 +552,15 @@ impl BoxView {
             .map(crate::skipper_map::devices)
             .unwrap_or_default();
         self.projects.tick(now);
+        self.projects.stops.node = self.watches_node;
+        self.projects.sent_reads = self.state.modules_sent;
+        for r in self.clock.step(now, self.watches_node) {
+            self.projects.enqueue(r);
+        }
+        let controls = self.watches_node && self.state.monitor();
+        for r in self.hmi.step(now, controls) {
+            self.projects.enqueue(r);
+        }
         self.on_box.step(self.session.as_ref());
         for m in msgs {
             self.state.apply(m, now);
@@ -514,6 +583,7 @@ impl BoxView {
                     self.projects.scanned(found);
                 }
                 PCall::Library => self.devices_ui.library_answer(a.status, &a.body),
+                PCall::LibraryOf(v, p) => self.devices_ui.library_of_answer((v, p), a.status, &a.body),
                 PCall::Wired(wired) => self.devices_ui.wired_answer(&wired, a.status, &a.body),
                 PCall::Wiring(device) => self.devices_ui.wiring_answer(&device, a.status, &a.body),
                 PCall::FindWired => {
@@ -529,6 +599,13 @@ impl BoxView {
                     self.devices_ui.proposal.answer(&call, a.status, &a.body);
                 }
                 PCall::VendorFile => self.devices_ui.vendor.answer(a.status, &a.body),
+                PCall::NodeInfo => {
+                    self.clock
+                        .node_info(&a, now, crate::sim_projects::wall_ms(), self.node_token);
+                }
+                PCall::SetTime => self.clock.time_set(&a),
+                call @ (PCall::Registers | PCall::Register(_)) => self.hmi.answer(&call, &a, now),
+                PCall::NodeSource(m, seq) => self.run_read_got(&m, seq, a.status, &a.body),
                 PCall::NodeMap(op) => self.devices_ui.node_map.answer(op, a.status, &a.body),
                 PCall::DesignProject(name) => self.design_project_answer(&name, &a),
                 call => self.projects.answer_for(call, &a, signed_in),
@@ -549,6 +626,25 @@ impl BoxView {
                 s.forced = f.iter().any(|f| f.signal.as_deref() == Some(s.name.as_str()));
             }
             self.state.forces = f;
+        }
+        // The answer to a list read sent after a Stop's reply is the
+        // machine's word on it; a values frame never is. A Stop with no
+        // word in time, or one that failed, reads the list again.
+        if self.state.list_read != self.stops_seq {
+            self.stops_seq = self.state.list_read;
+            self.projects
+                .stops
+                .fresh(&self.state.list_rows, self.state.list_read);
+        }
+        let stop_due = self
+            .projects
+            .stops
+            .tick(now, self.state.modules_sent, self.state.modules_out());
+        if self.state.modules_out() == 0 && self.projects.stops.take_read() {
+            self.state.reread_modules();
+        }
+        if let Some(d) = stop_due {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(d + 0.02));
         }
         let cmds = self.state.poll(now);
         self.run(ctx, cmds);
@@ -694,9 +790,15 @@ impl BoxView {
         self.step_all(ctx, msgs, answers, now);
         self.chat_inbox(ctx);
         self.agent_at = now;
+        self.sync_open();
         self.settle_agent(ctx);
+        self.step_after_save(ctx);
+        self.deploy_after_save();
         self.design_settle(ctx);
         self.watch(now);
+        if let Some(why) = self.instruct.dictation.tick(ctx) {
+            self.log.error(now, why);
+        }
     }
 
     #[cfg(target_arch = "wasm32")]
@@ -760,6 +862,16 @@ impl BoxView {
         Some((o.name.clone(), crate::scope::Scope::File(file), files))
     }
 
+    /// Why nothing can be sent for the open project while this page waits
+    /// for the box to rename, delete or replace it, if it waits.
+    fn act_waits(&self) -> Option<String> {
+        let o = self.projects.open.as_ref()?;
+        let act = self.projects.gens.waiting_for(&o.name)?;
+        Some(format!(
+            "This page asked to {act} and the box has not answered yet. Try again when it has. If it does not answer, reload the page: a held change is lost then."
+        ))
+    }
+
     /// Why an instruction cannot go to the box's agent now, if it cannot.
     fn agent_blocked(&self) -> Option<String> {
         if let Err(why) = self.writable() {
@@ -813,19 +925,24 @@ impl BoxView {
                 .projects
                 .for_skipper()
                 .unwrap_or_else(|| crate::skipper_map::for_skipper(None, n, &|_| None, &|_| None));
-            // The same point under the project's other name: the program
-            // must use the Skipper's (Nick, 2026-11-24: the Agent kept a
-            // 40-character name for the MDrive's `enabled`).
-            let same: Vec<String> = made
-                .same
-                .iter()
-                .map(|(p, sp)| format!("\n- {}.", crate::skipper_map::same_words(p, sp)))
-                .collect();
+            // What the project's I/O list has that cannot go to this
+            // Skipper: the program must not be moved onto the Skipper's
+            // points to get round it. The project's names are what a
+            // deploy sends, so nothing here asks for the Skipper's.
+            let refused = if made.refused.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    "\n- The project's I/O list cannot go to this Skipper as it is. {}. Leave the program's names as they are.",
+                    made.words().unwrap_or_default()
+                )
+            };
             format!(
                 "The Skipper's I/O list. The program's VAR_INPUTs and VAR_OUTPUTs bind to its `in` and `out` points by name: use these names for what they are. A VAR_INPUT or VAR_OUTPUT with no point here is fine: the page adds a placeholder (`sim`) point for it, set from the I/O tab, so do not write io.map lines for it. A Skipper takes names of at most {} characters: keep every VAR_INPUT and VAR_OUTPUT name that short.{}\n{}",
                 crate::skipper_map::NAME_MAX,
-                same.concat(),
-                made.map.trim()
+                refused,
+                // A refused merge is no list: the Skipper's own, as it has it.
+                if made.refused.is_empty() { made.map.trim() } else { n.trim() }
             )
         });
         let env = crate::instruct::Env {
@@ -844,7 +961,7 @@ impl BoxView {
     /// ([`crate::instruct::BOX_RULES`]) and then the same message the page
     /// sends, in a new conversation on the box.
     pub fn send_instruction(&mut self, ctx: &egui::Context) {
-        if let Some(why) = self.agent_blocked() {
+        if let Some(why) = self.agent_blocked().or_else(|| self.act_waits()) {
             self.instruct.failed(&why);
             return;
         }
@@ -863,6 +980,7 @@ impl BoxView {
             Some(Ok(ask)) => {
                 self.history_at = None;
                 let message = format!("{}\n\n{}", crate::instruct::BOX_RULES, ask.message);
+                self.wait_starts(ctx.input(|i| i.time));
                 self.agent_send(&message, true, ctx);
             }
             Some(Err(why)) => self.instruct.failed(&why),
@@ -873,8 +991,20 @@ impl BoxView {
     /// One message of the instruction under way to the box; `fresh` opens
     /// a new conversation there.
     fn agent_send(&mut self, message: &str, fresh: bool, ctx: &egui::Context) {
-        if let Err(why) = self.agent_send_with(message, &[], fresh, ctx) {
-            self.instruct.failed(&why);
+        // A turn that goes on with the conversation the box keeps: the
+        // notes typed since its first request go with it, as they do with
+        // every request the page sends.
+        let message = if fresh {
+            message.to_string()
+        } else {
+            self.instruct.with_notes(message)
+        };
+        match self.agent_send_with(&message, &[], fresh, ctx) {
+            Ok(_) => self.instruct.carried(),
+            Err(why) => match self.instruct.spared(&why) {
+                Some(apply) => self.agent_hold(apply, ctx),
+                None => self.instruct.failed(&why),
+            },
         }
     }
 
@@ -959,6 +1089,9 @@ impl BoxView {
         if !self.instruct.busy() {
             return;
         }
+        if self.end_stale_run(false) {
+            return;
+        }
         // An instruction belongs to the project it was typed in: another
         // open before the answer is in ends the run with nothing written,
         // so no retry is built from the other project's files.
@@ -983,42 +1116,139 @@ impl BoxView {
             return;
         };
         self.answered_seq = self.agent.seq();
+        // The notes the message carried were sent only if it got there.
+        if turn.heard {
+            self.instruct.heard();
+        }
+        if self.end_stale_run(true) {
+            return;
+        }
         let proposals = turn.proposals();
-        match turn.end {
-            Some(End::Done { stop, .. }) if stop == "end_turn" => {}
+        let scope = self.instruct.run.as_ref().map(|r| r.scope.clone());
+        let step = match turn.end {
+            Some(End::Done { stop, .. }) if stop == "end_turn" => {
+                self.with_env(scope, |i, env| i.answered(&turn.text, env))
+            }
             Some(End::Done { why, stop }) => {
                 // Any other stop ended the turn early: whatever text there
                 // is may be half an answer, and half a file is never written.
-                let said = match stop.as_str() {
-                    "budget" | "max_tokens" => format!("the answer was cut off ({stop})"),
-                    _ => format!("the answer stopped ({stop})"),
+                // Only the output cap means it ran out of room; the box's
+                // other limits (time, turns) say nothing of its size.
+                let limit = if stop == "budget" {
+                    why.as_deref().and_then(crate::instruct::limit_reached)
+                } else {
+                    None
                 };
-                self.instruct.failed(&why.unwrap_or(said));
-                self.instruct.proposed(&proposals);
-                return;
+                let steps = self
+                    .instruct
+                    .run
+                    .as_ref()
+                    .is_some_and(|r| matches!(r.mode, crate::instruct::Mode::Steps(_)));
+                if let Some(limit) = limit.as_ref().filter(|_| steps) {
+                    // A plan's step that stopped at a limit is not split
+                    // or tried again: the plan ends there, keeping the
+                    // steps applied. A checked step whose split stopped
+                    // is held whole.
+                    if let Some(apply) = self.instruct.spared(limit) {
+                        return self.agent_hold(apply, ctx);
+                    }
+                    Some(self.instruct.stopped_at_limit(limit))
+                } else {
+                    let cut = matches!(stop.as_str(), "budget" | "max_tokens") && limit.is_none();
+                    let said = if cut {
+                        format!("the answer was cut off ({stop})")
+                    } else {
+                        format!("the answer stopped ({stop})")
+                    };
+                    // A limit the box named is said as the page says it, and
+                    // what to do (not the box's own "send another message").
+                    let why = match limit.as_ref().filter(|_| !steps) {
+                        Some(l) => format!("{l} Send the instruction again."),
+                        None => why.unwrap_or(said),
+                    };
+                    // A plan's step that ran out of room goes as it does on the
+                    // page: split, or tried again by itself, or the plan ends.
+                    if cut && steps {
+                        self.with_env(scope, |i, env| i.cut_off(env, &why))
+                    } else {
+                        // A split that did not come back: the step it was for had
+                        // passed its checks, and is held whole. One that ran out
+                        // of room says so as the page does, not by its stop code.
+                        let split_why = if cut {
+                            crate::instruct::SPLIT_CUT_OFF
+                        } else {
+                            why.as_str()
+                        };
+                        if let Some(apply) = self.instruct.spared(split_why) {
+                            return self.agent_hold(apply, ctx);
+                        }
+                        self.instruct.failed(&why);
+                        self.instruct.proposed(&proposals);
+                        return;
+                    }
+                }
             }
             Some(End::Failed(why)) => {
+                if let Some(apply) = self.instruct.spared(&why) {
+                    return self.agent_hold(apply, ctx);
+                }
                 self.instruct.failed(&why);
                 self.instruct.proposed(&proposals);
                 return;
             }
             Some(End::Stopped) | None => {
-                self.instruct.failed("stopped");
+                self.instruct.failed_keeping_undo("stopped");
                 return;
             }
-        }
-        let scope = self.instruct.run.as_ref().map(|r| r.scope.clone());
-        let step = self.with_env(scope, |i, env| i.answered(&turn.text, env));
+        };
         match step {
-            Some(Step::Ask(ask)) => self.agent_send(&ask.text, false, ctx),
-            Some(Step::Apply(apply)) => self.agent_hold(apply),
-            // A box never asks for a plan (`steps` is the page's).
+            Some(Step::Ask(ask)) => {
+                // The clock runs through a retry and through a plan's
+                // steps; the bound counts from where this request went.
+                let next_step = self.instruct.run.as_ref().is_some_and(|r| {
+                    r.mode != crate::instruct::Mode::Direct && r.retries == 0 && !r.asked_scenarios
+                });
+                if next_step {
+                    self.asked_at = ctx.input(|i| i.time);
+                }
+                self.agent_send(&ask.text, false, ctx);
+            }
+            Some(Step::Apply(apply)) => self.agent_hold(apply, ctx),
             Some(Step::Done | Step::Wait) => {
                 self.instruct.proposed(&proposals);
                 self.log_agent();
             }
             None => self.instruct.failed("the project is no longer open"),
         }
+    }
+
+    /// How the answer to the instruction under way is coming along, at
+    /// page time `now`; `None` while no instruction is under way.
+    fn progress(&self, now: f64) -> Option<crate::instruct::Progress> {
+        if !self.instruct.busy() {
+            return None;
+        }
+        let open = self.projects.open.as_ref();
+        Some(crate::instruct::progress_of(
+            self.instruct.run.as_ref(),
+            |f| {
+                open?
+                    .bufs
+                    .get(f)
+                    .filter(|b| b.loaded)
+                    .map(|b| b.text.lines().count())
+            },
+            self.asked_at,
+            self.wait_from,
+            now,
+        ))
+    }
+
+    /// A wait for the Agent starts at page time `now`: its first request
+    /// goes.
+    fn wait_starts(&mut self, now: f64) {
+        self.asked_at = now;
+        self.wait_from = now;
     }
 
     /// The Agent's last change, marked while its file is what the Agent
@@ -1050,6 +1280,37 @@ impl BoxView {
         }
     }
 
+    /// The names of the open project for the lists that finish a word as it
+    /// is typed ([`crate::complete`]): what its files declare, then the
+    /// box's signals (its I/O map's points).
+    fn project_names(&self, ctx: &egui::Context, chrome: &mut Chrome) {
+        let mut names = crate::complete::names_of_files(
+            ctx,
+            self.projects
+                .open
+                .iter()
+                .flat_map(|o| o.bufs.iter())
+                .filter(|(f, b)| {
+                    b.loaded
+                        && f.to_ascii_lowercase().ends_with(".st")
+                        && !helmsman_project::agent::is_agent_file(f)
+                })
+                .map(|(f, b)| (f.as_str(), b.text.as_str())),
+        );
+        names.extend(self.state.signals.iter().map(|s| {
+            let kind = match (s.dir.as_str(), &s.unit) {
+                ("in", Some(u)) => format!("input, {u}"),
+                ("in", None) => "input".to_string(),
+                (_, Some(u)) => format!("output, {u}"),
+                (_, None) => "output".to_string(),
+            };
+            crate::complete::Name::new(&s.name, kind)
+        }));
+        if *chrome.names != names {
+            chrome.names = std::sync::Arc::new(names);
+        }
+    }
+
     /// How the box runs a project's tests: its image sizes, as it reported
     /// them, else the page's.
     fn agent_sizes(&self) -> helmsman_iec::ImageSizes {
@@ -1063,21 +1324,187 @@ impl BoxView {
     /// A checked answer is held, not saved: the Agent tab shows its size
     /// and the outputs it moves, and the engineer applies it
     /// (Nick, 2026-11-27, Show Changes).
-    fn agent_hold(&mut self, apply: crate::instruct::Apply) {
+    fn agent_hold(&mut self, apply: crate::instruct::Apply, ctx: &egui::Context) {
+        if self.stale(&apply.project, self.instruct.run_era).is_some() {
+            self.end_stale_run(true);
+            return;
+        }
         let Some((_, _, files)) = self.agent_files() else {
             self.instruct
-                .not_written(&apply.file, "The project is no longer open.");
+                .answer_not_written(&apply.file, "The project is no longer open.");
             return self.log_agent();
         };
         let focus = self.instruct.named_text();
-        let summary = crate::change::of_apply(&files, &apply, &focus, self.agent_sizes());
+        let mut summary = crate::change::of_apply_with(
+            &files,
+            &apply,
+            &focus,
+            self.agent_sizes(),
+            self.projects.node_map.as_deref(),
+        );
+        // More than one step may change: it is asked for again in steps,
+        // each held alone, and nothing is refused.
+        if summary.over_cap() && summary.unknown.is_none() {
+            let size = summary.size_line();
+            let scope = self.instruct.run.as_ref().map(|r| r.scope.clone());
+            match self.with_env(scope, |i, env| i.oversize(&size, env)) {
+                Some(crate::instruct::Over::Ask(ask)) => {
+                    self.instruct.spare(apply);
+                    // The same wait: the engineer was not needed.
+                    self.asked_at = ctx.input(|i| i.time);
+                    return self.agent_send(&ask.text, false, ctx);
+                }
+                Some(crate::instruct::Over::Paused) => return self.log_agent(),
+                Some(crate::instruct::Over::Whole(why)) => {
+                    summary.whole = true;
+                    summary.whole_why = why;
+                }
+                Some(crate::instruct::Over::Hold) | None => {}
+            }
+        }
         self.instruct.hold(apply, summary);
         self.shown_change = None;
+        if crate::instruct::writes_itself(&self.instruct) {
+            self.change_act(crate::instruct::Act::ApplyChange);
+        }
         self.log_agent();
     }
 
-    /// Builds or drops what Show Changes draws, to match the pending change.
+    /// The change Deploy applied is on the box: the sheet "What changes on
+    /// the machine" opens. A change the box did not save opens nothing
+    /// (the save's own message says why), and nothing is deployed.
+    fn deploy_after_save(&mut self) {
+        let Some((project, file)) = self.deploy_when_saved.clone() else {
+            return;
+        };
+        // Another project was opened meanwhile: the press was not for it.
+        let Some(buf) = self
+            .projects
+            .open
+            .as_ref()
+            .filter(|o| o.name == project)
+            .and_then(|o| o.bufs.get(&file))
+        else {
+            self.deploy_when_saved = None;
+            return;
+        };
+        if buf.saving.is_some() {
+            return;
+        }
+        self.deploy_when_saved = None;
+        // The file as the box has it. One the box refused is still an
+        // unsaved edit, and its own message says why. Other files' edits
+        // are the sheet's to save, as with any Deploy.
+        if !buf.dirty() {
+            self.deploy();
+        }
+    }
+
+    /// The applied step of a plan is on the box: its next step is asked
+    /// for, with nothing typed. A step the box did not save ends the plan.
+    fn step_after_save(&mut self, ctx: &egui::Context) {
+        let Some(file) = self.next_after_save.clone() else {
+            return;
+        };
+        let project = self.instruct.ahead.as_ref().map(|r| r.project.clone());
+        let buf = self
+            .projects
+            .open
+            .as_ref()
+            .filter(|o| Some(&o.name) == project.as_ref())
+            .and_then(|o| o.bufs.get(&file));
+        let Some(buf) = buf else {
+            self.next_after_save = None;
+            self.instruct.step_dropped();
+            return self.log_agent();
+        };
+        if buf.saving.is_some() {
+            return;
+        }
+        self.next_after_save = None;
+        if buf.dirty() {
+            self.instruct.step_not_saved(&file);
+            return self.log_agent();
+        }
+        let scope = Some(crate::scope::Scope::File(file));
+        if let Some(ask) = self.with_env(scope, crate::instruct::Instruct::advance).flatten() {
+            self.wait_starts(ctx.input(|i| i.time));
+            self.agent_send(&ask.text, false, ctx);
+        }
+    }
+
+    /// Notes which project the page has open for the held change's
+    /// controls.
+    fn sync_open(&mut self) {
+        self.instruct.here = self.projects.open.as_ref().map(|o| o.name.clone());
+        self.instruct.nothing_open = self.projects.open.is_none();
+        self.instruct.waits_for = self.act_waits();
+    }
+
+    /// Why what was made for `name` at generation `era` is no longer for
+    /// the project of that name, if it is not: this page asked to rename,
+    /// delete or replace it ([`crate::instruct::Gens`]).
+    fn stale(&self, name: &str, era: u64) -> Option<String> {
+        if self.projects.gens.alive(name, era) {
+            return None;
+        }
+        Some(format!(
+            "{} before the answer came, so the answer is not used",
+            self.projects.gens.what(name)
+        ))
+    }
+
+    /// Ends the instruction under way when its project was renamed,
+    /// deleted or replaced since it was sent: nothing more is sent for it
+    /// and nothing of it is held or written. Whether it ended.
+    /// `answer`: an answer is in hand, so an act waiting for its reply
+    /// ends it too; without, only a run sent before the act is ended (one
+    /// sent while the act waits goes on until its answer or the reply).
+    fn end_stale_run(&mut self, answer: bool) -> bool {
+        let Some(why) = self.instruct.run.as_ref().and_then(|r| {
+            let era = self.instruct.run_era;
+            if answer || !self.projects.gens.same_era(&r.project, era) {
+                self.stale(&r.project, era)
+            } else {
+                None
+            }
+        }) else {
+            return false;
+        };
+        self.agent.stop();
+        #[cfg(target_arch = "wasm32")]
+        self.chat.abort();
+        self.instruct.failed(&why);
+        self.log_agent();
+        true
+    }
+
+    /// The pending change may not be shown or applied here: it is for
+    /// another project (or none is open), or this page asked to change its
+    /// project since.
+    fn held_for_other(&self) -> bool {
+        self.instruct.pending.as_ref().is_some_and(|p| {
+            !self.instruct.pending_alive()
+                || self
+                    .projects
+                    .open
+                    .as_ref()
+                    .is_none_or(|o| o.name != p.apply.project)
+        })
+    }
+
+    /// Builds or drops what Show Changes draws, to match the pending
+    /// change. A change held for another project is not drawn: its text is
+    /// that project's file, not this one's, and Show Changes goes off.
     fn sync_shown(&mut self) {
+        self.sync_open();
+        if self.held_for_other() {
+            self.shown_change = None;
+            if let Some(p) = &mut self.instruct.pending {
+                p.showing = false;
+            }
+            return;
+        }
         let Some(p) = self.instruct.pending.as_ref().filter(|p| p.showing) else {
             self.shown_change = None;
             return;
@@ -1085,7 +1512,7 @@ impl BoxView {
         if self
             .shown_change
             .as_ref()
-            .is_some_and(|s| s.text == p.apply.text && s.file == p.apply.file)
+            .is_some_and(|s| s.text == p.apply.text && s.file == p.apply.file && s.project == p.apply.project)
         {
             return;
         }
@@ -1109,7 +1536,10 @@ impl BoxView {
     /// A click on one of the pending change's buttons.
     fn change_act(&mut self, act: crate::instruct::Act) {
         use crate::instruct::Act as A;
+        self.sync_open();
+        let other = self.held_for_other();
         match act {
+            A::ShowChanges | A::ApplyChange if other => {}
             A::ShowChanges => {
                 if let Some(p) = &mut self.instruct.pending {
                     p.showing = !p.showing;
@@ -1128,10 +1558,11 @@ impl BoxView {
                     })
                     .map(|b| b.text.clone())
                     .unwrap_or_default();
+                let era = self.instruct.pending.as_ref().map_or(0, |p| p.era);
                 match self.instruct.take_pending(&now) {
                     Ok(apply) => {
                         self.shown_change = None;
-                        self.agent_write(&apply);
+                        self.agent_write(&apply, era);
                     }
                     Err(_) => self.log_agent(),
                 }
@@ -1146,7 +1577,11 @@ impl BoxView {
 
     /// A checked answer saved into the box's project: the file with the
     /// change's History entry, then its scenarios as requirement tests.
-    fn agent_write(&mut self, apply: &crate::instruct::Apply) {
+    fn agent_write(&mut self, apply: &crate::instruct::Apply, era: u64) {
+        if let Some(why) = self.stale(&apply.project, era) {
+            self.instruct.not_written(&apply.file, &why);
+            return self.log_agent();
+        }
         if self
             .projects
             .open
@@ -1166,10 +1601,17 @@ impl BoxView {
             .map(|b| b.text.clone())
             .unwrap_or_default();
         let baseline = self.view.as_ref().map(|v| std::rc::Rc::new(v.module.clone()));
+        let (from, baseline) = crate::agent_marks::PlanFrom::marks_from(
+            &mut self.plan_from,
+            crate::instruct::plan_step(&self.instruct),
+            (&apply.project, &apply.file),
+            &was,
+            baseline,
+        );
         self.agent_change = Some(crate::agent_marks::AgentChange::new(
             &apply.project,
             &apply.file,
-            &was,
+            &from,
             apply.text.clone(),
             baseline,
         ));
@@ -1203,15 +1645,25 @@ impl BoxView {
             text: apply.text.clone(),
         });
         self.instruct.applied(apply, undo);
+        if self.instruct.ahead.is_some() {
+            self.next_after_save = Some(apply.file.clone());
+        }
         self.log_agent();
     }
 
     /// Stop: the answer under way is dropped and nothing is written.
     pub fn stop_run(&mut self) {
+        if self.instruct.between_steps() {
+            // A step is written and its save not yet answered: the next
+            // step is not asked for once it is.
+            self.next_after_save = None;
+            self.instruct.stop_between_steps();
+            return self.log_agent();
+        }
         self.agent.stop();
         #[cfg(target_arch = "wasm32")]
         self.chat.abort();
-        self.instruct.failed("stopped");
+        self.instruct.failed_keeping_undo("stopped");
     }
 
     // ---- the design step (`crate::design_step`) ----
@@ -1226,6 +1678,9 @@ impl BoxView {
                 }
                 _ => why,
             });
+        }
+        if let Some(why) = self.act_waits() {
+            return Some(why);
         }
         if !self.agent.status.can_send() {
             return Some(self.agent.status.line());
@@ -1376,10 +1831,15 @@ impl BoxView {
             .filter(|b| b.loaded)
             .map(|b| b.text.clone())?;
         let built = self.design_built.get(&o.name).copied().unwrap_or(0);
-        let blocked = self.agent_blocked().or_else(|| {
-            self.instruct
-                .busy()
-                .then(|| "Still working on the last instruction.".to_string())
+        let blocked = self.agent_blocked().or_else(|| self.act_waits()).or_else(|| {
+            if self.instruct.busy() {
+                Some("Still working on the last instruction.".to_string())
+            } else {
+                self.instruct
+                    .pending
+                    .is_some()
+                    .then(|| crate::instruct::HELD_BLOCKS_BUILD.to_string())
+            }
         });
         let (d, problems) = self.design_cache.get(&text);
         Some(crate::design_step::kept_view(d, problems, built, blocked))
@@ -1389,7 +1849,11 @@ impl BoxView {
     /// steps run on this box's Agent, `Design::step_brief` as each step's
     /// instruction.
     pub fn build_design(&mut self, ctx: &egui::Context) {
-        if self.agent_blocked().is_some() || self.instruct.busy() {
+        if self.agent_blocked().is_some()
+            || self.act_waits().is_some()
+            || self.instruct.busy()
+            || self.instruct.pending.is_some()
+        {
             return;
         }
         let Some((project, text)) = self.projects.open.as_ref().and_then(|o| {
@@ -1426,6 +1890,7 @@ impl BoxView {
                 self.instruct.name_design(&text, &briefs);
                 self.design_building = Some((project, n));
                 let message = format!("{}\n\n{}", crate::instruct::BOX_RULES, ask.message);
+                self.wait_starts(ctx.input(|i| i.time));
                 self.agent_send(&message, true, ctx);
             }
             Some(Err(why)) => self.instruct.failed(&why),
@@ -1447,16 +1912,26 @@ impl BoxView {
 
     /// A batch that ended counts its steps when it was written.
     fn design_settle(&mut self, ctx: &egui::Context) {
+        // A batch that ended early counts only the steps it finished: read
+        // as it ends, while its change is still held, since an instruction
+        // sent before it is applied clears what the run knew of it.
+        if let Some(k) = self.instruct.batch_built()
+            && let Some((_, n)) = &mut self.design_building
+        {
+            *n = (*n).min(k);
+        }
         if self.design_building.is_some() && !self.instruct.busy() && self.instruct.pending.is_none() {
             let applied = self
                 .instruct
                 .outcome
                 .as_ref()
                 .is_some_and(|o| o.kind == crate::instruct::Kind::Applied);
+            // A batch that ended early counts only the steps it finished.
+            let built = self.instruct.take_batch_built();
             if let Some((project, n)) = self.design_building.take()
                 && applied
             {
-                *self.design_built.entry(project).or_default() += n;
+                *self.design_built.entry(project).or_default() += built.map_or(n, |k| k.min(n));
             }
         }
         if self.design.busy() {
@@ -1530,10 +2005,19 @@ impl BoxView {
 
     /// The outcome of the last instruction, in Messages.
     pub(crate) fn log_agent(&mut self) {
+        let kept = self.instruct.take_steps_kept();
+        if kept && let Some(o) = &mut self.instruct.outcome {
+            // Here there is a box to deploy them to: say how.
+            o.status = o
+                .status
+                .replace(crate::instruct::STEPS_KEPT, crate::instruct::STEPS_KEPT_BOX);
+        }
         let Some(o) = &self.instruct.outcome else { return };
-        // Only an answer that was written waits to be deployed; a refusal,
-        // a reply without code, a failure or an Undo does not.
-        self.agent_pending = o.kind == crate::instruct::Kind::Applied;
+        // Only an answer that was written waits to be deployed, or the
+        // steps a plan saved before one of its steps failed twice; a
+        // refusal, a reply without code, another failure or an Undo does
+        // not.
+        self.agent_pending = o.kind == crate::instruct::Kind::Applied || kept;
         self.log.outcome(self.agent_at, o);
     }
 
@@ -1790,6 +2274,7 @@ impl BoxView {
             self.chat.status(ui.ctx());
         }
         let ctx = ui.ctx().clone();
+        self.sync_open();
         let view = crate::instruct::View {
             target: self
                 .agent_files()
@@ -1799,18 +2284,17 @@ impl BoxView {
             decided: self.decided.clone(),
             steps: self.exchange_steps(),
             room_below: None,
-            progress: None,
+            progress: self.progress(ui.ctx().input(|i| i.time)),
             // The question card is the page's for now (TODO.md
             // `agent-wait-questions`: a box after `agent-progress-box`).
             card: None,
-            big: None,
+            menu_open: false,
             io: None,
             versions: self.versions(),
+            deploy: Some(self.agent_deploy()),
         };
         let design_off = self.design_blocked();
         let mut design_act = None;
-        let deploy_state = self.agent_deploy();
-        let mut deploy_go = false;
         let act = egui::ScrollArea::vertical()
             .id_salt("box-agent")
             .show(ui, |ui| {
@@ -1818,7 +2302,6 @@ impl BoxView {
                 // row that overflows it).
                 ui.set_max_width(ui.available_width() - 12.0);
                 let act = crate::instruct::ui(ui, chrome, &mut self.instruct, &view);
-                deploy_go = deploy_row(ui, chrome, &deploy_state);
                 let view = crate::design_ui::EntryView {
                     now: ctx.input(|i| i.time),
                     blocked: design_off.clone(),
@@ -1831,24 +2314,34 @@ impl BoxView {
                 act
             })
             .inner;
-        if deploy_go {
-            self.deploy();
-        }
         if let Some(a) = design_act {
             self.design_act(a, &ctx);
         }
         match act {
+            Some(Act::Deploy) => self.deploy(),
+            // One press for both: the change is saved as a version, and
+            // the sheet opens once the box has it ([`Self::deploy_after_save`]).
+            Some(Act::ApplyDeploy) => {
+                self.change_act(Act::ApplyChange);
+                // The project and the file the change went into: the
+                // sheet is for that save and nothing else.
+                self.deploy_when_saved = self
+                    .projects
+                    .open
+                    .as_ref()
+                    .filter(|_| self.agent_pending && self.instruct.pending.is_none())
+                    .and_then(|o| Some((o.name.clone(), o.current.clone()?)));
+            }
             Some(Act::Send) => self.send_instruction(&ctx),
             Some(Act::Stop) => self.stop_run(),
             Some(Act::Undo) => self.undo_change(),
             Some(Act::Review(id)) => self.wants_review = Some(id),
             // A box's change goes through a deploy: no arrows here.
-            // A box never plans in steps (`steps` is the page's).
             Some(Act::Offer(k)) => self.take_offer(k, &ctx),
             Some(Act::Revision(n)) => self.step_to(n),
             Some(Act::Details(n)) => self.show_revision(n),
             Some(a @ (Act::ShowChanges | Act::ApplyChange | Act::DiscardChange)) => self.change_act(a),
-            Some(Act::RunSteps | Act::Answer(_) | Act::Split | Act::OneGo) | None => {}
+            Some(Act::Answer(_)) | None => {}
         }
     }
 
@@ -2068,7 +2561,7 @@ impl BoxView {
     /// `old` renamed to `new` in the open project, saved on the box in
     /// every file with one History entry.
     pub fn rename_everywhere(&mut self, old: &str, new: &str) {
-        let files: crate::scope::Files = self.loaded_files().into_iter().collect();
+        let files: crate::scope::Files = self.rename_files().into_iter().collect();
         let plan = match crate::offers::plan(&files, old, new) {
             Ok(p) => p,
             Err(why) => {
@@ -2204,6 +2697,7 @@ impl BoxView {
     pub fn show(&mut self, ui: &mut egui::Ui, chrome: &mut Chrome) {
         self.tick(&ui.ctx().clone());
         self.agent_marks(chrome);
+        self.project_names(ui.ctx(), chrome);
         editor::show(ui, chrome, self);
         if self.devices_ui.take_import() {
             #[cfg(target_arch = "wasm32")]
@@ -2242,29 +2736,17 @@ impl BoxView {
         self.devices_ui.wire_it_ui(&ui.ctx().clone(), chrome);
         if let Some(crate::devices::DeviceAct::Remove(names)) =
             self.devices_ui.remove_ui(&ui.ctx().clone(), chrome)
-            && let Some(b) = self
-                .projects
-                .open
-                .as_mut()
-                .and_then(|o| o.bufs.get_mut(helmsman_project::IO_MAP))
-                .filter(|b| b.loaded)
         {
-            b.text = crate::device_form::remove_signals(&b.text, &names);
+            self.edit_io_map(|t| crate::device_form::remove_signals(t, &names));
         }
         if self.devices_ui.renaming.is_some() {
-            let files = self.loaded_files();
+            let files = self.rename_files();
             self.devices_ui.plan_rename(&files);
         }
         if let Some(crate::devices::DeviceAct::Delete(name)) =
             self.devices_ui.delete_ui(&ui.ctx().clone(), chrome)
-            && let Some(b) = self
-                .projects
-                .open
-                .as_mut()
-                .and_then(|o| o.bufs.get_mut(helmsman_project::IO_MAP))
-                .filter(|b| b.loaded)
         {
-            b.text = crate::device_form::remove_device(&b.text, &name);
+            self.edit_io_map(|t| crate::device_form::remove_device(t, &name));
         }
         if let Some(crate::devices::DeviceAct::Rename(plan)) =
             self.devices_ui.rename_ui(&ui.ctx().clone(), chrome)
@@ -2459,13 +2941,7 @@ impl BoxView {
             }
             b.text = src;
         }
-        match o.bufs.get_mut(helmsman_project::IO_MAP) {
-            Some(b) if b.loaded => b.text = crate::device_form::apply_map(&b.text, w),
-            Some(_) => {}
-            None => self
-                .projects
-                .new_file_with(helmsman_project::IO_MAP, &crate::device_form::apply_map("", w)),
-        }
+        self.edit_io_map(|t| crate::device_form::apply_map(t, w));
         Ok(())
     }
 
@@ -2569,12 +3045,45 @@ impl BoxView {
     }
 
     fn add_device_line(&mut self, line: &str) {
+        self.edit_io_map(|t| crate::devices::appended(t, line));
+    }
+
+    /// The project's io.map edited by `f`. A project with no io.map starts
+    /// it from the map the Devices tab shows (the Skipper's), with the
+    /// edit applied, so the first edit does not drop what was shown.
+    fn edit_io_map(&mut self, f: impl FnOnce(&str) -> String) {
+        let shown = self
+            .state
+            .io_map
+            .clone()
+            .filter(|_| self.state.io_map_node)
+            .map(|t| without_sim(&t))
+            .unwrap_or_default();
         let Some(o) = &mut self.projects.open else { return };
         match o.bufs.get_mut(helmsman_project::IO_MAP) {
-            Some(b) if b.loaded => b.text = crate::devices::appended(&b.text, line),
+            Some(b) if b.loaded => b.text = f(&b.text),
             Some(_) => {}
-            None => self.projects.new_file_with(helmsman_project::IO_MAP, line),
+            None => {
+                let text = f(&shown);
+                self.projects.start_file(helmsman_project::IO_MAP, &text);
+            }
         }
+    }
+
+    /// The files a rename reads: the loaded ones, and the map the Devices
+    /// tab shows as `io.map` while the project has none of its own.
+    fn rename_files(&self) -> Vec<(String, String)> {
+        let mut files = self.loaded_files();
+        if let Some(shown) = self.state.io_map.as_ref().filter(|_| self.state.io_map_node)
+            && self
+                .projects
+                .open
+                .as_ref()
+                .is_some_and(|o| !o.bufs.contains_key(helmsman_project::IO_MAP))
+        {
+            files.push((helmsman_project::IO_MAP.to_string(), without_sim(shown)));
+        }
+        files
     }
 
     /// Whether the running module may be edited and deployed here: on a
@@ -2663,27 +3172,37 @@ impl BoxView {
         editor::st_editor(ui, id, &mut m.text, &[], &[], MAX_FILE, chrome);
     }
 
-    /// The Agent tab's Deploy: whether it may be pressed, whether what is
-    /// saved is not running yet, and where it goes.
-    fn agent_deploy(&self) -> AgentDeploy {
-        // It pulses for the Agent's written answer only (Nick, 2026-11-24:
-        // "only pulse once the agent has a successful output").
-        let pending = self.agent_pending;
+    /// The Describe tab's Deploy, beside Send: whether it may be pressed,
+    /// whether what is saved is not running yet, and where it goes.
+    fn agent_deploy(&self) -> crate::instruct::DeployView {
         let ready = if self.has_projects() {
             self.writable()
         } else {
             self.module_writable()
         };
-        let ready = if self.projects.deploy.busy() {
-            Err("Deploying…".to_string())
+        let off = if self.projects.deploy.busy() {
+            Some("Deploying\u{2026}".to_string())
         } else {
-            ready
+            ready.err()
         };
-        AgentDeploy {
-            ready,
-            pending,
-            to_node: self.watches_node,
+        let where_to = if self.watches_node {
+            "the Skipper"
+        } else {
+            "the box"
+        };
+        crate::instruct::DeployView {
+            off,
+            // A box cannot tell from here that what is saved is what runs,
+            // so Deploy stays on; the sheet says when nothing changes.
+            on: true,
+            // It pulses for a written answer only (Nick, 2026-11-24:
+            // "only pulse once the agent has a successful output").
+            waiting: self.agent_pending,
+            does: format!(
+                "opens What changes on the machine, where Enter or Deploy checks this version, replays it in the simulation if the policy asks, and runs it on {where_to}."
+            ),
             busy: self.projects.deploy.stage(self.watches_node),
+            verb: "deploy".into(),
         }
     }
 
@@ -2701,10 +3220,233 @@ impl BoxView {
         self.state.selected.clone().unwrap_or_else(|| "This box".into())
     }
 
+    /// This page watches a Skipper that runs a program.
+    fn skipper_runs(&self) -> bool {
+        self.watches_node && self.state.lowered.is_some()
+    }
+
+    /// The open project's program as the Skipper would get it, trimmed;
+    /// `None` until every file has loaded and one is a program.
+    fn project_program(&self) -> Option<String> {
+        let o = self.projects.open.as_ref()?;
+        let has_source = o.bufs.keys().any(|n| {
+            std::path::Path::new(n)
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("st"))
+        });
+        (has_source && o.bufs.values().all(|b| b.loaded))
+            .then(|| crate::box_projects::node_source(o).trim().to_string())
+    }
+
+    /// Starts the read a Run waits on: each of `modules`' source is asked
+    /// of the Skipper afresh. One read at a time.
+    pub fn start_run_read(&mut self, modules: Vec<String>, now: f64) {
+        let Some(project) = self.projects.open.as_ref().map(|o| o.name.clone()) else {
+            return;
+        };
+        if self.run_read.is_some() {
+            return;
+        }
+        self.run_seq += 1;
+        for m in &modules {
+            self.projects.read_node_source(m, self.run_seq);
+        }
+        self.run_read = Some(RunRead {
+            project,
+            modules,
+            got: std::collections::BTreeMap::new(),
+            since: now,
+            seq: self.run_seq,
+        });
+    }
+
+    /// A Run is waiting for the Skipper's source.
+    #[must_use]
+    pub const fn run_read_pending(&self) -> bool {
+        self.run_read.is_some()
+    }
+
+    /// Seconds until the waiting Run stops waiting for answers.
+    #[must_use]
+    pub fn run_read_due_in(&self, now: f64) -> Option<f64> {
+        self.run_read
+            .as_ref()
+            .map(|r| (r.since + RUN_READ_WAIT - now).max(0.0))
+    }
+
+    /// The Run waiting is dropped (a Stop, or the question took over).
+    pub fn cancel_run_read(&mut self) {
+        self.run_read = None;
+    }
+
+    fn run_read_got(&mut self, module: &str, seq: u64, status: u16, body: &str) {
+        let Some(r) = self.run_read.as_mut().filter(|r| r.seq == seq) else {
+            return;
+        };
+        let text = (200..300)
+            .contains(&status)
+            .then(|| serde_json::from_str::<serde_json::Value>(body).ok())
+            .flatten()
+            .and_then(|j| j["source"].as_str().map(str::to_string));
+        r.got.insert(module.to_string(), text);
+    }
+
+    /// What the waiting Run comes to, once every answer is in (or
+    /// [`RUN_READ_WAIT`] seconds passed): decided on the text the Skipper
+    /// returned, never on a copy the page kept.
+    pub fn run_read_poll(&mut self, now: f64) -> Option<RunVerdict> {
+        let r = self.run_read.as_ref()?;
+        if self.projects.open.as_ref().map(|o| &o.name) != Some(&r.project) {
+            self.run_read = None;
+            return None;
+        }
+        if r.got.len() < r.modules.len() && now - r.since < RUN_READ_WAIT {
+            return None;
+        }
+        let r = self.run_read.take()?;
+        let mine = self.project_program();
+        let (mut differs, mut unknown) = (false, false);
+        for m in &r.modules {
+            match (r.got.get(m).and_then(Option::as_ref), &mine) {
+                (Some(t), Some(mine)) if t.trim() == mine => unknown |= !lowers(t),
+                (Some(_), Some(_)) => differs = true,
+                _ => unknown = true,
+            }
+        }
+        if !differs && !unknown {
+            return Some(RunVerdict::Run(r.modules));
+        }
+        // The page's own copy follows, so the line and the diagram agree.
+        self.state.reread_source();
+        Some(RunVerdict::Ask(r.modules, r.project, differs))
+    }
+
+    /// Whether the Skipper's program is the open project's, as far as the
+    /// page can tell (sources compared with the ends trimmed).
+    #[must_use]
+    pub fn skipper_program(&self) -> SkipperProgram {
+        if !self.watches_node {
+            return SkipperProgram::None;
+        }
+        let Some(o) = self.projects.open.as_ref() else {
+            return SkipperProgram::None;
+        };
+        let Some(module) = self
+            .state
+            .selected
+            .clone()
+            .filter(|m| self.state.modules.iter().any(|r| r.name == *m))
+            .or_else(|| self.state.modules.first().map(|m| m.name.clone()))
+        else {
+            return SkipperProgram::None;
+        };
+        // The text the Skipper returned (what the page lowered, else what
+        // it read), so the verdict needs no drawn diagram.
+        let theirs = self
+            .state
+            .lowered
+            .as_ref()
+            .map(|l| l.src.as_str())
+            .or_else(|| self.state.source_text());
+        let (Some(theirs), Some(mine)) = (theirs, self.project_program()) else {
+            return SkipperProgram::Unknown(module, o.name.clone());
+        };
+        if mine != theirs.trim() {
+            SkipperProgram::Differs(module, o.name.clone())
+        } else if self.state.lowered.is_some() {
+            SkipperProgram::Same
+        } else {
+            SkipperProgram::Unknown(module, o.name.clone())
+        }
+    }
+
+    /// The line that says the Skipper runs another program than the
+    /// project, when that is known.
+    pub fn skipper_line(&self, ui: &mut egui::Ui, chrome: &mut Chrome, indent: f32, strip: Rect) {
+        let t = theme(ui);
+        if let SkipperProgram::Differs(_, project) = self.skipper_program() {
+            let project: String = project.chars().take(80).collect();
+            let width = short_of(ui, strip) - indent;
+            let r = egui::Frame::new()
+                .inner_margin(egui::Margin {
+                    left: indent.round() as i8,
+                    ..egui::Margin::ZERO
+                })
+                .show(ui, |ui| {
+                    ui.set_max_width(width);
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(format!("The Skipper is running a different program, not {project}."))
+                                .color(t.ink(WARN)),
+                        )
+                        .wrap(),
+                    )
+                    .tip("What the diagram shows is the program on the Skipper now. Deploy the project to replace it.")
+                })
+                .inner;
+            chrome.hit("skipper mismatch", r.rect);
+        }
+    }
+
+    /// On a Skipper's page: the line that says the Skipper runs another
+    /// program than the project, and the last deploy's refusal with what
+    /// to do next, kept on the canvas until a deploy goes through.
+    fn skipper_notes(&mut self, ui: &mut egui::Ui, chrome: &mut Chrome) {
+        if !self.watches_node {
+            return;
+        }
+        self.skipper_line(ui, chrome, 0.0, chrome.glyph_strip);
+        let t = theme(ui);
+        let Deploy::Failed(why) = &self.projects.deploy else {
+            return;
+        };
+        if self.projects.open.as_ref().map(|o| &o.name) != self.projects.deploy_project.as_ref() {
+            return;
+        }
+        let why: String = why
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .chars()
+            .take(300)
+            .collect();
+        let mut ask = false;
+        let width = short_of(ui, chrome.glyph_strip) - 16.0;
+        let block = egui::Frame::group(ui.style()).show(ui, |ui| {
+            ui.set_max_width(width);
+            ui.add(
+                egui::Label::new(RichText::new(format!("Deploy refused: {why}")).color(t.ink(RED))).wrap(),
+            );
+            ui.add(
+                egui::Label::new(
+                    RichText::new(if self.projects.map_saved {
+                        "The Skipper has the new I/O list, and its earlier program is stopped on it. Fix what this names and deploy again."
+                    } else {
+                        "Fix what this names and deploy again."
+                    })
+                    .color(t.fg),
+                )
+                .wrap(),
+            );
+            let r = ui
+                .button("Ask Help")
+                .tip("Opens Help with this refusal as the question.");
+            chrome.hit("deploy refused help", r.rect);
+            ask = r.clicked();
+        });
+        chrome.hit("deploy refused", block.response.rect);
+        if ask {
+            let ctx = ui.ctx().clone();
+            self.help_about(&why, &ctx, chrome);
+        }
+    }
+
     /// What the empty canvas says.
     #[must_use]
     pub fn waiting(&self) -> String {
-        if let Some(name) = &self.fresh {
+        if let Some(name) = &self.fresh
+            && !self.skipper_runs()
+        {
             return format!("{name} has not run yet. Deploy it to see it here.");
         }
         let s = &self.state;
@@ -3217,6 +3959,19 @@ impl BoxView {
     }
 }
 
+impl BoxView {
+    /// The viewer the diagram pane draws now: the proposed change's while
+    /// one is on show, else the box's program when the page draws it (and
+    /// none when it says it has not run yet, or has nothing to draw).
+    fn find_viewer(&mut self) -> Option<&mut Viewer> {
+        if let Some(sh) = &mut self.shown_change {
+            return Some(&mut sh.viewer);
+        }
+        let draws = self.fresh.is_none() || self.watches_node;
+        self.view.as_mut().filter(|v| v.drawable() && draws)
+    }
+}
+
 impl Workspace for BoxView {
     fn dirty(&self) -> bool {
         self.projects.dirty()
@@ -3275,6 +4030,20 @@ impl Workspace for BoxView {
 
     fn cross_references(&mut self) -> bool {
         self.view.as_mut().is_some_and(Viewer::cross_references)
+    }
+
+    fn find_on_diagram(&mut self) -> bool {
+        self.find_viewer().map(Viewer::open_find).is_some()
+    }
+
+    fn diagram_find_focused(&mut self, ctx: &egui::Context) -> bool {
+        self.find_viewer().is_some_and(|v| v.find_focused(ctx))
+    }
+
+    fn step_diagram_find(&mut self, by: isize) {
+        if let Some(v) = self.find_viewer() {
+            v.step_find(by);
+        }
     }
 
     fn force_picked(&mut self, ctx: &egui::Context) -> bool {
@@ -3387,6 +4156,71 @@ impl Workspace for BoxView {
     }
 }
 
+/// The width a note may take so it stops short of the glyph strip (as the
+/// forces banner does), when the strip is beside it.
+fn short_of(ui: &egui::Ui, strip: Rect) -> f32 {
+    let room = ui.available_width();
+    if strip == Rect::NOTHING || strip.bottom() < ui.cursor().top() {
+        return room;
+    }
+    (strip.left() - 8.0 - ui.cursor().left()).clamp(160.0, room.max(160.0))
+}
+
+/// How long a Run waits for the Skipper's source, s.
+const RUN_READ_WAIT: f64 = 4.0;
+
+/// A Run waiting for the Skipper's source, read afresh.
+#[derive(Debug)]
+struct RunRead {
+    project: String,
+    modules: Vec<String>,
+    /// Each module's source as the Skipper returned it (`None`: it did not).
+    got: std::collections::BTreeMap<String, Option<String>>,
+    since: f64,
+    /// The press this read belongs to.
+    seq: u64,
+}
+
+/// What a Run's read came to.
+#[derive(Debug)]
+pub enum RunVerdict {
+    /// The Skipper runs the project's program: run these modules.
+    Run(Vec<String>),
+    /// Ask first: the modules, the project, and whether a difference is known
+    /// (else the page could not confirm).
+    Ask(Vec<String>, String, bool),
+}
+
+/// Whether the page can draw `src` (the text a Skipper returned).
+fn lowers(src: &str) -> bool {
+    let t = src.trim();
+    if t.is_empty() {
+        return true;
+    }
+    if t.starts_with('<') {
+        return false;
+    }
+    let sizes = helmsman_iec::ImageSizes {
+        i: 4096,
+        q: 4096,
+        m: 4096,
+    };
+    helmsman_iec::compile(t, sizes).is_ok()
+}
+
+/// What the page can say of the Skipper's program against the open project's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SkipperProgram {
+    /// No Skipper page, no open project or no module on the Skipper.
+    None,
+    /// Both are known and the same.
+    Same,
+    /// Both are known and differ: the Skipper's module and the project.
+    Differs(String, String),
+    /// Not yet readable, or it will not lower here: the Skipper's module and the project.
+    Unknown(String, String),
+}
+
 impl Body for BoxView {
     fn toolbar(&mut self, ui: &mut egui::Ui, chrome: &mut Chrome) {
         if let Some(error) = chrome.help_ask.take() {
@@ -3407,7 +4241,25 @@ impl Body for BoxView {
                 self.wants_sim = true;
             }
         }
-        if let Some(s) = &self.state.scan {
+        let now_s = ui.ctx().input(|i| i.time);
+        let skipper = self.watches_node.then(|| {
+            let at = self.state.scan.as_ref().map(|s| (s.now_ms, s.scan));
+            at.or_else(|| self.clock.uptime_now(now_s).map(|t| (t, 0)))
+                .and_then(|(t, scan)| self.clock.wall(t).map(|w| (w, scan, self.state.scan.is_some())))
+        });
+        if let Some(Some((w, scan, scanned))) = skipper {
+            ui.separator();
+            ui.label(RichText::new(&w.time).monospace().color(t.muted)).tip(
+                crate::skipper_clock::SkipperClock::tip(
+                    &w,
+                    &if scanned {
+                        format!("The Skipper's clock at scan {scan}")
+                    } else {
+                        "The Skipper's clock".to_string()
+                    },
+                ),
+            );
+        } else if let Some(s) = self.state.scan.as_ref().filter(|_| !self.watches_node) {
             ui.separator();
             ui.label(
                 RichText::new(format!(
@@ -3650,7 +4502,8 @@ impl Body for BoxView {
                     _ => LinkState::Unknown,
                 })
         };
-        let nodes = tree(&map, &live, &state);
+        let ports = self.program_ports();
+        let nodes = crate::devices::group_simulated(tree(&map, &live, &state), &ports, &live);
         let write = if self.has_projects() {
             self.writable()
         } else {
@@ -3682,7 +4535,7 @@ impl Body for BoxView {
         let program = crate::device_form::program_file(refs.iter().copied())
             .and_then(|f| files.iter().find(|(n, _)| *n == f).map(|(_, t)| t.clone()))
             .unwrap_or_default();
-        self.devices_ui.program = self.program_ports();
+        self.devices_ui.program = ports;
         self.devices_ui.can_declare = !program.is_empty();
         self.devices_ui.set_profiles(
             refs.iter()
@@ -3764,6 +4617,9 @@ impl Body for BoxView {
         }
         if let Some(wired) = wanted {
             self.projects.wired(&wired);
+        }
+        if let Some((vendor, product)) = self.devices_ui.library_wanted() {
+            self.projects.library_of(vendor, product);
         }
         if let Some((device, query)) = self.devices_ui.wiring_wanted() {
             self.projects.wiring(&device, &query);
@@ -4293,10 +5149,16 @@ impl Body for BoxView {
         // running the program it runs.
         self.sync_shown();
         if self.shown_change.is_some() {
+            self.instruct.here = self.projects.open.as_ref().map(|o| o.name.clone());
+            let off = self.instruct.apply_off();
             let refusal = self.instruct.pending.as_ref().and_then(|p| p.summary.refusal());
-            let act = crate::change_ui::banner(ui, chrome, refusal.as_deref());
+            let warning = self.instruct.pending.as_ref().and_then(|p| p.summary.warning());
+            let act =
+                crate::change_ui::banner(ui, chrome, refusal.as_deref(), warning.as_deref(), off.as_deref());
             if let Some(sh) = &mut self.shown_change {
+                sh.viewer.find_salt = 1;
                 sh.viewer.canvas(ui, None);
+                chrome.hits.append(&mut sh.viewer.find_hits);
             }
             if let Some(a) = act {
                 self.change_act(a);
@@ -4304,6 +5166,7 @@ impl Body for BoxView {
             return;
         }
         self.banner(ui, chrome);
+        self.skipper_notes(ui, chrome);
         self.assign_context();
         let scan = live_scan(&self.state);
         let mut jump = None;
@@ -4318,7 +5181,7 @@ impl Body for BoxView {
             .map(|b| b.text.clone());
         let menus = self.devices_ui.port_menus(&self.assign_write());
         match &mut self.view {
-            Some(v) if v.drawable() && self.fresh.is_none() => {
+            Some(v) if v.drawable() && (self.fresh.is_none() || self.watches_node) => {
                 v.icons.update(icons.as_deref());
                 v.assign = menus;
                 v.menu_open = self.dmenu.is_open();
@@ -4334,6 +5197,7 @@ impl Body for BoxView {
                 area = ui.available_rect_before_wrap();
                 v.flow = scan.is_some();
                 v.canvas(ui, scan);
+                chrome.hits.append(&mut v.find_hits);
                 reads = v.reads_on_screen();
                 // The force buttons over the Read blocks take the right-click first.
                 v.secondary_on_controls(ui, &reads);
@@ -4415,71 +5279,6 @@ fn box_locate<'a>(
         Some(at) => running.then_some(at),
         None => single().map(|f| (f, l)),
     }
-}
-
-/// What the Agent tab's Deploy row shows ([`BoxView::agent_deploy`]).
-struct AgentDeploy {
-    ready: Result<(), String>,
-    /// Saved changes that are not running yet: the button pulses.
-    pending: bool,
-    /// Deploy sends to the Skipper this page watches.
-    to_node: bool,
-    /// A deploy under way: what it is doing.
-    busy: Option<&'static str>,
-}
-
-/// The Agent tab's Deploy (Nick, 2026-11-24: "there needs to be a deploy
-/// button on the agent tab as well ... make it pulse or something to
-/// indicate that it's required"): the Code tab's yellow arrow, with a ring
-/// that pulses while what the agent (or anyone) saved is not running; the
-/// pulse is the whole reminder (Nick, 2026-11-26: no line beside it).
-/// Whether it was pressed.
-fn deploy_row(ui: &mut egui::Ui, chrome: &mut Chrome, s: &AgentDeploy) -> bool {
-    let where_to = if s.to_node { "the Skipper" } else { "the box" };
-    let tip = match &s.ready {
-        Ok(()) => format!(
-            "Deploy: checks this version, replays it in the simulation if the policy asks, and runs it on {where_to}."
-        ),
-        Err(why) => why.clone(),
-    };
-    let pulse = s.pending && s.ready.is_ok();
-    ui.add_space(4.0);
-    // At the tab's right edge, as Send is (Nick, 2026-11-24).
-    // One row of one button's height: a bare right-to-left layout takes
-    // all the height below it and pushed the rest of the tab off the end.
-    let r = ui
-        .allocate_ui_with_layout(
-            Vec2::new(ui.available_width(), crate::glyphs::ROW),
-            egui::Layout::right_to_left(egui::Align::Center),
-            |ui| {
-                let r = crate::glyphs::deploy(ui, s.ready.is_ok()).tip(tip);
-                if let Some(stage) = s.busy {
-                    crate::editor::busy(ui, chrome, stage, "agent deploying");
-                }
-                r
-            },
-        )
-        .inner;
-    chrome.hit("agent deploy", r.rect);
-    if pulse {
-        // A ring that breathes about once a second, and nothing else
-        // moves: the eye finds it without the page flashing.
-        let time = ui.input(|i| i.time);
-        #[allow(clippy::cast_possible_truncation)]
-        let phase = ((time * std::f64::consts::TAU).sin() * 0.5 + 0.5) as f32;
-        ui.painter().rect_stroke(
-            r.rect.expand(1.0 + 4.0 * phase),
-            egui::CornerRadius::same(7),
-            egui::Stroke::new(
-                2.0,
-                crate::st_view::brand::YELLOW.gamma_multiply(1.0 - 0.7 * phase),
-            ),
-            egui::StrokeKind::Outside,
-        );
-        ui.ctx()
-            .request_repaint_after(std::time::Duration::from_millis(33));
-    }
-    r.clicked()
 }
 
 /// What the diagram and the I/O tab read values from: the module's trace

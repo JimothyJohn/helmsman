@@ -1,0 +1,158 @@
+{
+  "measured": {
+    "what": "One Skipper (the P4 node, 192.168.33.56) on the bench, a 10 ms scan, the stock caps (16 devices, 96 points, an 8140 B slot).",
+    "image": "bench build (NODE_BENCH=1) of dev 7ec9b14b, `bench3`: 10 receive frames",
+    "date": "2026-11-28 night (real, sim4, sim8, sim16, refuse, silent: run night-a) and 2026-11-29 morning (hammer: run morning-a)",
+    "seconds_per_rung": 1800,
+    "devices": "real: the Moxa E1213 (EtherNet/IP, RPI 100 ms, DO-00 switching, nothing wired) and the Novanta MDrive (read only). Simulated: the harness's Modbus TCP devices on ports of one address, 192.168.33.10 (WHERE=ports:192.168.33.10). No IMPACT67.",
+    "reports": "crates/helmsman-canvas/tests/fixtures/node-capacity/<rung>/report.json, the reports these lines were drawn from; PERFORMANCE.md, \"Results\", is the same run in prose"
+  },
+  "margins": {
+    "rule": "PERFORMANCE.md, \"The suite that holds the baseline\". The lines are Nick's to move; a fix that improves a number lowers its line in the same change, with the run that shows it (and replaces that rung's kept report).",
+    "run_length": "The count lines (loop_ms.lost, unanswered, sim.reconnects, loops) are for an 1800 s rung, which is what `make node-bench-check` runs. A longer rung crosses them by its length alone.",
+    "exec_us.mean": "baseline x 1.25",
+    "exec_us.max, late_us_max, loop_ms.worst": "baseline x 2",
+    "late_scans_pct": "baseline x 2, and never under 0.012 (22 late scans in 30 minutes, about the 1 in 10 000 of the six-device row): `real` measured none, and twice none is none",
+    "loop_pct.over_20_scans": "baseline x 2, and never under ten loops of the baseline's count (`real` 0.112, `sim4` 0.008): `real` measured none and `sim4` one loop, and every E1213 loop already takes 11 to 20 scans, so one late RPI is a loop over 20",
+    "loop_ms.lost": "0 where every device is up. `refuse` and `silent`: the seven absent devices lose 504 loops each in 1800 s (3528) and no healthy device lost one; the line is one more per absent device (3535), and a `min` of 3300 so a rung whose devices never went away cannot pass as this one",
+    "unanswered": "baseline + 2 samples of 1800. `hammer`: baseline x 2 (120), not + 2: its 60 are the API refusing connections under the hammer, and two hammer runs differed by a third in late scans",
+    "heap_used_max": "baseline x 1.10 (the three rungs with the 16-device map spread 7 %). `hammer` has no such line: its baseline is 289052 B of a 294912 B heap, so there is nothing above it to draw; it holds heap_external_used_max (PSRAM, where the overflow goes) at baseline x 1.25 instead",
+    "sim.reconnects, sim.resent_pct": "baseline x 2, and never under 8 reconnects (two a device) and 0.01 % (`sim4` measured 0 and 0.0). A `sim` line also fails a simulated rung whose sim.jsonl is missing",
+    "loops (min)": "half the baseline: a rung that measured nothing, or half as often, cannot pass",
+    "refuse loop_ms.worst": "no line: a loop is given up at 3 s, so twice the baseline's 2790 ms (one loop of one healthy device) cannot be reached. loop_pct.over_20_scans and loop_ms.lost hold that rung's tail"
+  },
+  "rungs": {
+    "real": {
+      "seconds_min": 1700,
+      "max": {
+        "exec_us.mean": 174.25,
+        "exec_us.max": 2158,
+        "late_scans_pct": 0.012,
+        "late_us_max": 18114,
+        "loop_pct.over_20_scans": 0.112,
+        "loop_ms.worst": 380,
+        "loop_ms.lost": 0,
+        "unanswered": 2,
+        "heap_used_max": 232421
+      },
+      "min": {
+        "loops": 4497
+      }
+    },
+    "sim4": {
+      "seconds_min": 1700,
+      "max": {
+        "exec_us.mean": 683.875,
+        "exec_us.max": 3658,
+        "late_scans_pct": 0.02,
+        "late_us_max": 25818,
+        "loop_pct.over_20_scans": 0.008,
+        "loop_ms.worst": 560,
+        "loop_ms.lost": 0,
+        "unanswered": 2,
+        "heap_used_max": 252283,
+        "sim.reconnects": 8,
+        "sim.resent_pct": 0.01
+      },
+      "min": {
+        "loops": 63797
+      }
+    },
+    "sim8": {
+      "seconds_min": 1700,
+      "max": {
+        "exec_us.mean": 1371.375,
+        "exec_us.max": 5314,
+        "late_scans_pct": 0.604,
+        "late_us_max": 37666,
+        "loop_pct.over_20_scans": 0.208,
+        "loop_ms.worst": 840,
+        "loop_ms.lost": 0,
+        "unanswered": 2,
+        "heap_used_max": 241309,
+        "sim.reconnects": 128,
+        "sim.resent_pct": 0.262
+      },
+      "min": {
+        "loops": 113912
+      }
+    },
+    "sim16": {
+      "seconds_min": 1700,
+      "max": {
+        "exec_us.mean": 2237.625,
+        "exec_us.max": 7028,
+        "late_scans_pct": 2.184,
+        "late_us_max": 49390,
+        "loop_pct.over_20_scans": 3.158,
+        "loop_ms.worst": 1460,
+        "loop_ms.lost": 0,
+        "unanswered": 3,
+        "heap_used_max": 236073,
+        "sim.reconnects": 6230,
+        "sim.resent_pct": 2.468
+      },
+      "min": {
+        "loops": 150497
+      }
+    },
+    "refuse": {
+      "seconds_min": 1700,
+      "max": {
+        "exec_us.mean": 2205.5,
+        "exec_us.max": 7290,
+        "late_scans_pct": 2.422,
+        "late_us_max": 53574,
+        "loop_pct.over_20_scans": 0.148,
+        "loop_ms.lost": 3535,
+        "unanswered": 2,
+        "heap_used_max": 226741,
+        "sim.reconnects": 34,
+        "sim.resent_pct": 0.226
+      },
+      "min": {
+        "loops": 101845,
+        "loop_ms.lost": 3300
+      }
+    },
+    "silent": {
+      "seconds_min": 1700,
+      "max": {
+        "exec_us.mean": 2042.875,
+        "exec_us.max": 6912,
+        "late_scans_pct": 2.344,
+        "late_us_max": 51612,
+        "loop_pct.over_20_scans": 0.388,
+        "loop_ms.worst": 780,
+        "loop_ms.lost": 3535,
+        "unanswered": 2,
+        "heap_used_max": 243417,
+        "sim.reconnects": 121742,
+        "sim.resent_pct": 0.726
+      },
+      "min": {
+        "loops": 94554,
+        "loop_ms.lost": 3300
+      }
+    },
+    "hammer": {
+      "seconds_min": 1700,
+      "max": {
+        "exec_us.mean": 2935,
+        "exec_us.max": 8732,
+        "late_scans_pct": 23.754,
+        "late_us_max": 88034,
+        "loop_pct.over_20_scans": 36.194,
+        "loop_ms.worst": 2900,
+        "loop_ms.lost": 0,
+        "unanswered": 120,
+        "heap_external_used_max": 282740,
+        "sim.reconnects": 41584,
+        "sim.resent_pct": 13.258
+      },
+      "min": {
+        "loops": 83041
+      }
+    }
+  }
+}

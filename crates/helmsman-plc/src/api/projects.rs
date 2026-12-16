@@ -13,7 +13,7 @@
 //! POST   /api/projects/{p}/check              token or session: build it as a deploy would; nothing changes
 //! POST   /api/projects/{p}/tests              token or session: run its requirement tests (test_*.st) in the simulation; nothing changes
 //! POST   /api/projects/{p}/requirements       engineer: {text, name?}: one requirement; the agent writes its test (an event stream, see [`super::requirements`])
-//! POST   /api/projects/{p}/replay             engineer: sim replay of deploying it (evidence a deploy can cite)
+//! POST   /api/projects/{p}/replay             engineer: {io_map?}: sim replay of deploying it (evidence a deploy can cite); io_map is a map text used for this replay in place of the project's own io.map, never stored (a text no io.map may hold: 422; a body that is not an object with io_map and replay only: 400); the 201 has io_map_sha256 of the map text replayed (null: the project has none) and, with a given map, stand_ins, recorded_inputs and every_module_ran
 //! POST   /api/projects/{p}/deploy             engineer: {replay?}: tests, build, apply through the approval policy, commit, hot-swap; a red test is named in the answer (`red`) and the audit trail, and refuses nothing; a blocking lint (`helmsman_iec::lint`) that no pragma overrides refuses it (422, `held`), and an override's reason goes to the audit trail
 //! GET    /api/projects/{p}/zip                the project as a .zip
 //! POST   /api/projects/{p}/zip[?replace=true] engineer: a .zip as project p (new, or in place of it)
@@ -703,8 +703,12 @@ fn tests_json(s: &spec::Settings) -> Json {
 }
 
 /// Project `name`'s requirement tests, run (`helmsman_iec::spec`), or
-/// why they could not be (the status, body and audit detail).
-fn run_tests(ctx: &Ctx, name: &str) -> Result<Vec<spec::Verdict>, (u16, Json, String)> {
+/// why they could not be (the status, body and audit detail). `reuse`:
+/// take the verdicts of a run of exactly these files at exactly these
+/// settings from the last [`REUSE`], if there was one (`POST .../tests`
+/// ran them just before a deploy); a run is deterministic in both, so
+/// anything that differs runs them again.
+fn run_tests(ctx: &Ctx, name: &str, reuse: bool) -> Result<Vec<spec::Verdict>, (u16, Json, String)> {
     let Some(p) = &ctx.projects else {
         return Err((
             404,
@@ -719,8 +723,17 @@ fn run_tests(ctx: &Ctx, name: &str) -> Result<Vec<spec::Verdict>, (u16, Json, St
             r.why.clone(),
         )
     })?;
-    Ok(check::run_tests(&files, test_settings(ctx)))
+    let settings = test_settings(ctx);
+    if reuse && let Some(v) = ctx.reuse_test_run(name, &files, settings, REUSE) {
+        return Ok(v);
+    }
+    let verdicts = check::run_tests(&files, settings);
+    ctx.keep_test_run(name, files, settings, verdicts.clone());
+    Ok(verdicts)
 }
+
+/// How long a finished test run may stand in for a deploy's own.
+const REUSE: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// One test's result. `state` is `passed`, `failed` or `untested` (no
 /// test yet: the requirement is written down and nothing checks it; not
@@ -743,7 +756,7 @@ pub(super) fn verdict_json(v: &spec::Verdict) -> Json {
 /// ones. Nothing changes.
 fn tests(req: &Request, ctx: &Ctx, name: &str) -> Response {
     let what = format!("project {}", clean(name));
-    match run_tests(ctx, name) {
+    match run_tests(ctx, name, false) {
         Ok(v) => {
             let red = spec::red(&v);
             let untested = v.iter().filter(|v| v.untested()).count();
@@ -769,13 +782,19 @@ fn tests(req: &Request, ctx: &Ctx, name: &str) -> Response {
 /// warn): the lines go into the deploy's answer and the audit trail. `Err`
 /// only when the project cannot be read.
 pub(super) fn red_tests(ctx: &Ctx, name: &str) -> Result<Vec<String>, (u16, Json, String)> {
-    Ok(spec::red(&run_tests(ctx, name)?))
+    Ok(spec::red(&run_tests(ctx, name, true)?))
 }
 
 /// Project `name` built against what runs: its change set, or the status,
 /// body and audit detail of why not (422 with every diagnostic when it
 /// does not compile).
 pub(super) fn built(ctx: &Ctx, name: &str) -> Result<Built, (u16, Json, String)> {
+    built_with(ctx, name, None)
+}
+
+/// [`built`], with `io_map` in place of the project's stored `io.map` when
+/// it is given (a replay's own map: it is never stored).
+pub(super) fn built_with(ctx: &Ctx, name: &str, io_map: Option<&str>) -> Result<Built, (u16, Json, String)> {
     let Some(p) = &ctx.projects else {
         return Err((
             404,
@@ -790,13 +809,18 @@ pub(super) fn built(ctx: &Ctx, name: &str) -> Result<Built, (u16, Json, String)>
             "no approval path".into(),
         ));
     };
-    let files: Files = p.read(name).map_err(|r| {
+    let mut files: Files = p.read(name).map_err(|r| {
         (
             r.status,
             json!({ "error": r.why, "changed": false }),
             r.why.clone(),
         )
     })?;
+    if let Some(text) = io_map {
+        files
+            .0
+            .insert(helmsman_project::IO_MAP.to_string(), text.to_string());
+    }
     let running = ctx.running();
     let (built, problems) = build::build_noted(name, &files, running.as_ref(), &shape(appr));
     built.map_err(|diags| {

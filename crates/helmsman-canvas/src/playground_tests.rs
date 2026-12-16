@@ -1289,12 +1289,17 @@ fn an_answer_that_hit_the_token_limit_is_cut_off() {
 fn stream_errors_refusals_and_cut_offs_fail_the_answer() {
     let overloaded = "event: error\ndata: {\"type\": \"error\", \"error\": {\"type\": \"overloaded_error\", \"message\": \"Overloaded\"}}\n\n";
     let a = feed(overloaded, &[]);
-    assert_eq!(a.phase, Phase::Failed("overloaded_error: Overloaded".into()));
+    // Plain words (Nick, 2026-12-04): busy, try again; no error type.
+    assert!(
+        matches!(&a.phase, Phase::Failed(w) if w.contains("busy") && w.contains("Try again") && !w.contains("overloaded_error")),
+        "{:?}",
+        a.phase
+    );
 
     let refusal = STREAM.replace("\"stop_reason\":\"end_turn\"", "\"stop_reason\":\"refusal\"");
     let a = feed(&refusal, &[]);
     assert!(
-        matches!(&a.phase, Phase::Failed(w) if w.contains("declined")),
+        matches!(&a.phase, Phase::Failed(w) if w.contains("would not answer") && w.contains("another way")),
         "{:?}",
         a.phase
     );
@@ -1308,10 +1313,19 @@ fn stream_errors_refusals_and_cut_offs_fail_the_answer() {
     let mut a = feed(cut, &[]);
     assert!(a.running());
     a.end();
-    assert!(matches!(a.phase, Phase::Failed(_)));
+    // Says it stopped short and what to do (Nick, 2026-12-04).
+    assert!(
+        matches!(&a.phase, Phase::Failed(w) if w.contains("stopped before it was finished") && w.contains("Try again")),
+        "{:?}",
+        a.phase
+    );
 
     let junk = "data: not json\n\n";
-    assert!(matches!(feed(junk, &[]).phase, Phase::Failed(_)));
+    assert!(
+        matches!(&feed(junk, &[]).phase, Phase::Failed(w) if w.contains("garbled") && w.contains("Try again")),
+        "{:?}",
+        feed(junk, &[]).phase
+    );
 
     // Deltas for a block that was never started as text are not shown.
     let stray = "data: {\"type\":\"content_block_delta\",\"index\":3,\"delta\":{\"type\":\"text_delta\",\"text\":\"injected\"}}\n\n";
@@ -1337,36 +1351,424 @@ fn an_endless_answer_is_cut_at_the_cap_on_a_char_boundary() {
     assert!(a.text.chars().all(|c| c == 'é'));
 }
 
+/// The text an engineer reads for one failure.
+fn failed_text(a: &Answer) -> String {
+    match &a.phase {
+        Phase::Failed(why) => why.clone(),
+        other => panic!("not a failure: {other:?}"),
+    }
+}
+
+fn refused_text(status: u16, body: &str) -> String {
+    let mut a = Answer::default();
+    a.refused(status, body);
+    failed_text(&a)
+}
+
+fn unreachable_text(why: &str) -> String {
+    let mut a = Answer::default();
+    a.unreachable(why);
+    failed_text(&a)
+}
+
+fn stream_error_text(kind: &str, message: &str) -> String {
+    let data = serde_json::json!({"type":"error","error":{"type":kind,"message":message}});
+    failed_text(&feed(&format!("event: error\ndata: {data}\n\n"), &[]))
+}
+
+/// Each of the page's own request failures says what happened and what
+/// to check or do next, in plain words (Nick, 2026-12-04, "Errors a
+/// user meets").
 #[test]
 fn http_errors_say_what_to_do() {
-    let cases = [
+    let err = |kind: &str, msg: &str| {
+        serde_json::json!({"type":"error","error":{"type":kind,"message":msg}}).to_string()
+    };
+    // (status, body, what the engineer must read in it)
+    let cases: Vec<(u16, String, Vec<&str>)> = vec![
+        // Read right on the free chat too, where the engineer's computer
+        // holds no key: the page's access, and a key only if there is one.
         (
             401,
-            r#"{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}"#,
-            "refused the key",
+            err("authentication_error", "invalid x-api-key"),
+            vec!["did not accept", "access (401)", "key of its own, check it"],
         ),
-        (429, "", "Rate limited"),
-        (529, "", "overloaded"),
+        (
+            401,
+            String::new(),
+            vec!["access (401)", "key of its own, check it"],
+        ),
+        (
+            403,
+            err("permission_error", "nope"),
+            vec!["would not let", "access", "(403)", "key of its own, check it"],
+        ),
+        (429, String::new(), vec!["too many requests", "Wait a minute"]),
+        (
+            429,
+            err("rate_limit_error", "slow down"),
+            vec!["too many requests", "Wait a minute"],
+        ),
+        (529, String::new(), vec!["busy", "Try again"]),
+        (
+            529,
+            err("overloaded_error", "Overloaded"),
+            vec!["busy", "Try again"],
+        ),
+        (404, String::new(), vec!["address", "not found", "proxy"]),
+        // A 4xx: the same request again will not help; say it another way.
         (
             400,
-            r#"{"type":"error","error":{"type":"invalid_request_error","message":"max_tokens: too big"}}"#,
-            "invalid_request_error: max_tokens: too big (HTTP 400)",
+            err("invalid_request_error", "max_tokens: too big"),
+            vec![
+                "did not accept the request (400)",
+                "will not help",
+                "another way",
+                "(details: max_tokens: too big)",
+            ],
         ),
-        (500, "<html>\u{1b}[31mboom</html>", "error (HTTP 500)"),
-        (404, "", "proxy"),
+        // A 5xx: the service failed; try again in a moment.
+        (
+            500,
+            "<html>\u{1b}[31mboom</html>".into(),
+            vec!["failed while answering (500)", "Try again in a moment"],
+        ),
+        (
+            500,
+            String::new(),
+            vec!["failed while answering (500)", "Try again in a moment"],
+        ),
+        (
+            503,
+            err("upstream_unavailable", "retry later"),
+            vec![
+                "failed while answering (503)",
+                "Try again in a moment",
+                "(details: retry later)",
+            ],
+        ),
     ];
-    for (status, body, want) in cases {
-        let mut a = Answer::default();
-        a.refused(status, body);
-        let Phase::Failed(why) = &a.phase else {
-            panic!("{status}")
-        };
-        assert!(why.contains(want), "{status}: {why}");
-        assert!(!why.contains('\u{1b}'));
+    for (status, body, wants) in cases {
+        let why = refused_text(status, &body);
+        for want in wants {
+            assert!(why.contains(want), "{status} {body:?}: wants {want:?} in {why:?}");
+        }
+        assert!(!why.contains('\u{1b}'), "{status}: {why:?}");
+        assert!(!why.contains("<html"), "a page is no message: {why:?}");
+        assert!(!why.contains("_error"), "no error type: {why:?}");
+        assert!(!why.contains("HTTP"), "{why:?}");
     }
-    let mut a = Answer::default();
-    a.unreachable("TypeError: Failed to fetch");
-    assert!(matches!(&a.phase, Phase::Failed(w) if w.starts_with("Could not reach the API")));
+    let why = unreachable_text("TypeError: Failed to fetch");
+    assert!(why.contains("got no answer"), "{why}");
+    assert!(why.contains("network connection"), "{why}");
+    assert!(why.contains("service may also be down"), "{why}");
+    assert!(why.contains("try again in a moment"), "{why}");
+    assert!(why.contains("(details: TypeError: Failed to fetch)"), "{why}");
+}
+
+/// A status with no words of its own of the page's: a 4xx says sending
+/// the same request again will not help and to say it another way (on
+/// the Describe tab and the start values alike); a 5xx says the service failed and to try again in a
+/// moment (Nick, 2026-12-04). Neither gives the other's advice.
+#[test]
+fn a_4xx_says_the_same_request_will_not_help_and_a_5xx_says_try_again() {
+    let typed =
+        serde_json::json!({"type":"error","error":{"type":"not_found_error","message":"no such thing"}})
+            .to_string();
+    for status in (400..500).filter(|s| ![401, 403, 404, 429].contains(s)) {
+        for body in ["", "{not json", typed.as_str()] {
+            let why = refused_text(status, body);
+            assert!(
+                why.contains(&format!("did not accept the request ({status})")),
+                "{why}"
+            );
+            assert!(
+                why.contains("will not help") && why.contains("another way"),
+                "{why}"
+            );
+            assert!(!why.contains("Try again in a moment"), "{why}");
+        }
+    }
+    // A 404 that names an error kind came from the service, not a
+    // missing proxy: it is a 4xx like the others.
+    let why = refused_text(404, &typed);
+    assert!(why.contains("did not accept the request (404)"), "{why}");
+    assert!(!why.contains("proxy"), "{why}");
+    for status in (500..600).filter(|s| *s != 529) {
+        for body in ["", "{not json", typed.as_str()] {
+            let why = refused_text(status, body);
+            assert!(
+                why.contains(&format!("failed while answering ({status})")),
+                "{why}"
+            );
+            assert!(why.contains("Try again in a moment"), "{why}");
+            assert!(!why.contains("will not help"), "{why}");
+        }
+    }
+}
+
+/// What the service says goes in "(details: ...)" only when it is words
+/// of its own: never when it names the model vendor (any case), never a
+/// bare error type when there is no message (Nick, 2026-12-04).
+#[test]
+fn details_never_name_the_vendor_or_show_a_bare_error_type() {
+    let body = |kind: &str, msg: &str| {
+        serde_json::json!({"type":"error","error":{"type":kind,"message":msg}}).to_string()
+    };
+    let vendor = [
+        "Your credit balance is too low to access the Anthropic API.",
+        "ANTHROPIC upstream",
+        "anthropic-version header missing",
+        "model claude-sonnet-5-5 is not available",
+        "Claude is at capacity",
+        "see platform.CLAUDE.com",
+    ];
+    for msg in vendor {
+        for status in [400, 402, 404, 413, 500, 502, 503] {
+            let why = refused_text(status, &body("invalid_request_error", msg));
+            assert!(!why.contains("(details:"), "{status} {msg:?}: {why}");
+            assert!(why.contains(&format!("({status})")), "{why}");
+        }
+        let why = stream_error_text("api_error", msg);
+        assert!(!why.contains("(details:"), "{msg:?}: {why}");
+        assert!(why.contains("broke off") && why.contains("Try again"), "{why}");
+        let why = unreachable_text(msg);
+        assert!(!why.contains("(details:"), "{msg:?}: {why}");
+        assert!(why.contains("network connection"), "{why}");
+        for why in [
+            refused_text(500, &body("api_error", msg)),
+            stream_error_text("api_error", msg),
+            unreachable_text(msg),
+        ] {
+            assert!(!why.to_lowercase().contains("anthropic"), "{why}");
+            assert!(!why.to_lowercase().contains("claude"), "{why}");
+        }
+    }
+    // A type with no message shows no details at all, on either path.
+    for kind in ["api_error", "invalid_request_error", "some_future_error", "weird"] {
+        for msg in ["", "  "] {
+            let why = stream_error_text(kind, msg);
+            assert!(!why.contains("(details:") && !why.contains(kind), "{kind}: {why}");
+            for status in [400, 500] {
+                let why = refused_text(status, &body(kind, msg));
+                assert!(!why.contains("(details:") && !why.contains(kind), "{kind}: {why}");
+            }
+        }
+        let no_message = serde_json::json!({"type":"error","error":{"type":kind}}).to_string();
+        let why = failed_text(&feed(&format!("event: error\ndata: {no_message}\n\n"), &[]));
+        assert!(!why.contains("(details:") && !why.contains(kind), "{kind}: {why}");
+    }
+}
+
+/// Control characters in the details become spaces and runs of white
+/// space collapse to one, so words stay apart and the line stays one
+/// line (Nick, 2026-12-04).
+#[test]
+fn control_characters_in_details_become_single_spaces() {
+    let body = |msg: &str| {
+        serde_json::json!({"type":"error","error":{"type":"api_error","message":msg}}).to_string()
+    };
+    let cases = [
+        ("line\nbreak\u{7}bell", "line break bell"),
+        ("a \t\t b", "a b"),
+        ("one\r\ntwo", "one two"),
+        ("x\u{0}\u{0}\u{0}y", "x y"),
+        ("  padded  ", "padded"),
+    ];
+    for (msg, want) in cases {
+        let want = format!("(details: {want})");
+        let why = refused_text(500, &body(msg));
+        assert!(why.contains(&want), "{msg:?}: {why}");
+        let why = stream_error_text("api_error", msg);
+        assert!(why.contains(&want), "{msg:?}: {why}");
+        let why = unreachable_text(msg);
+        assert!(why.contains(&want), "{msg:?}: {why}");
+    }
+}
+
+/// The stream's own failures, mid-answer: a busy service, too many
+/// requests, an error of a kind the page does not know, and an event
+/// that is not JSON.
+#[test]
+fn a_stream_that_breaks_off_says_why_in_plain_words() {
+    let busy = stream_error_text("overloaded_error", "Overloaded");
+    assert!(busy.contains("busy") && busy.contains("Try again"), "{busy}");
+    let many = stream_error_text(
+        "rate_limit_error",
+        "Number of request tokens has exceeded your per-minute rate limit",
+    );
+    assert!(
+        many.contains("too many requests") && many.contains("Wait a minute"),
+        "{many}"
+    );
+    let other = stream_error_text("api_error", "Internal server error");
+    assert!(other.contains("broke off with an error"), "{other}");
+    assert!(other.contains("Try again"), "{other}");
+    assert!(other.contains("(details: Internal server error)"), "{other}");
+    for junk in [
+        "data: not json\n\n",
+        "event: content_block_delta\ndata: {\"type\":\n\n",
+        "data: [1,2\n\n",
+    ] {
+        let why = failed_text(&feed(junk, &[]));
+        assert!(
+            why.contains("garbled") && why.contains("Try again"),
+            "{junk:?}: {why}"
+        );
+    }
+}
+
+/// None of the page's request failures names the model vendor or leads
+/// with API jargon (repo CLAUDE.md, Voice; Nick, 2026-12-04), whatever
+/// status or error kind the service sends, as long as its own message
+/// does not.
+#[test]
+fn request_failures_never_name_the_vendor_or_the_api() {
+    let mut texts = Vec::new();
+    let kinds = [
+        "invalid_request_error",
+        "authentication_error",
+        "permission_error",
+        "not_found_error",
+        "request_too_large",
+        "rate_limit_error",
+        "api_error",
+        "overloaded_error",
+        "billing_error",
+        "timeout_error",
+        "some_future_error",
+    ];
+    for status in [
+        400, 401, 402, 403, 404, 408, 413, 429, 500, 502, 503, 504, 529, 599,
+    ] {
+        texts.push(refused_text(status, ""));
+        texts.push(refused_text(status, "not json at all"));
+        for kind in kinds {
+            let body = serde_json::json!({"type":"error","error":{"type":kind,"message":"it went wrong"}})
+                .to_string();
+            texts.push(refused_text(status, &body));
+            let body = serde_json::json!({"type":"error","error":{"type":kind,"message":""}}).to_string();
+            texts.push(refused_text(status, &body));
+        }
+    }
+    texts.push(unreachable_text(""));
+    texts.push(unreachable_text("TypeError: Failed to fetch"));
+    texts.push(failed_text(&feed("data: not json\n\n", &[])));
+    texts.push(failed_text(&feed(
+        &STREAM.replace("\"stop_reason\":\"end_turn\"", "\"stop_reason\":\"refusal\""),
+        &[],
+    )));
+    // An error event mid-stream, with or without a message of its own.
+    for kind in kinds {
+        for msg in ["it went wrong", ""] {
+            texts.push(stream_error_text(kind, msg));
+        }
+    }
+    // A stream cut off before its end.
+    let mut cut = feed(&STREAM[..STREAM.find("event: message_delta").unwrap()], &[]);
+    cut.end();
+    texts.push(failed_text(&cut));
+    for why in &texts {
+        // Never an error type, and never a type in place of a message.
+        assert!(!why.contains("_error"), "{why:?}");
+        for banned in ["Claude", "Anthropic", "claude.com", "API"] {
+            assert!(!why.contains(banned), "{banned:?} in {why:?}");
+        }
+        assert!(why.chars().any(char::is_alphanumeric), "says something: {why:?}");
+    }
+}
+
+/// What the service sends in a refusal is not trusted: a body that is
+/// not JSON, an empty or blank message, one with control characters or
+/// 10 kB long. The line stays one short line of printable text, and
+/// "(details: ...)" appears only when there is something in it.
+#[test]
+fn a_hostile_error_body_leaves_one_short_plain_line() {
+    let body = |msg: &str| {
+        serde_json::json!({"type":"error","error":{"type":"api_error","message":msg}}).to_string()
+    };
+    let long = "x".repeat(10_000);
+    let bodies = [
+        "{not json".to_string(),
+        "\u{0}\u{1b}[2J\r\n".to_string(),
+        body(""),
+        body("   \n\t "),
+        body("line\nbreak\u{7}bell\u{1b}[31m red \u{202e}rtl"),
+        body(&long),
+        format!("{{\"error\":\"{long}\"}}"),
+        long.clone(),
+    ];
+    for b in &bodies {
+        for status in [400, 500, 503] {
+            let why = refused_text(status, b);
+            assert!(
+                why.chars().all(|c| !c.is_control()),
+                "{status} {:?}: {why:?}",
+                &b[..b.len().min(40)]
+            );
+            assert!(
+                why.chars().count() < 500,
+                "clipped: {} chars",
+                why.chars().count()
+            );
+            assert!(
+                !why.contains("(details: )") && !why.contains("(details:  "),
+                "{why:?}"
+            );
+            assert!(why.contains(&format!("({status})")), "{why:?}");
+        }
+    }
+    // A 10 kB message is clipped, and it shows that it was.
+    let why = refused_text(500, &body(&long));
+    assert!(why.contains("(details: xxx"), "{why}");
+    assert!(why.contains('…'), "{why}");
+    // The same for the reasons a request got no answer, and for an
+    // error event mid-stream.
+    for w in ["", "\u{1b}[31mdown\n", &long] {
+        let why = unreachable_text(w);
+        assert!(why.chars().all(|c| !c.is_control()), "{why:?}");
+        assert!(why.chars().count() < 500, "{} chars", why.chars().count());
+        assert!(
+            !why.contains("(details: )") && !why.contains("(details:  "),
+            "{w:?}: {why:?}"
+        );
+        assert!(why.contains("network connection"), "{why}");
+        let why = stream_error_text("api_error", w);
+        assert!(why.chars().all(|c| !c.is_control()), "{why:?}");
+        assert!(why.chars().count() < 500, "{} chars", why.chars().count());
+        assert!(
+            !why.contains("(details: )") && !why.contains("(details:  "),
+            "{w:?}: {why:?}"
+        );
+    }
+}
+
+/// A reason that is only blank is no reason: the line says the request
+/// got no answer and what to check, with no empty "(details: ...)" after
+/// it, as an empty reason and a blank refusal message already do.
+#[test]
+fn a_blank_reason_adds_no_empty_details() {
+    for w in [" ", "   ", "\t", " \n "] {
+        let why = unreachable_text(w);
+        assert!(why.contains("network connection"), "{why}");
+        assert!(!why.contains("(details:"), "{w:?}: {why:?}");
+        let why = stream_error_text("api_error", w);
+        assert!(
+            !why.contains("(details: )") && !why.contains("(details:  "),
+            "{w:?}: {why:?}"
+        );
+    }
+}
+
+/// The free chat's own closed notice is kept word for word, whatever the
+/// relay's message says beside it.
+#[test]
+fn a_closed_free_chat_still_says_so_word_for_word() {
+    assert_eq!(claude::FREE_CLOSED_TEXT, "The free chat is closed for now.");
+    for msg in ["the free chat is closed for now", "", "Anthropic API overloaded"] {
+        let body = serde_json::json!({"type":"error","error":{"type":"free_chat_closed","message":msg,"retryable":true}}).to_string();
+        assert_eq!(refused_text(503, &body), claude::FREE_CLOSED_TEXT, "{msg:?}");
+    }
 }
 
 // ---- Claude: the panel -------------------------------------------------
@@ -3217,4 +3619,329 @@ fn a_new_program_after_a_single_scan_leaves_no_lane_of_the_old_one() {
     assert!(s.set_source(example("latch")));
     scans(&mut s, 3);
     assert_eq!(s.trend.history.changes("RED"), 0, "the traffic light's lane");
+}
+
+// ---- a run permissive starts on (Nick, 2026-12-13) ---------------------------
+//
+// docs/help/simulation.md "Inputs": a BOOL input that reads as a run
+// permissive and has no initial value starts on in the simulation.
+
+fn permissive_program(decl: &str) -> String {
+    format!("PROGRAM p\nVAR_INPUT {decl} END_VAR\nVAR_OUTPUT q : BOOL; END_VAR\nq := TRUE;\nEND_PROGRAM\n")
+}
+
+/// The value the simulation gives input `name` declared as `decl`, read
+/// two ways: the session's variable and the I/O panel's point.
+fn start_value(decl: &str, name: &str) -> Value {
+    let s = Session::new(&permissive_program(decl));
+    assert!(s.diags.is_empty(), "{decl}: {:?}", s.diags);
+    let v = s.value(name).unwrap_or_else(|| panic!("{decl}: no {name}"));
+    let p = s
+        .inputs()
+        .find(|p| p.name.eq_ignore_ascii_case(name))
+        .unwrap_or_else(|| panic!("{decl}: {name} not on the panel"));
+    assert_eq!(p.value, v, "{decl}: the panel and the variable agree");
+    v
+}
+
+#[test]
+fn a_bool_input_that_reads_as_a_run_permissive_starts_on() {
+    for name in [
+        "run",
+        "enable",
+        "enabled",
+        "en",
+        "auto",
+        "permit",
+        "permissive",
+        "allow",
+        "ready",
+        "RUN",
+        "Enable",
+        "pump_run",
+        "auto_mode",
+        "motor_enable",
+        "run_pump",
+        "enable_pump",
+        "line_1_allow",
+        "ready",
+    ] {
+        assert_eq!(start_value(&format!("{name} : BOOL;"), name), b(true), "{name}");
+    }
+}
+
+#[test]
+fn a_program_with_a_run_input_moves_without_a_click() {
+    let src = "PROGRAM p\nVAR_INPUT run : BOOL; END_VAR\nVAR_OUTPUT motor : BOOL; END_VAR\nmotor := run;\nEND_PROGRAM\n";
+    let mut s = Session::new(src);
+    scans(&mut s, 3);
+    assert_eq!(s.value("motor"), Some(b(true)));
+}
+
+#[test]
+fn ready_is_a_permissive_only_as_the_whole_name_and_other_names_stay_off() {
+    for name in [
+        // a sensor
+        "part_ready",
+        "ready_part",
+        "is_ready_x",
+        // not a part of the name, only letters of it
+        "runner",
+        "runtime",
+        "rerun",
+        "trun",
+        "enabler",
+        "renable",
+        "automatic",
+        "allowance",
+        "permitted",
+        "men",
+        "ten",
+        // neither a permissive nor a button
+        "level_ok",
+        "door_closed",
+        "e_stop_ok",
+        "sensor",
+        "x",
+    ] {
+        assert_eq!(start_value(&format!("{name} : BOOL;"), name), b(false), "{name}");
+    }
+}
+
+#[test]
+fn push_button_names_stay_off_whatever_else_they_say() {
+    for name in [
+        "start",
+        "stop",
+        "reset",
+        "push",
+        "pb",
+        "button",
+        "btn",
+        "pulse",
+        "ack",
+        "trigger",
+        "jog",
+        "START",
+        "start_button",
+        "jog_button",
+        "pump_start",
+        "stop_btn",
+        "reset_pb",
+        "ack_alarm",
+        "run_button",
+        "start_run",
+        "auto_start",
+        "enable_pb",
+        "jog_run",
+    ] {
+        assert_eq!(start_value(&format!("{name} : BOOL;"), name), b(false), "{name}");
+    }
+}
+
+#[test]
+fn an_explicit_initial_value_is_kept() {
+    assert_eq!(start_value("run : BOOL := FALSE;", "run"), b(false));
+    assert_eq!(start_value("run : bool := false;", "run"), b(false));
+    assert_eq!(
+        start_value("pump_enable : BOOL := FALSE;", "pump_enable"),
+        b(false)
+    );
+    assert_eq!(start_value("ready : BOOL := FALSE;", "ready"), b(false));
+    assert_eq!(start_value("run : BOOL := TRUE;", "run"), b(true));
+    // Both names of one declaration share its initial value.
+    for name in ["run", "enable"] {
+        assert_eq!(
+            start_value("run, enable : BOOL := FALSE;", name),
+            b(false),
+            "{name}"
+        );
+    }
+    // One input's value does not leak to the next.
+    assert_eq!(
+        start_value("run : BOOL := FALSE; enable : BOOL;", "enable"),
+        b(true)
+    );
+    assert_eq!(start_value("run : BOOL; enable : BOOL := FALSE;", "run"), b(true));
+}
+
+#[test]
+fn only_a_bool_input_gets_the_default() {
+    for (decl, name) in [
+        ("run : INT;", "run"),
+        ("enable : REAL;", "enable"),
+        ("en : DINT;", "en"),
+        ("auto : TIME;", "auto"),
+        ("allow : BYTE;", "allow"),
+    ] {
+        let v = start_value(decl, name);
+        assert!(!matches!(v, Value::Bool(_)), "{decl}: {v:?}");
+        let zero = Session::new(&permissive_program(&decl.replace(name, "zz_x"))).value("zz_x");
+        assert_eq!(Some(v), zero, "{decl}: the same as any other input of its type");
+    }
+    // An output or a local of a permissive's name is not an input.
+    let s = Session::new(
+        "PROGRAM p\nVAR_INPUT x : BOOL; END_VAR\nVAR_OUTPUT run : BOOL; END_VAR\nVAR enable : BOOL; END_VAR\nEND_PROGRAM\n",
+    );
+    assert_eq!(s.inputs().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["X"]);
+    assert!(
+        s.outputs().all(|p| p.value == b(false)),
+        "an output is not an input"
+    );
+}
+
+#[test]
+fn stop_and_restart_keep_what_the_user_set_an_input_to() {
+    let src = "PROGRAM p\nVAR_INPUT run : BOOL; END_VAR\nVAR_OUTPUT motor : BOOL; END_VAR\nmotor := run;\nEND_PROGRAM\n";
+    let mut s = Session::new(src);
+    assert_eq!(s.value("run"), Some(b(true)), "starts on");
+    // Left on, it stays on across a run and a Stop.
+    scans(&mut s, 3);
+    s.stop();
+    assert_eq!(
+        s.value("run"),
+        Some(b(true)),
+        "Stop does not change an untouched input"
+    );
+    // The user switches it off: Stop and a restart keep it off.
+    assert!(s.set_input("run", b(false)));
+    s.set_running(true);
+    scans(&mut s, 3);
+    assert_eq!(s.value("motor"), Some(b(false)));
+    s.stop();
+    assert_eq!(s.value("run"), Some(b(false)), "Stop keeps the user's off");
+    assert!(s.inputs().all(|p| p.value == b(false)), "and so does the panel");
+    s.restart();
+    assert_eq!(s.value("run"), Some(b(false)), "so does Restart");
+    s.set_running(true);
+    scans(&mut s, 3);
+    assert_eq!(
+        s.value("motor"),
+        Some(b(false)),
+        "the next run starts with it off"
+    );
+    // Switched back on, it runs.
+    assert!(s.set_input("run", b(true)));
+    scans(&mut s, 3);
+    assert_eq!(s.value("motor"), Some(b(true)));
+}
+
+#[test]
+fn a_hot_deploy_carries_a_user_set_input_by_name_and_type() {
+    let src = "PROGRAM p\nVAR_INPUT run : BOOL; END_VAR\nVAR_OUTPUT motor : BOOL; END_VAR\nmotor := run;\nEND_PROGRAM\n";
+    let edited = src.replace("motor := run;", "motor := run; (* edited *)");
+    let mut s = Session::new(src);
+    s.set_running(true);
+    scans(&mut s, 3);
+    // Untouched: it is on before and after.
+    s.deploy(&edited).expect("compiles");
+    scans(&mut s, 3);
+    assert_eq!(s.value("run"), Some(b(true)));
+    assert_eq!(s.value("motor"), Some(b(true)));
+    // The user switched it off: the deploy leaves it off.
+    assert!(s.set_input("run", b(false)));
+    scans(&mut s, 2);
+    s.deploy(src).expect("compiles");
+    scans(&mut s, 3);
+    assert_eq!(s.value("run"), Some(b(false)), "carried by name and type");
+    assert_eq!(s.value("motor"), Some(b(false)));
+}
+
+/// A requirement test judges the code by the inputs it drives itself: the
+/// simulation's start-on default is not in its world.
+#[test]
+fn a_requirement_test_result_does_not_depend_on_the_simulations_default() {
+    use crate::scope::{Files, Scope};
+    let code = "PROGRAM main\nVAR_INPUT run : BOOL; END_VAR\nVAR_OUTPUT motor : BOOL; END_VAR\nmotor := run;\nEND_PROGRAM\n";
+    // The test never presses run: the motor must be off. Green with the
+    // program's own (FALSE) start, red if the simulation's default leaked in.
+    let idle = "(* The motor is off while run is not given. *)\nPROGRAM test_idle\nVAR_INPUT motor : BOOL; END_VAR\nVAR_OUTPUT done : BOOL; END_VAR\nVAR n : INT; off : ASSERT; END_VAR\nn := n + 1;\nIF n > 3 THEN off(COND := NOT motor); done := TRUE; END_IF;\nEND_PROGRAM\n";
+    // And one that gives run: the motor follows it.
+    let given = "(* The motor follows run. *)\nPROGRAM test_given\nVAR_INPUT motor : BOOL; END_VAR\nVAR_OUTPUT run : BOOL; done : BOOL; END_VAR\nVAR n : INT; on : ASSERT; END_VAR\nrun := TRUE;\nn := n + 1;\nIF n > 3 THEN on(COND := motor); done := TRUE; END_IF;\nEND_PROGRAM\n";
+    let files = Files::from([
+        ("main.st".to_string(), code.to_string()),
+        ("test_idle.st".to_string(), idle.to_string()),
+        ("test_given.st".to_string(), given.to_string()),
+    ]);
+    let answer = format!(
+        "Noted.\n\n```st\n{}```\n",
+        code.replace("motor := run;", "motor := run; (* follows run *)")
+    );
+    let c = crate::verify::check(
+        &Scope::File("main.st".into()),
+        &files,
+        &answer,
+        helmsman_iec::spec::Settings::new(crate::playground::SIZES),
+    );
+    assert!(c.green(), "{c:?}");
+    assert_eq!(c.tests_green, 2, "both requirement tests ran: {c:?}");
+    // While the simulation of the same code does start with run on.
+    let mut s = Session::new(code);
+    scans(&mut s, 3);
+    assert_eq!(s.value("motor"), Some(b(true)));
+}
+
+/// A permissive word beside a feedback, fault or negating word is a
+/// sensor or an inhibit, not a permissive: it starts off. Real case:
+/// `run_fb`, the motor's running feedback (fixtures/design/bottling-line-2.md).
+#[test]
+fn a_permissive_word_next_to_a_feedback_fault_or_negating_word_starts_off() {
+    for name in [
+        "run_fb",
+        "run_feedback",
+        "run_fault",
+        "run_flt",
+        "run_fail",
+        "run_alarm",
+        "run_trip",
+        "run_status",
+        "run_sts",
+        "run_inhibit",
+        "enable_fb",
+        "auto_disable",
+        "run_block",
+        "run_ok",
+        "pump_run_fb",
+        "fb_run",
+    ] {
+        assert_eq!(start_value(&format!("{name} : BOOL;"), name), b(false), "{name}");
+    }
+    // The permissives themselves still start on.
+    for name in ["pump_run", "run_pump", "auto_mode", "enable"] {
+        assert_eq!(start_value(&format!("{name} : BOOL;"), name), b(true), "{name}");
+    }
+}
+
+/// An input the user never set takes the new build's start value, not the
+/// automatic TRUE the old build gave it.
+#[test]
+fn an_untouched_permissive_takes_the_new_builds_start_value_on_deploy_and_load() {
+    let on = "PROGRAM p\nVAR_INPUT enable : BOOL; END_VAR\nVAR_OUTPUT q : BOOL; END_VAR\nq := enable;\nEND_PROGRAM\n";
+    let off = on.replace("enable : BOOL;", "enable : BOOL := FALSE;");
+    for how in ["deploy", "set_source", "load"] {
+        let mut s = Session::new(on);
+        assert_eq!(s.value("enable"), Some(b(true)), "{how}: starts on");
+        scans(&mut s, 2);
+        match how {
+            "deploy" => assert!(s.deploy(&off).is_some()),
+            "set_source" => assert!(s.set_source(&off)),
+            _ => assert!(s.load(&off)),
+        }
+        assert_eq!(
+            s.value("enable"),
+            Some(b(false)),
+            "{how}: the new build says FALSE"
+        );
+        let p = s.inputs().find(|p| p.name == "ENABLE").expect("on the panel");
+        assert_eq!(p.value, b(false), "{how}: and so does the panel");
+    }
+    // A value the user set is still carried.
+    let mut s = Session::new(on);
+    assert!(s.set_input("enable", b(true)));
+    assert!(s.deploy(&off).is_some());
+    assert_eq!(
+        s.value("enable"),
+        Some(b(true)),
+        "a user-set value is carried by name"
+    );
 }

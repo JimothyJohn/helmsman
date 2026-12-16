@@ -14,7 +14,7 @@
     <!-- Before the loader, so it hears every failure (loading/). -->
     <link data-trunk rel="inline" href="loading/loading.js">
     <!-- trunk builds the crate to wasm and injects the loader here -->
-    <link data-trunk rel="rust" data-wasm-opt="z" data-initializer="loading/helmsman-canvas-initializer.js">
+    <link data-trunk rel="rust" data-wasm-opt="z" data-wasm-opt-params="--enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext --enable-mutable-globals --enable-reference-types --enable-multivalue" data-initializer="loading/helmsman-canvas-initializer.js">
     <style>
         html, body { margin: 0; height: 100%; overflow: hidden; background: #141414; }
         canvas { display: block; width: 100%; height: 100%; }

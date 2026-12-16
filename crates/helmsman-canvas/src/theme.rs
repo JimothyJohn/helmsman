@@ -51,6 +51,10 @@ pub struct Theme {
     /// the brand yellow on the dark page, an ochre that reads on the
     /// light one. Yellow fills, wires and highlights stay yellow.
     pub accent: Color32,
+    /// The outline of a name the diagram's find matched, beside the one
+    /// picked (which wears the pick's yellow): a violet no other mark of
+    /// the diagram uses.
+    pub find: Color32,
 }
 
 impl Theme {
@@ -84,6 +88,7 @@ impl Theme {
             code: Color32::from_gray(230),
             bad: Color32::from_rgb(0x4A, 0x16, 0x14),
             accent: YELLOW,
+            find: Color32::from_rgb(0xC0, 0x84, 0xFC),
         }
     }
 
@@ -105,6 +110,7 @@ impl Theme {
             code: Color32::from_gray(25),
             bad: Color32::from_rgb(0xFF, 0xD9, 0xD6),
             accent: Color32::from_rgb(0x7A, 0x5A, 0x00),
+            find: Color32::from_rgb(0x7B, 0x3F, 0xC9),
         }
     }
 
@@ -177,6 +183,9 @@ pub fn theme(ui: &egui::Ui) -> Theme {
 pub const MIN_TEXT: f32 = 16.0;
 /// Body text, buttons and fields.
 pub const BODY: f32 = 18.0;
+/// The grey lines under an I/O card's name (what it affects, where it is
+/// wired, how often it is named): the smallest text there is.
+pub const SUBTEXT: f32 = MIN_TEXT;
 /// Code (the ST pane, values) and headings.
 pub const MONO: f32 = 17.0;
 pub const HEADING: f32 = 22.0;
@@ -290,7 +299,7 @@ fn style(s: &mut egui::Style, dark: bool) {
     v.popup_shadow = shadow;
     v.extreme_bg_color = if dark { Color32::from_gray(0x12) } else { WHITE };
     v.faint_bg_color = k.raised;
-    v.code_bg_color = k.rest;
+    v.code.bg_color = k.rest;
     v.hyperlink_color = t.accent;
     v.warn_fg_color = crate::st_view::brand::WARN;
     v.error_fg_color = crate::st_view::brand::RED;

@@ -2,7 +2,7 @@
 what the native tests cannot see: console errors and panics, and a
 screenshot of each step to look at.
 
-usage: python3 -I scripts/canvas-smoke.py [--dist DIR] [--out DIR] [--box]
+usage: python3 -I scripts/canvas-smoke.py [--dist DIR] [--out DIR] [--box] [--skipper]
                                           [--browser chromium|firefox|webkit|all] [--no-gpu]
        make canvas-smoke            (after make canvas-web; --box also
                                      needs cargo build -p helmsman-plc)
@@ -23,6 +23,21 @@ the box-served page signed out, then signed in through the sign-in form
 save: its fields, Esc, Cancel, letters typed in it, the Proposals screen's
 Sign in…, a wrong password, and the password nowhere in storage, a URL or
 the console). Everything is stopped at the end.
+
+With --skipper (SKIPPER=1 for make) it also starts target/debug/helmsman-nodesim,
+the stand-in Skipper, and a box with --node pointing at it, all on free
+loopback ports, and drives the Skipper page against it: Stop sent at once,
+Run on another program (the checking note, the question, Cancel, Run
+anyway, Deploy), a deploy the Skipper refuses while it runs, a program
+changed behind the page, a module read held or dropped, a Run cancelled by
+a Stop while flash is busy, a Stop not yet written down, a deploy past the
+reply's wait, and a map save from stopped and from running (the Skipper
+comes back stopped). Every boot comes back stopped, so the script runs the
+program after one. Each step is checked through
+the stand-in's control port (/log, /state, /outputs), leaves a screenshot
+(skipper-NN-*.png) and prints what really happened; a step whose result is
+not the expected one is reported as a problem with what was seen. Needs
+cargo build -p helmsman-plc -p helmsman-nodesim. Off by default.
 
 --browser picks the engine (default chromium; all runs the three, WebKit
 standing in for Safari). With all, each engine runs twice: as the engine
@@ -149,6 +164,7 @@ RUN_STATE = (900, 92, 190, 32)
 TAB_AGENT = (32, 118)
 TAB_CODE = (74, 118)
 TAB_IO = (114, 118)
+IO_RUN_ICON = (35, 254)  # the first input card's glyph in the I/O tab (traffic example)
 # One tab docked on the right: the first of its row.
 TAB_RIGHT_FIRST = (1218, 118)
 # The fold arrow of the Code tab's second line, in the gutter.
@@ -310,6 +326,12 @@ def playground(ctx, base, out):
     # view's key, so the page switches views; the tests cover the keys.)
     r.key("Escape"); r.wait(400)
     r.click(*TAB_IO); r.wait(600); r.shot("io-tab")
+    # An input's glyph is its switch: flipped off it is thrown to the other
+    # side and the lamps it feeds lose their rays (Nick, 2026-12-02); the
+    # shot is the "run" switch off beside the one above with it on. Flipped
+    # back so the steps after this one see the program as before.
+    r.click(*IO_RUN_ICON); r.wait(1500); r.page.mouse.move(700, 600); r.wait(400); r.shot("io-tab-input-off")
+    r.click(*IO_RUN_ICON); r.wait(1200); r.page.mouse.move(700, 600); r.wait(300)
     r.click(*TAB_CODE); r.wait(400)
     for sub, name in ((MENU_FILE, "file-menu"), (MENU_EDIT, "edit-menu"), (MENU_VIEW, "view-menu"), (MENU_HELP, "help-menu")):
         r.click(*MENU); r.wait(300); r.click(*sub); r.wait(500); r.shot(name); r.key("Escape"); r.key("Escape")
@@ -777,6 +799,152 @@ def box_sign_in_form(browser, base, out):
     ctx.close()
     return problems
 
+# ---- a found device the library does not know ---------------------------------
+
+# What a scan answers, scripted: one EtherNet/IP device at an address on the
+# bench's subnet that no library entry matches. The page's scan request is
+# answered here and never reaches the box, so nothing is sent to the LAN.
+UNKNOWN_SCAN = {
+    "found": [{
+        "address": "192.168.3.77", "mac": "00:11:22:33:44:55", "mapped": None, "library": None,
+        "identities": [{"protocol": "ethernet-ip", "address": "192.168.3.77", "vendor_id": 1234,
+                        "product_code": 42, "product_name": "Acme Rio 8", "revision": "1.2", "serial": "0xABCD"}],
+    }],
+    "protocols": [{"protocol": "ethernet-ip", "looked": True}, {"protocol": "modbus-tcp", "looked": True},
+                  {"protocol": "profinet", "looked": False}],
+}
+VENDOR_EDS = b'$ EZ-EDS\n[File]\n  DescText = "Acme Rio 8";\n'
+# The Devices tab at the panel's default width (points of the 1400 x 860
+# layout, re-measured 2026-12-02 from a run's screenshots, with the Logic
+# example open): the scan button, the blank space's right-click menu and its
+# "New device...", the form's "From the vendor's file...", then the
+# proposal's Save profile and the saved note's Done.
+DEV_SCAN = (93, 383)
+DEV_BLANK = (150, 700)
+DEV_MENU_NEW = (190, 710)
+DEV_VENDOR = (127, 719)
+DEV_SAVE_PROFILE = (76, 320)
+DEV_PROFILE_DONE = (48, 692)
+EXAMPLE_LOGIC = (60, 340)
+PANEL = (0, 100, 320, 560)
+FORM = (0, 280, 400, 330)
+
+
+class ChatRelay(http.server.BaseHTTPRequestHandler):
+    """The agent, scripted: answers one short line once `gate` is set, so
+    the "Reading ..." note can be looked at before the answer comes."""
+
+    gate = threading.Event()
+
+    def log_message(self, *_args):
+        pass
+
+    def do_GET(self):
+        body = b"{}"
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_POST(self):
+        self.rfile.read(int(self.headers.get("Content-Length", "0")))
+        self.gate.wait(30)
+        body = relay_events("I read the EDS: eight inputs and eight outputs. Check the names above before you save it.").encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.wfile.write(body)
+
+
+def unknown_device(browser, dist, out):
+    """The Devices tab's row for a found device the library lacks: the row,
+    the New device form's note while the agent reads the vendor's file, its
+    answer, then the profile it proposes, saved into the project, and Done.
+    (The found row's own Add and vendor button went in 2026-11.)"""
+    problems = []
+    work = tempfile.mkdtemp(prefix="helmsman-unknown-")
+    relay = proc = None
+    ChatRelay.gate.clear()
+    try:
+        eds = os.path.join(work, "Acme_Rio_8.eds")
+        with open(eds, "wb") as f:
+            f.write(VENDOR_EDS)
+        state = os.path.join(work, "state")
+        os.makedirs(state)
+        relay = socketserver.ThreadingTCPServer(("127.0.0.1", 0), ChatRelay)
+        relay.daemon_threads = True
+        threading.Thread(target=relay.serve_forever, daemon=True).start()
+        port = free_port()
+        proc = start_box(dist, state, port, relay.server_address[1])
+        ctx = browser.new_context(viewport={"width": W * K, "height": H * K}, device_scale_factor=S, color_scheme="dark")
+        ctx.route("**/api/devices/discover*", lambda rt: rt.fulfill(status=200, content_type="application/json", body=json.dumps(UNKNOWN_SCAN)))
+        base = f"http://127.0.0.1:{port}"
+        r = Run(open_app(ctx, base, "", layout()), out, "unknown")
+        r.wait(4000)
+        problems += dom_sign_in(r, USER, PASSWORD)
+        r.wait(1000)
+        # A project to add to (the Logic example): a device is written into
+        # a project's map, so with none open the found row cannot be added.
+        r.key("Alt+Shift+Digit0"); r.wait(1500)
+        r.click(*EXAMPLE_LOGIC); r.wait(1500)
+        r.key("Enter"); r.wait(3000)
+        r.key("Alt+Shift+Digit4"); r.wait(1500)
+        r.step("row", lambda: r.click(*DEV_SCAN), PANEL, 2500)
+        # The vendor's file is offered in the New device form (the tab's
+        # blank space, right-click, New device...), since the found row's own
+        # Add and the button beside it went in 2026-11.
+        r.step("menu", lambda: r.click(*DEV_BLANK, button="right"), PANEL, 800)
+        r.step("form", lambda: r.click(*DEV_MENU_NEW), PANEL, 1200)
+        r.page.on("filechooser", lambda fc: fc.set_files(eds))
+
+        def pick():
+            r.page.mouse.move(*DEV_VENDOR); r.wait(300)
+            r.click(*DEV_VENDOR)
+        r.step("reading-note", pick, FORM, 1800)
+        r.step("answer-note", ChatRelay.gate.set, FORM, 2500)
+        r.key("Escape"); r.wait(800)
+        # What the agent leaves on the box when it has read the file: a
+        # profile proposal, posted from the signed-in page. The Devices tab
+        # shows it with Save profile; its Done closes the note.
+        with open(os.path.join(ROOT, "docs", "devices", "moxa-iologik-e1213.device")) as f:
+            profile = f.read()
+        posted = r.page.request.post(
+            base + "/api/device-profile/proposal",
+            data=json.dumps({"name": "acme-rio-8", "text": profile, "summary": "Read from the EDS."}),
+            headers={"Content-Type": "application/json", "X-Helmsman-Request": "1", "Origin": base},
+        )
+        if posted.status != 201:
+            problems.append(f"unknown device: the proposal was refused: {posted.status} {posted.text()[:200]}")
+        r.wait(4500); r.shot("proposal")
+
+        def save():
+            r.page.mouse.move(*DEV_SAVE_PROFILE); r.wait(300)
+            r.click(*DEV_SAVE_PROFILE)
+        r.step("saved", save, PANEL, 3500)
+
+        def done():
+            r.page.mouse.move(*DEV_PROFILE_DONE); r.wait(300)
+            r.click(*DEV_PROFILE_DONE); r.wait(2500)
+            r.page.mouse.move(300, 300)
+        r.step("after-done", done, PANEL, 800)
+        problems += r.problems()
+        ctx.close()
+    finally:
+        ChatRelay.gate.set()
+        if proc:
+            proc.terminate()
+            try:
+                proc.wait(5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+        if relay:
+            relay.shutdown()
+        shutil.rmtree(work, ignore_errors=True)
+    return problems
+
+
 # ---- the marketplace install and the Agent's review --------------------------
 
 BENIGN = {
@@ -974,6 +1142,475 @@ def install_steps(r, index, label):
     return []
 
 
+NODE_TOKEN = "stand-in-token"
+# The project's program: no I/O, so the page's own check lets it through to
+# the Skipper.
+SKIPPER_PROJECT = "PROGRAM mine\nVAR\n  n : INT;\nEND_VAR\nn := n + 1;\nEND_PROGRAM\n"
+# The project's program with a memory word past the Skipper's 64 bytes of
+# %M: the box's sizes take it, the Skipper's compile refuses it (422).
+SKIPPER_TOO_WIDE = SKIPPER_PROJECT.replace("  n : INT;\n", "  n : INT;\n  far AT %MW50 : INT;\n")
+# What the stand-in runs to begin with: another program, with an output on
+# the map's device.
+SKIPPER_OTHER = "PROGRAM other\nVAR_OUTPUT lamp : BOOL; END_VAR\nlamp := TRUE;\nEND_PROGRAM\n"
+SKIPPER_MAP = "device rio modbus-tcp 192.168.254.60\nout lamp bool rio coil:0\n"
+# The Run and Stop buttons of the page's controls, the Run anyway question's
+# three buttons, in points (measured from the screenshots, 1400 x 860).
+RUN = (1139, 114)
+STOP = (1183, 114)
+ASK_DEPLOY = (540, 461)
+ASK_RUN_ANYWAY = (649, 461)
+ASK_CANCEL = (758, 461)
+SHEET_DEPLOY = (329, H - 73)
+ASK_HELP = (362, 219)
+
+
+class Stand:
+    """The stand-in Skipper's two ports, as the smoke reads them."""
+
+    def __init__(self, api, control):
+        self.api, self.control = api, control
+
+    def ctl(self, path, method="GET", body=None):
+        data = None if body is None else json.dumps(body).encode()
+        q = urllib.request.Request(f"http://{self.control}{path}", method=method, data=data)
+        return json.loads(urllib.request.urlopen(q, timeout=5).read().decode())
+
+    def sent(self):
+        """What the page sent that changed something: no reads, no
+        preflights, no clock."""
+        return [
+            f"{e['method']} {e['path']} -> {e['status']}"
+            for e in self.ctl("/log")
+            if e["method"] in ("POST", "PUT", "DELETE") and e["path"] != "/api/time"
+        ]
+
+    def call(self, method, path, body=None):
+        """A request to the Skipper's API with its token: (status, JSON)."""
+        data = None if body is None else (body if isinstance(body, str) else json.dumps(body)).encode()
+        q = urllib.request.Request(
+            f"http://{self.api}{path}", method=method, data=data,
+            headers={"Authorization": f"Bearer {NODE_TOKEN}",
+                     "Content-Type": "text/plain" if isinstance(body, str) else "application/json"},
+        )
+        try:
+            with urllib.request.urlopen(q, timeout=15) as f:
+                return f.status, json.loads(f.read().decode() or "null")
+        except urllib.error.HTTPError as e:
+            return e.code, json.loads(e.read().decode() or "null")
+
+    def stopped(self):
+        """/api/node's `stopped`: {why, saved}, or None while it scans."""
+        return self.call("GET", "/api/node")[1].get("stopped")
+
+    def put_program(self, name, source):
+        q = urllib.request.Request(
+            f"http://{self.api}/api/modules/{name}", method="PUT", data=source.encode(),
+            headers={"Authorization": f"Bearer {NODE_TOKEN}", "Content-Type": "text/plain"},
+        )
+        return urllib.request.urlopen(q, timeout=10).status
+
+
+def start_skipper(dist, work):
+    """The stand-in and a box serving `dist` that programs it: (stand, port,
+    the processes to stop)."""
+    nodesim = os.path.join(ROOT, "target", "debug", "helmsman-nodesim")
+    if not os.path.exists(nodesim) or not os.path.exists(PLC):
+        sys.exit("--skipper needs cargo build -p helmsman-plc -p helmsman-nodesim")
+    for name, text in (("other.st", SKIPPER_OTHER), ("map.txt", SKIPPER_MAP)):
+        with open(os.path.join(work, name), "w") as f:
+            f.write(text)
+    # Held-open stdin ends the stand-in with this script, whatever happens.
+    node = subprocess.Popen(
+        [nodesim, "--token", NODE_TOKEN, "--program", f"other={work}/other.st", "--io-map", f"{work}/map.txt"],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+        env=dict(os.environ, HELMSMAN_EXIT_WITH_STDIN="1"),
+    )
+    info = json.loads(node.stdout.readline())
+    state = os.path.join(work, "state")
+    os.makedirs(state)
+    env = dict(os.environ, STATE_DIRECTORY=state)
+    subprocess.run([PLC, "account", "add", USER, "engineer"], input=PASSWORD + "\n", text=True, env=env, check=True, capture_output=True)
+    port = free_port()
+    # The box too: a killed script leaves nothing listening.
+    box = subprocess.Popen(
+        [PLC, "--projects", "--api", f"127.0.0.1:{port}", "--https", "off", "--opcua", "off", "--ui", dist,
+         "--bind", "127.0.0.1", "--encap-port", "0", "--io-port", "0", "--node", f"http://{info['api']}"],
+        env=dict(env, HELMSMAN_EXIT_WITH_STDIN="1"), cwd=state,
+        stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+    )
+    if not wait_for(f"http://127.0.0.1:{port}/api"):
+        box.kill()
+        node.kill()
+        sys.exit("the Skipper smoke's box did not answer")
+    return Stand(info["api"], info["control"]), port, (box, node)
+
+
+def stop_all(procs):
+    for p in procs:
+        if p.stdin:
+            p.stdin.close()
+        p.terminate()
+        try:
+            p.wait(5)
+        except subprocess.TimeoutExpired:
+            p.kill()
+
+
+def skipper(browser, dist, out):
+    """The Skipper page against the stand-in Skipper. Every step says what
+    the stand-in saw; a step that is not what the contract expects is a
+    problem, and the page is not made to fit."""
+    problems = []
+    work = tempfile.mkdtemp(prefix="helmsman-skipper-")
+    procs = ()
+    r = None
+    try:
+        stand, port, procs = start_skipper(dist, work)
+        base = f"http://127.0.0.1:{port}"
+        ctx = browser.new_context(viewport={"width": W * K, "height": H * K}, device_scale_factor=S, color_scheme="dark")
+        expect_console = ("status of 503", "status of 504", "status of 409", "status of 422", "status of 202",
+                          "ERR_SOCKET_NOT_CONNECTED", "ERR_EMPTY_RESPONSE", "ERR_CONNECTION_RESET")
+        # A page whose first look for the box fails simulates in the browser
+        # instead (seen once, under load, 2026-11-29): the stand-in's log
+        # says whether it reached the Skipper; if not, open it again.
+        for attempt in (1, 2, 3):
+            r = Run(open_app(ctx, base, "", layout()), out, "skipper", expect=expect_console)
+            r.wait(5000)
+            if stand.ctl("/log"):
+                break
+            r.shot(f"no-skipper-{attempt}")
+            print(f"[skipper] finding: the page did not reach the Skipper on attempt {attempt}; see skipper-{r.n:02d}-no-skipper-{attempt}.png", flush=True)
+            problems += r.problems()
+            r.page.close()
+        problems += dom_sign_in(r, USER, PASSWORD)
+        hdr = {"Content-Type": "application/json", "X-Helmsman-Request": "1", "Origin": base}
+        for method, url, body in (
+            ("post", "/api/projects", {"name": "mine"}),
+            ("put", "/api/projects/mine/files/main.st", {"text": SKIPPER_PROJECT}),
+        ):
+            q = getattr(r.page.request, method)(base + url, data=json.dumps(body), headers=hdr)
+            if q.status not in (200, 201):
+                problems.append(f"[smoke] skipper: {method.upper()} {url} was refused: {q.status}")
+        # The page keeps the Skipper's token per origin (card canvas-node-token).
+        r.page.evaluate(f"localStorage.setItem({json.dumps('helmsman-canvas/box-token/http://' + stand.api)}, {json.dumps(NODE_TOKEN)})")
+        r.page.reload(wait_until="load")
+        r.wait(5000)
+        r.shot("connected")
+        def expect(step, ok, saw):
+            print(f"[skipper] {step}: {'ok' if ok else 'NOT AS EXPECTED'}: {saw}", flush=True)
+            if not ok:
+                problems.append(f"[smoke] skipper: {step}: {saw}")
+
+        def run_straight(step, name):
+            """A Run sent to the Skipper directly, to set a step up: one it
+            does not take is a problem, so no step quietly starts from
+            stopped."""
+            status, body = stand.call("POST", f"/api/modules/{name}/run")
+            expect(f"{step}: run {name}", status == 200, f"{status} {body}")
+
+        # Every boot comes back stopped (PR #761): Run, as an engineer
+        # would, before the Stop step.
+        print(f"[skipper] boot: /api/node stopped {stand.stopped()}", flush=True)
+        run_straight("setup", "other")
+        r.wait(2500)
+
+        def state():
+            return stand.ctl("/state")
+
+        def press(want):
+            """Click Run/Stop and wait until the Skipper is in `want`."""
+            r.click(*(RUN if want == "running" else STOP))
+            end = time.time() + 8
+            while time.time() < end and state()["run"] != want:
+                time.sleep(0.1)
+            got = state()["run"]
+            if got != want:
+                r.shot(f"press-{want}-missed")
+                expect(f"press {want}", False, f"the Skipper is {got} 8 s after the click; see skipper-{r.n:02d}-press-{want}-missed.png")
+            r.wait(2500)
+
+        def reset():
+            stand.ctl("/faults", "DELETE")
+            stand.ctl("/devices", "DELETE")
+
+        # 2. Stop is sent at once.
+        t0 = time.time()
+        r.click(*STOP)
+        while time.time() - t0 < 6 and not any("/stop -> 200" in x for x in stand.sent()):
+            time.sleep(0.05)
+        took = time.time() - t0
+        r.wait(1500)
+        r.shot("stop")
+        s = state()
+        expect("stop", any("/stop -> 200" in x for x in stand.sent()) and s["run"] == "stopped" and took < 3,
+               f"sent after {took:.2f} s, the Skipper is {s['run']}, log {stand.sent()}")
+        # 7. After the Stop: the page against /outputs.
+        r.wait(1500)
+        r.shot("after-stop-page")
+        print(f"[skipper] after-stop: /outputs says {stand.ctl('/outputs')}; compare with skipper-{r.n:02d}-after-stop-page.png", flush=True)
+
+        # 1. Run on another program.
+        before = len(stand.sent())
+        stand.ctl("/faults", "POST", {"step": "module", "mode": "delay", "ms": 3500})
+        r.click(*RUN)
+        r.wait(900)
+        r.shot("run-checking")
+        r.wait(4500)
+        r.shot("run-question")
+        expect("run-question", len(stand.sent()) == before, f"nothing sent while it asks, log {stand.sent()[before:]}")
+        r.click(*ASK_CANCEL)
+        r.wait(1000)
+        r.shot("run-cancelled")
+        expect("run-cancel", len(stand.sent()) == before and state()["run"] == "stopped", f"sent {stand.sent()[before:]}, the Skipper is {state()['run']}")
+        reset()
+        r.click(*RUN)
+        r.wait(2500)
+        r.shot("run-question-again")
+        r.click(*ASK_RUN_ANYWAY)
+        r.wait(2000)
+        r.shot("run-anyway")
+        runs = [x for x in stand.sent()[before:] if "/run" in x]
+        expect("run-anyway", len(runs) == 1 and state()["run"] == "running", f"{runs}, the Skipper is {state()['run']}")
+        press("stopped")  # Stop again, to ask once more
+        before = len(stand.sent())
+        r.click(*RUN)
+        r.wait(2500)
+        r.click(*ASK_DEPLOY)
+        r.wait(3000)
+        r.shot("run-deploy-sheet")
+        expect("run-deploy", len(stand.sent()) == before, f"the sheet opens and sends nothing, log {stand.sent()[before:]}")
+        r.key("Escape")
+        r.wait(800)
+        reset()
+
+        # 3. A deploy the Skipper refuses while it runs: the program does
+        # not compile there (its %M is smaller than the box's). 422
+        # deploy_refused_after; the program before runs again.
+        def project_file(text):
+            q = r.page.request.put(base + "/api/projects/mine/files/main.st", data=json.dumps({"text": text}), headers=hdr)
+            if q.status not in (200, 201):
+                problems.append(f"[smoke] skipper: PUT main.st was refused: {q.status}")
+            r.page.reload(wait_until="load")
+            r.wait(5000)
+
+        run_straight("deploy-refused", "other")
+        project_file(SKIPPER_TOO_WIDE)
+        r.shot("too-wide-open")
+        before = len(stand.sent())
+        r.key(f"Shift+{MOD}+Enter")
+        r.wait(3500)
+        r.shot("deploy-sheet")
+        r.click(*SHEET_DEPLOY)
+        r.wait(4000)
+        r.shot("deploy-refused")
+        s = state()
+        refused = [x for x in stand.sent()[before:] if "/modules/mine" in x]
+        expect("deploy-refused", s["module"] == "other" and s["run"] == "running" and any("-> 422" in x for x in refused),
+               f"{refused}, the Skipper runs {s['module']!r} ({s['run']}); screenshot skipper-{r.n:02d}-deploy-refused.png must show the block and Ask Help")
+        r.click(*ASK_HELP)
+        r.wait(2500)
+        r.shot("deploy-refused-ask-help")
+        r.key("Escape")
+        project_file(SKIPPER_PROJECT)
+        reset()
+
+        # 4. The Skipper runs the project's own program (put there straight
+        # to the stand-in, as a deploy would): Run goes through unasked.
+        stand.put_program("mine", SKIPPER_PROJECT)
+        r.wait(4000)
+        r.shot("skipper-runs-mine")
+        press("stopped")
+        before = len(stand.sent())
+        r.click(*RUN)
+        r.wait(2500)
+        r.shot("run-mine")
+        runs = [x for x in stand.sent()[before:] if "/run" in x]
+        expect("run-own-program", len(runs) == 1 and state()["run"] == "running", f"{runs}, the Skipper is {state()['run']}")
+
+        # 5. The module read held, then dropped: Run cannot confirm.
+        press("stopped")
+        before = len(stand.sent())
+        stand.ctl("/faults", "POST", {"step": "module", "mode": "drop", "times": 20})
+        r.click(*RUN)
+        r.wait(7000)
+        r.shot("run-read-dropped")
+        expect("run-read-dropped", len(stand.sent()) == before, f"nothing sent while it asks, log {stand.sent()[before:]}; screenshot skipper-{r.n:02d}-run-read-dropped.png must say could not confirm")
+        r.click(*ASK_CANCEL)
+        r.wait(800)
+        reset()
+        r.wait(5000)  # the page's own reads, dropped a moment ago, catch up
+        before = len(stand.sent())
+        stand.ctl("/faults", "POST", {"step": "module", "mode": "delay", "ms": 20000})
+        r.click(*RUN)
+        r.wait(7000)
+        r.shot("run-read-held")
+        expect("run-read-held", len(stand.sent()) == before, f"nothing sent while it asks, log {stand.sent()[before:]}; screenshot skipper-{r.n:02d}-run-read-held.png must say could not confirm")
+        r.click(*ASK_CANCEL)
+        r.wait(800)
+        reset()
+
+        # 4 again. The program changed behind the page.
+        stand.put_program("mine", SKIPPER_PROJECT.replace("n + 1", "n + 2"))
+        r.wait(4000)
+        press("stopped")
+        before = len(stand.sent())
+        r.click(*RUN)
+        r.wait(3000)
+        r.shot("run-changed-behind")
+        expect("run-changed-behind", len(stand.sent()) == before, f"nothing sent while it asks, log {stand.sent()[before:]}; screenshot skipper-{r.n:02d}-run-changed-behind.png must say the program is not mine's")
+        r.click(*ASK_CANCEL)
+        r.wait(800)
+
+        # 8. Flash held ("store"): a Run waits for its write and a Stop
+        # waits behind it; once flash is free the Stop cancels the Run (409
+        # cancelled) and is written down (200).
+        results = {}
+
+        def call_into(key, method, path):
+            results[key] = stand.call(method, path)
+
+        def until(secs, ok):
+            end = time.time() + secs
+            while time.time() < end:
+                if ok():
+                    return True
+                time.sleep(0.05)
+            return False
+
+        stand.ctl("/scan", "POST", {"hold": "store"})
+        run_t = threading.Thread(target=call_into, args=("run", "POST", "/api/modules/mine/run"))
+        run_t.start()
+        # The Run's write waits on the store.
+        until(4, lambda: stand.ctl("/scan")["waiting"] == "write")
+        waiting = stand.ctl("/scan")
+        stop_t = threading.Thread(target=call_into, args=("stop", "POST", "/api/modules/mine/stop"))
+        stop_t.start()
+        # Released inside the replies' 5 s wait, once the Stop is taken:
+        # a taken Stop whose write is held says `asked` and not saved
+        # (the Stop before this step left `asked`, saved). The Run's
+        # write lands, the Stop cancels the Run before it starts, then
+        # writes "stopped".
+        def stop_taken():
+            # The Skipper serves four connections and two are held here:
+            # a read that finds none free is asked again.
+            try:
+                st = stand.stopped() or {}
+            except OSError:
+                return False
+            return st.get("why") == "asked" and st.get("saved") is False
+
+        until(4, stop_taken)
+        stand.ctl("/scan", "POST", {"hold": None})
+        stop_t.join(10)
+        run_t.join(10)
+        r.wait(2500)
+        r.shot("held-run-cancelled")
+        s = state()
+        expect("held-run-cancelled",
+               results.get("run", (0,))[0] == 409 and results.get("stop", (0,))[0] == 200 and s["run"] == "stopped",
+               f"/scan said {waiting}; Run {results.get('run')}; Stop {results.get('stop')}; the Skipper is {s['run']}; "
+               f"screenshot skipper-{r.n:02d}-held-run-cancelled.png must show stopped")
+
+        # 9. A Stop from the page whose write waits past the reply's 5 s:
+        # 202 stop_pending. The page must show stopped, not saved.
+        run_straight("stop-pending", "mine")
+        r.wait(2500)
+        stand.ctl("/scan", "POST", {"hold": "store"})
+        before = len(stand.sent())
+        r.click(*STOP)
+        r.wait(7000)
+        r.shot("stop-pending")
+        pending = stand.sent()[before:]
+        held = stand.stopped()
+        stand.ctl("/scan", "POST", {"hold": None})
+        r.wait(2500)
+        r.shot("stop-written")
+        expect("stop-pending", any("/stop -> 202" in x for x in pending) and held and not held["saved"],
+               f"{pending}; /api/node stopped {held} while held, {stand.stopped()} after; "
+               f"screenshot skipper-{r.n - 1:02d}-stop-pending.png must say stopped and not yet saved")
+
+        # 10. A deploy whose compile is held ("step") past the reply's 5 s:
+        # 504 not_finished, although the program runs once released.
+        stand.ctl("/scan", "POST", {"hold": "step"})
+        before = len(stand.sent())
+        r.key(f"Shift+{MOD}+Enter")
+        r.wait(3500)
+        r.click(*SHEET_DEPLOY)
+        r.wait(7000)
+        waiting = stand.ctl("/scan")
+        stand.ctl("/scan", "POST", {"hold": None})
+        r.wait(4000)
+        r.shot("deploy-past-wait")
+        s = state()
+        sent = stand.sent()[before:]
+        expect("deploy-past-wait", any("/modules/mine -> 504" in x for x in sent) and s["module"] == "mine" and s["run"] == "running",
+               f"/scan said {waiting} while held; {sent}; the Skipper runs {s['module']!r} ({s['run']}); "
+               f"finding: screenshot skipper-{r.n:02d}-deploy-past-wait.png shows what the page claims")
+        r.key("Escape")
+        r.wait(800)
+
+        # 6. A map save, from stopped and then from running: the Skipper
+        # restarts and comes back stopped (why `recorded`) either way.
+        def sent_within(part, secs, since=0):
+            end = time.time() + secs
+            while time.time() < end:
+                if any(part in x for x in stand.sent()[since:]):
+                    return True
+                time.sleep(0.2)
+            return False
+
+        def map_save(label, boots):
+            r.click(*MENU); r.wait(500)
+            r.click(*MENU_EDIT); r.wait(1200)
+            r.click(315, 204); r.wait(2500)
+            r.shot(f"edit-map-{label}")
+            since = len(stand.sent())
+            for attempt in (1, 2):
+                r.click(101, 337)
+                if sent_within("POST /api/io_map/check", 6, since):
+                    break
+                # The page's request met no free connection (the Skipper
+                # serves four at once) or failed some other way.
+                r.shot(f"check-not-sent-{label}-{attempt}")
+                print(f"[skipper] finding: Check devices sent nothing to the Skipper ({label}, attempt {attempt}); see skipper-{r.n:02d}-check-not-sent-{label}-{attempt}.png", flush=True)
+                r.wait(6000)
+            r.wait(4000)
+            r.shot(f"edit-map-checked-{label}")
+            was = state()["run"]
+            r.click(235, 337); r.wait(600)
+            r.shot(f"map-saved-api-down-{label}")
+            # The Skipper restarted: its boot count went up.
+            down = until(30, lambda: state()["boots"] == boots)
+            r.wait(8000)
+            r.shot(f"map-saved-reconnected-{label}")
+            s = state()
+            why = stand.stopped()
+            expect(f"map-save-{label}", down and s["boots"] == boots and s["run"] == "stopped" and why and why["why"] == "recorded",
+                   f"from {was}: restarted: {down}; boots {s['boots']}, want {boots}; the program is {s['run']!r}, /api/node stopped {why}; "
+                   f"outputs {stand.ctl('/outputs')}; screenshot skipper-{r.n:02d}-map-saved-reconnected-{label}.png shows what the page says")
+
+        if state()["run"] != "stopped":
+            press("stopped")
+        map_save("from-stopped", 2)
+        run_straight("map-save-from-running", "mine")
+        r.wait(2500)
+        map_save("from-running", 3)
+    finally:
+        stop_all(procs)
+        shutil.rmtree(work, ignore_errors=True)
+    if r:
+        problems += r.problems()
+        refused = sum("ERR_SOCKET_NOT_CONNECTED" in x for t, x in r.console)
+        dropped = sum(("ERR_EMPTY_RESPONSE" in x or "ERR_CONNECTION_RESET" in x) for t, x in r.console)
+        # Finding (2026-11-29): the page opens more than the four connections
+        # the Skipper serves at once (server.rs CONNECTIONS) when it loads;
+        # the stand-in, like the firmware, serves 4 at once and refuses the
+        # rest, and the page carries on.
+        print(f"[skipper] finding: {refused} request(s) refused for want of a free connection (ERR_SOCKET_NOT_CONNECTED), "
+              f"{dropped} cut off (the dropped reads, the reset after the map save)", flush=True)
+    return problems
+
+
 def phone(browser, base, query, out, prefix):
     ctx = browser.new_context(viewport={"width": 390 * K, "height": 844 * K}, device_scale_factor=S, color_scheme="dark")
     r = Run(open_app(ctx, base, query, layout()), out, prefix)
@@ -1017,15 +1654,23 @@ def wait_for(url, secs=30):
     return False
 
 
-def start_box(dist, state, port):
-    """A box on `port` with an engineer account, in a fresh state dir."""
+def start_box(dist, state, port, relay_port=None):
+    """A box on `port` with an engineer account, in a fresh state dir (and
+    an agent at the loopback relay `relay_port`, when given)."""
     plc = os.path.join(ROOT, "target", "debug", "helmsman-plc")
     if not os.path.exists(plc):
         sys.exit("needs target/debug/helmsman-plc: cargo build -p helmsman-plc")
     env = dict(os.environ, STATE_DIRECTORY=state)
     subprocess.run([plc, "account", "add", USER, "engineer"], input=PASSWORD + "\n", text=True, env=env, check=True, capture_output=True)
+    args = [plc, "--projects", "--api", f"127.0.0.1:{port}", "--https", "off", "--opcua", "off", "--ui", dist, "--bind", "127.0.0.1", "--encap-port", "0", "--io-port", "0"]
+    if relay_port:
+        token = os.path.join(state, "relay-token")
+        with open(token, "w") as f:
+            f.write("hmr1_" + "0123456789abcdef" * 4 + "\n")
+        os.chmod(token, 0o600)
+        args += ["--relay", f"http://127.0.0.1:{relay_port}", "--relay-token", token]
     proc = subprocess.Popen(
-        [plc, "--projects", "--api", f"127.0.0.1:{port}", "--https", "off", "--opcua", "off", "--ui", dist, "--bind", "127.0.0.1", "--encap-port", "0", "--io-port", "0"],
+        args,
         env=env, cwd=state, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
     )
     if not wait_for(f"http://127.0.0.1:{port}/api"):
@@ -1118,6 +1763,8 @@ def run_engine(browser, base, out, a, proc, box_port):
     """Every scenario in one launched browser: its problems."""
     if a.market_only:
         return market(browser, a.dist, out)
+    if a.skipper_only:
+        return skipper(browser, a.dist, out)
     problems = []
     ctx = browser.new_context(viewport={"width": W * K, "height": H * K}, device_scale_factor=S, color_scheme="dark")
     problems += playground(ctx, base, out)
@@ -1132,7 +1779,10 @@ def run_engine(browser, base, out, a, proc, box_port):
         ctx.close()
         problems += box_sign_in_form(browser, bbase, out)
         problems += phone(browser, bbase, "", out, "box")
+        problems += unknown_device(browser, a.dist, out)
         problems += market(browser, a.dist, out)
+    if a.skipper:
+        problems += skipper(browser, a.dist, out)
     return problems
 
 
@@ -1141,6 +1791,8 @@ def main():
     ap.add_argument("--dist", default=os.path.join(ROOT, "target", "canvas-dist"))
     ap.add_argument("--out", default=os.path.join(ROOT, "target", "canvas-smoke"))
     ap.add_argument("--box", action="store_true", help="also start a loopback box and drive its page")
+    ap.add_argument("--skipper", action="store_true", help="also start the stand-in Skipper and a box that programs it, and drive the Skipper page")
+    ap.add_argument("--skipper-only", action="store_true", help="only the Skipper scenario (starts its own processes)")
     ap.add_argument("--market-only", action="store_true", help="only the marketplace install scenario (starts its own boxes)")
     ap.add_argument("--browser", default="chromium", choices=("chromium", "firefox", "webkit", "all"))
     ap.add_argument("--no-gpu", action="store_true", help="force software drawing (with --browser all both modes run regardless)")
@@ -1158,7 +1810,7 @@ def main():
     proc = None
     state = tempfile.mkdtemp(prefix="helmsman-smoke-")
     try:
-        if a.box and not a.market_only:
+        if a.box and not a.market_only and not a.skipper_only:
             box_port = free_port()
             proc = start_box(a.dist, state, box_port)
         with sync_playwright() as p:

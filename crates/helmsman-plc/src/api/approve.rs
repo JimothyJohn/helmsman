@@ -74,6 +74,10 @@ pub struct Evidence {
     pub content: SnapshotId,
     /// The recorded window it covered.
     pub window: Duration,
+    /// Some real input ran on a stand-in (a replay on a Skipper's map):
+    /// this replay is never evidence for a change on this box, whatever
+    /// content it names. Kept here, not read back from `json`.
+    pub stand_ins: bool,
     pub json: Json,
 }
 
@@ -233,6 +237,11 @@ struct Start<'c> {
     red: Vec<String>,
     /// A project's lint overrides, as an audit line's tail.
     overrides: String,
+    /// The non-blocking problems the answer lists: a project's, as the
+    /// check lists them, or a stored proposal's own. `None` when the target
+    /// has no list (a rollback, a proposal stored without one): the answer
+    /// then leaves the key out rather than claim none.
+    warnings: Option<Vec<Json>>,
 }
 
 /// The refusal of a deploy of project build `b` that a blocking lint
@@ -301,9 +310,11 @@ fn prelude<'c>(
     ctx: &'c Ctx,
     target_ref: Target<'_>,
     label: &str,
+    io_map: Option<&str>,
 ) -> Result<Start<'c>, Response> {
     let mut red = Vec::new();
     let mut overrides = String::new();
+    let mut warnings = None;
     let (cs, proposal) = match target_ref {
         Target::Proposal(id) => {
             let Some(p) = super::proposal_id(id).and_then(|id| ctx.box_.proposals.get(id)) else {
@@ -325,6 +336,7 @@ fn prelude<'c>(
             {
                 return Err(r);
             }
+            warnings = p.json["warnings"].as_array().cloned();
             (p.change.clone(), Some(p))
         }
         Target::Snapshot(id) => match super::snapshot(ctx, id) {
@@ -346,7 +358,7 @@ fn prelude<'c>(
         // the audit trail, and refuses nothing.
         Target::Project(name) => {
             match super::projects::red_tests(ctx, name)
-                .and_then(|r| super::projects::built(ctx, name).map(|b| (b, r)))
+                .and_then(|r| super::projects::built_with(ctx, name, io_map).map(|b| (b, r)))
             {
                 Ok((b, r)) => {
                     // A blocking lint finding refuses, unlike a red test.
@@ -354,6 +366,7 @@ fn prelude<'c>(
                         return Err(r);
                     }
                     overrides = super::projects::override_note(&b);
+                    warnings = Some(super::projects::diags_json(&b.problems, "warning"));
                     red = r;
                     (Some(b.change), None)
                 }
@@ -400,6 +413,7 @@ fn prelude<'c>(
         proposal,
         red,
         overrides,
+        warnings,
     })
 }
 
@@ -411,13 +425,73 @@ fn what(target_ref: Target<'_>) -> String {
     }
 }
 
+/// The `io_map` a replay request carries, if it does.
+///
+/// A project's replay takes an empty body, a JSON object with `io_map`
+/// (text held to what a stored `io.map` may be; 422 if it is not) and/or
+/// `replay` (null or a number, as an approval's body has it), and nothing
+/// else: anything else is 400, so a misspelt key is never taken for "no
+/// map". A proposal's or rollback's replay takes no map (400), and its
+/// other bodies are read as they always were.
+fn replay_io_map(req: &Request, project: bool) -> Result<Option<String>, (u16, String)> {
+    if !project {
+        return match serde_json::from_slice::<Json>(&req.body) {
+            Ok(Json::Object(o)) if o.contains_key("io_map") => {
+                Err((400, "only a project's replay takes an I/O map".to_string()))
+            }
+            _ => Ok(None),
+        };
+    }
+    if req.body.is_empty() {
+        return Ok(None);
+    }
+    let o = match serde_json::from_slice::<Json>(&req.body) {
+        Ok(Json::Object(o)) => o,
+        Ok(_) => return Err((400, "expected a JSON object: {\"io_map\": text}".to_string())),
+        Err(_) => return Err((400, "expected JSON: {\"io_map\": text}".to_string())),
+    };
+    if let Some(k) = o.keys().find(|k| !matches!(k.as_str(), "io_map" | "replay")) {
+        return Err((400, format!("unknown field {}", super::clean(k))));
+    }
+    if !matches!(o.get("replay"), None | Some(Json::Null | Json::Number(_))) {
+        return Err((400, "replay is a number".to_string()));
+    }
+    match o.get("io_map") {
+        None => Ok(None),
+        Some(Json::String(t)) => helmsman_project::check_text(t.as_bytes())
+            .map(|t| Some(t.to_string()))
+            .map_err(|e| (422, format!("io_map: {e}"))),
+        Some(_) => Err((400, "io_map is text".to_string())),
+    }
+}
+
 /// `POST /api/proposals/{id}/replay`, `POST /api/snapshots/{id}/replay`:
 /// replays what runs and the target over the recorded window and keeps
 /// the comparison as evidence an apply can cite.
 #[allow(clippy::too_many_lines)]
 pub(super) fn replay(req: &Request, ctx: &Ctx, target_ref: Target<'_>) -> Response {
-    let label = format!("replay of {}", what(target_ref));
-    let (appr, target) = match prelude(req, ctx, target_ref, &label) {
+    let mut label = format!("replay of {}", what(target_ref));
+    // A project's replay may carry the map to replay with, instead of the
+    // one the project stores: used for this replay only, never stored.
+    let io_map = match replay_io_map(req, matches!(target_ref, Target::Project(_))) {
+        Ok(m) => m,
+        Err((status, why)) => {
+            return refuse(
+                ctx,
+                req,
+                status,
+                &err(&why),
+                &format!("{label}: {why}"),
+                Note::default(),
+            );
+        }
+    };
+    // The audit line says a map was given and which (its hash), never its text.
+    let map_sha256 = io_map.as_deref().map(|m| crate::driver_dir::sha256(m.as_bytes()));
+    if let Some(h) = &map_sha256 {
+        label = format!("{label} on a given map (sha256 {h})");
+    }
+    let (appr, target) = match prelude(req, ctx, target_ref, &label, io_map.as_deref()) {
         Ok(s) => (s.appr, s.target),
         Err(r) => return r,
     };
@@ -476,9 +550,32 @@ pub(super) fn replay(req: &Request, ctx: &Ctx, target_ref: Target<'_>) -> Respon
             );
         }
     };
-    let rec = tap.snapshot();
     let plant = &appr.plant;
-    let replayed = if let Some(l) = &layout {
+    // A given map is a Skipper's: its inputs the box has no recording of
+    // run on stand-ins, so the program really runs (docs/ARCHITECTURE.md).
+    let standing = io_map.is_some();
+    let (rec, forced) = if standing {
+        tap.snapshot_with_forces()
+    } else {
+        (tap.snapshot(), Vec::new())
+    };
+    let mut fed = None;
+    let replayed = if standing {
+        let target_table = layout.as_ref().map_or(&shape.table, |l| &l.table);
+        replay::propose_standing_in(
+            &shape.table,
+            cur,
+            target_table,
+            new,
+            (plant.i_len, plant.q_len),
+            &rec,
+            &forced,
+        )
+        .map(|(p, cov, f)| {
+            fed = Some(f);
+            (p.current, p.proposed, Some(cov))
+        })
+    } else if let Some(l) = &layout {
         // What runs, against what runs, and the target against its own
         // map and calendar: a signal the recording lacks is missing there.
         replay::propose_change(&shape.table, cur, &l.table, new, (plant.i_len, plant.q_len), &rec)
@@ -523,6 +620,7 @@ pub(super) fn replay(req: &Request, ctx: &Ctx, target_ref: Target<'_>) -> Respon
         .map(|(at, m, f)| json!({ "at_ms": ms(*at), "module": m, "fault": super::render::fault(*f) }))
         .collect();
     let window = rec.end.saturating_sub(rec.start);
+    let stood_in = fed.as_ref().is_some_and(|f| !f.stand_ins.is_empty());
     let reload = coverage.map(|cov| {
         let unrecorded: Vec<Json> = cov
             .unrecorded
@@ -535,39 +633,63 @@ pub(super) fn replay(req: &Request, ctx: &Ctx, target_ref: Target<'_>) -> Respon
             v.dedup();
             v
         };
+        let complete = cov.is_complete() && !stood_in;
+        let note = if let Some(f) = fed.as_ref().filter(|_| stood_in) {
+            format!(
+                "the proposed modules ran against the proposed I/O map and calendar; the box has no recording of {}, so they ran on FALSE or 0 there",
+                f.stand_ins.join(", ")
+            )
+        } else if cov.is_complete() {
+            "the proposed modules ran against the proposed I/O map and calendar; the recording fed every signal they read".to_string()
+        } else {
+            format!(
+                "the proposed modules ran against the proposed I/O map and calendar; signals the recording does not have were missing (or, for box-driven outputs, safe), so {} held wherever they read one",
+                held.join(", ")
+            )
+        };
         json!({
             "io_map_changed": running.io_map != target.io_map,
             "calendar_changed": running.calendar != target.calendar,
             "drivers_changed": running_drivers != found.drivers,
             "unrecorded": unrecorded,
             "retyped": retyped,
-            "complete": cov.is_complete(),
-            "note": if cov.is_complete() {
-                "the proposed modules ran against the proposed I/O map and calendar; the recording fed every signal they read".to_string()
-            } else {
-                format!(
-                    "the proposed modules ran against the proposed I/O map and calendar; signals the recording does not have were missing (or, for box-driven outputs, safe), so {} held wherever they read one",
-                    held.join(", ")
-                )
-            },
+            "complete": complete,
+            "note": note,
         })
     });
+    let mut json = json!({
+        "base": base.to_string(),
+        "content": content.to_string(),
+        "start_ms": ms(rec.start),
+        "end_ms": ms(rec.end),
+        "window_ms": ms(window),
+        "ticks": proposed.ticks,
+        "signals": signals,
+        "faults": faults,
+        "reload": reload,
+        "every_module_ran": proposed.every_module_ran(),
+    });
+    if matches!(target_ref, Target::Project(_)) {
+        // The exact map text replayed: the one given, else the project's
+        // stored io.map (null: it has none).
+        json["io_map_sha256"] = json!(map_sha256.clone().or_else(|| {
+            target
+                .io_map
+                .as_deref()
+                .map(|m| crate::driver_dir::sha256(m.as_bytes()))
+        }));
+    }
+    if let Some(f) = &fed {
+        json["stand_ins"] = json!(f.stand_ins);
+        json["recorded_inputs"] = json!(f.recorded);
+    }
     let ev = Evidence {
         id: 0,
         base,
         content,
         window,
-        json: json!({
-            "base": base.to_string(),
-            "content": content.to_string(),
-            "start_ms": ms(rec.start),
-            "end_ms": ms(rec.end),
-            "window_ms": ms(window),
-            "ticks": proposed.ticks,
-            "signals": signals,
-            "faults": faults,
-            "reload": reload,
-        }),
+        stand_ins: stood_in,
+        json,
     };
     let Some(ev) = ctx.replays.push(ev) else {
         return refuse(
@@ -669,7 +791,8 @@ pub(super) fn apply(req: &Request, ctx: &Ctx, target_ref: Target<'_>) -> Respons
         proposal,
         red,
         overrides,
-    } = match prelude(req, ctx, target_ref, &label) {
+        warnings,
+    } = match prelude(req, ctx, target_ref, &label, None) {
         Ok(s) => s,
         Err(r) => return r,
     };
@@ -792,6 +915,12 @@ pub(super) fn apply(req: &Request, ctx: &Ctx, target_ref: Target<'_>) -> Respons
                 "that replay was of different content or another running box; replay this change",
             );
         }
+        if ev.stand_ins {
+            return refused(
+                428,
+                "that replay ran inputs the box has no recording of on simulated stand-in values, so it is not evidence for a change on this box; replay this change without a given I/O map",
+            );
+        }
         if ev.window < appr.policy.min_replay {
             return refused(
                 428,
@@ -831,7 +960,14 @@ pub(super) fn apply(req: &Request, ctx: &Ctx, target_ref: Target<'_>) -> Respons
         }
     }
     let defaults = &appr.plant.defaults;
-    let (old, new) = match (compile_set(&running, defaults), compile_set(&target, defaults)) {
+    // The running set compiled when it landed (or at the last deploy),
+    // and a compile is deterministic in the set and the defaults: its
+    // module names are kept, so only the target is compiled again.
+    let kept = ctx.running_names(running.id(), defaults);
+    let (before, new) = match (
+        kept.map_or_else(|| compile_set(&running, defaults).map(|o| carry::names(&o)), Ok),
+        compile_set(&target, defaults),
+    ) {
         (Ok(o), Ok(n)) => (o, n),
         (_, Err(e)) | (Err(e), _) => {
             return refuse(
@@ -861,8 +997,8 @@ pub(super) fn apply(req: &Request, ctx: &Ctx, target_ref: Target<'_>) -> Respons
     };
     let loaded_drivers = layout.as_ref().map(|l| l.drivers.clone());
     // What the swap does to state is told against these (`carry`).
-    let before = carry::names(&old);
     let after: Vec<String> = new.iter().map(|m| m.name.clone()).collect();
+    let landed_names = carry::names(&new);
     if let Some(l) = &layout {
         let fits = crate::Runtime::with_signals(appr.plant.i_len, appr.plant.q_len, new.clone(), &l.table);
         if let Err(errs) = fits {
@@ -943,7 +1079,11 @@ pub(super) fn apply(req: &Request, ctx: &Ctx, target_ref: Target<'_>) -> Respons
         }
     };
     if let Err(e) = committed {
-        let back = swap_back(appr, ctx, old, &running, &running_drivers, reloaded.is_some());
+        // Only a refused commit needs the running modules again, so they
+        // are compiled here and not on every deploy.
+        let back = compile_set(&running, defaults)
+            .map_err(|e| e.join("; "))
+            .and_then(|old| swap_back(appr, ctx, old, &running, &running_drivers, reloaded.is_some()));
         let undone = match &back {
             Ok(()) => "the running box was swapped back".to_string(),
             Err(e) => format!("SWAPPING BACK FAILED ({e}): the box runs the new change set uncommitted"),
@@ -958,17 +1098,25 @@ pub(super) fn apply(req: &Request, ctx: &Ctx, target_ref: Target<'_>) -> Respons
         );
         return Response::json(500, &json!({ "error": why, "changed": back.is_err() }));
     }
-    ctx.set_running(target, catalog);
-    if let Some(d) = loaded_drivers {
-        ctx.set_running_drivers(d);
-    }
-    let project = match target_ref {
-        Target::Project(name) => {
-            super::forces::release_all(ctx, "a project was deployed");
-            Some(super::projects::deployed(ctx, name, content))
+    let project = {
+        // The running map, its drivers and the running project change as
+        // one for whoever reads them together.
+        let _view = ctx.view.write().unwrap_or_else(PoisonError::into_inner);
+        let landed_id = target.id();
+        ctx.set_running(target, catalog);
+        ctx.keep_running_names(landed_id, *defaults, landed_names);
+        if let Some(d) = loaded_drivers {
+            ctx.set_running_drivers(d);
         }
-        _ => None,
+        match target_ref {
+            Target::Project(name) => {
+                super::forces::release_all(ctx, "a project was deployed");
+                Some(super::projects::deployed(ctx, name, content))
+            }
+            _ => None,
+        }
     };
+    ctx.bind_saved_passwords();
     let reload = reloaded.map(|(table, record, links)| {
         if let Some(table) = table {
             ctx.set_shape(Shape { table, record });
@@ -1011,9 +1159,7 @@ pub(super) fn apply(req: &Request, ctx: &Ctx, target_ref: Target<'_>) -> Respons
     detail.push_str(&overrides);
     detail.push_str(&review_note);
     let _ = record(ctx, req, 200, &detail, note);
-    Response::json(
-        200,
-        &json!({
+    let mut answer = json!({
             "applied": true,
             "red": red,
             "tier": tier.as_str(),
@@ -1026,8 +1172,11 @@ pub(super) fn apply(req: &Request, ctx: &Ctx, target_ref: Target<'_>) -> Respons
             "reload": reload,
             "project": project,
             "state": state,
-        }),
-    )
+    });
+    if let Some(w) = warnings {
+        answer["warnings"] = Json::Array(w);
+    }
+    Response::json(200, &answer)
 }
 
 /// The red requirement tests a project was deployed with, for an audit

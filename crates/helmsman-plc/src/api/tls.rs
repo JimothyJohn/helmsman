@@ -79,6 +79,8 @@ impl Identity {
     /// # Errors
     /// rustls refuses the key or the certificate.
     pub fn server_config(&self) -> Result<Arc<ServerConfig>, String> {
+        // rustls 0.23.48 deprecates the ring-only provider (no PQ kx); backend unchanged.
+        #[allow(deprecated)]
         let mut cfg = ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
             .with_safe_default_protocol_versions()
             .map_err(|e| e.to_string())?

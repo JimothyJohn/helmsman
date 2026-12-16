@@ -8,24 +8,45 @@ no conversation to read through.
 
 <img src="img/agent-tab.png" alt="The Describe tab: the instruction box and Send." width="300">
 
+You can also say it. In a browser that recognises speech on the device
+itself, a microphone sits at the left of the row under the box. Press it and
+speak: your words are typed into the box as you say them, and a red ring
+shows the microphone is open. Press it again to stop, correct anything it
+misheard, and press **Send** as usual. Nothing is sent by speaking, and no
+audio leaves your device. The first press may download the browser's speech
+pack once. Browsers that would send your voice elsewhere to be recognised
+get no microphone button.
+
 The lower half of the tab is the answer. While it works it shows one
-line, how long the instruction has been running and the range it takes
-for a file of that size, from the least to the usual most (5 to 30
-seconds for a short file, a few minutes for a long one). The time
-includes any second try, so it is the whole wait. The Code tab shows the
+line, how long the instruction has been running and the most it should take
+(up to 30 seconds for a short file, a few minutes for a long one or for
+a change in steps). The time includes any second try and every step
+that runs without you, so it is the whole wait. The Code tab shows the
 draft in place of the file as it is written. The file itself changes
 only once the draft compiles and its checks pass; Stop, or a draft that
 fails, leaves it as it was.
 
 A change too big for one answer goes in steps. A long instruction, one
 in several parts or one on a long file is planned first, and so is any
-change whose answer ran out of room. The tab lists the steps in plain
-words and starts on the first at once; Stop drops them and leaves the
-file as it was. Each step is checked like any answer, on a copy, and
-builds on the steps before it. The file changes once, when every step
-has passed, as one version in History. A step that fails its checks
-pauses the plan with what went wrong: Try this step again, or Stop to
-leave the file as it was.
+change whose answer ran out of room. The first step starts at once, and the line says which step is under
+way. Each step is checked like any answer and then written by itself,
+as a version in History, and the next step starts: there is nothing to
+press between steps. The editor and the diagram mark what the plan has
+changed so far, and when the last step is in, the marks show everything
+the plan changed. On a box nothing runs until you deploy, once, at the
+end. An answer that changes more than one step may (8 blocks or 30
+lines) is planned the same way, with nothing to type again. A step that
+fails its checks is tried again by itself. If it fails a second time the
+plan stops there and keeps what is applied so far, and the answer says
+which step was not done, why, and which steps came after it. On a box,
+a step whose answer reaches the box's time limit or its limit of turns
+is not tried again: the plan stops there in the same way, and says which
+limit it reached. The arrows and History
+take you back to the version before any step. A
+new project is built in steps on a copy and written once, at the end:
+when every step has passed, or, if a step fails twice, with the steps
+that passed. Before you name the program, the page says where the plan
+stopped and which steps were not done.
 
 An instruction can be a new behaviour ("the lamp latches until stop is
 pressed"), a change ("add a two-second delay before the belt starts") or
@@ -47,8 +68,54 @@ or output another way ("green lamp" for `GreenLamp`, or `StratPB` for
 `StartPB`), the area says so with a button that puts the declared name
 in. None of this is sent anywhere.
 
+As you type a name, the box offers the names of your project that contain
+what you have typed, anywhere in them, in a list over the cursor: the
+inputs, the outputs, the variables and the blocks, each with what it is.
+<kbd>Tab</kbd> puts the highlighted one in place of the word (so does a
+click on a name), <kbd>Up</kbd> and <kbd>Down</kbd> choose, and
+<kbd>Esc</kbd> closes the list. <kbd>Enter</kbd> keeps its meaning: it
+sends, and the list closes.
+
 On a box nothing runs until you deploy it, as with any edit of your own.
 In the simulation the changed program runs at once.
+
+One button sits at the right end of the box. While Helmsman works it is
+**Stop**, and **Send** once you type something in the box: that is a note
+to steer it. <kbd>Enter</kbd> sends the note, and nothing Helmsman is
+doing is thrown away. The next thing it asks for carries your note. An
+answer or a question that arrives after your note, and would finish the
+work, is not taken as the last word: Helmsman is asked again with your
+note. A note typed while a plan's last step is being saved comes too
+late for it: the plan ends as it would have, and the message says the
+note was not sent. While a plan goes step by step, what you
+type is a note until the plan ends, even while a step is being saved; to
+give a new instruction instead, Stop, then Send. While a question from
+Helmsman waits for your answer, answer it first; after that, notes work
+again. A note is one line, and a run takes up to 8. The notes show as
+"You added", and History keeps the ones Helmsman was given with the
+change. A note counts as sent once Helmsman has answered a question
+that carried it; if the connection broke on the way, it was not sent.
+However the work ends, its message lists your notes and says which were
+not sent, so you can send them again. Clear the box and Stop
+is back. When a change is ready and nothing is typed in the box (or only
+the instruction that was put back), it is the green arrow; otherwise it
+is **Send**. The arrow applies a held change as a version in History and
+then deploys it ("runs" it in the simulation), so there is no separate
+Apply under the change. <kbd>Enter</kbd> with nothing typed does what the
+arrow does, so a change takes three presses of one key: <kbd>Enter</kbd>
+sends the instruction, <kbd>Enter</kbd> takes the first answer when
+Helmsman asks a question, and <kbd>Enter</kbd> applies and deploys.
+In the simulation the program runs at once. With nothing to send, answer
+or deploy, <kbd>Enter</kbd> in the simulation stops the program, as the
+Stop button does. On a box the press opens
+**What changes on the machine**, and one more <kbd>Enter</kbd> there, or
+its Deploy button, sends it; <kbd>Esc</kbd> cancels and sends nothing.
+A key that is held down never deploys, and neither does the press that
+sent the instruction or answered the question.
+
+A change whose checks did not all pass is shown as a warning, in amber,
+with the checks listed. It can still be applied and deployed; the
+warning says so.
 
 The instruction box is at the top of the tab, one row tall. It grows as
 you type, to ten rows, and scrolls inside after that. Under it are the
@@ -58,7 +125,14 @@ answer's text can be selected and copied.
 
 When Helmsman has a question about what you asked, it appears as a
 card in the accent colour between the buttons and the answer, with a
-button for each reply.
+button for each reply. The first reply is the one Helmsman suggests: it
+wears the Enter symbol, and pressing <kbd>Enter</kbd> picks it while the
+box is empty or holds only the instruction that was put back (a moment after
+the question appears, so the Enter that sent your instruction does not answer
+it). The question
+stays until you answer it, send a new instruction, apply or discard the held change, or open another project,
+even if the change fails, is stopped, or is held. Answering after
+that sends your instruction again with the answer.
 
 What the change did is marked until your next edit. In the code, lines
 it added are on a green ground and a red rule stands where it removed
@@ -152,7 +226,7 @@ upload or a restore shows the same window with what it has. **Restore
 this version** puts the project's files back as they were then, saved as
 a new version; Escape or **Close** leaves the window.
 
-The clock beside the arrows turns the answer area into the list of the
+The clock after the arrows turns the answer area into the list of the
 project's versions, newest first, with a box to search what each one
 says. A click runs a version, as the arrows do; the clock again brings
 the answer back.
@@ -242,9 +316,10 @@ untested and never red, and the status says how many. A check that did not
 pass is not kept, but its requirement is, in the same way. Anything collected with **Chat about this**
 goes with every step of the batch, as it does with an instruction. The
 steps run on a copy, each checked like any answer, and the file changes once, when
-the batch has passed. A step that runs out of room pauses the run and is
-not split, because a smaller step would lose the parts and requirements it
-names. The next press builds the next batch, until every step is built. A
+the batch ends. A step that runs out of room is not split, because
+a smaller step would lose the parts and requirements it names: it is tried
+again by itself, and if it fails again the steps already built are written
+and the answer lists what was not done. Only the steps written count as built. The next press builds the next batch, from the first step not built, until every step is built. A
 design of 19 steps is built in four batches.
 
 ## In the simulation

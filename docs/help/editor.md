@@ -59,6 +59,17 @@ for its name and key.
 
 <img src="img/glyphs.png" alt="The glyph strip: the state and clock, pause, stop, step, restart, then save, upload and download." width="485">
 
+## Names as you type
+
+In the Code tab, once you have typed two letters of a name, a list under
+the cursor shows the names of the project that contain them, anywhere in
+the name: the variables, the blocks and their types, and the points of
+the I/O map. <kbd>Tab</kbd> takes the highlighted one in place of
+what you typed (so does a click on a name), <kbd>Up</kbd> and
+<kbd>Down</kbd> choose, and <kbd>Esc</kbd> closes the list. <kbd>Enter</kbd>
+still starts a new line. The Describe tab does the same. While the list
+is closed, Tab indents as usual.
+
 ## The diagram
 
 The diagram is the program, drawn from its Structured Text and lit from
@@ -134,6 +145,18 @@ switch its inputs. What you can do:
   The keys follow the program's order and carry on round from the last
   to the first. After you move the view yourself, the next press starts
   from what is right (<kbd>.</kbd>) or left (<kbd>,</kbd>) of its centre.
+- **Find a name.** <kbd>Ctrl</kbd> <kbd>F</kbd> with the pointer over the
+  diagram, or the magnifier in its bottom-right corner, opens a box over
+  it. Type part of a name of an input, an output, a variable or a block
+  instance, in any case. Every place the diagram draws a match is outlined,
+  the box says which one you are on ("3 of 7", or "No matches"), and a short
+  list under it names each one and what it is. <kbd>Enter</kbd> goes to the
+  next match and <kbd>Shift</kbd> <kbd>Enter</kbd> to the previous one, or
+  click a row. The view moves to the match and picks it as a click would:
+  what drives it and what it feeds stay lit, the rest dims. The <u>ab</u>
+  button limits matches to whole names. <kbd>Esc</kbd> closes the box and
+  leaves the match selected. With the Code tab's editor in use,
+  <kbd>Ctrl</kbd> <kbd>F</kbd> is the code's Find instead.
 
 ![The green lamp's assignment picked: it is outlined, what drives it stays lit and the rest dims.](img/diagram-why.png)
 
@@ -189,7 +212,9 @@ redrawn.
   Rename and Delete, and what you copy pastes into any project you open
   next. **Devices** (<kbd>Alt</kbd> <kbd>Shift</kbd> <kbd>4</kbd>): the devices
   the project's `io.map` names, each with its points under it, their live
-  values, and whether the link is up. A row shows the device's name; its
+  values, and whether the link is up. Every input and output not on a
+  device yet is under one more entry at the end, **Simulated**; right-click
+  one there to assign it to a device's channel. A row shows the device's name; its
   address, protocol and link are in its tooltip and under the pencil
   (**Edit**); the bin deletes it. **Scan for Device** under the list asks
   the network and lists what answered, by vendor and model where the

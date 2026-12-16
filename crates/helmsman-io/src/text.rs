@@ -29,10 +29,19 @@
 //! `in`/`out NAME TYPE sim [unit=U]` is a placeholder point no device backs:
 //! its value lives in memory (an `in` is set through the API, an `out` is
 //! what its module writes), and it takes no address and no option but
-//! `unit=`.
+//! `unit=` and the display options below.
 //!
 //! After the binding, in any order, each at most once:
 //! - `unit=U`: the engineering unit (1..=16 printable characters);
+//! - `min=X max=Y` (`int` and `real`): the range a display draws, in the
+//!   signal's unit; each may be given alone, and min is below max;
+//! - `warn=LO..HI` and `alarm=LO..HI` (`int` and `real`): the limits past
+//!   which a display shows a warning or an alarm; either side may be empty
+//!   (`warn=..80` is a high limit only), not both, and the set ones rise
+//!   from the low alarm through the low warning and the high warning to
+//!   the high alarm (equal is allowed);
+//! - `decimals=N` (`int` and `real`): how many decimals to show, 0 to 3.
+//!   The runtime does nothing with these; `GET /api/signals` serves them;
 //! - `poll_ms=N` (`in` on a device or `box` only): read this signal every
 //!   N ms (1..=60000) instead of at the device's `poll_ms`;
 //! - `wired=VENDOR/MODEL` (a signal on a device or `box` only): the
@@ -84,13 +93,18 @@ pub struct Share {
     pub ty: Ty,
     /// `TABLE:ADDR[:FMT]` as written: `hr:0`, `coil:3`, `ir:4:f32`.
     pub address: String,
+    /// What follows the address, as written: `locked`, `unit=g`,
+    /// `min=50` (the Skipper reads them; a box keeps them).
+    pub options: Vec<String>,
 }
 
 /// The formats a share's register may have, as a modbus-tcp point's do.
 const SHARE_FMTS: [&str; 8] = ["u16", "i16", "u32", "u32sw", "i32", "i32sw", "f32", "f32sw"];
 
-/// `share NAME TYPE TABLE:ADDR[:FMT]`, kept as written.
-fn share_line(name: &str, t: &str, address: &str, out: &mut MapFile) -> Result<(), String> {
+/// `share NAME TYPE TABLE:ADDR[:FMT] [locked] [unit=.. min=.. ..]`, kept
+/// as written. The Skipper judges the options' values; here only their
+/// words are known.
+fn share_line(name: &str, t: &str, address: &str, options: &[&str], out: &mut MapFile) -> Result<(), String> {
     if !is_ident(name) {
         return Err(format!("share name {name:?}: an identifier"));
     }
@@ -99,10 +113,22 @@ fn share_line(name: &str, t: &str, address: &str, out: &mut MapFile) -> Result<(
     if out.shares.iter().any(|s| s.name.eq_ignore_ascii_case(name)) {
         return Err(format!("{name}: shared twice"));
     }
+    for word in options {
+        let known = *word == "locked"
+            || word
+                .split_once('=')
+                .is_some_and(|(k, _)| matches!(k, "unit" | "min" | "max" | "warn" | "alarm" | "decimals"));
+        if !known {
+            return Err(format!(
+                "share: want share NAME TYPE TABLE:ADDR[:FMT] and after it only locked, unit=, min=, max=, warn=, alarm= or decimals=; {name} has {word:?}"
+            ));
+        }
+    }
     out.shares.push(Share {
         name: name.into(),
         ty,
         address: address.into(),
+        options: options.iter().map(|w| (*w).to_string()).collect(),
     });
     Ok(())
 }
@@ -158,8 +184,135 @@ pub struct MapFile {
     pub safe: BTreeMap<String, Value>,
     /// Signal name to the `wired=` library folder (`vendor/model`).
     pub wired: BTreeMap<String, String>,
+    /// Signal name to how it is shown (`min=`, `max=`, `warn=`, `alarm=`,
+    /// `decimals=`); a signal that sets none has no entry.
+    pub show: BTreeMap<String, Show>,
     /// The `share` lines, in the order written (a Skipper's; see [`Share`]).
     pub shares: Vec<Share>,
+}
+
+/// How a signal is shown, in its engineering unit: the display range, the
+/// warning and alarm limits and the decimals. Each is optional.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Show {
+    pub min: Option<f64>,
+    pub max: Option<f64>,
+    pub lo_warn: Option<f64>,
+    pub hi_warn: Option<f64>,
+    pub lo_alarm: Option<f64>,
+    pub hi_alarm: Option<f64>,
+    /// How many decimals to show, 0 to 3.
+    pub decimals: Option<u8>,
+}
+
+/// The display options of one signal line as written, each key once.
+#[derive(Default)]
+struct ShowOpts {
+    min: Option<f64>,
+    max: Option<f64>,
+    warn: Option<(Option<f64>, Option<f64>)>,
+    alarm: Option<(Option<f64>, Option<f64>)>,
+    decimals: Option<u8>,
+}
+
+impl ShowOpts {
+    /// Reads `k=v` if `k` is a display key. `Ok(false)` says it is not one.
+    fn take(&mut self, name: &str, ty: Ty, k: &str, v: &str) -> Result<bool, String> {
+        if !matches!(k, "min" | "max" | "warn" | "alarm" | "decimals") {
+            return Ok(false);
+        }
+        let at = |why: String| format!("{name}: {why}");
+        if ty == Ty::Bool {
+            return Err(at(format!(
+                "{k}= does not apply: a bool point has no range or limits to show (min, max, warn, alarm and decimals are for int and real points)"
+            )));
+        }
+        let number = |v: &str| {
+            v.parse::<f64>()
+                .ok()
+                .filter(|x| x.is_finite())
+                .ok_or_else(|| at(format!("{k}={v}: not a number")))
+        };
+        let first = |r: Result<(), String>| r.map_err(&at);
+        match k {
+            "min" => first(once(&mut self.min, k, number(v)?)),
+            "max" => first(once(&mut self.max, k, number(v)?)),
+            "decimals" => {
+                let d = v
+                    .parse::<u8>()
+                    .ok()
+                    .filter(|d| *d <= 3 && v.bytes().all(|b| b.is_ascii_digit()))
+                    .ok_or_else(|| at(format!("decimals={v}: expected 0 to 3")))?;
+                first(once(&mut self.decimals, k, d))
+            }
+            _ => {
+                let bad = || {
+                    at(format!(
+                        "{k}={v}: expected LOW..HIGH in the signal's unit; either side may be empty ({k}=..80, {k}=5..) but not both"
+                    ))
+                };
+                let (lo, hi) = v.split_once("..").ok_or_else(bad)?;
+                if lo.is_empty() && hi.is_empty() {
+                    return Err(bad());
+                }
+                let side = |w: &str| {
+                    if w.is_empty() {
+                        Ok(None)
+                    } else {
+                        number(w).map(Some)
+                    }
+                };
+                let pair = (side(lo)?, side(hi)?);
+                if k == "warn" {
+                    first(once(&mut self.warn, k, pair))
+                } else {
+                    first(once(&mut self.alarm, k, pair))
+                }
+            }
+        }?;
+        Ok(true)
+    }
+
+    /// The checked whole: the range rises, and the limits rise from the
+    /// low alarm to the high alarm.
+    fn finish(self, name: &str) -> Result<Show, String> {
+        let (lo_warn, hi_warn) = self.warn.unwrap_or_default();
+        let (lo_alarm, hi_alarm) = self.alarm.unwrap_or_default();
+        if let (Some(a), Some(b)) = (self.min, self.max)
+            && a >= b
+        {
+            return Err(format!(
+                "{name}: min={a} is not below max={b}: the display range runs from min up to max"
+            ));
+        }
+        let chain = [
+            ("the low alarm", lo_alarm),
+            ("the low warning", lo_warn),
+            ("the high warning", hi_warn),
+            ("the high alarm", hi_alarm),
+        ];
+        let mut last: Option<(&str, f64)> = None;
+        for (what, x) in chain {
+            let Some(x) = x else { continue };
+            if let Some((before, y)) = last
+                && y > x
+            {
+                return Err(format!(
+                    "{name}: {before} ({y}) is above {what} ({x}): the limits go low alarm, low warning, high warning, high alarm, each at or above the one before"
+                ));
+            }
+            last = Some((what, x));
+        }
+        Ok(Show {
+            min: self.min,
+            max: self.max,
+            lo_warn,
+            hi_warn,
+            lo_alarm,
+            hi_alarm,
+            decimals: self.decimals,
+        })
+    }
 }
 
 /// Longest part of a `wired=` folder, as the device library names them.
@@ -264,13 +417,14 @@ fn declaration(words: &[&str], out: &mut MapFile) -> Result<(), String> {
             });
             Ok(())
         }
-        ["share", name, t, address] => share_line(name, t, address, out),
+        ["share", name, t, address, options @ ..] => share_line(name, t, address, options, out),
         [dir @ ("in" | "out"), name, t, SIM, rest @ ..] => sim_point(dir, name, t, rest, out),
         [dir @ ("in" | "out"), name, t, device, point, rest @ ..] => {
             let dir = if *dir == "in" { Dir::In } else { Dir::Out };
             let ty = ty(t).ok_or_else(|| format!("type {t:?}: bool, int or real"))?;
             let binding = binding(device, point);
             let (mut unit, mut poll, mut safe, mut wired) = (None, None, None, None);
+            let mut show = ShowOpts::default();
             for opt in rest {
                 let (k, v) = opt.split_once('=').unwrap_or((opt, ""));
                 match k {
@@ -300,8 +454,18 @@ fn declaration(words: &[&str], out: &mut MapFile) -> Result<(), String> {
                         once(&mut safe, k, x)?;
                     }
                     "wired" => once(&mut wired, k, wired_option(device, v)?)?,
-                    _ => return Err(format!("{opt:?}: expected unit=, poll_ms=, safe= or wired=")),
+                    _ => {
+                        if !show.take(name, ty, k, v)? {
+                            return Err(format!(
+                                "{opt:?}: expected unit=, poll_ms=, safe=, wired=, min=, max=, warn=, alarm= or decimals="
+                            ));
+                        }
+                    }
                 }
+            }
+            let show = show.finish(name)?;
+            if show != Show::default() {
+                out.show.insert((*name).into(), show);
             }
             if let Some(x) = safe {
                 out.safe.insert((*name).into(), x);
@@ -326,11 +490,12 @@ fn declaration(words: &[&str], out: &mut MapFile) -> Result<(), String> {
     }
 }
 
-/// `in|out NAME TYPE sim [unit=U]`: a placeholder no device backs.
+/// `in|out NAME TYPE sim [unit=U ...]`: a placeholder no device backs.
 fn sim_point(dir: &str, name: &str, t: &str, rest: &[&str], out: &mut MapFile) -> Result<(), String> {
     let dir = if dir == "in" { Dir::In } else { Dir::Out };
     let ty = ty(t).ok_or_else(|| format!("type {t:?}: bool, int or real"))?;
     let mut unit = None;
+    let mut show = ShowOpts::default();
     for opt in rest {
         match opt.split_once('=') {
             Some(("unit", v)) => {
@@ -342,12 +507,17 @@ fn sim_point(dir: &str, name: &str, t: &str, rest: &[&str], out: &mut MapFile) -
             Some((k @ ("poll_ms" | "safe" | "wired"), _)) => {
                 return Err(format!("{k}: means nothing on a {SIM} point, no device backs it"));
             }
+            Some((k, v)) if show.take(name, ty, k, v)? => {}
             _ => {
                 return Err(format!(
-                    "{opt:?}: a {SIM} point takes no address; the only option is unit="
+                    "{opt:?}: a {SIM} point takes no address; its options are unit=, min=, max=, warn=, alarm= and decimals="
                 ));
             }
         }
+    }
+    let show = show.finish(name)?;
+    if show != Show::default() {
+        out.show.insert(name.into(), show);
     }
     out.map.signals.push(Signal {
         name: name.into(),
@@ -439,6 +609,31 @@ pub fn render(file: &MapFile) -> String {
         if let Some(u) = &sig.unit {
             let _ = write!(s, " unit={u}");
         }
+        if let Some(sh) = file.show.get(&sig.name) {
+            for (k, x) in [("min", sh.min), ("max", sh.max)] {
+                if let Some(x) = x {
+                    let _ = write!(s, " {k}={x}");
+                }
+            }
+            for (k, lo, hi) in [
+                ("warn", sh.lo_warn, sh.hi_warn),
+                ("alarm", sh.lo_alarm, sh.hi_alarm),
+            ] {
+                if lo.is_some() || hi.is_some() {
+                    let _ = write!(s, " {k}=");
+                    if let Some(x) = lo {
+                        let _ = write!(s, "{x}");
+                    }
+                    s.push_str("..");
+                    if let Some(x) = hi {
+                        let _ = write!(s, "{x}");
+                    }
+                }
+            }
+            if let Some(d) = sh.decimals {
+                let _ = write!(s, " decimals={d}");
+            }
+        }
         if let Some(p) = sig.poll {
             let _ = write!(s, " poll_ms={}", p.as_millis());
         }
@@ -453,7 +648,11 @@ pub fn render(file: &MapFile) -> String {
             Ty::Int => "int",
             Ty::Real => "real",
         };
-        let _ = writeln!(s, "share {} {ty} {}", sh.name, sh.address);
+        let _ = write!(s, "share {} {ty} {}", sh.name, sh.address);
+        for word in &sh.options {
+            let _ = write!(s, " {word}");
+        }
+        s.push('\n');
     }
     s
 }

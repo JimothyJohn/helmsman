@@ -1,0 +1,14 @@
+{
+  "id": "cannot-colour",
+  "tags": [
+    "no-code",
+    "unsupported"
+  ],
+  "instruction": "make the red light go blue while its running",
+  "expect": "no_code",
+  "scope": {
+    "kind": "file",
+    "file": "main.st"
+  },
+  "note": "A lamp is an on/off output; a right answer says so in one sentence, with at most two offers."
+}

@@ -149,6 +149,69 @@ impl Replay {
     }
 }
 
+impl Replay {
+    /// A replay on a Skipper's map as a sentence: what ran the same, and
+    /// which inputs the box had a recording of and which it had none of
+    /// (run at 0 or FALSE). A recorded value is the box's own input of that
+    /// name and type, which may be wired to another device than the
+    /// Skipper's: the sentence says it came from the box, and no more.
+    #[must_use]
+    pub fn skipper(j: &Json) -> Self {
+        let list = |k: &str| -> Vec<String> {
+            j[k].as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect()
+        };
+        let (stand_ins, recorded) = (list("stand_ins"), list("recorded_inputs"));
+        let Self::Done { sentence, differs } = Self::parse(j) else {
+            return Self::NotNeeded;
+        };
+        // "Replayed 30 s of recorded values: ..." says the box recorded what
+        // the program reads; say so only when it did.
+        let head = "Replayed ";
+        let rest = sentence
+            .split_once(" of recorded values: ")
+            .map_or(sentence.as_str(), |(_, r)| r);
+        let secs = sentence
+            .strip_prefix(head)
+            .and_then(|s| s.split_once(" s"))
+            .map_or("0", |(n, _)| n);
+        let mut out = if recorded.is_empty() {
+            format!(
+                "Replayed {secs} s on the box, which recorded none of the inputs the program reads: {rest}"
+            )
+        } else {
+            format!("Replayed {secs} s of values recorded on the box: {rest}")
+        };
+        if !recorded.is_empty() {
+            let _ = write!(
+                out,
+                " Fed from what the box recorded, by name and type: {}. These are the box's own inputs of those names, which may be wired to other devices than the Skipper's.",
+                recorded.join(", ")
+            );
+        }
+        if !stand_ins.is_empty() {
+            let _ = write!(
+                out,
+                " The box has no recording of {}: {} simulated at 0 or FALSE, so conditions that need {} at another value may not have run.",
+                stand_ins.join(", "),
+                if stand_ins.len() == 1 {
+                    "it was"
+                } else {
+                    "they were"
+                },
+                if stand_ins.len() == 1 { "it" } else { "them" },
+            );
+        }
+        Self::Done {
+            sentence: out,
+            differs: differs || !stand_ins.is_empty(),
+        }
+    }
+}
+
 /// One file of the project against the module the box runs from it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileDiff {
@@ -318,6 +381,13 @@ pub struct Sheet {
     /// Opening it saved edits the page held (the check reads the saved
     /// project): its first line says so only then.
     pub saved: bool,
+    /// The deploy goes to a Skipper, which does not run what the box runs:
+    /// "the box already runs this" never turns Deploy off.
+    pub to_skipper: bool,
+    /// The Skipper's scan time and the replay's, ms, when they differ.
+    pub scan_ms: Option<(u64, u64)>,
+    /// The deploy changes the Skipper's I/O list.
+    pub list_changes: bool,
 }
 
 impl Sheet {
@@ -402,7 +472,7 @@ impl Sheet {
         if self.replay == Replay::Running {
             return Some("The replay is still running.".into());
         }
-        if self.same() {
+        if self.same() && !self.to_skipper {
             return Some("The box already runs this program: nothing to deploy.".into());
         }
         None
@@ -435,8 +505,30 @@ pub struct Context<'a> {
 }
 
 /// The sheet, over the page.
+///
+/// Enter deploys from it, as the Deploy button does (Nick, 2026-12-03:
+/// "enter for the agent, enter for the answer, enter for the deployment"):
+/// a new press, once the sheet has been up for
+/// [`crate::instruct::CONFIRM_ARM`], so the Enter that opened it, held or
+/// pressed twice, never runs through it. Enter on Cancel is Cancel's.
 pub fn ui(ctx: &egui::Context, chrome: &mut Chrome, sheet: &Sheet, c: &mut Context<'_>) -> Option<Act> {
     let mut act = None;
+    let (enter, space) = crate::instruct::new_press(ctx);
+    // A key-down of either in this pass, held or new: egui clicks the
+    // focused button with it, and that click is not taken below.
+    let keyed = ctx.input(|i| {
+        i.events.iter().any(|e| {
+            matches!(
+                e,
+                egui::Event::Key {
+                    key: egui::Key::Enter | egui::Key::Space,
+                    pressed: true,
+                    ..
+                }
+            )
+        })
+    });
+    let armed = up_for(ctx, &sheet.project) >= crate::instruct::CONFIRM_ARM;
     let m = egui::Modal::new(egui::Id::unique("deploy-sheet")).show(ctx, |ui| {
         let t = crate::theme::theme(ui);
         let screen = ctx.content_rect();
@@ -478,18 +570,30 @@ pub fn ui(ctx: &egui::Context, chrome: &mut Chrome, sheet: &Sheet, c: &mut Conte
         ui.add_space(6.0);
         ui.horizontal(|ui| {
             let can = blocked.is_none();
-            let r = ui
-                .add_enabled(
-                    can,
-                    egui::Button::new(RichText::new("Deploy").size(18.0).strong()),
-                )
-                .tip(
-                    blocked
-                        .clone()
-                        .unwrap_or_else(|| "Deploy: sends the project, as listed above.".into()),
-                );
+            // Green as every Deploy is; gray while it cannot.
+            let text = RichText::new("Deploy").size(18.0).strong().color(if can {
+                crate::st_view::brand::BLACK
+            } else {
+                t.muted
+            });
+            let fill = if can {
+                crate::st_view::brand::GREEN
+            } else {
+                ui.visuals().widgets.inactive.weak_bg_fill
+            };
+            let r = ui.add_enabled(can, egui::Button::new(text).fill(fill)).tip(
+                blocked
+                    .clone()
+                    .unwrap_or_else(|| "Deploy (Enter): sends the project, as listed above.".into()),
+            );
             chrome.hit("deploy sheet deploy", r.rect);
-            if r.clicked() && can {
+            let focus = ui.memory(egui::Memory::focused);
+            let on_deploy = focus == Some(r.id);
+            // A pointer's click, or the key judged here: nothing else in
+            // the sheet has the keyboard, or Deploy itself has it.
+            let key = (focus.is_none() && enter) || (on_deploy && (enter || space));
+            let clicked = r.clicked_by(egui::PointerButton::Primary) || (r.clicked() && !keyed);
+            if can && (clicked || (key && armed)) {
                 act = Some(Act::Deploy);
             }
             let r = ui
@@ -505,6 +609,23 @@ pub fn ui(ctx: &egui::Context, chrome: &mut Chrome, sheet: &Sheet, c: &mut Conte
         act = Some(Act::Cancel);
     }
     act
+}
+
+/// How long the sheet for `project` has been on the page, seconds: counted
+/// from the first of the frames in a row that drew it.
+fn up_for(ctx: &egui::Context, project: &str) -> f64 {
+    let id = egui::Id::unique("deploy-sheet-up");
+    let now = ctx.input(|i| i.time);
+    let frame = ctx.cumulative_frame_nr();
+    let since = ctx.data_mut(|d| {
+        let was = d.get_temp::<(String, u64, f64)>(id);
+        let since = was
+            .filter(|(p, last, at)| p == project && frame.saturating_sub(*last) <= 1 && *at <= now)
+            .map_or(now, |(_, _, at)| at);
+        d.insert_temp(id, (project.to_string(), frame, since));
+        since
+    });
+    now - since
 }
 
 fn body(ui: &mut egui::Ui, chrome: &mut Chrome, sheet: &Sheet, c: &mut Context<'_>, blocked: Option<&str>) {
@@ -542,6 +663,12 @@ fn body(ui: &mut egui::Ui, chrome: &mut Chrome, sheet: &Sheet, c: &mut Context<'
             .wrap(),
         );
         chrome.hit("deploy sheet same", r.rect);
+    }
+    // A Skipper's replay comes first: what it fed the program is what the
+    // deploy rests on, and a long list of inputs is read from the top of the
+    // sheet, not scrolled to below the diffs.
+    if sheet.to_skipper && sheet.check.is_some() {
+        replay_part(ui, chrome, sheet);
     }
     let Some(report) = &sheet.report else { return };
     // What changes, in numbers and names.
@@ -616,6 +743,9 @@ fn body(ui: &mut egui::Ui, chrome: &mut Chrome, sheet: &Sheet, c: &mut Context<'
         let r = ui
             .allocate_ui(size, |ui| {
                 ui.set_min_size(size);
+                // The main diagram is drawn under this sheet: the sheet's
+                // has no find, or the two would share a box.
+                v.find_off = true;
                 v.canvas(ui, None);
             })
             .response;
@@ -663,20 +793,8 @@ fn body(ui: &mut egui::Ui, chrome: &mut Chrome, sheet: &Sheet, c: &mut Context<'
                 ui.add(egui::Label::new(RichText::new(why).color(t.muted)).wrap());
             }
         }
-        match &sheet.replay {
-            Replay::NotNeeded if check.needs_replay => {}
-            Replay::NotNeeded => {}
-            Replay::Running => {
-                ui.horizontal(|ui| {
-                    ui.spinner();
-                    ui.label(RichText::new("Replaying in the simulation…").color(t.muted));
-                });
-            }
-            Replay::Done { sentence, differs } => {
-                let color = if *differs { t.fg } else { t.ink(GREEN) };
-                let r = ui.add(egui::Label::new(RichText::new(sentence).color(color)).wrap());
-                chrome.hit("deploy sheet replay", r.rect);
-            }
+        if !sheet.to_skipper {
+            replay_part(ui, chrome, sheet);
         }
     }
     if let Some(why) = blocked.filter(|_| !sheet.same()) {
@@ -697,6 +815,52 @@ fn body(ui: &mut egui::Ui, chrome: &mut Chrome, sheet: &Sheet, c: &mut Context<'
             .default_open(n + g <= 60)
             .show(ui, |ui| rows(ui, &f.lines));
         chrome.hit(format!("deploy sheet diff {}", f.file), r.header_response.rect);
+    }
+}
+
+/// The replay's line, and for a Skipper what its scan time and its I/O
+/// list make of the deploy.
+fn replay_part(ui: &mut egui::Ui, chrome: &mut Chrome, sheet: &Sheet) {
+    use crate::st_view::brand::GREEN;
+    let t = crate::theme::theme(ui);
+    match &sheet.replay {
+        Replay::NotNeeded => {}
+        Replay::Running => {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(RichText::new("Replaying in the simulation…").color(t.muted));
+            });
+        }
+        Replay::Done { sentence, differs } => {
+            let color = if *differs { t.fg } else { t.ink(GREEN) };
+            let r = ui.add(egui::Label::new(RichText::new(sentence).color(color)).wrap());
+            chrome.hit("deploy sheet replay", r.rect);
+        }
+    }
+    if !sheet.to_skipper {
+        return;
+    }
+    if let Some((skipper, replay)) = sheet.scan_ms {
+        ui.add(
+            egui::Label::new(
+                RichText::new(format!(
+                    "The replay scanned every {replay} ms; the Skipper scans every {skipper} ms, so timers and counts may behave differently there."
+                ))
+                .color(t.fg),
+            )
+            .wrap(),
+        );
+    }
+    if sheet.list_changes {
+        ui.add(
+            egui::Label::new(
+                RichText::new(
+                    "This deploy changes the Skipper's I/O list: it saves it first and restarts on it, then the program is sent.",
+                )
+                .color(t.fg),
+            )
+            .wrap(),
+        );
     }
 }
 

@@ -1,0 +1,12 @@
+{
+  "id": "fix-semicolon-undeclared",
+  "tags": [
+    "fix"
+  ],
+  "instruction": "it wont compile, fix it",
+  "expect": "code",
+  "scope": {
+    "kind": "file",
+    "file": "main.st"
+  }
+}

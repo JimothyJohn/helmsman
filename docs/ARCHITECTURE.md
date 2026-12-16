@@ -72,6 +72,7 @@ Three directions of traffic, three different rules:
 | `helmsman-dhcp` | A DHCP (IPv4) and BOOTP server for the box's own device network, as bytes and a state machine without I/O (every call takes `now`): the message (RFC 2131, options per RFC 2132 and RFC 3396, BOOTP's 300-octet minimum per RFC 1542), a server that keeps one address per Ethernet address (reservations, the address held before, the one asked for, the pool; a running lease is never taken away), the lease file, and `guard` (a probe DISCOVER, and whether a reply came from another server). `no_std + alloc`, no dependencies. The box runs it with `--dhcp IFACE` (helmsman-plc `dhcp`: the sockets tied to that interface, the probe before serving, the lease file in `<state-dir>/dhcp/leases`, `GET /api/dhcp`). | built: against its own tests and property tests, and the box service on loopback; no device yet |
 | `helmsman-l2` | Raw Ethernet frames of one EtherType on one interface: a BPF device on macOS, a packet socket on Linux; also an interface's IPv4 address and mask (`ipv4_net`) and a UDP socket tied to one interface (`bind_to_interface`: `IP_BOUND_IF`, `SO_BINDTODEVICE`), for the box's DHCP server. The one crate with `unsafe` (libc calls); everything else forbids it. | built: compiled for both, the BPF path not yet run (needs `/dev/bpf*` access) |
 | `helmsman-node` | The edge node's firmware (docs/EDGE.md): `helmsman-iec` without std on an Olimex ESP32-POE2 (esp-hal, the esp toolchain, Xtensa). Not a workspace member (own lock, `make node-build`): the scan bench (Phase 1), then Modbus TCP to a remote block over embassy-net (Phase 2). | built: Phase 1; Phase 2 in progress |
+| `helmsman-nodesim` | A stand-in Skipper for a Mac or Linux host (card `node-sim`), a developer tool: the P4 node's API and behaviour on loopback, so browser tests and safety fixes can be checked without the machine. Every request goes through helmsman-nodecore's `Sequence` and its replies are the router's builders, as on both firmwares; the HTTP parser, settings, the program record (two slots, judged by reading both back) and the program-to-map binding (`bind.rs`, compiled from `crates/helmsman-node-p4`) are the firmware's own code; the boot, the scan loop, the runner that carries out each `Step`, the four connections and the check are ported from `node-p4` with their line numbers in the source. A second loopback port (`--control`) arms faults (refuse, refuse after writing, half-written, delay or drop a deploy, check, save, control or module read), holds the store or the next slow step, moves the node's clock, spoils the program slots, sets what each device answers, and reads `/outputs`, `/log` and `/state`. It contacts no device and opens no Modbus port. A normal workspace member (the firmware is not): no `unsafe`, no new dependency. | built: the contract in `crates/helmsman-nodesim/tests` (process-level, over loopback); differences from the firmware are listed in the crate's `main.rs`; no timing fidelity (a host thread, not the P4's executor) |
 | `helmsman-plc` | The runtime: a library (`runtime::Runtime`, the multi-module scheduler; `spec`, the `--module` syntax; `store`, snapshots in SQLite) and the binary that puts it behind the adapter. Grows into the box core (scheduler, signals, snapshots, policy, box API) unless a card splits it. | built |
 | `helmsman-io` | The I/O layer: `IoMap` (devices, signals, bindings) and its validation, the `Driver` contract, the Modbus TCP driver, the box's channels (in memory until GPIO), a device simulator, the conformance harness, the map file format (`text`), and WASM drivers (`wasm`, the `wasm` feature: drivers compiled to WebAssembly, sandboxed to their device's socket). | built |
 | `helmsman-devconf` | Configuration of third-party devices over their own configuration protocols, std only with no dependencies: `moxa_e1200` is the Moxa ioLogik E1200 web console (HTTP client, form and export readers, export / form / set / restart / import / change-password) and `moxa_e1200::sim` (feature `sim`) is a simulated console for tests. A library for now: nothing in the box calls it yet. | built: against its simulator only; the real console was mapped by hand (2026-11-12) |
@@ -90,8 +91,13 @@ feature), below.
 
 CI builds, lints and tests the box (`helmsman-plc` and the crates it needs) on
 Linux x86_64 (`gate`), Linux aarch64 and macOS on Apple Silicon (`box (...)`
-in ci.yml) and Windows x86_64 (`box (windows-latest)`). EtherNet/IP and Modbus
-TCP run on all four. Unix-only, so absent or refused on Windows: raw Ethernet
+in ci.yml); those three have a download (docs/INSTALL.md). On Windows x86_64
+CI builds and lints the box and does not run its tests (`box builds
+(windows-latest)`, since 2026-12-03: the test run failed now and then for
+causes nobody had named, and there is no Windows download), so what follows
+about Windows is what the code is written to do, not what a run shows.
+EtherNet/IP and Modbus TCP are built on all four. Unix-only, so absent or
+refused on Windows: raw Ethernet
 (`helmsman-l2`, `--dhcp`, PROFINET), the `deploy/` systemd and firstboot
 scripts and their tests, and `--time-zone` (it reads `/usr/share/zoneinfo`).
 Linux-only: the packet socket and the gpio board. Windows files take the
@@ -422,8 +428,17 @@ scan; the scheduler bounds how often.
   show the word yet (the canvas is step 3's). Not yet: the canvas's
   add-by-click (step 3), profiles in the device library.
 - **`text`**: the map as a file, one `device` / `in` / `out` line each, with
-  optional `unit=`, `poll_ms=` (inputs), `safe=` (outputs) and
-  `wired=VENDOR/MODEL` in any order. `wired=` names the sensor or actuator
+  optional `unit=`, `poll_ms=` (inputs), `safe=` (outputs),
+  `wired=VENDOR/MODEL` and, on `int` and `real` signals, the display
+  options in any order: `min=X max=Y` (the range), `warn=LO..HI` and
+  `alarm=LO..HI` (either side may be empty, not both; low alarm <= low
+  warning <= high warning <= high alarm) and `decimals=0..3`. The runtime
+  does nothing with the display options: the map keeps them per signal
+  (`MapFile::show`, `text::Show`) and `GET /api/signals` serves them as
+  `min`, `max`, `lo_warn`, `hi_warn`, `lo_alarm`, `hi_alarm` and
+  `decimals` beside `unit`, each `null` when not set, on a box and on a
+  Skipper alike (a Skipper's list also gains `unit`); a display colours a
+  value past a limit and draws a gauge over min..max. `wired=` names the sensor or actuator
   on a point by its folder in the device library (`in part_present bool
   rio di:3 wired=ifm/if6123`): the runtime does nothing with it, the
   map keeps it per signal (`MapFile::wired`), the agent's `list_devices`
@@ -1690,11 +1705,11 @@ and MCP (`POST /mcp`, below) (`api/`; contract in `tests/api.rs`). Endpoints are
   `X-Helmsman-Request: 1` and a same-origin proof (below) is the
   canvas's: the session comes back only as `Set-Cookie:
   helmsman_session=<64 hex>; HttpOnly; SameSite=Strict; Path=/api;
-  Max-Age=3600`, never in the body, so no script on the page can read
+  Max-Age=43200` (3600 for a role-PIN session), never in the body, so no script on the page can read
   it; a login over a live cookie ends that session first (rotation).
   Without the header the session comes back as `token` in the body, for
   `Authorization: Bearer`, as before. The server keeps only the token's
-  SHA-256, in the accounts session table (1 h, 15 min idle, 8 per
+  SHA-256, in the accounts session table (an account's: 12 h, 12 h idle; a role PIN's: 1 h, 15 min idle; 8 per
   account or per role, 256 per box); a role-PIN session is the role's
   (audited with the role and no person; history says `ROLE (PIN)`) and
   ends at its next use once an accounts file appears. Over the box's
@@ -1741,13 +1756,16 @@ and MCP (`POST /mcp`, below) (`api/`; contract in `tests/api.rs`). Endpoints are
   policy (below). A project deploy (`projects`, below) is an apply of
   the project's build, through the same path, by an engineer's session.
 - **The scan never waits on it.** The scheduler publishes a view (signal
-  values, module status and stats, `%Q`) at most every 100 ms with a
-  `try_lock`, dropping it if a reader holds the slot; the API reads only
+  values, module status and stats, `%Q`) every 100 ms on a fixed grid
+  with a `try_lock`, retried on the next scan if a reader holds the slot; the API reads only
   that, the catalog fixed at startup, the trace taps, and the snapshot
   store (its own SQLite connection, on API threads only). While the API
   runs the scan loop wakes at least every 100 ms to publish.
 - **Bounded.** Hand-rolled on `std::net` (no new crates; `serde_json`, already
-  in the workspace, for JSON): one request per connection, 32 at once (503
+  in the workspace, for JSON): one request per connection unless the client sends
+  `Connection: keep-alive` (then up to 100, 10 s idle; waiting connections do not
+  count toward the cap, but at most as many as the cap wait, so up to twice
+  the cap in threads, and one that sends its next request is not checked again), 32 at once (503
   beyond), 8 event streams, 16 KiB head, 64 headers, 1 MiB body,
   `Content-Length` only, 5 s for the whole request however slowly it
   arrives, 2 s for any write before a client is dropped, 10 min for an
@@ -1841,8 +1859,8 @@ and `api/approve.rs` (the apply path); contracts in `tests/policy.rs` and
   a restart; a file that will not load stops the box at startup, and one
   that breaks while it runs refuses every login, session and PIN (503).
   `POST /api/login {user, password}` (no token) answers a session token:
-  32 random bytes, kept server-side only as their SHA-256, ending 1 h
-  after login, after 15 min unused, on `POST /api/logout`, or when the
+  32 random bytes, kept server-side only as their SHA-256, ending 12 h
+  after login, after 12 h unused (a role-PIN session: 1 h and 15 min), on `POST /api/logout`, or when the
   account changes; at most 8 per account (a further login ends the
   oldest) and 256 per box. A wrong password counts toward a lockout of
   that account (the policy's `lockout`, doubling to 1 h) and toward a
@@ -1873,7 +1891,37 @@ and `api/approve.rs` (the apply path); contracts in `tests/policy.rs` and
   another map or calendar runs against its own (`replay::propose_change`):
   a signal the recording lacks is missing there, its readers held, and
   the evidence's `reload` says which (`unrecorded`, `complete`, `note`).
-  The ids hash the map and calendar, so evidence binds to them too. An apply that
+  The ids hash the map and calendar, so evidence binds to them too.
+  `POST /api/projects/{p}/replay` takes an empty body or an object with
+  `io_map` (a map text replayed in place of the project's stored `io.map`
+  for that one replay, held to what a stored file may be, never stored)
+  and `replay`; anything else is 400, text a stored file may not hold 422,
+  and a proposal's or rollback's replay refuses an `io_map` (400). Its 201
+  gives `io_map_sha256`, the SHA-256 of the map text replayed (the given
+  one, else the project's own; `null`: it has none), and the audit line
+  of a replay on a given map carries that hash, never the text.
+  With a given map (a Skipper's) the replay runs the program on
+  stand-ins (`replay::replay_standing_in`): a real input a module reads
+  that the box has no recording of (absent, another type or role, never
+  answered, a `sim` on the box, or forced while recorded: `Recorder`
+  keeps when a force held a channel, in preallocated slots, so the scan
+  allocates and waits for nothing) is read as FALSE, 0 or the type's zero
+  for the whole replay, so the module runs. The 201 lists them
+  (`stand_ins`), the inputs fed from the recording (`recorded_inputs`)
+  and whether every module had a real scan (`every_module_ran`). A replay
+  with stand-ins is kept as such (`Evidence::stand_ins`) and is never
+  evidence: a deploy, apply or rollback citing it is refused (428), even
+  though its content id is the same as a replay without them.
+  A deploy to a Skipper (`box_projects.rs`) fixes what it sends when it
+  starts: the program, the map made from the Skipper's list, and that list
+  (`Frozen`). Every check, replay and map step carries the deploy's
+  number, and an answer of another deploy, or one already taken, drives
+  nothing. It always replays, on that map, and goes on only when the
+  201's `io_map_sha256` is that map's SHA-256, the replay says what ran
+  and on what, every module ran and none faulted. An edit or save of the
+  project before the Skipper has the map, another project, a start over
+  or a changed Skipper list ends it at once; once the map is saved the
+  replayed program goes. An apply that
   needs one names it (`"replay": N`) and is refused (428) unless its base
   is exactly what runs and its content exactly the target, over at least
   `min-replay`: an old replay, or one of other content, never counts.
@@ -2058,8 +2106,14 @@ deploy. `--projects` takes no PROGRAM, `--module`, `--module-dir`,
   underline and no red ground, and logs them as one Messages warning;
   the browser simulation does the same from `Session::warnings`. A
   deploy takes no warnings into account, except a blocking lint (below),
-  and the deploy route's answer does not list them (the check before it
-  does). `POST /api/proposals/check` (a draft) does not list them yet.
+  but its answer lists them like the check does. `POST /api/proposals/check`
+  (a draft) lists those of a module's ST source, built by the same
+  `build::warning_diags` as the project check, and the stored proposal
+  carries the list. `POST /api/proposals/{id}/apply` answers with the
+  stored proposal's list (a clean one `[]`, a proposal stored without the
+  field no key). A rollback answers no `warnings` key: it replays a
+  snapshot nobody built or checked this time, so it claims no list. The
+  field is additive on every answer: an older box has none.
 - **The lint pass** (`st-lints`, `helmsman_iec::lint`, docs/help/lints.md):
   a pass over the parsed syntax tree, apart from the checker (so a source
   that does not compile still lists what it can), that gives each finding
@@ -2135,7 +2189,7 @@ Endpoints (also in `api/projects.rs` and `GET /api`):
 | `POST /api/projects/{p}/tests` | token or session | `{ok, red: [line], untested, tests: [{file, requirement, state, passed, why, scans, elapsed_ms}]}`; `state` is `passed`, `failed` or `untested` (never red) |
 | `POST /api/projects/{p}/requirements` | engineer | `{text, name?}`; an event stream: the agent writes the requirement's test (see Requirement tests) |
 | `POST /api/projects/{p}/replay` | engineer | sim replay evidence, as `POST /api/proposals/{id}/replay` |
-| `POST /api/projects/{p}/deploy` | engineer | `{replay?}`; as apply, plus `project: {name, recorded}` |
+| `POST /api/projects/{p}/deploy` | engineer | `{replay?}`; as apply, plus `project: {name, recorded}` and `warnings: [{file, line, col, message, severity: "warning"}]` (the check's list; an older box has none) |
 | `GET /api/projects/{p}/zip` | session | `application/zip` |
 | `POST /api/projects/{p}/zip[?replace=true]` | engineer | `application/zip` body; 201 new, 200 replaced |
 | `POST /api/projects/{p}/import?file=F[&replace=true]` | engineer | the file's bytes; 201 `{name, version, bytes}` |
@@ -2387,9 +2441,17 @@ module's unit tests.
   engineer session (the box token and lesser roles are 403). A force
   belongs to the session that made it (kept as the session token's
   SHA-256): it ends at that session's logout, and the API sweeps once a
-  second for sessions that expired or were revoked (`Logins::live`, which
-  never restarts a session's idle time). Every force ends when a project
-  is deployed. Making, replacing and releasing are audited with the
+  second for sessions that expired or were revoked, and for sessions
+  with no request for 15 minutes (`forces::FORCE_IDLE`, checked by
+  `Logins::used_within` against the session's last request, which it
+  never restarts), and for forces made an hour ago (`forces::FORCE_TTL`,
+  from the time the force was made on the sessions' clock; forcing the
+  input again is a new force and a new hour): the force is released and
+  the session stays signed in, so neither a closed laptop nor a page
+  left open holds a force past those limits, whatever the session's own
+  12 h. The audit says which: "its session ended", "its session made no
+  request for 15 minutes" or "it was forced an hour ago". Every force
+  ends when a project is deployed. Making, replacing and releasing are audited with the
   person; an automatic release is audited as the box's, with why.
 - **Seen.** `GET /api/forces` lists them; `/api/signals` (and each
   signal) carries `forced`; the values stream carries `forced` per
@@ -2432,7 +2494,7 @@ in `relay_usage`; the box treats it as a label.
   fails (`relay_error`, the model API's `error`, a stream that ends without
   `relay_usage`, malformed events, a timeout) is discarded whole and none
   of its tools run; `refusal` runs nothing; a `max_tokens` turn's tool
-  calls are answered unrun. Retryable failures are retried (2 s doubling,
+  calls are answered unrun. Retryable failures are retried (2 s doubling, 0.4 s first when the request never reached the relay,
   jittered). Budgets per message: 24 model turns, 200k output tokens, 16
   tool calls per turn, 15 minutes; a spent budget leaves the tool results
   last, so the next message continues.
@@ -4137,8 +4199,11 @@ unknown name is a profile error naming the line (`configure web-console: not a
 configurator this box has (one of moxa-e1200)`); a profile without the line has
 no configuration routes: they answer 404 for its devices. The routes are for a
 device of the **running map** whose driver is `device:NAME`; the profile is
-the one the box loaded with that map. The console is at the device's host (the
-address its link resolved, else the map's device endpoint), port 80.
+the one the box loaded with that map. The console is at the device's host in
+the running map, port 80. The address a link resolved for an identity endpoint
+(`mac=`, `cip=`, `modbus=`) is used only while it was found for the device's
+current driver and endpoint, and is dropped when the device leaves the map.
+The map, its profiles, the running project and that address are read as one.
 
 **Routes.** `{id}` is the device id in the running I/O map. Every write is
 audited. Reads need what `GET /api/devices` needs (any session or the box
@@ -4171,7 +4236,9 @@ fetch simply waits; it must not time out under 150 s.
 **Errors** are `{"error": text, "code": word}` with the statuses above plus: 400
 `malformed` body; 401 no credential; 403 not an engineer; 404 `no_device`,
 `not_configurable`, `no_devconf`, `no_snapshot`; 409 `busy`, `interrupts`,
-`password_required` (the console asks for a password and none is kept),
+`password_required` (the console asks for a password and none is kept, or the
+kept one was entered for another console, another id that differs only in case,
+or an unknown one: nothing was sent to the device),
 `login_refused` (the kept one was refused; it is not tried again by that
 session), `login_before_write` (the write met the login page: logged in again,
 **nothing was written**, run it again), `no_project`, `stale`; 422 `refused`
@@ -4187,10 +4254,19 @@ audit entry carries a password.
 keeps for a third party, and nothing existing fits it: the box token and the
 accounts are the box's own, and the sinks' `Secret` type holds a header value in
 memory. So `<state-dir>/devconf/ID.password` (directory 0700, file 0600,
-written beside the old one and renamed over it, one line) holds it, and in
+written beside the old one and renamed over it, one line) holds it, beside
+`ID.console`, which records the console it was entered for (the configurator,
+the profile and the map's endpoint as written; it holds no password), and in
 memory it is only a `sink::Secret` (whose `Debug` prints nothing) on its way to
-the configurator's own redacted `Secret`. It is set by `PUT` with an engineer
-session, replaced when `POST .../password` succeeds, removed by `DELETE`, and
+the configurator's own redacted `Secret`. Every route compares that record with
+the running map before it connects. Files saved before the record existed are
+tied once, to the console the running map names for their id, the first time a
+running map names a device; `devconf.tied`, beside the directory, records that
+it happened. An id with capitals is kept under an escaped name (`Rio` is
+`rio~1.password`) so ids that differ only in case never share a file; a file
+that already exists under an id's exact name keeps serving that id. It is set by `PUT` with an engineer
+session, replaced when `POST .../password` succeeds, removed by `DELETE` (with
+its `ID.console`), and
 returned by no route: not in `GET .../config` (only `password_stored`), nor in
 a project, a snapshot, an export (the unit's export does not hold it), an
 error, an event, an audit entry or a log line; `tests/devconf.rs` searches

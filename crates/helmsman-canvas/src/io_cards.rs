@@ -32,7 +32,7 @@ use helmsman_diagram::{Source, SourceKind};
 use crate::assign::Designation;
 use crate::editor::Chrome;
 use crate::glyphs::Icon;
-use crate::theme::{BODY, theme};
+use crate::theme::{BODY, SUBTEXT, theme};
 use crate::tips::Tip;
 
 /// What the tab leaves free at its right for the scroll bar, pt.
@@ -49,6 +49,22 @@ const TILE: f32 = 80.0;
 #[must_use]
 pub fn strip_width() -> f32 {
     3.0 * crate::glyphs::ROW * 0.85 + 2.0 * 2.0
+}
+
+fn strip_id() -> egui::Id {
+    egui::Id::NULL.with("io card open strip")
+}
+
+/// The room a name in an open card's head leaves to the glyph strip, which
+/// overlays its end: `room` less the strip, or `room` in a card at rest or
+/// outside any card. None in a tile: a wider pane adds columns to the grid
+/// and never widens a tile, so a tile's name cannot ask a snap for room.
+#[must_use]
+pub fn clear_of_strip(ui: &egui::Ui, room: f32) -> Option<f32> {
+    match ui.data(|d| d.get_temp::<f32>(strip_id())) {
+        Some(s) if s < 0.0 => None,
+        s => Some(room - s.unwrap_or(0.0)),
+    }
 }
 
 fn reserve_id() -> egui::Id {
@@ -183,12 +199,15 @@ pub fn state_glyph(
         Some(false) => off_color.gamma_multiply(0.35),
         _ => on_color,
     };
-    let r = crate::glyph_lib::show(ui, glyph, size, ink, crate::glyph_lib::tip(glyph));
-    if on == Some(true) {
-        ui.painter()
-            .circle_filled(r.rect.center(), size * 0.62, on_color.gamma_multiply(0.18));
-        crate::glyph_lib::paint(ui.painter(), r.rect, glyph, ink);
+    let (rect, r) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
+    if ui.is_rect_visible(rect) {
+        if on == Some(true) {
+            ui.painter()
+                .circle_filled(rect.center(), size * 0.62, on_color.gamma_multiply(0.18));
+        }
+        crate::glyph_lib::paint_state(ui.painter(), rect, glyph, ink, on);
     }
+    r.on_hover_text(crate::glyph_lib::tip(glyph));
 }
 
 /// A BOOL's icon as the control of an input: [`state_glyph`]'s look on a
@@ -215,7 +234,7 @@ pub fn state_button(
         ui.painter()
             .circle_filled(rect.center(), size * 0.62, on_color.gamma_multiply(0.18));
     }
-    crate::glyph_lib::paint(ui.painter(), rect, glyph, ink);
+    crate::glyph_lib::paint_state(ui.painter(), rect, glyph, ink, on);
     r
 }
 
@@ -277,7 +296,7 @@ fn chip(ui: &mut egui::Ui, text: String, fill: Color32, tip: String) {
 fn links_ui(ui: &mut egui::Ui, links: &Links) {
     let t = theme(ui);
     let word = |ui: &mut egui::Ui, w: &str, tip: &str| {
-        ui.label(RichText::new(w).size(BODY).color(t.muted))
+        ui.label(RichText::new(w).size(SUBTEXT).color(t.muted))
             .tip(tip.to_string());
     };
     match links {
@@ -397,6 +416,15 @@ pub fn show<R>(
         .inner_margin(Margin::same(margin));
     let out = frame.show(ui, |ui| {
         ui.set_width(inner);
+        // Negative marks a tile; the mark ends with the card.
+        let held = if row.tile {
+            -1.0
+        } else if row.open {
+            strip_width()
+        } else {
+            0.0
+        };
+        ui.data_mut(|d| d.insert_temp(strip_id(), held));
         if row.tile {
             // A snapshot: nothing grows under the pointer.
             let w = &mut ui.visuals_mut().widgets;
@@ -517,13 +545,13 @@ pub fn show<R>(
                 badge(ui, chrome, row);
             }
             if let Some((text, tip)) = &row.real {
-                let label = egui::Label::new(RichText::new(text).size(BODY).color(t.muted)).wrap();
+                let label = egui::Label::new(RichText::new(text).size(SUBTEXT).color(t.muted)).wrap();
                 let l = ui.add(label).tip(tip.clone());
                 chrome.hit(format!("wired {}", row.key), l.rect);
             }
             ui.horizontal_wrapped(|ui| links_ui(ui, &row.links));
             if !row.place.is_empty() {
-                ui.add(egui::Label::new(RichText::new(row.place).size(BODY).color(t.muted)).wrap())
+                ui.add(egui::Label::new(RichText::new(row.place).size(SUBTEXT).color(t.muted)).wrap())
                     .tip("Where the program's point is: the device and channel, or the simulation.");
             }
             ui.horizontal_wrapped(|ui| {
@@ -533,7 +561,7 @@ pub fn show<R>(
                         1 => "named once in the code".to_string(),
                         n => format!("named {n} times in the code"),
                     };
-                    ui.label(RichText::new(text).size(BODY).color(t.muted))
+                    ui.label(RichText::new(text).size(SUBTEXT).color(t.muted))
                         .tip("How often the program's code names it. The < > glyph steps through them in the open file.");
                 }
                 if row.simulate {
@@ -547,7 +575,11 @@ pub fn show<R>(
         }
         r
     });
+    ui.data_mut(|d| d.remove::<f32>(strip_id()));
     let rect = out.response.rect;
+    if row.tile {
+        crate::editor::snap_fixed(ui, rect);
+    }
     ui.data_mut(|d| d.insert_temp(id, rect));
     chrome.hit(format!("io card {name}"), rect);
     if sim {
@@ -615,7 +647,7 @@ fn designation_line(ui: &mut egui::Ui, chrome: &mut Chrome, row: &Row) {
         Some(Designation::Simulated) => badge(ui, chrome, row),
         Some(d @ Designation::Physical { .. }) => {
             let name = row.key.to_ascii_lowercase();
-            let text = RichText::new(d.label()).size(BODY).color(t.muted);
+            let text = RichText::new(d.label()).size(SUBTEXT).color(t.muted);
             let r = ui
                 .add(egui::Label::new(text).truncate().selectable(false))
                 .tip(format!("{name} is on {}.", d.label()));

@@ -405,7 +405,7 @@ impl DevicesUi {
         self.rename_plan = self
             .renaming
             .as_ref()
-            .map(|(old, new)| device_form::rename_plan(files, old, new.trim()));
+            .map(|(old, new)| device_form::rename_plan(files, old, &new.trim().replace(' ', "_")));
     }
 }
 

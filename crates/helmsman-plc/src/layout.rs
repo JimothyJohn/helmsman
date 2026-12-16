@@ -62,7 +62,10 @@ impl Layout {
                 let table =
                     SignalTable::with_points(&parsed.map, &parsed.safe, &mut |d, a| points.parse(d, a));
                 let table = match table {
-                    Ok(t) if errs.is_empty() => t,
+                    Ok(mut t) if errs.is_empty() => {
+                        t.set_show(&parsed.show);
+                        t
+                    }
                     Ok(_) => return Err(errs),
                     Err(e) => {
                         errs.extend(e.iter().map(|e| format!("io.map: {e}")));

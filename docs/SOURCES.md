@@ -1044,6 +1044,25 @@ into the code.
   entries rather than interpret them.
 - **How to cite:** `APPNOTE 6.3.10 §<n>`.
 
+### Regulation (EU) 2023/1230 on machinery, Annex III 1.1.9 and 1.2.1(a), (f), by the Commission's page and the findings that read the text (2026-11-23)
+
+- **Where:** the regulation's full text on EUR-Lex
+  (https://eur-lex.europa.eu/legal-content/EN/TXT/HTML/?uri=CELEX:32023R1230),
+  Annex III 1.1.9 (identification of, and protection against corruption of,
+  safety-critical software; the information available at all times in an
+  easily accessible form; evidence of interventions) and 1.2.1(f) (the
+  tracing log kept five years after an upload); Articles 20(9) and 25 and
+  Annex I Part A item 17 for where third-party assessment applies. The
+  application date is from the European Commission's machinery page
+  (https://single-market-economy.ec.europa.eu/sectors/mechanical-engineering/machinery_en),
+  which says 20 January 2027; the Official Journal text read 14 January 2027
+  before a corrigendum for a clerical error. Read by a Wayfinder research
+  run on 2026-11-23, not re-read by the author of docs/TRUST.md: the
+  clause wording there is that run's quotation. Confidence: medium.
+- **Leaned on by** docs/TRUST.md (what a box records against these two
+  clauses). Nothing in the code depends on it.
+- **How to cite:** `Reg. (EU) 2023/1230 Annex III 1.1.9`.
+
 ## Device sources
 
 ### supervictor (Nick's ESP32-POE-ISO fleet firmware) and ph-esp32-mac
@@ -1318,6 +1337,29 @@ into the code.
   real-time formats 0, 3 and 4 (its connection words are the E1213's, and
   `OpENer`'s code shows what each direction carries).
 - **How to cite:** `OpENer opener_sample_app.eds@0e1ab7e l.N`.
+
+### Web Speech API: on-device speech recognition (MDN, read 2026-12-12)
+
+- **What:** the browser API the Describe box's microphone uses. MDN,
+  "Using the Web Speech API", section "On-device speech recognition"
+  (developer.mozilla.org/en-US/docs/Web/API/Web_Speech_API/Using_the_Web_Speech_API):
+  `recognition.processLocally = true` demands recognition on the device;
+  the statics `SpeechRecognition.available({ langs, processLocally })`
+  (resolves `available`, `downloadable`, `downloading` or `unavailable`)
+  and `SpeechRecognition.install(...)` (resolves `true` or `false`); a
+  `start()` with `processLocally` and no installed pack fires `error`
+  with `service-not-allowed`; both statics are governed by the
+  `on-device-speech-recognition` Permissions-Policy, default `self`.
+  MDN, `SpeechRecognition`: "On some browsers ... speech recognition
+  uses a server-based recognition engine by default", which is why the
+  page never starts a recogniser without `processLocally`. Secondary: the
+  specification itself (the Web Speech API draft) was not read.
+- **Not established:** which browsers and versions ship it (MDN's
+  compatibility table was not read), and nothing here has been heard
+  through a real microphone yet (TODO.md `voice-dictation-first-listen`).
+- **Leaned on by:** `crates/helmsman-canvas/src/dictate.rs`.
+- **How to cite:** `MDN Using the Web Speech API, "On-device speech
+  recognition"`.
 
 ## Test corpora (fetched, not vendored)
 

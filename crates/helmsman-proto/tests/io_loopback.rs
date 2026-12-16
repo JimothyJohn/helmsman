@@ -18,7 +18,7 @@ use helmsman_proto::encap::{Command, Frame, HEADER_LEN, Header};
 use helmsman_proto::explicit;
 use helmsman_proto::identity::SocketAddress;
 use helmsman_proto::io::{self, Class1Body, ForwardClose, ForwardOpen, ForwardOpenReply, IoPacket};
-use helmsman_proto::scanner::{Error, IoConfig, IoConnection};
+use helmsman_proto::scanner::{Error, Input, IoConfig, IoConnection};
 use helmsman_proto::session::Session;
 
 const SESSION: u32 = 0x77;
@@ -225,6 +225,23 @@ fn spawn_target_with(refuse: Option<(u16, u16)>, elsewhere: bool) -> (Target, th
     )
 }
 
+/// Waits for `expected` to arrive as input. A wait that runs out fails the
+/// test saying it timed out, what each side did and the last input seen,
+/// so the failure shows which side went quiet.
+fn wait_for_echo(conn: &IoConnection, expected: &[u8], timeout: Duration) -> Input {
+    match conn.wait_for_input_eq(expected, timeout) {
+        Some(i) if i.data == expected => i,
+        _ => panic!(
+            "timed out after {timeout:?}: the input {expected:?} never arrived. \
+             Packets sent {}, received {}, ignored {}; last input seen {:?}",
+            conn.packets_sent(),
+            conn.packets_received(),
+            conn.packets_ignored(),
+            conn.latest_input().map(|i| i.data),
+        ),
+    }
+}
+
 #[test]
 fn exclusive_owner_round_trip_echoes_output_into_input() {
     let (t, handle) = spawn_target(None);
@@ -241,9 +258,7 @@ fn exclusive_owner_round_trip_echoes_output_into_input() {
     assert_eq!(first.data, vec![0, 0, 0, 0]);
 
     conn.set_output(&[9, 8, 7, 6]).unwrap();
-    let echoed = conn
-        .wait_for_input_eq(&[9, 8, 7, 6], Duration::from_secs(2))
-        .expect("no echo");
+    let echoed = wait_for_echo(&conn, &[9, 8, 7, 6], Duration::from_secs(2));
     assert_eq!(echoed.data, vec![9, 8, 7, 6]);
     assert!(conn.is_alive());
     assert!(conn.packets_sent() >= 2);
@@ -252,6 +267,34 @@ fn exclusive_owner_round_trip_echoes_output_into_input() {
 
     let close = conn.close(&mut s).unwrap();
     assert_eq!(close.originator_vendor_id, 0xFFFF);
+    s.close();
+    handle.join().unwrap();
+}
+
+/// The wait for an exact T->O payload that never arrives: the target echoes
+/// zeros, so `[9, 8, 7, 6]` cannot come. A timeout must not return the zeros
+/// as if they were the answer (a caller that checks only for `Some` would
+/// act on stale input).
+#[test]
+fn wait_for_input_eq_that_times_out_does_not_return_non_matching_input() {
+    let (t, handle) = spawn_target(None);
+    let mut s = Session::connect((Ipv4Addr::LOCALHOST, t.tcp_port), Duration::from_secs(2)).unwrap();
+    let sock = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let target = SocketAddrV4::new(Ipv4Addr::LOCALHOST, t.udp_port);
+    let cfg = IoConfig::exclusive_owner(151, 150, 100, DATA_LEN, DATA_LEN, Duration::from_millis(10));
+    let conn = IoConnection::open(&mut s, &sock, target, cfg).unwrap();
+    let first = conn
+        .wait_for_input(Duration::from_secs(2))
+        .expect("no T->O within 2s");
+    assert_eq!(first.data, vec![0, 0, 0, 0]);
+
+    let got = conn.wait_for_input_eq(&[9, 8, 7, 6], Duration::from_millis(300));
+    assert!(
+        got.as_ref().is_none_or(|i| i.data == [9, 8, 7, 6]),
+        "timed out waiting for [9, 8, 7, 6] but was handed {:?}",
+        got.map(|i| i.data)
+    );
+    conn.close(&mut s).unwrap();
     s.close();
     handle.join().unwrap();
 }
@@ -275,9 +318,7 @@ fn o_to_t_goes_to_the_port_the_reply_names() {
     );
 
     conn.set_output(&[4, 3, 2, 1]).unwrap();
-    let echoed = conn
-        .wait_for_input_eq(&[4, 3, 2, 1], Duration::from_secs(2))
-        .expect("no echo from the port the reply named");
+    let echoed = wait_for_echo(&conn, &[4, 3, 2, 1], Duration::from_secs(2));
     assert_eq!(echoed.data, vec![4, 3, 2, 1]);
     conn.close(&mut s).unwrap();
     s.close();

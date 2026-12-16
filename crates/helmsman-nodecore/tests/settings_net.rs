@@ -33,6 +33,7 @@ fn view() -> NodeView {
         seq: 0,
         at_ms: 0,
         uptime_ms: 0,
+        clock_offset_ms: None,
         heap_used: 0,
         heap_peak: 0,
         heap_size: 0,
@@ -47,6 +48,9 @@ fn view() -> NodeView {
         one_block: false,
         check: None,
         firmware: None,
+        keeps_stop: false,
+        stopped: None,
+        map_error: None,
     }
 }
 

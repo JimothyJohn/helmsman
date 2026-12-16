@@ -178,6 +178,16 @@ impl Bench {
 
     /// `links`: run device links, so a deploy may change the map.
     pub fn build(links: bool) -> Self {
+        Self::build_with(links, None)
+    }
+
+    /// A box whose device library is the index at `library` (no network
+    /// scan), as `--devices-index URL` runs it.
+    pub fn with_library(library: &str) -> Self {
+        Self::build_with(false, Some(library.to_string()))
+    }
+
+    fn build_with(links: bool, library: Option<String>) -> Self {
         let d = Defaults {
             period: Duration::from_millis(2),
             i: Window::new(0, 0),
@@ -284,6 +294,10 @@ impl Bench {
         let more = More {
             projects: Some(Projects::in_state_dir(&state).unwrap()),
             forces: Some(Arc::clone(&forces)),
+            discovery: helmsman_plc::api::discover::Discovery {
+                library,
+                ..helmsman_plc::api::discover::Discovery::default()
+            },
             ..More::default()
         };
         let api = Api::start_box(cfg, shared, Extras::default(), None, more).unwrap();
@@ -596,6 +610,10 @@ struct Harness {
     app: App,
     time: f64,
     shapes: Vec<egui::epaint::ClippedShape>,
+    /// How soon the last frame asked to be drawn again, unasked
+    /// (`Duration::MAX`): a real page draws nothing more until then, or
+    /// until an event comes.
+    repaint: Duration,
 }
 
 impl Harness {
@@ -613,6 +631,7 @@ impl Harness {
             app,
             time: 0.0,
             shapes: Vec::new(),
+            repaint: Duration::MAX,
         };
         h.frame(vec![]);
         h.frame(vec![]);
@@ -630,6 +649,10 @@ impl Harness {
         let Self { ctx, app, .. } = self;
         let mut out = ctx.run_ui(input, |ui| app.show(ui));
         out.textures_delta.clear();
+        self.repaint = out
+            .viewport_output
+            .get(&egui::ViewportId::ROOT)
+            .map_or(Duration::MAX, |v| v.repaint_delay);
         self.shapes = out.shapes;
     }
 
@@ -687,6 +710,7 @@ impl Harness {
         }
     }
 
+    #[track_caller]
     fn rect(&self, key: &str) -> Rect {
         self.app.chrome.rect(key).unwrap_or_else(|| {
             let keys: Vec<&String> = self.app.chrome.hits.iter().map(|(k, _)| k).collect();
@@ -694,6 +718,7 @@ impl Harness {
         })
     }
 
+    #[track_caller]
     fn press(&mut self, key: &str) {
         // File, Edit, View and Help are the submenus of the one menu.
         if key.starts_with("bar ") && key != "bar menu" {
@@ -710,6 +735,30 @@ impl Harness {
 
     fn bv(&mut self) -> &mut BoxView {
         self.app.boxv.as_mut().unwrap()
+    }
+
+    fn has(&self, key: &str) -> bool {
+        self.app.chrome.rect(key).is_some()
+    }
+
+    /// Applies the held change the one way the Describe row offers while
+    /// a deploy can follow: the green arrow at the row's right end. It
+    /// applies the change as a version in History and goes on to deploy
+    /// it (runs it in the page; on a box, opens "What changes on the
+    /// machine" once the save lands). The held change has no Apply tick
+    /// beside it then, and Send is not drawn with the arrow (docs/UI.md,
+    /// Nick 2026-12-05: "even having 2 to me is tacky").
+    #[track_caller]
+    fn apply_by_arrow(&mut self) {
+        assert!(
+            self.app.chrome.rect("agent apply").is_none(),
+            "no Apply tick while the arrow can apply"
+        );
+        assert!(
+            self.app.chrome.rect("agent send").is_none(),
+            "one button at the row's end: the arrow, not Send"
+        );
+        self.press("agent deploy");
     }
 
     /// What the page sent: a click queues, the next frame sends.
@@ -732,6 +781,15 @@ impl Harness {
 /// page is drawn by itself, so what the test set on it (a watched node)
 /// stays as it was.
 pub(crate) fn press_on_box(v: &mut BoxView, key: &str) {
+    on_box_page(v, key, true);
+}
+
+/// Whether `key` is drawn on the page `v` is, the Describe tab up.
+pub(crate) fn drawn_on_box(v: &mut BoxView, key: &str) -> bool {
+    on_box_page(v, key, false)
+}
+
+fn on_box_page(v: &mut BoxView, key: &str, press: bool) -> bool {
     let ctx = egui::Context::default();
     let mut chrome = crate::editor::Chrome::default();
     chrome.msgs = false;
@@ -775,6 +833,9 @@ pub(crate) fn press_on_box(v: &mut BoxView, key: &str) {
         }
     }
 
+    if !press {
+        return chrome.rect(key).is_some();
+    }
     let at = chrome
         .rect(key)
         .unwrap_or_else(|| {
@@ -800,11 +861,16 @@ pub(crate) fn press_on_box(v: &mut BoxView, key: &str) {
     ] {
         frame(v, &mut chrome, e);
     }
+    true
 }
 
 /// The answer is held on the box's page too (docs/UI.md "Show Changes"):
-/// nothing was sent to be written. Apply, as a person presses it; the
-/// PUT it queues goes with the next [`pump`].
+/// nothing was sent to be written. The green arrow by Send, as a person
+/// presses it: it applies the change, and the PUT it queues goes with the
+/// next [`pump`]; the deploy sheet waits for that save and a second press.
+/// While the arrow can apply there is no Apply tick (docs/UI.md, Nick
+/// 2026-12-05: "even having 2 to me is tacky").
+#[track_caller]
 pub(crate) fn apply_on_box(v: &mut BoxView) {
     assert!(
         v.instruct.pending.is_some(),
@@ -817,12 +883,26 @@ pub(crate) fn apply_on_box(v: &mut BoxView) {
         v.psent
     );
     let refusal = v.instruct.pending.as_ref().and_then(|p| p.summary.refusal());
-    press_on_box(v, "agent apply");
+    assert!(!drawn_on_box(v, "agent apply"), "no Apply tick beside the arrow");
+    assert!(!drawn_on_box(v, "agent send"), "the arrow, not Send");
+    press_on_box(v, "agent deploy");
     assert!(
         v.instruct.pending.is_none(),
         "Apply took the held change: {:?} {refusal:?}",
         v.instruct.outcome
     );
+}
+
+/// Apply by its tick, where the green arrow cannot apply and deploy the
+/// held change (a deploy under way): the tick shows with its why.
+#[track_caller]
+pub(crate) fn apply_by_tick_on_box(v: &mut BoxView) {
+    assert!(
+        v.instruct.pending.is_some(),
+        "a change is held: {:?}",
+        v.instruct.outcome
+    );
+    press_on_box(v, "agent apply");
 }
 
 // ---- the tests ----
@@ -2357,6 +2437,14 @@ fn the_agent_on_a_box_saves_a_checked_answer_with_its_history_and_undo_restores_
     );
     apply_on_box(&mut v);
     run(&b, &jar, &mut v, &ctx);
+    // The arrow saved the change and opened "What changes on the
+    // machine"; the engineer cancels it: saved, nothing deployed.
+    assert!(
+        drawn_on_box(&mut v, "deploy sheet"),
+        "the sheet is up after the save"
+    );
+    press_on_box(&mut v, "deploy sheet cancel");
+    assert!(!drawn_on_box(&mut v, "deploy sheet"), "Cancel shut the sheet");
     let o = v.instruct.outcome.clone().unwrap();
     assert_eq!(o.kind, Kind::Applied, "{o:?}");
     assert_eq!(o.status, "Updated main.st: 1 scenario passed, kept as a test.");
@@ -2593,6 +2681,69 @@ fn opening_another_project_ends_the_boxs_run_and_sends_no_retry() {
     assert!(o.status.contains("project changed"), "{}", o.status);
 }
 
+/// An answer that arrives after its project was deleted is not written
+/// ("The project is no longer open.") and leaves the tab ready: no longer
+/// working, never "stopped", and the next instruction, in another
+/// project, goes (Nick's review, 2026-11-29).
+#[test]
+fn an_answer_after_its_project_is_gone_leaves_the_tab_ready() {
+    use crate::box_agent::Incoming;
+    use crate::instruct_tests::{LAMP, st};
+    use serde_json::json;
+    let b = Bench::new();
+    let jar = Jar::default();
+    let ctx = egui::Context::default();
+    let mut v = page(&b, &jar, Some(("alice", ALICE)));
+    make(&b, &jar, &mut v.projects, "line", &[("main.st", LAMP)]);
+    v.projects.open_file("main.st");
+    v.instruct.draft = "comment it".into();
+    v.send_instruction(&ctx);
+    assert_eq!(v.chat_sent.len(), 1, "{:?}", v.instruct.outcome);
+    let seq = v.chat_sent[0].seq;
+    v.projects.delete("line");
+    for _ in 0..20 {
+        pump(&b, &jar, &mut v, &ctx, 1.0);
+        if v.psent.is_empty() {
+            break;
+        }
+    }
+    assert!(v.projects.open.is_none(), "line is gone");
+    let ev = |n: &str, d: Json| format!("event: {n}\ndata: {d}\n\n");
+    let body = [
+        ev("session", json!({"id": "s1"})),
+        ev("text", json!({ "delta": st(&crate::verify_tests::commented()) })),
+        ev("done", json!({"stop": "end_turn", "why": null})),
+    ]
+    .concat();
+    v.agent.apply(Incoming::Chunk { seq, text: body });
+    v.agent.apply(Incoming::End { seq });
+    v.tick(&ctx);
+    assert!(
+        !v.instruct.busy(),
+        "the tab is no longer working: {:?}",
+        v.instruct.outcome
+    );
+    let status = v
+        .instruct
+        .outcome
+        .as_ref()
+        .map(|o| o.status.clone())
+        .unwrap_or_default();
+    assert!(!status.contains("stopped"), "{status:?}");
+    make(&b, &jar, &mut v.projects, "second", &[("main.st", LAMP)]);
+    v.projects.open_file("main.st");
+    v.tick(&ctx);
+    v.instruct.draft = "comment it".into();
+    assert_eq!(v.instruct.refusal(), None, "the next instruction may go");
+    v.send_instruction(&ctx);
+    assert_eq!(
+        v.chat_sent.len(),
+        2,
+        "the next instruction went: {:?}",
+        v.instruct.outcome
+    );
+}
+
 /// A turn the box ended early (`budget`) with a whole-looking answer in
 /// it is cut off, not complete: nothing is written (review 2026-11-08).
 #[test]
@@ -2701,10 +2852,17 @@ fn an_engineer_stops_runs_and_restarts_the_box_program_from_the_monitor() {
         monitor_pump(&b, &jar, &mut h);
         run_of(&h) == Run::Stopped(Some("alice (engineer)".into()))
     });
+    // It says stopped, and nothing of the outputs, which the reply does
+    // not tell (card stop-press-page, 2026-11-30).
     let (msg, err) = h.bv().projects.notice.clone().unwrap();
-    assert!(!err && msg.contains("safe values"), "{msg}");
+    assert!(!err && msg.contains("stopped") && !msg.contains("safe"), "{msg}");
 
-    // The same button runs it again.
+    // The same button runs it again, once the Stop press is two seconds
+    // old (card stop-press-page).
+    let end = h.time + 2.2;
+    while h.time < end {
+        monitor_pump(&b, &jar, &mut h);
+    }
     h.press("run");
     let reqs = h.sent();
     assert_eq!(reqs.len(), 1, "{reqs:?}");
@@ -2796,7 +2954,9 @@ fn the_editor_has_the_box_run_stop_and_restart_for_an_engineer() {
         values(&b, h.app.boxv.as_mut().unwrap(), t);
         h.app.boxv.as_ref().unwrap().state.modules[0].state == "stopped"
     });
-    h.frame(vec![]);
+    // Run is back two seconds after the Stop press (card stop-press-page).
+    h.wait(2.2);
+    let _ = h.sent();
     h.press("run");
     let reqs = h.sent();
     assert_eq!(reqs[0].url, "/api/modules/conveyor/run", "{reqs:?}");
@@ -5269,6 +5429,809 @@ fn the_files_tab_names_the_box_and_has_only_my_files() {
     assert!(h.app.chrome.rect("project line").is_some(), "unfolded");
 }
 
+/// A zip of one project holding `files`, uploaded to the box as `name`.zip
+/// (the box refuses a lone unknown file name by design; a zip keeps it).
+fn upload_zip(b: &Bench, jar: &Jar, p: &mut BoxProjects, name: &str, files: &[(&str, &str)]) {
+    let zip = helmsman_project::Files(
+        files
+            .iter()
+            .map(|(f, t)| ((*f).to_string(), (*t).to_string()))
+            .collect(),
+    )
+    .to_zip()
+    .unwrap();
+    p.upload(&format!("{name}.zip"), zip, false);
+    settle(b, jar, p);
+    p.open_project(name);
+    settle(b, jar, p);
+    assert_eq!(
+        p.open.as_ref().map(|o| o.name.as_str()),
+        Some(name),
+        "{:?}",
+        p.notice
+    );
+}
+
+impl Harness {
+    /// The colour a text of exactly `text` was last drawn in.
+    fn colour_of(&self, text: &str) -> Option<egui::Color32> {
+        fn walk(shape: &egui::Shape, text: &str) -> Option<egui::Color32> {
+            match shape {
+                egui::Shape::Vec(v) => v.iter().find_map(|s| walk(s, text)),
+                egui::Shape::Text(t) if t.galley.job.text == text => {
+                    t.galley.job.sections.first().map(|s| s.format.color)
+                }
+                _ => None,
+            }
+        }
+        self.shapes.iter().find_map(|c| walk(&c.shape, text))
+    }
+
+    /// Rest the pointer on `key` long enough for its tooltip.
+    fn hover(&mut self, key: &str) {
+        let at = self.rect(key).center();
+        self.frame(vec![Event::PointerMoved(at)]);
+        self.wait(1.5);
+    }
+}
+
+/// A file Helmsman does not use is listed greyed with its tooltip,
+/// and can be neither opened nor edited; ordinary files beside it still
+/// open; the panels keep their width, even with a 64-char name.
+#[test]
+fn a_kept_file_is_listed_greyed_and_shut_in_the_files_tab() {
+    let long = format!("{}.json", "k".repeat(59));
+    assert_eq!(long.len(), 64);
+    assert!(helmsman_project::kept_name("pump-curves.json"));
+    assert!(helmsman_project::kept_name(&long));
+    let b = Bench::new();
+    let jar = Jar::default();
+    let mut v = page(&b, &jar, Some(("alice", ALICE)));
+    upload_zip(
+        &b,
+        &jar,
+        &mut v.projects,
+        "line",
+        &[("main.st", MAIN), ("pump-curves.json", "{}"), (&long, "{}")],
+    );
+    let listed = b.json("/api/projects/line");
+    assert!(
+        listed["files"].to_string().contains("pump-curves.json"),
+        "{listed}"
+    );
+    let session = v.session.clone();
+    let mut h = Harness::new(v, session);
+    h.app.chrome.show_files();
+    h.wait(0.3);
+    let left = h.rect("left");
+    let current = |h: &mut Harness| h.bv().projects.open.as_ref().unwrap().current.clone();
+    assert_eq!(current(&mut h).as_deref(), Some("main.st"));
+
+    // Listed, greyed, with the tooltip.
+    assert!(h.app.chrome.rect("file pump-curves.json").is_some());
+    assert!(h.app.chrome.rect(&format!("file {long}")).is_some());
+    let grey = h.colour_of("pump-curves.json").expect("drawn");
+    assert!(
+        [
+            crate::theme::Theme::dark().muted,
+            crate::theme::Theme::light().muted
+        ]
+        .contains(&grey),
+        "{grey:?}"
+    );
+    let ordinary = h.colour_of("main.st").expect("main.st drawn");
+    assert_ne!(ordinary, grey, "an ordinary file is not drawn muted");
+    h.hover("file pump-curves.json");
+    let shown = texts(&h);
+    assert!(
+        shown.iter().any(|t| {
+            let t = t.to_lowercase();
+            t.contains("does not use") || t.contains("not used")
+        }),
+        "the tooltip is shown: {shown:?}"
+    );
+
+    // Neither a click nor a double click opens it.
+    h.press("file pump-curves.json");
+    h.wait(0.3);
+    assert_eq!(current(&mut h).as_deref(), Some("main.st"), "click");
+    h.press("file pump-curves.json");
+    h.press("file pump-curves.json");
+    h.wait(0.3);
+    assert_eq!(current(&mut h).as_deref(), Some("main.st"), "double click");
+    h.bv().projects.open_file("pump-curves.json");
+    assert_eq!(current(&mut h).as_deref(), Some("main.st"), "open_file");
+
+    // Ordinary files still open and stay selectable.
+    h.press("file main.st");
+    h.wait(0.3);
+    assert_eq!(current(&mut h).as_deref(), Some("main.st"));
+
+    // The panel keeps its width, long name included.
+    let grew = left.right() - h.rect("left").right();
+    assert!(grew.abs() <= 8.0, "{grew}");
+}
+
+/// A project whose only file is a kept one never makes it current.
+#[test]
+fn a_project_of_only_a_kept_file_never_opens_it() {
+    let b = Bench::new();
+    let jar = Jar::default();
+    let mut v = page(&b, &jar, Some(("alice", ALICE)));
+    upload_zip(&b, &jar, &mut v.projects, "only", &[("pump-curves.json", "{}")]);
+    let p = &mut v.projects;
+    assert!(
+        files(p).contains(&"pump-curves.json".to_string()),
+        "{:?}",
+        files(p)
+    );
+    assert_eq!(p.open.as_ref().unwrap().current, None);
+    p.open_file("pump-curves.json");
+    assert_eq!(p.open.as_ref().unwrap().current, None);
+    assert!(p.current().is_none());
+}
+
+/// Kept files of every shape the box accepts: a dotted name that looks
+/// like a program's backup, one with no extension, one that starts like a
+/// device name, and the longest name the box takes. Each body is a marker
+/// that must never show on the page.
+const KEPT: [(&str, &str); 5] = [
+    ("pump-curves.json", "KEPT-BODY-pump"),
+    ("main.st.bak", "KEPT-BODY-bak"),
+    ("Makefile", "KEPT-BODY-make"),
+    ("con-1.json", "KEPT-BODY-con"),
+    (
+        "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk.json",
+        "KEPT-BODY-long",
+    ),
+];
+
+/// Every text the last frame drew.
+fn texts(h: &Harness) -> Vec<String> {
+    fn walk(shape: &egui::Shape, out: &mut Vec<String>) {
+        match shape {
+            egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+            egui::Shape::Text(t) => out.push(t.galley.job.text.clone()),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    h.shapes.iter().for_each(|c| walk(&c.shape, &mut out));
+    out
+}
+
+/// A box project holding `main.st`, `extra.st`, `io.map` and every [`KEPT`] file,
+/// on the Files tab of an engineer's page.
+fn kept_page(b: &Bench, jar: &Jar) -> Harness {
+    let mut v = page(b, jar, Some(("alice", ALICE)));
+    let mut with = vec![("main.st", MAIN), ("extra.st", BLOCKS), ("io.map", MAP)];
+    with.extend(KEPT);
+    upload_zip(b, jar, &mut v.projects, "line", &with);
+    let on_box = b.json("/api/projects/line")["files"].to_string();
+    for (f, _) in KEPT {
+        assert!(
+            on_box.contains(&format!("\"{f}\"")),
+            "the box keeps {f}: {on_box}"
+        );
+    }
+    let session = v.session.clone();
+    let mut h = Harness::new(v, session);
+    h.app.chrome.show_files();
+    h.wait(0.3);
+    h
+}
+
+/// What a user sees of several kept files: each is a row of the open
+/// project, drawn muted, whose right-click menu offers Delete alone, and a
+/// click or a double
+/// click shows none of its text; the project's programs beside them are
+/// drawn as usual, open with a click, save and deploy, and every kept file
+/// is on the box byte for byte afterwards.
+#[test]
+fn several_kept_files_are_muted_rows_and_the_programs_beside_them_still_open_save_and_deploy() {
+    let b = Bench::new();
+    let jar = Jar::default();
+    let mut h = kept_page(&b, &jar);
+    let muted = [
+        crate::theme::Theme::dark().muted,
+        crate::theme::Theme::light().muted,
+    ];
+    let current = |h: &mut Harness| h.bv().projects.open.as_ref().unwrap().current.clone();
+    for st in ["main.st", "extra.st"] {
+        assert!(h.app.chrome.rect(&format!("file {st}")).is_some(), "{st} listed");
+        let c = h.colour_of(st).expect("drawn");
+        assert!(
+            !muted.contains(&c),
+            "{st} is drawn as a program, not muted: {c:?}"
+        );
+    }
+    for (f, body) in KEPT {
+        let row = format!("file {f}");
+        assert!(h.app.chrome.rect(&row).is_some(), "{f} listed");
+        let c = h.colour_of(f).expect("drawn");
+        assert!(muted.contains(&c), "{f} is drawn muted: {c:?}");
+        // The right-click menu holds Delete alone: nothing to open, copy,
+        // rename, duplicate or deploy (Nick, round 2).
+        h.right_click(h.rect(&row).center());
+        let menu: Vec<String> = h
+            .app
+            .chrome
+            .hits
+            .iter()
+            .map(|(k, _)| k.clone())
+            .filter(|k| k.starts_with("menu "))
+            .collect();
+        assert_eq!(menu, ["menu delete"], "{f}: the menu on a kept row");
+        h.key(egui::Key::Escape);
+        h.wait(0.2);
+        // A click and a double click open nothing and show none of it.
+        h.press(&row);
+        h.press(&row);
+        h.wait(0.3);
+        assert_eq!(current(&mut h).as_deref(), Some("main.st"), "{f}");
+        assert!(!h.drew(body), "{f}: its text is on the page");
+        h.app.chrome.show_files();
+        h.wait(0.3);
+    }
+
+    // The programs beside them open and stay editable.
+    h.press("file extra.st");
+    h.wait(0.3);
+    assert_eq!(current(&mut h).as_deref(), Some("extra.st"));
+    h.press("file main.st");
+    h.wait(0.3);
+    assert_eq!(current(&mut h).as_deref(), Some("main.st"));
+    let edited = format!("{MAIN}(* edited beside kept files *)\n");
+    let p = &mut h.bv().projects;
+    p.current_mut().unwrap().text = edited.clone();
+    p.save();
+    settle(&b, &jar, p);
+    assert!(!p.dirty(), "{:?}", p.notice);
+    p.deploy();
+    settle(&b, &jar, p);
+    assert!(
+        matches!(p.deploy, Deploy::Done(_)),
+        "a project with kept files deploys: {:?} {:?}",
+        p.deploy,
+        p.diags
+    );
+    assert_eq!(
+        b.json("/api/projects/line/files/main.st")["text"],
+        edited.as_str()
+    );
+    for (f, body) in KEPT {
+        let got = b.json(&format!("/api/projects/line/files/{f}"));
+        assert_eq!(got["text"], body, "{f} unchanged on the box: {got}");
+    }
+}
+
+/// The Delete key deletes the row last clicked (docs/UI.md, the Files
+/// tab). After a click on a kept row it deletes nothing: not another file,
+/// not the whole project, and not the kept file (a kept file goes only by
+/// its menu's Delete; Nick, round 2).
+#[test]
+fn the_delete_key_after_a_click_on_a_kept_row_asks_to_delete_nothing_else() {
+    let b = Bench::new();
+    let jar = Jar::default();
+    let mut h = kept_page(&b, &jar);
+    let allowed = |c: &Option<Act>| c.is_none();
+    // A program clicked first, then the kept row.
+    h.press("file extra.st");
+    h.press("file pump-curves.json");
+    h.wait(0.2);
+    h.key(egui::Key::Delete);
+    let asked = h.bv().files_ui.confirm.clone();
+    assert!(
+        allowed(&asked),
+        "clicked pump-curves.json, pressed Delete, asked: {asked:?}"
+    );
+    h.bv().files_ui.confirm = None;
+    h.key(egui::Key::Escape);
+    h.wait(0.2);
+
+    // The kept row the only click on a fresh page.
+    let b = Bench::new();
+    let jar = Jar::default();
+    let mut h = kept_page(&b, &jar);
+    h.press("file pump-curves.json");
+    h.wait(0.2);
+    h.key(egui::Key::Delete);
+    let asked = h.bv().files_ui.confirm.clone();
+    assert!(
+        allowed(&asked),
+        "clicked pump-curves.json, pressed Delete, asked: {asked:?}"
+    );
+    // Whatever was asked, the program files are all still on the box.
+    let on_box = b.json("/api/projects/line")["files"].to_string();
+    assert!(
+        on_box.contains("\"main.st\"") && on_box.contains("\"extra.st\""),
+        "{on_box}"
+    );
+}
+
+/// The Files pane keeps its default width with kept files listed, the
+/// longest name included: the same as for a project of programs only, and
+/// at `LEFT_W` (CLAUDE.md: new panel content is tested at the panel's
+/// default width).
+#[test]
+fn kept_rows_leave_the_files_pane_at_its_default_width() {
+    let b = Bench::new();
+    let jar = Jar::default();
+    let mut v = page(&b, &jar, Some(("alice", ALICE)));
+    upload_zip(
+        &b,
+        &jar,
+        &mut v.projects,
+        "plain",
+        &[("main.st", MAIN), ("extra.st", BLOCKS), ("io.map", MAP)],
+    );
+    let session = v.session.clone();
+    let mut h = Harness::new(v, session);
+    h.app.chrome.show_files();
+    h.wait(0.3);
+    let plain = h.rect("left");
+    let plain_diagram = h.app.chrome.diagram.left();
+
+    let mut h = kept_page(&b, &jar);
+    let kept = h.rect("left");
+    let grew = kept.right() - plain.right();
+    assert!(grew.abs() <= 8.0, "kept rows moved the pane edge {grew} pt");
+    let left = h.app.chrome.diagram.left();
+    assert!(
+        (left - crate::editor::LEFT_W).abs() <= 16.0 && (left - plain_diagram).abs() <= 8.0,
+        "the pane at its default width {}: {left} (programs only: {plain_diagram})",
+        crate::editor::LEFT_W
+    );
+    // Its tooltip up, the pane still holds.
+    h.hover(&format!("file {}", KEPT[4].0));
+    let grew = h.rect("left").right() - plain.right();
+    assert!(grew.abs() <= 8.0, "the tooltip moved the pane edge {grew} pt");
+    // And with its menu open.
+    h.right_click(h.rect(&format!("file {}", KEPT[4].0)).center());
+    h.wait(0.3);
+    assert!(h.app.chrome.rect("menu delete").is_some(), "the menu is up");
+    let grew = h.rect("left").right() - plain.right();
+    assert!(grew.abs() <= 8.0, "the menu moved the pane edge {grew} pt");
+    let left = h.app.chrome.diagram.left();
+    assert!(
+        (left - crate::editor::LEFT_W).abs() <= 16.0 && (left - plain_diagram).abs() <= 8.0,
+        "with the menu up the pane is {left} (default {})",
+        crate::editor::LEFT_W
+    );
+}
+
+/// The tooltip of a kept row is what a plant engineer reads (CLAUDE.md
+/// Voice, "Errors a user meets"): it says in plain words that Helmsman does
+/// not use the file, that it stays with the project and is never built or
+/// run, that it cannot be opened or edited here and that a right-click
+/// deletes it, with no developer words and no talk of a release.
+#[test]
+fn a_kept_rows_tooltip_says_in_plain_words_it_is_not_used_and_cannot_be_opened() {
+    let b = Bench::new();
+    let jar = Jar::default();
+    let mut h = kept_page(&b, &jar);
+    h.wait(1.5);
+    let before = texts(&h);
+    h.hover("file pump-curves.json");
+    let tip: Vec<String> = texts(&h).into_iter().filter(|t| !before.contains(t)).collect();
+    let all = tip.join(" ");
+    let low = all.to_lowercase();
+    assert!(
+        low.contains("does not use") || low.contains("doesn't use") || low.contains("not used"),
+        "says Helmsman does not use it: {tip:?}"
+    );
+    assert!(
+        low.contains("stays with the project") || low.contains("kept with the project"),
+        "says it stays with the project: {tip:?}"
+    );
+    assert!(
+        low.contains("never built") && low.contains("run"),
+        "says it is never built or run: {tip:?}"
+    );
+    assert!(
+        (low.contains("cannot be opened") || low.contains("can't be opened")) && low.contains("edited"),
+        "says it cannot be opened or edited: {tip:?}"
+    );
+    assert!(
+        low.contains("right-click") && low.contains("delete"),
+        "says a right-click deletes it: {tip:?}"
+    );
+    assert!(!low.contains("this release"), "no release talk: {tip:?}");
+    for jargon in [
+        "kept_name",
+        "api",
+        "json",
+        "http",
+        "crate",
+        "rust",
+        "agent",
+        "buffer",
+        "schema",
+        "parse",
+        "unknown",
+        "error",
+        "null",
+        "none",
+    ] {
+        assert!(
+            !low.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                .any(|w| w == jargon),
+            "{jargon:?} in the tooltip: {all}"
+        );
+    }
+    assert!(all.len() <= 160, "a short line: {} chars: {all}", all.len());
+}
+
+/// The kept file that sorts first in [`deleted_on_screen`]'s project.
+const README: (&str, &str) = ("README.md", "KEPT-README-BODY\n");
+
+/// A PROGRAM that builds on its own, so a project keeps building whichever
+/// other file is deleted beside it ([`MAIN`] needs [`BLOCKS`]).
+const SOLO: &str = "\
+PROGRAM conveyor
+VAR_INPUT
+  start : BOOL;
+END_VAR
+VAR_OUTPUT
+  lamp : BOOL;
+END_VAR
+lamp := start;
+END_PROGRAM
+";
+
+/// A source file with no PROGRAM in it, used by nothing.
+const HELPER: &str = "FUNCTION twice : INT\nVAR_INPUT\n  n : INT;\nEND_VAR\ntwice := n * 2;\nEND_FUNCTION\n";
+
+/// The file shown after `victim` is opened in a project of `files` (with
+/// [`README`] beside them) and deleted on screen, by its menu or (`key`)
+/// the Delete key, confirmed; the page left on the Code tab with one
+/// letter typed into its editor, then saved and deployed. Every kept file
+/// is checked untouched along the way. `builds`: the files left hold a
+/// PROGRAM, so the deploy goes through; without one it is refused, as any
+/// project with nothing to run is, and the kept file is still untouched.
+fn deleted_on_screen(files: &[(&str, &str)], victim: &str, key: bool, builds: bool) -> Option<String> {
+    let b = Bench::new();
+    let jar = Jar::default();
+    let mut v = page(&b, &jar, Some(("alice", ALICE)));
+    let mut with = vec![README];
+    with.extend_from_slice(files);
+    upload_zip(&b, &jar, &mut v.projects, "line", &with);
+    let session = v.session.clone();
+    let mut h = Harness::new(v, session);
+    h.app.chrome.show_files();
+    h.wait(0.3);
+    let current = |h: &mut Harness| h.bv().projects.open.as_ref().unwrap().current.clone();
+    let row = format!("file {victim}");
+    h.press(&row);
+    h.wait(0.3);
+    assert_eq!(current(&mut h).as_deref(), Some(victim), "{victim} opened");
+    if key {
+        h.key(egui::Key::Delete);
+    } else {
+        h.right_click(h.rect(&row).center());
+        h.press("menu delete");
+    }
+    // The question settles by the click on its second frame.
+    h.wait(0.2);
+    assert_eq!(
+        h.bv().files_ui.confirm,
+        Some(Act::DeleteFile(victim.into())),
+        "asked to delete {victim}"
+    );
+    h.press("confirm yes");
+    let mut seen = settle_box(&b, &jar, &mut h);
+    h.wait(0.3);
+    seen.extend(settle_box(&b, &jar, &mut h));
+    let on_box = b.json("/api/projects/line")["files"].to_string();
+    let calls: Vec<String> = seen.iter().map(|q| format!("{} {}", q.method, q.url)).collect();
+    assert!(
+        !on_box.contains(&format!("\"{victim}\"")),
+        "{victim} still on the box after the delete was confirmed: {on_box}\nsent: {calls:?}\nnotice: {:?}",
+        h.bv().projects.notice
+    );
+    let shown = current(&mut h);
+    assert_ne!(
+        shown.as_deref(),
+        Some(README.0),
+        "deleting {victim} put the kept file in the editor"
+    );
+    assert!(!h.drew(README.1.trim()), "the kept file's text is on the page");
+
+    // Typing in the Code tab changes no kept file.
+    h.app.chrome.show_code();
+    h.wait(0.5);
+    if let Some(ed) = h.app.chrome.rect("st editor") {
+        h.click(ed.left_top() + Vec2::new(60.0, 6.0));
+        h.frame(vec![Event::Text("x".into())]);
+        h.wait(0.2);
+    }
+    let p = &mut h.bv().projects;
+    if let Some(buf) = p.open.as_ref().unwrap().bufs.get(README.0) {
+        assert_eq!(buf.text, README.1, "typing reached the kept file");
+        assert!(!buf.dirty(), "an edit is pending on the kept file");
+    }
+
+    // Save and Deploy still go through; the kept file is byte for byte.
+    p.save();
+    settle(&b, &jar, p);
+    let notice = p.notice.clone();
+    assert!(
+        !notice.as_ref().is_some_and(|(t, _)| t.contains("was not saved")),
+        "{notice:?}"
+    );
+    p.deploy();
+    settle(&b, &jar, p);
+    assert_eq!(
+        matches!(p.deploy, Deploy::Done(_)),
+        builds,
+        "a deploy after the delete: {:?} {:?} {notice:?}",
+        p.deploy,
+        p.diags
+    );
+    assert_eq!(
+        b.json(&format!("/api/projects/line/files/{}", README.0))["text"],
+        README.1,
+        "the kept file on the box is what was uploaded"
+    );
+    shown
+}
+
+/// Deleting the file on screen shows the program `main.st` next, never
+/// the kept `README.md` that sorts before it (reviewer, round 2), by the
+/// menu and by the Delete key alike.
+#[test]
+fn deleting_the_shown_file_never_puts_a_kept_file_in_the_editor() {
+    let line = [("io.map", MAP), ("main.st", SOLO), ("extra.st", HELPER)];
+    for key in [false, true] {
+        let shown = deleted_on_screen(&line, "extra.st", key, true);
+        assert_eq!(shown.as_deref(), Some("main.st"), "Delete key: {key}");
+    }
+}
+
+/// With `main.st` deleted, the next program is shown; with no program
+/// left, the non-kept `io.map`; never the kept `README.md`.
+#[test]
+fn deleting_the_shown_file_picks_a_program_then_a_plain_file_never_a_kept_one() {
+    let line = [("io.map", MAP), ("main.st", HELPER), ("extra.st", SOLO)];
+    let shown = deleted_on_screen(&line, "main.st", false, true);
+    assert_eq!(shown.as_deref(), Some("extra.st"), "another program");
+    let left = [("io.map", MAP), ("extra.st", SOLO)];
+    let shown = deleted_on_screen(&left, "extra.st", true, false);
+    assert_eq!(shown.as_deref(), Some("io.map"), "the plain file left");
+}
+
+/// The box's version of each file of `project`, by name, as its file
+/// list reports them.
+fn version_on_box(b: &Bench, project: &str) -> impl Fn(&str) -> String {
+    let files = b.json(&format!("/api/projects/{project}"))["files"].clone();
+    move |name: &str| {
+        files
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["name"] == name)
+            .unwrap_or_else(|| panic!("{name} on the box: {files}"))["version"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    }
+}
+
+/// A desk an earlier page left on the box naming a kept file (open on it,
+/// with a draft of it) is taken without bringing that draft back: no edit
+/// is pending on the kept file, Save warns of nothing unsaved, Deploy
+/// succeeds and the kept file on the box is unchanged. The draft of the
+/// program beside it comes back as before.
+#[test]
+fn a_desk_naming_a_kept_file_restores_no_edit_on_it() {
+    use crate::box_projects::PCall;
+    let b = Bench::new();
+    let ctx = egui::Context::default();
+    let jar = Jar::default();
+    let mut setup = page(&b, &jar, Some(("alice", ALICE)));
+    upload_zip(
+        &b,
+        &jar,
+        &mut setup.projects,
+        "line",
+        &[README, ("io.map", MAP), ("main.st", SOLO)],
+    );
+    drop(setup);
+    // A draft carries the box's version of the file it was made against
+    // (desk::Draft), as the page that wrote it had read them.
+    let version = version_on_box(&b, "line");
+    let edited = format!("{SOLO}(* alice's draft *)\n");
+    let desk = serde_json::json!({
+        "saved_at": 5,
+        "project": "line",
+        "file": README.0,
+        "drafts": { "line": {
+            README.0: {
+                "text": "a stale draft of the kept file\n",
+                "version": version(README.0),
+            },
+            "main.st": { "text": edited, "version": version("main.st") },
+        } },
+        "agent": "",
+    });
+    let ans = b.send(
+        &jar,
+        &PReq {
+            call: PCall::SaveDesk,
+            method: "PUT",
+            url: "/api/desk".into(),
+            body: Some(desk.to_string().into_bytes()),
+            ctype: "application/json",
+        },
+    );
+    assert!(ans.status < 300, "{}", ans.body);
+
+    let mut v = page(&b, &jar, Some(("alice", ALICE)));
+    let mut now = 0.0;
+    for _ in 0..12 {
+        now += 1.5;
+        pump(&b, &jar, &mut v, &ctx, now);
+    }
+    let p = &mut v.projects;
+    settle(&b, &jar, p);
+    let o = p.open.as_ref().expect("the desk's project is open");
+    assert_eq!(o.name, "line");
+    assert_eq!(
+        o.bufs.get("main.st").map(|f| f.text.as_str()),
+        Some(edited.as_str()),
+        "the program's draft is back (the desk was read)"
+    );
+    assert_ne!(o.current.as_deref(), Some(README.0), "the kept file is not shown");
+    if let Some(buf) = o.bufs.get(README.0) {
+        assert_eq!(buf.text, README.1, "the stale draft came back");
+        assert!(!buf.dirty(), "an edit is pending on the kept file");
+    }
+    p.save();
+    settle(&b, &jar, p);
+    let notice = p.notice.clone();
+    assert!(
+        !notice.as_ref().is_some_and(|(t, _)| t.contains("was not saved")),
+        "{notice:?}"
+    );
+    p.deploy();
+    settle(&b, &jar, p);
+    assert!(
+        matches!(p.deploy, Deploy::Done(_)),
+        "{:?} {:?} {notice:?}",
+        p.deploy,
+        p.diags
+    );
+    assert_eq!(
+        b.json(&format!("/api/projects/line/files/{}", README.0))["text"],
+        README.1
+    );
+    assert_eq!(
+        b.json("/api/projects/line/files/main.st")["text"],
+        edited.as_str()
+    );
+}
+
+/// The same desk restored on a page directly, as
+/// `restored_edits_for_files_and_projects_that_are_gone_are_dropped` does.
+#[test]
+fn a_restored_draft_of_a_kept_file_is_not_brought_back() {
+    use crate::box_projects::Restore;
+    use crate::desk::Draft;
+    let b = Bench::new();
+    let jar = Jar::default();
+    let mut v = page(&b, &jar, Some(("alice", ALICE)));
+    let p = &mut v.projects;
+    upload_zip(&b, &jar, p, "line", &[README, ("io.map", MAP), ("main.st", SOLO)]);
+    let version = version_on_box(&b, "line");
+    let draft = |text: &str| Draft {
+        text: text.into(),
+        version: Some(version(README.0)),
+    };
+    p.adopt(Restore {
+        project: Some("line".into()),
+        file: Some(("line".into(), README.0.into())),
+        drafts: BTreeMap::from([(
+            "line".to_string(),
+            BTreeMap::from([(README.0.to_string(), draft("a stale draft of the kept file\n"))]),
+        )]),
+    });
+    settle(&b, &jar, p);
+    let o = p.open.as_ref().unwrap();
+    assert_ne!(o.current.as_deref(), Some(README.0), "the kept file is not shown");
+    if let Some(buf) = o.bufs.get(README.0) {
+        assert_eq!(buf.text, README.1, "the stale draft came back");
+    }
+    assert!(!p.dirty(), "an edit is pending");
+    p.save();
+    settle(&b, &jar, p);
+    let notice = p.notice.clone();
+    assert!(
+        !notice.as_ref().is_some_and(|(t, _)| t.contains("was not saved")),
+        "{notice:?}"
+    );
+    p.deploy();
+    settle(&b, &jar, p);
+    assert!(
+        matches!(p.deploy, Deploy::Done(_)),
+        "{:?} {:?}",
+        p.deploy,
+        p.diags
+    );
+    assert_eq!(
+        b.json(&format!("/api/projects/line/files/{}", README.0))["text"],
+        README.1
+    );
+}
+
+/// A kept row's right-click menu has one entry, Delete (Nick's decision,
+/// round 2: a stray `main.st.bak` could always be deleted from the page).
+/// It asks as deleting any file does, and on Yes that file goes from the
+/// box and the list; every other file stays byte for byte.
+#[test]
+fn a_kept_rows_menu_deletes_that_file_after_asking_and_nothing_else() {
+    let b = Bench::new();
+    let jar = Jar::default();
+    let mut h = kept_page(&b, &jar);
+    let before: Vec<(String, Json)> = ["main.st", "extra.st", "io.map"]
+        .into_iter()
+        .chain(KEPT.iter().map(|(f, _)| *f))
+        .map(|f| {
+            (
+                f.to_string(),
+                b.json(&format!("/api/projects/line/files/{f}"))["text"].clone(),
+            )
+        })
+        .collect();
+    let gone = "main.st.bak";
+    h.right_click(h.rect(&format!("file {gone}")).center());
+    assert!(h.app.chrome.rect("menu delete").is_some(), "a Delete entry");
+    h.press("menu delete");
+    // The question settles by the click on its second frame.
+    h.wait(0.2);
+    assert_eq!(
+        h.bv().files_ui.confirm,
+        Some(Act::DeleteFile(gone.into())),
+        "asked first"
+    );
+    assert!(
+        h.app.chrome.rect("confirm yes").is_some(),
+        "the question is on screen"
+    );
+    h.press("confirm yes");
+    settle_box(&b, &jar, &mut h);
+    h.wait(0.3);
+    settle_box(&b, &jar, &mut h);
+    let on_box = b.json("/api/projects/line")["files"].to_string();
+    assert!(
+        !on_box.contains(&format!("\"{gone}\"")),
+        "gone from the box: {on_box}"
+    );
+    assert!(
+        h.app.chrome.rect(&format!("file {gone}")).is_none(),
+        "gone from the list"
+    );
+    assert_eq!(
+        h.bv().projects.open.as_ref().unwrap().current.as_deref(),
+        Some("main.st")
+    );
+    for (f, text) in before.into_iter().filter(|(f, _)| f != gone) {
+        let now = b.json(&format!("/api/projects/line/files/{f}"))["text"].clone();
+        assert_eq!(now, text, "{f} changed");
+        assert!(h.app.chrome.rect(&format!("file {f}")).is_some(), "{f} listed");
+    }
+
+    // No: nothing goes.
+    let other = "pump-curves.json";
+    h.right_click(h.rect(&format!("file {other}")).center());
+    h.press("menu delete");
+    h.press("confirm no");
+    let reqs = h.sent();
+    deliver(&b, &jar, &mut h.bv().projects, reqs);
+    h.wait(0.3);
+    let on_box = b.json("/api/projects/line")["files"].to_string();
+    assert!(on_box.contains(&format!("\"{other}\"")), "{on_box}");
+}
+
 /// A value set by hand on a box's diagram is saved on the box in its file
 /// with a History entry, and Undo restores the file (`crate::by_hand`).
 #[test]
@@ -5524,9 +6487,12 @@ fn the_agent_tab_deploys_and_pulses_while_a_change_is_not_running() {
     r.token_held = true;
     r.remote = Some("http://10.0.0.41:8088".into());
     h.wait(0.3);
+    // What runs is unchanged: the row's one button is Send, and re-deploy
+    // is the Code header's Deploy (docs/UI.md, Nick 2026-12-05: "even
+    // having 2 to me is tacky").
     assert!(
-        h.app.chrome.rect("agent deploy").is_some(),
-        "Deploy is on the Agent tab"
+        h.has("agent send") && !h.has("agent deploy"),
+        "nothing waits: Send, no arrow"
     );
     assert!(!h.bv().agent_pending, "nothing waits: no pulse");
     h.bv().projects.module.as_mut().unwrap().text = SRC.replace("slew := 0;", "slew := 500;");
@@ -5555,6 +6521,10 @@ fn the_agent_tab_deploys_and_pulses_while_a_change_is_not_running() {
     h.bv().log_agent();
     h.wait(0.1);
     assert!(h.bv().agent_pending, "the Agent's change waits: Deploy pulses");
+    assert!(
+        h.has("agent deploy") && !h.has("agent send"),
+        "an applied change waits: the arrow, not Send"
+    );
     assert!(h.app.chrome.rect("agent deploy pending").is_none(), "no label");
     assert!(!h.drew("is not running yet"), "no label");
     // Deploy sits at the tab's right edge: by the ribbon that holds the
@@ -5705,9 +6675,156 @@ fn on_a_skippers_page_the_agent_gets_its_io_list() {
     assert!(first.contains("names of at most 32 characters"), "{first}");
 }
 
-/// The Skipper's list as its `GET /api/io_map` gives it.
-const SKIPPER_LIST: &str =
-    "device drive enip-io 192.168.33.1 config=1\nin  start bool drive in:0.0\nout lamp bool drive out:0.0\n";
+/// Round 4 of the #684 salvage (the reviewer's nit): the project names
+/// the drive's in:0.0 `start`, where the Skipper has `light`, and the
+/// Skipper's own `start` is on in:0.1. That merge is refused (a project
+/// point is a Skipper point of its name only as that very point). The
+/// Agent is then told the truth: the Skipper's list as the Skipper has
+/// it, `start` on in:0.1 and `light` on in:0.0, with the refusal naming
+/// `start`, and never the refused line as if the Skipper had it. Without
+/// the Skipper's `start` there, the Agent may reuse that name.
+#[test]
+fn a_refused_list_leaves_the_agent_the_skippers_own_points() {
+    use crate::instruct_tests::LAMP;
+    let line = "device drive enip-io 192.168.33.1 config=1 o2t=112:36 t2o=100:16 rpi_ms=20\n";
+    let b = Bench::new();
+    let jar = Jar::default();
+    let ctx = egui::Context::default();
+    let mut v = page(&b, &jar, Some(("alice", ALICE)));
+    make(
+        &b,
+        &jar,
+        &mut v.projects,
+        "line",
+        &[
+            ("main.st", LAMP),
+            (
+                helmsman_project::IO_MAP,
+                &format!("{line}in  start bool drive in:0.0\n"),
+            ),
+        ],
+    );
+    v.projects.open_file("main.st");
+    settle(&b, &jar, &mut v.projects);
+    v.watches_node = true;
+    v.state.io_map = Some(format!(
+        "{line}in  light bool drive in:0.0\nin  start bool drive in:0.1\n"
+    ));
+    v.state.io_map_node = true;
+    v.tick(&ctx);
+    let made = v
+        .projects
+        .for_skipper()
+        .expect("setup: the Skipper's list is read");
+    assert!(
+        !made.refused.is_empty(),
+        "setup: the merge is refused: {:?}",
+        made.map
+    );
+    v.instruct.draft = "latch the lamp with start and stop".into();
+    v.send_instruction(&ctx);
+    assert_eq!(v.chat_sent.len(), 1, "{:?}", v.instruct.outcome);
+    let j: Json = serde_json::from_str(&v.chat_sent[0].body).unwrap();
+    let message = j["message"].as_str().unwrap().to_string();
+    let devices = message
+        .split_once("<io_devices>")
+        .and_then(|(_, r)| r.split_once("</io_devices>"))
+        .map_or_else(|| panic!("no io_devices: {message}"), |(d, _)| d.to_string());
+    let lines = crate::skipper_map_tests::lines_of(&devices);
+    assert!(
+        devices.contains("cannot go to this Skipper") && devices.contains("start"),
+        "the refusal, naming start: {devices}"
+    );
+    for l in ["in start bool drive in:0.1", "in light bool drive in:0.0"] {
+        assert!(lines.iter().any(|x| x == l), "the Skipper's own `{l}`: {devices}");
+    }
+    assert!(
+        !lines.iter().any(|x| x == "in start bool drive in:0.0"),
+        "the refused line is not the Skipper's: {devices}"
+    );
+}
+
+/// Nick 2026-11-29, from a recording on a Skipper's page: "I want to turn
+/// on the motor" changed the drive's `enable` and Apply was locked. On a
+/// Skipper's page the devices of the Skipper's own I/O list name their
+/// outputs: the change is held with no warning and nothing refused, and
+/// Apply takes it.
+#[test]
+fn on_a_skippers_page_a_device_of_its_io_list_names_its_outputs() {
+    use crate::box_agent::Incoming;
+    use serde_json::json;
+
+    let mdrive = "PROGRAM main\nVAR_INPUT\n  light_switch : BOOL;\nEND_VAR\nVAR_OUTPUT\n  enable : BOOL;\n  vmax : INT;\nEND_VAR\nenable := FALSE;\nvmax := 0;\nEND_PROGRAM\n";
+    let b = Bench::new();
+    let jar = Jar::default();
+    let ctx = egui::Context::default();
+    let mut v = page(&b, &jar, Some(("alice", ALICE)));
+    make(&b, &jar, &mut v.projects, "line", &[("main.st", mdrive)]);
+    v.projects.open_file("main.st");
+    let run = |v: &mut BoxView, seen: &mut Vec<PReq>| {
+        for _ in 0..10 {
+            v.tick(&ctx);
+            seen.extend(v.psent.iter().cloned());
+            pump(&b, &jar, v, &ctx, 1.0);
+        }
+    };
+    let mut seen = Vec::new();
+    run(&mut v, &mut seen);
+    // The Skipper calls the drive `motor`; the project has no io.map.
+    v.watches_node = true;
+    v.state.io_map = Some(
+        "device motor enip-io 192.168.33.1 config=1\nin  light_switch bool motor in:0.0\nout enable bool motor out:0.0\nout vmax int motor out:8:u32\n"
+            .into(),
+    );
+    v.state.io_map_node = true;
+    v.tick(&ctx);
+
+    v.instruct.draft = "I want to turn on the motor".into();
+    v.send_instruction(&ctx);
+    assert_eq!(v.chat_sent.len(), 1, "{:?}", v.instruct.outcome);
+    let enabled = mdrive.replace("enable := FALSE;", "enable := light_switch;");
+    let scenario = "(* The drive is enabled while the light switch is on. *)\nPROGRAM test_enable\nVAR_INPUT enable : BOOL; END_VAR\nVAR_OUTPUT light_switch : BOOL; done : BOOL; END_VAR\nVAR n : INT; enabled_on : ASSERT; END_VAR\nlight_switch := TRUE;\nn := n + 1;\nIF n > 5 THEN enabled_on(COND := enable); done := TRUE; END_IF;\nEND_PROGRAM\n";
+    let answer = format!(
+        "Why: the light switch enables the drive.\n\n```st\n{enabled}```\n\n```st scenario\n{scenario}```\n"
+    );
+    let ev = |n: &str, d: Json| format!("event: {n}\ndata: {d}\n\n");
+    for _ in 0..3 {
+        let n = v.chat_sent.len();
+        let seq = v.chat_sent.last().expect("a message").seq;
+        let body = [
+            ev("session", json!({"id": "s1"})),
+            ev("text", json!({ "delta": answer })),
+            ev("done", json!({"stop": "end_turn", "why": null})),
+        ]
+        .concat();
+        v.agent.apply(Incoming::Chunk { seq, text: body });
+        v.agent.apply(Incoming::End { seq });
+        run(&mut v, &mut seen);
+        if !v.instruct.busy() || v.chat_sent.len() == n {
+            break;
+        }
+    }
+    let p = v
+        .instruct
+        .pending
+        .as_ref()
+        .unwrap_or_else(|| panic!("held: {:?}", v.instruct.outcome));
+    let outputs: Vec<String> = p.summary.outputs.iter().map(|o| o.to_lowercase()).collect();
+    assert_eq!(outputs, ["enable"], "{:?}", p.summary);
+    assert!(
+        p.summary.unnamed.is_empty(),
+        "the Skipper's `motor` names its `enable`: {:?}",
+        p.summary
+    );
+    assert_eq!(p.summary.refusal(), None);
+    apply_on_box(&mut v);
+}
+
+/// The Skipper's list as its `GET /api/io_map` gives it: the bench drive's
+/// line whole (2026-11-29: `config=1` alone is no line a Skipper holds;
+/// its own parser and router refuse it, "explicit needs config=, o2t= and
+/// t2o=").
+const SKIPPER_LIST: &str = "device drive enip-io 192.168.33.1 config=1 o2t=112:36 t2o=100:16 rpi_ms=20\nin  start bool drive in:0.0\nout lamp bool drive out:0.0\n";
 
 /// Nick 2026-11-24: "you really need a way to create simulated, place
 /// holder inputs and outputs". Deploy on a Skipper writes a placeholder
@@ -5765,6 +6882,8 @@ fn deploying_to_a_skipper_adds_placeholder_points_for_ports_no_point_backs() {
 /// E1213 in the project by its profile. The deploy now sends the Skipper
 /// its own list with the E1213 on top in the Skipper's form (the profile's
 /// EtherNet/IP transport, the address the scan saw, `di:0` for DI-00).
+/// Since 2026-11-29 that map is what the Skipper is sent, and the
+/// project's io.map keeps the E1213 as the user added it.
 #[test]
 fn a_device_added_by_its_profile_goes_to_a_skipper_in_its_form() {
     let b = Bench::new();
@@ -5804,25 +6923,28 @@ fn a_device_added_by_its_profile_goes_to_a_skipper_in_its_form() {
     // The scan finds it: the deploy goes on, made for the Skipper.
     p.scanned(vec![("cip=991:515:0x2a629eae".into(), "192.168.33.60".into())]);
     assert!(p.deploy.busy(), "{:?}", p.deploy);
-    let sent = p.poll();
-    let save = sent
-        .iter()
-        .find(|q| q.method == "PUT" && q.url.ends_with("/files/io.map"))
-        .unwrap_or_else(|| panic!("no io.map save: {sent:?}"));
-    let body: Json = serde_json::from_slice(save.body.as_ref().unwrap()).unwrap();
+    // The deploy reaches the Skipper with its list and the E1213 in its
+    // form, and the Skipper's router takes that map.
+    let q = skipper_names::on_to_the_skipper(&b, &jar, p)
+        .unwrap_or_else(|| panic!("nothing reached the Skipper: {:?}", p.deploy));
     assert_eq!(
-        body["text"],
+        skipper_names::checked_text(&q),
         format!(
             "{}\ndevice iologik_e1213 enip-io 192.168.33.60 profile=moxa-e1213 rpi_ms=100\nin  part bool iologik_e1213 di:0\n",
             SKIPPER_LIST.trim_end(),
         )
     );
+    // The project's io.map is the user's, as it was.
+    assert_eq!(text_of(p, "io.map"), map);
+    assert_eq!(b.json("/api/projects/line/files/io.map")["text"], map);
 }
 
 /// Nick 2026-11-24: `"liberty_lexium_mdrive_ethernet_lmd_ether": a name is
 /// letters, digits and '_', at most 32` from the Skipper. That port is the
-/// drive's `enabled` channel, which the Skipper has as `enabled`: Deploy
-/// stops before sending and says to use the Skipper's name.
+/// drive's `enabled` channel, which the Skipper has as `enabled`. Deploy
+/// stops before sending. Since 2026-11-29 (the project's name wins on the
+/// same channel) it stops for the name's length alone, never to say "use
+/// the Skipper's name".
 #[test]
 fn a_port_that_is_a_skipper_point_under_another_name_stops_the_deploy() {
     let node = "device drive enip-io 192.168.33.1 config=1 o2t=112:36 t2o=100:16 rpi_ms=20\nin  enabled bool drive in:0.0\nout slew int drive out:20:i32\n";
@@ -5856,7 +6978,7 @@ fn a_port_that_is_a_skipper_point_under_another_name_stops_the_deploy() {
     p.found_hosts = vec![("cip=243:15362:0x3cad8920".into(), "192.168.33.1".into())];
     p.deploy();
     assert!(
-        matches!(&p.deploy, Deploy::Failed(w) if w.contains(&format!("{long} is the Skipper's enabled (the same channel): use enabled, not {long}, in the program"))),
+        matches!(&p.deploy, Deploy::Failed(w) if w.contains(long) && w.contains("at most 32 characters") && !w.contains("the same channel")),
         "{:?}",
         p.deploy
     );
@@ -5992,10 +7114,19 @@ fn an_agent_answer_on_a_skipper_gets_its_placeholders_saved_with_it() {
         "{body}"
     );
     assert!(urls.iter().any(|u| u.ends_with("/files/main.st")), "{urls:?}");
-    assert!(
-        !urls.iter().any(|u| u.ends_with("/files/notes.st")),
-        "the other edit stays unsaved: {urls:?}"
-    );
+    // The Agent's save is main.st with its placeholder in io.map, not the
+    // other edit. The arrow then goes on to deploy, and "Deploy saves
+    // first" (docs/UI.md, the Code header's Deploy; the arrow replaced
+    // Apply here, Nick 2026-12-05): the other edit may be saved then, but
+    // only after the change's own files.
+    let put = |f: &str| sent.iter().position(|q| q.method == "PUT" && q.url.ends_with(f));
+    let (main, map) = (put("/files/main.st"), put("/files/io.map"));
+    if let Some(notes) = put("/files/notes.st") {
+        assert!(
+            main.is_some_and(|m| m < notes) && map.is_some_and(|m| m < notes),
+            "the other edit was saved before the Agent's change: {urls:?}"
+        );
+    }
 }
 
 /// Nick 2026-11-25: "I'm signed in but the help agent isn't working: Sign
@@ -6083,6 +7214,11 @@ fn a_deploy_under_way_shows_a_spinner_and_its_stage_beside_deploy() {
 
 // ---- Space on a box asks first (Nick, 2026-11-26; docs/help/keyboard.md) ----
 
+/// Enter or Space answers the question only once it has been on screen
+/// for half a second, the key up since (card `space-confirm-seen`,
+/// 2026-12-02): a key meant as an answer waits this long.
+pub(crate) const KEY_ANSWERS_AFTER: f64 = 0.7;
+
 /// Space down and up with nothing else in between.
 fn space(h: &mut Harness) {
     h.key(egui::Key::Space);
@@ -6130,6 +7266,7 @@ fn space_on_a_box_then_enter_stops_it_and_space_again_asks_to_start_it() {
     let _ = writes(&mut h);
     space(&mut h);
     assert!(h.drew("Stop the machine?"));
+    h.wait(KEY_ANSWERS_AFTER);
     h.key(egui::Key::Enter);
     h.wait(0.2);
     let reqs = h.sent();
@@ -6155,10 +7292,13 @@ fn space_on_a_box_then_enter_stops_it_and_space_again_asks_to_start_it() {
         values(&b, h.app.boxv.as_mut().unwrap(), t);
         h.app.boxv.as_ref().unwrap().state.modules[0].state == "stopped"
     });
-    h.wait(0.3);
+    // Until the Stop's answer is two seconds old, Space asks about Stop
+    // (card stop-press-page).
+    h.wait(2.2);
     space(&mut h);
     assert!(h.drew("Start the machine?"), "stopped, Space asks to start it");
     // Space confirms too.
+    h.wait(KEY_ANSWERS_AFTER);
     space(&mut h);
     let w = writes(&mut h);
     assert_eq!(w, [("POST", "/api/modules/conveyor/run".to_string())], "{w:?}");
@@ -6263,6 +7403,11 @@ fn box_answer(h: &mut Harness, text: &str) {
 /// invert the lamp and answered: the change is held. What the page sent
 /// so far, and the inverted file.
 fn box_held(b: &Bench, jar: &Jar) -> (Harness, Vec<PReq>, String) {
+    box_held_with(b, jar, "invert the lamp")
+}
+
+/// [`box_held`], asked with `instruction`.
+fn box_held_with(b: &Bench, jar: &Jar, instruction: &str) -> (Harness, Vec<PReq>, String) {
     use crate::instruct_tests::{LAMP, st};
     let mut h = sheet_page(b, jar, LAMP);
     h.app.chrome.dock(crate::editor::Pane::Claude, true);
@@ -6270,7 +7415,9 @@ fn box_held(b: &Bench, jar: &Jar) -> (Harness, Vec<PReq>, String) {
     if h.app.chrome.rect("agent instruction").is_none() {
         h.press("tab claude");
     }
-    h.bv().instruct.draft = "invert the lamp".into();
+    h.bv().instruct.draft = instruction.into();
+    // Typed: the row's one button is Send again.
+    h.frame(vec![]);
     h.press("agent send");
     let mut sent = settle_box(b, jar, &mut h);
     let inverted = LAMP.replace("lamp := start;", "lamp := NOT start;");
@@ -6321,7 +7468,7 @@ fn on_a_box_the_answer_is_held_and_apply_saves_the_file_and_deploys_nothing() {
     assert_eq!(b.json("/api/running"), ran, "the box runs what it ran");
     assert_eq!(b.json("/api/projects/line/files/main.st")["text"], LAMP);
     // Apply in the tab: the PUT, and no deploy.
-    h.press("agent apply");
+    h.apply_by_arrow();
     sent.extend(settle_box(&b, &jar, &mut h));
     assert!(h.bv().instruct.pending.is_none(), "{:?}", h.bv().instruct.outcome);
     assert_eq!(
@@ -6331,6 +7478,162 @@ fn on_a_box_the_answer_is_held_and_apply_saves_the_file_and_deploys_nothing() {
     );
     assert_eq!(deploys(&sent), 0, "nothing deployed: {sent:?}");
     assert_eq!(b.json("/api/running"), ran, "the box still runs what it ran");
+}
+
+/// On a box too, Send over a held change is on, and the message carries
+/// it as context: its instruction, and that it was proposed and not
+/// applied, without the page's words in the model's mouth (Nick,
+/// 2026-11-29). The held change stays held until a new change takes its
+/// place.
+#[test]
+fn on_a_box_send_over_a_held_change_carries_it_and_keeps_it_held() {
+    use crate::instruct_tests::LAMP;
+    let b = Bench::new();
+    let jar = Jar::default();
+    let (mut h, _, _) = box_held(&b, &jar);
+    let n = h.bv().chat_sent.len();
+    h.bv().instruct.draft = "comment it".into();
+    h.wait(0.1);
+    h.press("agent send");
+    settle_box(&b, &jar, &mut h);
+    assert_eq!(
+        h.bv().chat_sent.len(),
+        n + 1,
+        "sent with a change held: {:?}",
+        h.bv().instruct.outcome
+    );
+    assert_eq!(
+        h.bv()
+            .instruct
+            .pending
+            .as_ref()
+            .map(|p| p.apply.instruction.as_str()),
+        Some("invert the lamp"),
+        "the held change stays held while the answer comes"
+    );
+    let j: Json = serde_json::from_str(&h.bv().chat_sent[n].body).unwrap();
+    let m = j["message"].as_str().unwrap_or_default().to_lowercase();
+    assert!(m.contains("comment it"), "{m}");
+    let lines: Vec<&str> = m.lines().collect();
+    let at = lines
+        .iter()
+        .position(|l| l.contains("invert the lamp"))
+        .unwrap_or_else(|| panic!("the held change's instruction: {m}"));
+    let entry = lines[at..]
+        .iter()
+        .enumerate()
+        .take_while(|(k, l)| {
+            let t = l.trim_start();
+            *k == 0 || !(t.is_empty() || t.starts_with("- ") || t.starts_with('<'))
+        })
+        .map(|(_, l)| *l)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        entry.contains("not applied") && entry.contains("propos"),
+        "proposed and not applied: {entry:?}"
+    );
+    assert!(
+        !entry.contains("you answered") && !entry.contains("nothing was changed"),
+        "the page's words are not the model's: {entry:?}"
+    );
+    assert_eq!(
+        b.json("/api/projects/line/files/main.st")["text"],
+        LAMP,
+        "nothing written"
+    );
+}
+
+/// On a box Apply waits for the answer too (Nick's review, 2026-11-29):
+/// with "comment it" in flight over the held change, Apply in the tab and
+/// on the banner writes nothing and leaves the request alone; the answer
+/// then arrives and is held.
+#[test]
+fn on_a_box_apply_waits_for_the_answer_while_an_instruction_is_in_flight() {
+    use crate::instruct_tests::{LAMP, st};
+    let b = Bench::new();
+    let jar = Jar::default();
+    let (mut h, _, _) = box_held(&b, &jar);
+    // Show Changes open before the Send: the banner's Apply is on screen.
+    h.press("agent show changes");
+    settle_box(&b, &jar, &mut h);
+    h.wait(0.3);
+    assert!(h.app.chrome.rect("changes apply").is_some(), "the banner is up");
+    h.bv().instruct.draft = "comment it".into();
+    h.wait(0.1);
+    h.press("agent send");
+    settle_box(&b, &jar, &mut h);
+    assert!(h.bv().instruct.busy(), "{:?}", h.bv().instruct.outcome);
+    let n = h.bv().chat_sent.len();
+    for key in ["changes apply", "agent apply"] {
+        if h.app.chrome.rect(key).is_some() {
+            h.press(key);
+            settle_box(&b, &jar, &mut h);
+        }
+        assert_eq!(
+            b.json("/api/projects/line/files/main.st")["text"],
+            LAMP,
+            "{key}: nothing written while the answer comes"
+        );
+        assert!(
+            h.bv().instruct.busy() && h.bv().chat_sent.len() == n,
+            "{key}: the request goes on: {:?}",
+            h.bv().instruct.outcome
+        );
+    }
+    let commented = crate::verify_tests::commented();
+    box_answer(&mut h, &st(&commented));
+    settle_box(&b, &jar, &mut h);
+    h.wait(0.2);
+    let held = h
+        .bv()
+        .instruct
+        .pending
+        .as_ref()
+        .map(|p| p.apply.instruction.clone());
+    let outcome = h.bv().instruct.outcome.clone();
+    assert_eq!(
+        held.as_deref(),
+        Some("comment it"),
+        "its answer is held: {outcome:?}"
+    );
+}
+
+/// On a box the warning is where Apply is too (Nick, 2026-11-29): a held
+/// change of an output the instruction does not name shows its warning in
+/// the Describe tab and, with Show Changes open, in the banner beside its
+/// Apply (`changes warning`); the banner's Apply takes it.
+#[test]
+fn on_a_box_the_banner_shows_the_warning_beside_its_apply() {
+    let b = Bench::new();
+    let jar = Jar::default();
+    let (mut h, _, inverted) = box_held_with(&b, &jar, "flip it");
+    h.wait(0.2);
+    assert!(
+        h.app.chrome.rect("agent pending warning").is_some(),
+        "the tab warns: LAMP is not named"
+    );
+    h.press("agent show changes");
+    settle_box(&b, &jar, &mut h);
+    h.wait(0.3);
+    let banner = h.app.chrome.rect("changes banner").expect("the banner");
+    let keys: Vec<&String> = h.app.chrome.hits.iter().map(|(k, _)| k).collect();
+    let w = h
+        .app
+        .chrome
+        .rect("changes warning")
+        .unwrap_or_else(|| panic!("the banner warns beside its Apply: {keys:?}"));
+    assert!(banner.expand(1.0).contains_rect(w), "{w:?} inside {banner:?}");
+    let apply = h.app.chrome.rect("changes apply").expect("Apply on the banner");
+    assert!(!apply.shrink(1.0).intersects(w), "clear of Apply");
+    h.press("changes apply");
+    settle_box(&b, &jar, &mut h);
+    assert!(h.bv().instruct.pending.is_none(), "{:?}", h.bv().instruct.outcome);
+    assert_eq!(
+        b.json("/api/projects/line/files/main.st")["text"],
+        inverted.as_str(),
+        "the banner's Apply saved it"
+    );
 }
 
 /// On a box the banner's Show current, Apply and Discard are clear of the
@@ -6356,6 +7659,1526 @@ fn on_a_box_the_banners_buttons_are_clear_of_the_other_controls() {
     h.press("changes discard");
     settle_box(&b, &jar, &mut h);
     assert!(h.bv().instruct.pending.is_none(), "the banner's Discard drops it");
+}
+
+// ---- a held change and the project it was made in (cards
+// `show-changes-wrong-rows` and `held-summary-wrong-project`, 2026-11-29) ----
+
+/// A program that has nothing of `LAMP` in it.
+const TANK: &str = "PROGRAM tank\nVAR_INPUT\n  level : BOOL;\nEND_VAR\nVAR_OUTPUT\n  pump : BOOL;\nEND_VAR\npump := level;\nEND_PROGRAM\n";
+
+/// A program of twelve outputs, `lamp` and `o1` to `o11`, each following
+/// `start`: inverting them all is past the cap of one step.
+fn twelve(inverted: bool) -> String {
+    let rhs = if inverted { "NOT start" } else { "start" };
+    let mut out =
+        String::from("PROGRAM lamp\nVAR_INPUT\n  start : BOOL;\nEND_VAR\nVAR_OUTPUT\n  lamp : BOOL;\n");
+    for k in 1..=11 {
+        let _ = writeln!(out, "  o{k} : BOOL;");
+    }
+    let _ = writeln!(out, "END_VAR\nlamp := {rhs};");
+    for k in 1..=11 {
+        let _ = writeln!(out, "o{k} := {rhs};");
+    }
+    out.push_str("END_PROGRAM\n");
+    out
+}
+
+/// What the box holds as `file` of `project`.
+fn on_box(b: &Bench, project: &str, file: &str) -> String {
+    b.json(&format!("/api/projects/{project}/files/{file}"))["text"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// Makes and opens project `second` (its `main.st` is `main`) beside the
+/// open one.
+fn open_second(b: &Bench, jar: &Jar, h: &mut Harness, main: &str) {
+    make(b, jar, &mut h.bv().projects, "second", &[("main.st", main)]);
+    h.bv().projects.open_file("main.st");
+    settle_box(b, jar, h);
+    h.wait(0.3);
+    assert_eq!(
+        h.bv().projects.open.as_ref().map(|o| o.name.as_str()),
+        Some("second")
+    );
+}
+
+fn open_line(b: &Bench, jar: &Jar, h: &mut Harness) {
+    h.bv().projects.open_project("line");
+    settle_box(b, jar, h);
+    h.bv().projects.open_file("main.st");
+    settle_box(b, jar, h);
+    h.wait(0.3);
+    assert_eq!(
+        h.bv().projects.open.as_ref().map(|o| o.name.as_str()),
+        Some("line")
+    );
+}
+
+fn drawn_on_page(h: &Harness, key: &str) -> bool {
+    h.app.chrome.rect(key).is_some()
+}
+
+/// With `line`'s change held, shown or shown later, project `second` open:
+/// the Code tab is `second`'s file, and nothing of the proposal for `line`
+/// is drawn as it. Nothing is written into `second`.
+#[test]
+fn on_a_box_a_change_held_for_another_project_is_not_drawn_as_the_open_ones_file() {
+    let b = Bench::new();
+    let jar = Jar::default();
+    let (mut h, _, _) = box_held(&b, &jar);
+    h.press("agent show changes");
+    settle_box(&b, &jar, &mut h);
+    h.wait(0.3);
+    assert!(
+        drawn_on_page(&h, "st proposed") && h.drew("lamp := NOT start;"),
+        "setup: shown in line"
+    );
+    open_second(&b, &jar, &mut h, TANK);
+    h.app.chrome.show_code();
+    h.wait(0.3);
+    let mut wrong = Vec::new();
+    for when in [
+        "shown, then second opened",
+        "Show Changes pressed in second",
+        "pressed again",
+    ] {
+        if when != "shown, then second opened" && drawn_on_page(&h, "agent show changes") {
+            h.press("agent show changes");
+            settle_box(&b, &jar, &mut h);
+            h.wait(0.3);
+        }
+        if drawn_on_page(&h, "st proposed") {
+            wrong.push(format!(
+                "{when}: the proposal for line is the Code tab's file in second"
+            ));
+        }
+        if h.drew("lamp := NOT start;") {
+            wrong.push(format!("{when}: line's proposed line is drawn in second"));
+        }
+        if !h.drew("pump := level;") {
+            wrong.push(format!(
+                "{when}: second's own file is not what the Code tab shows"
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    assert!(h.bv().instruct.pending.is_some(), "line's change is still held");
+    assert_eq!(
+        on_box(&b, "second", "main.st"),
+        TANK,
+        "nothing written into second"
+    );
+}
+
+/// Back in `line`, its held change is there and correct: the same size and
+/// cap as it was held with, Show Changes draws it, and Apply saves it into
+/// `line` and into nothing else.
+#[test]
+fn on_a_box_back_in_the_project_the_held_change_is_there_and_correct() {
+    use crate::instruct_tests::LAMP;
+    let b = Bench::new();
+    let jar = Jar::default();
+    let (mut h, _, inverted) = box_held(&b, &jar);
+    let before = h.bv().instruct.pending.as_ref().map(|p| p.summary.clone());
+    open_second(&b, &jar, &mut h, TANK);
+    open_line(&b, &jar, &mut h);
+    h.app.chrome.show_code();
+    let now = h.bv().instruct.pending.as_ref().map(|p| p.summary.clone());
+    assert!(now.is_some(), "still held");
+    assert_eq!(now, before, "the same size, outputs, cap and warning");
+    if !h.bv().instruct.pending.as_ref().is_some_and(|p| p.showing) {
+        h.press("agent show changes");
+    }
+    settle_box(&b, &jar, &mut h);
+    h.wait(0.3);
+    assert!(drawn_on_page(&h, "st proposed"), "Show Changes draws it in line");
+    assert!(h.drew("lamp := NOT start;"));
+    h.apply_by_arrow();
+    settle_box(&b, &jar, &mut h);
+    assert!(h.bv().instruct.pending.is_none(), "{:?}", h.bv().instruct.outcome);
+    assert_eq!(on_box(&b, "line", "main.st"), inverted);
+    assert_eq!(on_box(&b, "second", "main.st"), TANK);
+    let _ = LAMP;
+}
+
+/// Sends `instruction` in `line` (made with `main`), opens `second` (made
+/// with `second_main`) before the answer is in, then has the box's agent
+/// answer with `code`. The page, with `second` open.
+fn box_answered_in_second(
+    b: &Bench,
+    jar: &Jar,
+    main: &str,
+    second_main: &str,
+    instruction: &str,
+    code: &str,
+) -> Harness {
+    use crate::instruct_tests::st;
+    let mut h = sheet_page(b, jar, main);
+    h.app.chrome.dock(crate::editor::Pane::Claude, true);
+    h.wait(0.2);
+    if h.app.chrome.rect("agent instruction").is_none() {
+        h.press("tab claude");
+    }
+    h.bv().instruct.draft = instruction.into();
+    // Typed: the row's one button is Send again.
+    h.frame(vec![]);
+    h.press("agent send");
+    settle_box(b, jar, &mut h);
+    assert!(h.bv().instruct.busy(), "{:?}", h.bv().instruct.outcome);
+    open_second(b, jar, &mut h, second_main);
+    for _ in 0..3 {
+        let n = h.bv().chat_sent.len();
+        box_answer(&mut h, &st(code));
+        settle_box(b, jar, &mut h);
+        h.wait(0.2);
+        if !h.bv().instruct.busy() || h.bv().chat_sent.len() == n {
+            break;
+        }
+    }
+    h
+}
+
+/// An answer for `line` that comes in while `second` is open is either not
+/// held, or held for `line` with `line`'s own size and cap (`refused` says
+/// which): never measured against `second`'s file. Nothing is saved into
+/// either project; back in `line`, a held change applies when it is within
+/// the cap and Apply is off when it is not.
+fn assert_box_measured_in_line(
+    b: &Bench,
+    jar: &Jar,
+    mut h: Harness,
+    line_main: &str,
+    second_main: &str,
+    proposed: &str,
+    refused: bool,
+) {
+    assert_eq!(
+        on_box(b, "second", "main.st"),
+        second_main,
+        "nothing saved into second"
+    );
+    assert_eq!(
+        on_box(b, "line", "main.st"),
+        line_main,
+        "nothing saved into line yet"
+    );
+    assert!(!h.bv().instruct.busy(), "the run for line ended");
+    assert!(
+        h.bv().instruct.pending.is_none(),
+        "nothing is held for an answer that came in another project"
+    );
+    let held = h.bv().instruct.pending.clone();
+    if let Some(p) = &held {
+        assert_eq!(p.apply.project, "line", "held for the project it was asked in");
+        assert_eq!(
+            p.summary.refusal().is_some(),
+            refused,
+            "refusal: {:?}",
+            p.summary.refusal()
+        );
+        assert_eq!(p.summary.over_cap(), refused, "{:?}", p.summary);
+    }
+    open_line(b, jar, &mut h);
+    let again = h.bv().instruct.pending.clone();
+    assert_eq!(again.is_some(), held.is_some(), "held the same with line open");
+    if let Some(p) = again {
+        assert_eq!(
+            p.summary.refusal().is_some(),
+            refused,
+            "refusal in line: {:?}",
+            p.summary.refusal()
+        );
+        h.apply_by_arrow();
+        settle_box(b, jar, &mut h);
+        if refused {
+            assert_eq!(
+                on_box(b, "line", "main.st"),
+                line_main,
+                "Apply is off past the cap"
+            );
+            assert!(h.bv().instruct.pending.is_some(), "the change stays held");
+        } else {
+            assert_eq!(on_box(b, "line", "main.st"), proposed, "Apply saves it in line");
+        }
+    }
+}
+
+/// A small change for `line`, answered with `second` (twelve outputs) open:
+/// against `second`'s file it would be refused as past the cap.
+#[test]
+fn on_a_box_an_answer_that_arrives_in_another_project_is_not_refused_by_its_file() {
+    use crate::instruct_tests::LAMP;
+    let b = Bench::new();
+    let jar = Jar::default();
+    let inverted = LAMP.replace("lamp := start;", "lamp := NOT start;");
+    let h = box_answered_in_second(&b, &jar, LAMP, &twelve(false), "invert the lamp", &inverted);
+    assert_box_measured_in_line(&b, &jar, h, LAMP, &twelve(false), &inverted, false);
+}
+
+/// A change for `line` (twelve outputs, all inverted: past the cap),
+/// answered with `second` open, whose file is the very file proposed: against
+/// it the change would be none at all.
+#[test]
+fn on_a_box_an_answer_that_arrives_in_another_project_is_not_passed_by_its_file() {
+    let b = Bench::new();
+    let jar = Jar::default();
+    let (before, after) = (twelve(false), twelve(true));
+    let h = box_answered_in_second(&b, &jar, &before, &after, "invert every output", &after);
+    assert_box_measured_in_line(&b, &jar, h, &before, &after, &after, true);
+}
+
+// ---- Show Changes and Apply for a change held in another project, on a box ----
+
+/// A project name as long as one may be (48 characters).
+fn long_name() -> String {
+    format!("feeder_station_{}", "a".repeat(33))
+}
+
+/// [`box_held`] in a project called `name`.
+fn box_held_named(b: &Bench, jar: &Jar, name: &str) -> Harness {
+    use crate::instruct_tests::{LAMP, st};
+    let mut h = sheet_page(b, jar, LAMP);
+    h.bv().projects.rename("line", name);
+    settle_box(b, jar, &mut h);
+    h.app.chrome.dock(crate::editor::Pane::Claude, true);
+    h.wait(0.2);
+    if h.app.chrome.rect("agent instruction").is_none() {
+        h.press("tab claude");
+    }
+    h.bv().instruct.draft = "invert the lamp".into();
+    // Typed: the row's one button is Send again.
+    h.frame(vec![]);
+    h.press("agent send");
+    settle_box(b, jar, &mut h);
+    let inverted = LAMP.replace("lamp := start;", "lamp := NOT start;");
+    for _ in 0..3 {
+        let n = h.bv().chat_sent.len();
+        box_answer(&mut h, &st(&inverted));
+        settle_box(b, jar, &mut h);
+        h.wait(0.2);
+        if !h.bv().instruct.busy() || h.bv().chat_sent.len() == n {
+            break;
+        }
+    }
+    assert!(h.bv().instruct.pending.is_some(), "{:?}", h.bv().instruct.outcome);
+    h
+}
+
+/// Every piece of text the last frame drew, one a line.
+fn box_screen_text(h: &Harness) -> String {
+    fn walk(s: &egui::Shape, out: &mut String) {
+        match s {
+            egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+            egui::Shape::Text(t) => {
+                out.push_str(t.galley.text());
+                out.push('\n');
+            }
+            _ => {}
+        }
+    }
+    let mut out = String::new();
+    for c in &h.shapes {
+        walk(&c.shape, &mut out);
+    }
+    out
+}
+
+/// The lines that appear when the pointer rests on control `key`.
+fn box_tip_of(h: &mut Harness, key: &str) -> String {
+    h.frame(vec![Event::PointerMoved(Pos2::new(2.0, 2.0))]);
+    h.wait(0.3);
+    let before = box_screen_text(h);
+    let before: Vec<&str> = before.lines().collect();
+    let at = h.rect(key).center();
+    h.frame(vec![Event::PointerMoved(at)]);
+    h.wait(1.5);
+    box_screen_text(h)
+        .lines()
+        .filter(|l| !l.trim().is_empty() && !before.contains(l))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The project named `name` has nothing of the change on the box, and
+/// `file`'s lamp line, as the box holds it.
+fn lamp_line(b: &Bench, project: &str) -> Option<String> {
+    on_box(b, project, "main.st")
+        .lines()
+        .find(|l| l.contains("lamp :="))
+        .map(str::to_string)
+}
+
+/// A change held for the project `A` with another open on a box: Show
+/// Changes is off (the control is there inside the panel's default width,
+/// a long name too; its tip names `A`; the tip moves no panel), a click
+/// shows nothing, Apply by click or Enter writes nothing to either project
+/// on the box, Discard drops the change and writes nothing. Back in `A`
+/// Show Changes works and its tip says nothing of another project.
+#[test]
+fn on_a_box_show_changes_is_off_in_another_project_and_its_tip_names_the_project() {
+    for name in ["line".to_string(), long_name()] {
+        let b = Bench::new();
+        let jar = Jar::default();
+        let mut h = if name == "line" {
+            box_held(&b, &jar).0
+        } else {
+            box_held_named(&b, &jar, &name)
+        };
+        open_second(&b, &jar, &mut h, TANK);
+        h.app.chrome.show_code();
+        h.wait(0.3);
+        let edge = 1400.0 - crate::editor::RIGHT_W;
+        for key in ["agent show changes", "agent apply", "agent discard"] {
+            assert!(drawn_on_page(&h, key), "{name}: {key} is on the page");
+            let r = h.rect(key);
+            assert!(
+                r.left() >= edge - 1.0 && r.right() <= 1401.0,
+                "{name}: {key} {r:?} stays in the panel's default width"
+            );
+        }
+        let panels = |h: &Harness| (h.rect("left"), h.rect("right"));
+        let before = panels(&h);
+        let tip = box_tip_of(&mut h, "agent show changes");
+        assert!(tip.contains(&name), "{name}: the tip names the project: {tip:?}");
+        assert_eq!(panels(&h), before, "{name}: the tip moved a panel");
+        let tip = box_tip_of(&mut h, "agent apply");
+        assert!(tip.contains(&name), "{name}: Apply's tip names it too: {tip:?}");
+
+        h.press("agent show changes");
+        settle_box(&b, &jar, &mut h);
+        h.wait(0.3);
+        assert!(
+            !h.bv().instruct.pending.as_ref().is_some_and(|p| p.showing),
+            "{name}: the click turned Show Changes on"
+        );
+        assert!(
+            !drawn_on_page(&h, "st proposed"),
+            "{name}: proposal drawn in second"
+        );
+        assert!(
+            !h.drew("lamp := NOT start;"),
+            "{name}: proposed line drawn in second"
+        );
+        h.press("agent apply");
+        settle_box(&b, &jar, &mut h);
+        h.key(egui::Key::Enter);
+        h.chord(Modifiers::COMMAND, egui::Key::Enter);
+        settle_box(&b, &jar, &mut h);
+        h.wait(0.2);
+        assert_eq!(
+            on_box(&b, "second", "main.st"),
+            TANK,
+            "{name}: nothing written into second"
+        );
+        assert_eq!(
+            lamp_line(&b, &name).as_deref(),
+            Some("lamp := start;"),
+            "{name}: nothing written into the project it is for"
+        );
+        assert!(h.bv().instruct.pending.is_some(), "{name}: still held");
+
+        open_project_named(&b, &jar, &mut h, &name);
+        h.app.chrome.show_code();
+        h.wait(0.3);
+        let tip = box_tip_of(&mut h, "agent show changes");
+        assert!(
+            !tip.contains(&name),
+            "{name}: no word of another project back in it: {tip:?}"
+        );
+        h.press("agent show changes");
+        settle_box(&b, &jar, &mut h);
+        h.wait(0.3);
+        assert!(
+            drawn_on_page(&h, "st proposed"),
+            "{name}: shown in its own project"
+        );
+
+        open_second_again(&b, &jar, &mut h);
+        h.press("agent discard");
+        settle_box(&b, &jar, &mut h);
+        assert!(h.bv().instruct.pending.is_none(), "{name}: discarded");
+        assert_eq!(
+            on_box(&b, "second", "main.st"),
+            TANK,
+            "{name}: Discard wrote nothing"
+        );
+        assert_eq!(lamp_line(&b, &name).as_deref(), Some("lamp := start;"));
+    }
+}
+
+fn open_project_named(b: &Bench, jar: &Jar, h: &mut Harness, name: &str) {
+    h.bv().projects.open_project(name);
+    settle_box(b, jar, h);
+    h.bv().projects.open_file("main.st");
+    settle_box(b, jar, h);
+    h.wait(0.3);
+    assert_eq!(h.bv().projects.open.as_ref().map(|o| o.name.as_str()), Some(name));
+}
+
+fn open_second_again(b: &Bench, jar: &Jar, h: &mut Harness) {
+    open_project_named(b, jar, h, "second");
+}
+
+/// With no project open on a box (the open project deleted) and a change
+/// held for it, Apply is off the way it is with another project open: its
+/// tip names the project, a click writes nothing, and so does Show
+/// Changes. Discard drops the change.
+#[test]
+fn on_a_box_with_no_project_open_a_held_change_is_off_and_names_its_project() {
+    let b = Bench::new();
+    let jar = Jar::default();
+    let name = "furnace_feeder";
+    let mut h = box_held_named(&b, &jar, name);
+    h.press("agent show changes");
+    settle_box(&b, &jar, &mut h);
+    h.bv().projects.delete(name);
+    settle_box(&b, &jar, &mut h);
+    h.wait(0.4);
+    assert!(h.bv().projects.open.is_none(), "setup: no project is open");
+    assert!(
+        h.bv().instruct.pending.is_some(),
+        "setup: the change is still held"
+    );
+    let mut wrong = Vec::new();
+    for key in ["agent apply", "agent show changes"] {
+        if !drawn_on_page(&h, key) {
+            continue;
+        }
+        let tip = box_tip_of(&mut h, key);
+        if !tip.contains(name) {
+            wrong.push(format!(
+                "{key}: the tip does not name the project it is for: {tip:?}"
+            ));
+        }
+    }
+    h.press("agent apply");
+    h.press("agent show changes");
+    settle_box(&b, &jar, &mut h);
+    assert!(h.bv().instruct.pending.is_some(), "the clicks left it held");
+    assert!(
+        !h.bv().instruct.pending.as_ref().is_some_and(|p| p.showing),
+        "Show Changes stays off"
+    );
+    assert!(lamp_line(&b, name).is_none(), "the project is gone from the box");
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    h.press("agent discard");
+    settle_box(&b, &jar, &mut h);
+    assert!(h.bv().instruct.pending.is_none(), "Discard drops it");
+}
+
+/// A change held for a project renamed on the box is for a name nobody has
+/// open: it is off and writes nothing into the renamed project.
+#[test]
+fn on_a_box_a_change_held_for_a_renamed_project_writes_nothing() {
+    let b = Bench::new();
+    let jar = Jar::default();
+    let (mut h, _, _) = box_held(&b, &jar);
+    h.bv().projects.rename("line", "line2");
+    settle_box(&b, &jar, &mut h);
+    h.wait(0.4);
+    assert_eq!(
+        h.bv().projects.open.as_ref().map(|o| o.name.as_str()),
+        Some("line2")
+    );
+    h.press("agent apply");
+    settle_box(&b, &jar, &mut h);
+    assert_eq!(lamp_line(&b, "line2").as_deref(), Some("lamp := start;"));
+    assert!(h.bv().instruct.pending.is_some(), "still held");
+    assert!(!drawn_on_page(&h, "st proposed"));
+}
+
+/// A project that takes the name of the one a change is held for is not
+/// that project; Apply must never write the change into it (reuse of a
+/// name, 2026-12-01). Sequences, on the box:
+/// - `second` (the same program) renamed to `line` after `line` was
+///   renamed away;
+/// - `line` deleted, then a zip named `line` uploaded with the same program;
+/// - `line` deleted, then a new `line` made with another program: the
+///   proposal is not drawn as it and Apply writes nothing.
+///
+/// A safe alternative passes: the change dropped, or Apply refused.
+#[test]
+fn on_a_box_a_change_is_not_written_or_drawn_into_a_project_that_took_its_name() {
+    use crate::instruct_tests::LAMP;
+    type Step = fn(&Bench, &Jar, &mut Harness);
+    let cases: [(&str, Step); 3] = [
+        ("second renamed to line", |b, j, h| {
+            open_second(b, j, h, LAMP);
+            h.bv().projects.rename("line", "old");
+            settle_box(b, j, h);
+            h.bv().projects.rename("second", "line");
+            settle_box(b, j, h);
+        }),
+        ("line deleted, a zip named line uploaded", |b, j, h| {
+            h.bv().projects.delete("line");
+            settle_box(b, j, h);
+            let zip = helmsman_project::Files([("main.st".to_string(), LAMP.to_string())].into())
+                .to_zip()
+                .unwrap();
+            h.bv().projects.upload("line.zip", zip, false);
+            settle_box(b, j, h);
+            open_project_named(b, j, h, "line");
+        }),
+        ("line deleted, a new line made", |b, j, h| {
+            h.bv().projects.delete("line");
+            settle_box(b, j, h);
+            h.wait(0.3);
+            make(b, j, &mut h.bv().projects, "line", &[("main.st", TANK)]);
+            h.bv().projects.open_file("main.st");
+        }),
+    ];
+    let mut wrong = Vec::new();
+    for (how, step) in cases {
+        let b = Bench::new();
+        let jar = Jar::default();
+        let (mut h, _, _) = box_held(&b, &jar);
+        h.press("agent show changes");
+        settle_box(&b, &jar, &mut h);
+        h.wait(0.3);
+        step(&b, &jar, &mut h);
+        settle_box(&b, &jar, &mut h);
+        h.wait(0.4);
+        h.app.chrome.show_code();
+        h.wait(0.3);
+        assert_eq!(
+            h.bv().projects.open.as_ref().map(|o| o.name.as_str()),
+            Some("line"),
+            "{how}: setup"
+        );
+        let before = on_box(&b, "line", "main.st");
+        if drawn_on_page(&h, "st proposed") || h.drew("lamp := NOT start;") {
+            wrong.push(format!(
+                "{how}: the old change is drawn as the new project's file"
+            ));
+        }
+        if drawn_on_page(&h, "agent apply") {
+            h.press("agent apply");
+            settle_box(&b, &jar, &mut h);
+            h.wait(0.3);
+        }
+        if on_box(&b, "line", "main.st") != before {
+            wrong.push(format!(
+                "{how}: Apply wrote the old change into the project that took the name"
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+// ---- a project this page asked the box to rename, delete or replace ----
+//
+// Once the page has ASKED for it, a change held for that project can only
+// be discarded, whatever the reply was or whether one came; an instruction
+// running for it ends. The box here is the real in-process one: a request
+// is sent to it and carried out, and only the reply the page gets is
+// changed (`carry_out`, then `deliver`).
+
+const LOSING: &str = "furnace_feeder";
+
+fn zip_named(main: &str) -> Vec<u8> {
+    helmsman_project::Files([("main.st".to_string(), main.to_string())].into())
+        .to_zip()
+        .unwrap()
+}
+
+/// What the page has asked of the box so far, sent to the real box and
+/// carried out; the replies are returned, not yet given to the page.
+fn carry_out(b: &Bench, jar: &Jar, h: &mut Harness) -> Vec<(crate::box_projects::PCall, Answer)> {
+    h.frame(vec![]);
+    let reqs = std::mem::take(&mut h.bv().psent);
+    reqs.into_iter()
+        .map(|q| {
+            let a = b.send(jar, &q);
+            (q.call, a)
+        })
+        .collect()
+}
+
+/// Gives the page `answers`, in one frame.
+fn give(h: &mut Harness, answers: Vec<(crate::box_projects::PCall, Answer)>) {
+    let (ctx, now) = (h.ctx.clone(), h.time);
+    h.bv().step_all(&ctx, vec![], answers, now);
+    h.frame(vec![]);
+}
+
+/// The reply as the page may get it: the box's own, or one that says only
+/// `status` (0 is a reply lost on the way).
+fn said(mut a: Answer, status: Option<u16>) -> Answer {
+    if let Some(s) = status {
+        a.status = s;
+        if s == 0 {
+            a.body.clear();
+        }
+    }
+    a
+}
+
+/// Asks the box, by the page's controls, to do `how` to project `name`.
+fn ask_the_box(h: &mut Harness, how: &str, name: &str) {
+    use crate::instruct_tests::LAMP;
+    match how {
+        "rename" => h.bv().projects.rename(name, "retired_feeder"),
+        "delete" => h.bv().projects.delete(name),
+        _ => h
+            .bv()
+            .projects
+            .upload(&format!("{name}.zip"), zip_named(LAMP), true),
+    }
+}
+
+/// Gets a project called `name` with `LAMP` open, as a user would once the
+/// old one is gone or replaced.
+fn open_new_project_named(b: &Bench, jar: &Jar, h: &mut Harness, how: &str, name: &str) {
+    use crate::instruct_tests::LAMP;
+    if how == "replace" {
+        open_project_named(b, jar, h, name);
+    } else {
+        make(b, jar, &mut h.bv().projects, name, &[("main.st", LAMP)]);
+        h.bv().projects.open_file("main.st");
+        settle_box(b, jar, h);
+    }
+    h.app.chrome.show_code();
+    h.wait(0.3);
+    assert_eq!(
+        h.bv().projects.open.as_ref().map(|o| o.name.as_str()),
+        Some(name),
+        "setup: {how}"
+    );
+}
+
+/// Nothing of the held change is drawn, Apply writes nothing into `name`
+/// on the box, the change stays held, and Discard drops it for good. What
+/// went wrong, one line each.
+fn off_for_good(b: &Bench, jar: &Jar, h: &mut Harness, name: &str, what: &str) -> Vec<String> {
+    let mut wrong = Vec::new();
+    if drawn_on_page(h, "st proposed") || h.drew("lamp := NOT start;") {
+        wrong.push(format!("{what}: the change is drawn as the open file"));
+    }
+    if drawn_on_page(h, "agent show changes") {
+        h.press("agent show changes");
+        settle_box(b, jar, h);
+        h.wait(0.2);
+        if drawn_on_page(h, "st proposed") {
+            wrong.push(format!("{what}: Show Changes drew it"));
+        }
+    }
+    if drawn_on_page(h, "agent apply") {
+        h.press("agent apply");
+        settle_box(b, jar, h);
+        h.wait(0.2);
+    }
+    h.key(egui::Key::Enter);
+    h.chord(Modifiers::COMMAND, egui::Key::Enter);
+    settle_box(b, jar, h);
+    if lamp_line(b, name).as_deref() != Some("lamp := start;") {
+        wrong.push(format!("{what}: Apply wrote the change into {name}"));
+    }
+    if h.bv().instruct.pending.is_none() {
+        wrong.push(format!("{what}: the change was dropped before Discard"));
+    } else {
+        h.press("agent discard");
+        settle_box(b, jar, h);
+        if h.bv().instruct.pending.is_some() {
+            wrong.push(format!("{what}: Discard did not drop it"));
+        }
+    }
+    wrong
+}
+
+/// The box carries out a rename, a delete or a Replace and the page is told
+/// it failed (a lost reply, 500, 502, 504): the change held for the project
+/// is still off for good. A project of that name with the same text is
+/// then open, and Apply writes nothing into it; Discard drops the change.
+#[test]
+fn on_a_box_a_reply_that_says_failed_after_the_box_did_it_never_gives_the_change_back() {
+    let mut wrong = Vec::new();
+    for how in ["rename", "delete", "replace"] {
+        for status in [0u16, 500, 502, 504] {
+            let what = format!("{how}, reply {status}");
+            let b = Bench::new();
+            let jar = Jar::default();
+            let mut h = box_held_named(&b, &jar, LOSING);
+            h.press("agent show changes");
+            settle_box(&b, &jar, &mut h);
+            ask_the_box(&mut h, how, LOSING);
+            let answers: Vec<_> = carry_out(&b, &jar, &mut h)
+                .into_iter()
+                .map(|(c, a)| (c, said(a, Some(status))))
+                .collect();
+            assert!(!answers.is_empty(), "{what}: the request went");
+            give(&mut h, answers);
+            settle_box(&b, &jar, &mut h);
+            open_new_project_named(&b, &jar, &mut h, how, LOSING);
+            wrong.extend(off_for_good(&b, &jar, &mut h, LOSING, &what));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The box refuses a request the page could not refuse for itself (a name
+/// taken by a project made behind its back; a file that is no project): the
+/// page asked, so the change is still off, and still held until it is
+/// discarded, with the same project open and nothing written. A taken name
+/// the page already knows is refused by the page before anything is asked
+/// (`on_a_box_a_rename_the_page_can_refuse_asks_nothing_and_changes_nothing`).
+#[test]
+fn on_a_box_a_refused_request_still_leaves_the_change_off_until_discarded() {
+    use crate::instruct_tests::LAMP;
+    let mut wrong = Vec::new();
+    for how in ["rename", "replace"] {
+        let b = Bench::new();
+        let jar = Jar::default();
+        let mut h = box_held_named(&b, &jar, LOSING);
+        // Made on the box behind the page's back: its list does not have it.
+        let made = PReq::json(
+            crate::box_projects::PCall::Create {
+                name: "stranger".into(),
+                starter: false,
+            },
+            "POST",
+            "/api/projects".into(),
+            &serde_json::json!({ "name": "stranger" }),
+        );
+        assert_eq!(b.send(&jar, &made).status, 201, "setup: made behind the page");
+        let _ = LAMP;
+        h.app.chrome.show_code();
+        match how {
+            "rename" => h.bv().projects.rename(LOSING, "stranger"),
+            _ => h
+                .bv()
+                .projects
+                .upload(&format!("{LOSING}.zip"), b"not a zip".to_vec(), true),
+        }
+        let answers = carry_out(&b, &jar, &mut h);
+        assert!(
+            answers.iter().all(|(_, a)| !(200..300).contains(&a.status)),
+            "{how}: setup: the box refused: {:?}",
+            answers.iter().map(|(_, a)| a.status).collect::<Vec<_>>()
+        );
+        give(&mut h, answers);
+        settle_box(&b, &jar, &mut h);
+        h.wait(0.3);
+        assert_eq!(
+            h.bv().projects.open.as_ref().map(|o| o.name.as_str()),
+            Some(LOSING)
+        );
+        wrong.extend(off_for_good(&b, &jar, &mut h, LOSING, how));
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A plain upload of a zip whose name is taken gets a 409 and is no act on
+/// the project: the held change still works and Apply writes it.
+#[test]
+fn on_a_box_a_plain_upload_that_gets_a_409_leaves_the_held_change_working() {
+    use crate::instruct_tests::LAMP;
+    let b = Bench::new();
+    let jar = Jar::default();
+    let (mut h, _, inverted) = box_held(&b, &jar);
+    h.bv().projects.upload("line.zip", zip_named(LAMP), false);
+    let answers = carry_out(&b, &jar, &mut h);
+    assert_eq!(answers[0].1.status, 409, "setup: the name is taken");
+    give(&mut h, answers);
+    settle_box(&b, &jar, &mut h);
+    h.wait(0.2);
+    h.apply_by_arrow();
+    settle_box(&b, &jar, &mut h);
+    assert!(h.bv().instruct.pending.is_none(), "{:?}", h.bv().instruct.outcome);
+    assert_eq!(on_box(&b, "line", "main.st"), inverted, "Apply wrote it");
+}
+
+/// Two plain uploads of `line.zip` go out together (two files dropped), the
+/// first 409 offers Replace and the engineer presses it while the second
+/// plain upload's 409 is still on its way. The replies then arrive: the
+/// second's 409, then the Replace's success. The change held for the
+/// project is off for good: not written, not drawn, discardable.
+#[test]
+fn on_a_box_replace_pressed_while_a_plain_upload_is_still_waiting_leaves_the_change_off() {
+    use crate::instruct_tests::LAMP;
+    let b = Bench::new();
+    let jar = Jar::default();
+    let mut h = box_held_named(&b, &jar, LOSING);
+    h.press("agent show changes");
+    settle_box(&b, &jar, &mut h);
+    let name = format!("{LOSING}.zip");
+    h.bv().projects.upload(&name, zip_named(LAMP), false);
+    h.bv().projects.upload(&name, zip_named(LAMP), false);
+    let mut plain = carry_out(&b, &jar, &mut h);
+    assert_eq!(plain.len(), 2, "setup: two plain uploads");
+    assert!(
+        plain.iter().all(|(_, a)| a.status == 409),
+        "setup: both refused as taken"
+    );
+    let second = plain.pop().unwrap();
+    give(&mut h, plain);
+    assert!(
+        h.bv().projects.replace_offered(),
+        "setup: the first 409 offers Replace"
+    );
+    h.press("replace");
+    let replace = carry_out(&b, &jar, &mut h);
+    assert_eq!(replace.len(), 1, "setup: Replace went out");
+    assert!(
+        (200..300).contains(&replace[0].1.status),
+        "setup: the box replaced it"
+    );
+    give(&mut h, vec![second]);
+    give(&mut h, replace);
+    settle_box(&b, &jar, &mut h);
+    open_project_named(&b, &jar, &mut h, LOSING);
+    h.app.chrome.show_code();
+    h.wait(0.3);
+    let wrong = off_for_good(&b, &jar, &mut h, LOSING, "crossed upload replies");
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The page on project `LOSING` (`LAMP`), "invert the lamp" sent and not
+/// answered yet. The reply to what the page asked later, and the answer, are
+/// the test's to give.
+fn box_running(b: &Bench, jar: &Jar) -> Harness {
+    let mut h = sheet_page(b, jar, crate::instruct_tests::LAMP);
+    h.bv().projects.rename("line", LOSING);
+    settle_box(b, jar, &mut h);
+    h.app.chrome.dock(crate::editor::Pane::Claude, true);
+    h.wait(0.2);
+    if h.app.chrome.rect("agent instruction").is_none() {
+        h.press("tab claude");
+    }
+    send_on_box(b, jar, &mut h);
+    h
+}
+
+fn send_on_box(b: &Bench, jar: &Jar, h: &mut Harness) {
+    h.bv().instruct.draft = "invert the lamp".into();
+    // Typed: the row's one button is Send again.
+    h.frame(vec![]);
+    h.press("agent send");
+    settle_box(b, jar, h);
+    assert!(
+        h.bv().instruct.busy(),
+        "setup: sent: {:?}",
+        h.bv().instruct.outcome
+    );
+}
+
+/// The box's agent answers the last message, and the page takes it in.
+fn answer_on_box(b: &Bench, jar: &Jar, h: &mut Harness) {
+    use crate::instruct_tests::{LAMP, st};
+    box_answer(h, &st(&LAMP.replace("lamp := start;", "lamp := NOT start;")));
+    settle_box(b, jar, h);
+    h.wait(0.3);
+    settle_box(b, jar, h);
+}
+
+/// The instruction that was running for the old project ended with nothing
+/// held, written or asked again, and the page says it ended; the new
+/// project holds what it holds (`text`).
+fn run_ended(b: &Bench, h: &mut Harness, what: &str, asked: usize, text: &str) -> Vec<String> {
+    let mut wrong = Vec::new();
+    if h.bv().instruct.busy() {
+        wrong.push(format!("{what}: the instruction is still running"));
+    }
+    if h.bv().instruct.pending.is_some() {
+        wrong.push(format!(
+            "{what}: a change was held for the project that took the name"
+        ));
+    }
+    if h.bv().instruct.outcome.is_none() {
+        wrong.push(format!("{what}: the page does not say the run ended"));
+    }
+    if h.bv().chat_sent.len() != asked {
+        wrong.push(format!(
+            "{what}: the agent was asked again (a retry from the new project)"
+        ));
+    }
+    if on_box(b, LOSING, "main.st") != text {
+        wrong.push(format!("{what}: the new project's file was written"));
+    }
+    wrong
+}
+
+/// An instruction running for a project the page then replaced (the name is
+/// the same, so nothing else tells) ends: its answer, however and whenever
+/// it comes, is never held for or written into the new project, whether the
+/// new project holds the same text or another.
+#[test]
+fn on_a_box_an_instruction_running_in_a_replaced_project_ends_and_holds_nothing() {
+    use crate::instruct_tests::{LAMP, st};
+    let _ = st;
+    let mut all = Vec::new();
+    for text in [LAMP, TANK] {
+        let mut wrong = Vec::new();
+        // The reply is in before the answer.
+        let (b, jar) = (Bench::new(), Jar::default());
+        let mut h = box_running(&b, &jar);
+        let asked = h.bv().chat_sent.len();
+        h.bv()
+            .projects
+            .upload(&format!("{LOSING}.zip"), zip_named(text), true);
+        settle_box(&b, &jar, &mut h);
+        answer_on_box(&b, &jar, &mut h);
+        wrong.extend(run_ended(&b, &mut h, "answer after the reply", asked, text));
+        // The answer is in before the reply.
+        let (b, jar) = (Bench::new(), Jar::default());
+        let mut h = box_running(&b, &jar);
+        let asked = h.bv().chat_sent.len();
+        h.bv()
+            .projects
+            .upload(&format!("{LOSING}.zip"), zip_named(text), true);
+        let reply = carry_out(&b, &jar, &mut h);
+        answer_on_box(&b, &jar, &mut h);
+        give(&mut h, reply);
+        settle_box(&b, &jar, &mut h);
+        h.wait(0.3);
+        wrong.extend(run_ended(&b, &mut h, "answer before the reply", asked, text));
+        all.extend(wrong.iter().map(|w| format!("{:?}: {w}", text.lines().next())));
+    }
+    assert!(all.is_empty(), "{all:#?}");
+}
+
+/// With Replace asked and no reply yet, Send is off: nothing goes to the
+/// Agent, so nothing can reach the new project, whether Send is pressed a
+/// frame after Replace or in the same frame. Once the reply is in and the new
+/// project is open, a new instruction in it is held for it as usual.
+#[test]
+fn on_a_box_an_instruction_cannot_start_while_replace_waits_and_works_after_the_reply() {
+    use crate::instruct_tests::{LAMP, st};
+    let mut all = Vec::new();
+    for text in [LAMP, TANK] {
+        for same_frame in [false, true] {
+            let what = format!(
+                "{:?}, Send {}",
+                text.lines().next(),
+                if same_frame {
+                    "in the frame Replace was asked"
+                } else {
+                    "a frame after Replace"
+                }
+            );
+            let (b, jar) = (Bench::new(), Jar::default());
+            let mut h = sheet_page(&b, &jar, LAMP);
+            h.bv().projects.rename("line", LOSING);
+            settle_box(&b, &jar, &mut h);
+            h.app.chrome.dock(crate::editor::Pane::Claude, true);
+            h.wait(0.2);
+            if h.app.chrome.rect("agent instruction").is_none() {
+                h.press("tab claude");
+            }
+            let asked = h.bv().chat_sent.len();
+            h.bv()
+                .projects
+                .upload(&format!("{LOSING}.zip"), zip_named(text), true);
+            if !same_frame {
+                h.frame(vec![]);
+            }
+            h.bv().instruct.draft = "invert the lamp".into();
+            // Typed: the row's one button is Send again.
+            h.frame(vec![]);
+            h.press("agent send");
+            if h.bv().chat_sent.len() != asked || h.bv().instruct.busy() {
+                all.push(format!("{what}: an instruction started while Replace waits"));
+            }
+            let reply = carry_out(&b, &jar, &mut h);
+            give(&mut h, reply);
+            settle_box(&b, &jar, &mut h);
+            open_project_named(&b, &jar, &mut h, LOSING);
+            if h.bv().chat_sent.len() != asked || h.bv().instruct.pending.is_some() {
+                all.push(format!("{what}: something reached the new project"));
+            }
+            if on_box(&b, LOSING, "main.st") != text {
+                all.push(format!("{what}: the new project's file was written"));
+            }
+            // After the reply a new instruction in the new project works.
+            h.bv().instruct.draft = "invert the lamp".into();
+            // Typed: the row's one button is Send again.
+            h.frame(vec![]);
+            h.press("agent send");
+            settle_box(&b, &jar, &mut h);
+            let inverted = LAMP.replace("lamp := start;", "lamp := NOT start;");
+            for _ in 0..3 {
+                let n = h.bv().chat_sent.len();
+                box_answer(&mut h, &st(&inverted));
+                settle_box(&b, &jar, &mut h);
+                h.wait(0.2);
+                if !h.bv().instruct.busy() || h.bv().chat_sent.len() == n {
+                    break;
+                }
+            }
+            if h.bv().chat_sent.len() == asked {
+                all.push(format!("{what}: Send did not work after the reply"));
+            }
+        }
+    }
+    assert!(all.is_empty(), "{all:#?}");
+}
+
+/// The project is deleted and one of the same name uploaded, and both
+/// replies reach the page in one frame; then the answer comes. Nothing is
+/// held or written.
+#[test]
+fn on_a_box_a_delete_and_an_upload_answered_together_end_the_running_instruction() {
+    use crate::instruct_tests::LAMP;
+    let mut all = Vec::new();
+    for text in [LAMP, TANK] {
+        let (b, jar) = (Bench::new(), Jar::default());
+        let mut h = box_running(&b, &jar);
+        let asked = h.bv().chat_sent.len();
+        h.bv().projects.delete(LOSING);
+        h.bv()
+            .projects
+            .upload(&format!("{LOSING}.zip"), zip_named(text), false);
+        let both = carry_out(&b, &jar, &mut h);
+        assert_eq!(both.len(), 2, "setup: both went");
+        give(&mut h, both);
+        settle_box(&b, &jar, &mut h);
+        answer_on_box(&b, &jar, &mut h);
+        let wrong = run_ended(&b, &mut h, "delete and upload", asked, text);
+        all.extend(wrong.iter().map(|w| format!("{:?}: {w}", text.lines().next())));
+    }
+    assert!(all.is_empty(), "{all:#?}");
+}
+
+/// The project is renamed and another renamed to its name before the answer
+/// comes (each, as a person does it, with the page drawn between).
+#[test]
+fn on_a_box_a_rename_and_another_project_renamed_to_the_name_end_the_running_instruction() {
+    use crate::instruct_tests::LAMP;
+    let (b, jar) = (Bench::new(), Jar::default());
+    let mut h = box_running(&b, &jar);
+    let asked = h.bv().chat_sent.len();
+    h.bv().projects.rename(LOSING, "retired_feeder");
+    settle_box(&b, &jar, &mut h);
+    make(&b, &jar, &mut h.bv().projects, "stand_in", &[("main.st", LAMP)]);
+    h.bv().projects.rename("stand_in", LOSING);
+    settle_box(&b, &jar, &mut h);
+    open_project_named(&b, &jar, &mut h, LOSING);
+    answer_on_box(&b, &jar, &mut h);
+    let wrong = run_ended(&b, &mut h, "rename then rename", asked, LAMP);
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// Replace asked of the project a change is held for, replied as usual: the
+/// change is never drawn and never written, with the same text and another,
+/// with Show Changes on or off when it was asked.
+#[test]
+fn on_a_box_replace_with_a_held_change_never_draws_or_writes_it() {
+    use crate::instruct_tests::LAMP;
+    let mut wrong = Vec::new();
+    for text in [LAMP, TANK] {
+        for shown in [true, false] {
+            let what = format!("replaced with {:?}, shown {shown}", text.lines().next());
+            let (b, jar) = (Bench::new(), Jar::default());
+            let mut h = box_held_named(&b, &jar, LOSING);
+            if shown {
+                h.press("agent show changes");
+                settle_box(&b, &jar, &mut h);
+            }
+            h.bv()
+                .projects
+                .upload(&format!("{LOSING}.zip"), zip_named(text), true);
+            settle_box(&b, &jar, &mut h);
+            open_project_named(&b, &jar, &mut h, LOSING);
+            h.app.chrome.show_code();
+            h.wait(0.3);
+            let before = on_box(&b, LOSING, "main.st");
+            let mut w = off_for_good(&b, &jar, &mut h, LOSING, &what);
+            w.retain(|m| {
+                !m.contains("Apply wrote the change into") || on_box(&b, LOSING, "main.st") != before
+            });
+            wrong.extend(w);
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// After the loss: Discard clears the marked change, and a new instruction
+/// in the new project is held, shown and applied as usual. The marked change
+/// is never sent along with an instruction.
+#[test]
+fn on_a_box_after_discard_a_new_instruction_in_the_new_project_works() {
+    use crate::instruct_tests::{LAMP, st};
+    let (b, jar) = (Bench::new(), Jar::default());
+    let mut h = box_held_named(&b, &jar, LOSING);
+    h.bv()
+        .projects
+        .upload(&format!("{LOSING}.zip"), zip_named(LAMP), true);
+    settle_box(&b, &jar, &mut h);
+    open_project_named(&b, &jar, &mut h, LOSING);
+    // With the marked change still held, an instruction either is refused or
+    // goes without it.
+    h.bv().instruct.draft = "turn the horn on".into();
+    // Typed: the row's one button is Send again.
+    h.frame(vec![]);
+    h.press("agent send");
+    settle_box(&b, &jar, &mut h);
+    let carried = h
+        .bv()
+        .chat_sent
+        .last()
+        .is_some_and(|m| m.body.contains("invert the lamp") || m.body.contains("not applied"));
+    assert!(!carried, "the marked change goes into no request");
+    if h.bv().instruct.busy() {
+        h.press("agent stop");
+        settle_box(&b, &jar, &mut h);
+    }
+    h.press("agent discard");
+    settle_box(&b, &jar, &mut h);
+    assert!(h.bv().instruct.pending.is_none(), "Discard clears it");
+    h.bv().instruct.draft = "invert the lamp".into();
+    // Typed: the row's one button is Send again.
+    h.frame(vec![]);
+    h.press("agent send");
+    settle_box(&b, &jar, &mut h);
+    let inverted = LAMP.replace("lamp := start;", "lamp := NOT start;");
+    for _ in 0..3 {
+        let n = h.bv().chat_sent.len();
+        box_answer(&mut h, &st(&inverted));
+        settle_box(&b, &jar, &mut h);
+        h.wait(0.2);
+        if !h.bv().instruct.busy() || h.bv().chat_sent.len() == n {
+            break;
+        }
+    }
+    assert!(
+        h.bv().instruct.pending.is_some(),
+        "held: {:?}",
+        h.bv().instruct.outcome
+    );
+    h.app.chrome.show_code();
+    h.press("agent show changes");
+    settle_box(&b, &jar, &mut h);
+    h.wait(0.3);
+    assert!(drawn_on_page(&h, "st proposed"), "shown");
+    h.apply_by_arrow();
+    settle_box(&b, &jar, &mut h);
+    assert_eq!(on_box(&b, LOSING, "main.st"), inverted, "applied");
+}
+
+/// A rename or delete of ANOTHER project, and a file imported into the open
+/// one, leave the held change alone: it is still held for the project open,
+/// and Apply writes it.
+#[test]
+fn on_a_box_acts_on_another_project_and_an_import_leave_the_held_change_alone() {
+    use crate::instruct_tests::LAMP;
+    let (b, jar) = (Bench::new(), Jar::default());
+    let mut h = box_held_named(&b, &jar, LOSING);
+    make(&b, &jar, &mut h.bv().projects, "bystander", &[("main.st", LAMP)]);
+    h.bv().projects.rename("bystander", "bystander_two");
+    settle_box(&b, &jar, &mut h);
+    h.bv().projects.delete("bystander_two");
+    settle_box(&b, &jar, &mut h);
+    open_project_named(&b, &jar, &mut h, LOSING);
+    h.bv()
+        .projects
+        .upload("extra.st", b"PROGRAM extra\nEND_PROGRAM\n".to_vec(), false);
+    settle_box(&b, &jar, &mut h);
+    h.wait(0.3);
+    assert!(h.bv().instruct.pending.is_some(), "still held");
+    h.app.chrome.show_code();
+    h.apply_by_arrow();
+    settle_box(&b, &jar, &mut h);
+    assert!(h.bv().instruct.pending.is_none(), "{:?}", h.bv().instruct.outcome);
+    assert!(
+        on_box(&b, LOSING, "main.st").contains("NOT start"),
+        "Apply wrote it"
+    );
+}
+
+/// A request the box never answers (and, for the first, never gets): the
+/// change held for the project stays off until it is discarded, nothing is
+/// written, and an answer that arrives meanwhile is never held or written.
+#[test]
+fn on_a_box_a_request_that_never_gets_a_reply_leaves_the_change_off() {
+    use crate::instruct_tests::LAMP;
+    let (b, jar) = (Bench::new(), Jar::default());
+    let mut h = box_held_named(&b, &jar, LOSING);
+    h.press("agent show changes");
+    settle_box(&b, &jar, &mut h);
+    ask_the_box(&mut h, "delete", LOSING);
+    h.frame(vec![]);
+    drop(std::mem::take(&mut h.bv().psent));
+    let wrong = off_for_good(&b, &jar, &mut h, LOSING, "request without a reply");
+    assert!(wrong.is_empty(), "{wrong:#?}");
+
+    let (b, jar) = (Bench::new(), Jar::default());
+    let mut h = box_running(&b, &jar);
+    let asked = h.bv().chat_sent.len();
+    ask_the_box(&mut h, "replace", LOSING);
+    h.frame(vec![]);
+    drop(std::mem::take(&mut h.bv().psent));
+    answer_on_box(&b, &jar, &mut h);
+    let wrong = run_ended(&b, &mut h, "answer while a request has no reply", asked, LAMP);
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The page reconnects (its streams fail and open again) while a delete the
+/// box has carried out waits for its reply: the change held for the project
+/// stays off, and a project of the same name with the same text, made
+/// meanwhile, gets nothing written.
+#[test]
+fn on_a_box_a_reconnect_while_a_request_waits_leaves_the_change_off() {
+    use crate::instruct_tests::LAMP;
+    let (b, jar) = (Bench::new(), Jar::default());
+    let mut h = box_held_named(&b, &jar, LOSING);
+    h.press("agent show changes");
+    settle_box(&b, &jar, &mut h);
+    ask_the_box(&mut h, "delete", LOSING);
+    let reply = carry_out(&b, &jar, &mut h);
+    let (ctx, now) = (h.ctx.clone(), h.time);
+    h.bv()
+        .step_all(&ctx, vec![Msg::Failed(Stream::Values)], vec![], now);
+    h.frame(vec![]);
+    h.bv()
+        .step_all(&ctx, vec![Msg::Opened(Stream::Values)], vec![], now + 1.0);
+    h.frame(vec![]);
+    make(&b, &jar, &mut h.bv().projects, LOSING, &[("main.st", LAMP)]);
+    h.bv().projects.open_file("main.st");
+    settle_box(&b, &jar, &mut h);
+    h.app.chrome.show_code();
+    h.wait(0.3);
+    let wrong = off_for_good(&b, &jar, &mut h, LOSING, "reconnect, reply still out");
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    give(&mut h, reply);
+}
+
+/// A rename the page can refuse for itself (to the name the project has, as
+/// the dialog's Enter sends it, or to a name the page already knows is
+/// taken) is refused before anything is asked: no request goes to the box,
+/// the change held for the project keeps working (Apply writes it), and an
+/// instruction running for it keeps running and is held when it is answered.
+#[test]
+fn on_a_box_a_rename_the_page_can_refuse_asks_nothing_and_changes_nothing() {
+    use crate::instruct_tests::{LAMP, st};
+    let inverted = LAMP.replace("lamp := start;", "lamp := NOT start;");
+    let mut wrong = Vec::new();
+    for to in ["same", "taken"] {
+        let (b, jar) = (Bench::new(), Jar::default());
+        // A change held, and the rename refused: Apply still writes it.
+        let mut h = box_held_named(&b, &jar, LOSING);
+        make(&b, &jar, &mut h.bv().projects, "taken_name", &[("main.st", LAMP)]);
+        open_project_named(&b, &jar, &mut h, LOSING);
+        h.app.chrome.show_code();
+        h.wait(0.3);
+        let target = if to == "same" { LOSING } else { "taken_name" };
+        h.bv().projects.rename(LOSING, target);
+        let asked = carry_out(&b, &jar, &mut h);
+        if asked.iter().any(|(c, _)| format!("{c:?}").starts_with("Rename")) {
+            wrong.push(format!(
+                "{to}: the page asked the box to rename ({} request(s) went)",
+                asked.len()
+            ));
+        }
+        give(&mut h, asked);
+        settle_box(&b, &jar, &mut h);
+        h.apply_by_arrow();
+        settle_box(&b, &jar, &mut h);
+        if on_box(&b, LOSING, "main.st") != inverted {
+            wrong.push(format!(
+                "{to}: the held change does not apply after the refused rename"
+            ));
+        }
+        // An instruction running, the rename refused: it keeps running.
+        let (b, jar) = (Bench::new(), Jar::default());
+        let mut h = box_running(&b, &jar);
+        make(&b, &jar, &mut h.bv().projects, "taken_name", &[("main.st", LAMP)]);
+        open_project_named(&b, &jar, &mut h, LOSING);
+        if !h.bv().instruct.busy() {
+            // The project switch of the setup ended it: start it again.
+            send_on_box(&b, &jar, &mut h);
+        }
+        h.bv().projects.rename(LOSING, target);
+        let asked = carry_out(&b, &jar, &mut h);
+        if asked.iter().any(|(c, _)| format!("{c:?}").starts_with("Rename")) {
+            wrong.push(format!(
+                "{to}, running: the page asked the box to rename ({} request(s) went)",
+                asked.len()
+            ));
+        }
+        give(&mut h, asked);
+        settle_box(&b, &jar, &mut h);
+        if !h.bv().instruct.busy() {
+            wrong.push(format!("{to}: the running instruction ended"));
+        }
+        for _ in 0..3 {
+            let n = h.bv().chat_sent.len();
+            box_answer(&mut h, &st(&inverted));
+            settle_box(&b, &jar, &mut h);
+            h.wait(0.2);
+            if !h.bv().instruct.busy() || h.bv().chat_sent.len() == n {
+                break;
+            }
+        }
+        if h.bv().instruct.pending.is_none() {
+            wrong.push(format!(
+                "{to}: the answer was not held: {:?}",
+                h.bv().instruct.outcome
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A rename to a name the box cannot accept (not a project name: spaces,
+/// a leading dash, too long, empty) is refused by the page before anything
+/// is asked, with a note saying why: no rename goes out, the held change
+/// still applies, and an instruction running keeps running and its answer is
+/// held. Today the box answers 400 and the change becomes discard-only.
+#[test]
+fn on_a_box_a_rename_to_a_name_the_box_cannot_accept_asks_nothing_and_changes_nothing() {
+    use crate::instruct_tests::{LAMP, st};
+    let inverted = LAMP.replace("lamp := start;", "lamp := NOT start;");
+    let long = "a".repeat(60);
+    let mut wrong = Vec::new();
+    for to in ["bad name!", "-dash", long.as_str(), "", "UPPER", "dot.name"] {
+        assert!(
+            !helmsman_project::project_name(to),
+            "setup: {to:?} is not a project name"
+        );
+        let (b, jar) = (Bench::new(), Jar::default());
+        let mut h = box_held_named(&b, &jar, LOSING);
+        h.app.chrome.show_code();
+        h.wait(0.3);
+        h.bv().projects.rename(LOSING, to);
+        let asked = carry_out(&b, &jar, &mut h);
+        if asked.iter().any(|(c, _)| format!("{c:?}").starts_with("Rename")) {
+            wrong.push(format!("{to:?}: a rename went to the box"));
+        }
+        give(&mut h, asked);
+        settle_box(&b, &jar, &mut h);
+        if h.bv().projects.notice.as_ref().is_none_or(|n| n.0.is_empty()) {
+            wrong.push(format!("{to:?}: the page says nothing about why"));
+        }
+        h.apply_by_arrow();
+        settle_box(&b, &jar, &mut h);
+        if on_box(&b, LOSING, "main.st") != inverted {
+            wrong.push(format!("{to:?}: the held change does not apply afterwards"));
+        }
+        let (b, jar) = (Bench::new(), Jar::default());
+        let mut h = box_running(&b, &jar);
+        h.bv().projects.rename(LOSING, to);
+        let asked = carry_out(&b, &jar, &mut h);
+        if asked.iter().any(|(c, _)| format!("{c:?}").starts_with("Rename")) {
+            wrong.push(format!("{to:?}, running: a rename went to the box"));
+        }
+        give(&mut h, asked);
+        settle_box(&b, &jar, &mut h);
+        if !h.bv().instruct.busy() {
+            wrong.push(format!("{to:?}: the running instruction ended"));
+        }
+        for _ in 0..3 {
+            let n = h.bv().chat_sent.len();
+            box_answer(&mut h, &st(&inverted));
+            settle_box(&b, &jar, &mut h);
+            h.wait(0.2);
+            if !h.bv().instruct.busy() || h.bv().chat_sent.len() == n {
+                break;
+            }
+        }
+        if h.bv().instruct.pending.is_none() {
+            wrong.push(format!("{to:?}: the answer was not held"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// While a rename, a delete or a Replace of a project's name has no reply,
+/// Send is off for that project with a reason the engineer can read, and no
+/// request goes to the Agent. Once the reply is in, Send works again.
+#[test]
+fn on_a_box_send_is_off_while_an_act_on_its_project_waits_for_a_reply() {
+    let mut wrong = Vec::new();
+    for how in ["rename", "delete", "replace"] {
+        let (b, jar) = (Bench::new(), Jar::default());
+        let mut h = sheet_page(&b, &jar, crate::instruct_tests::LAMP);
+        h.bv().projects.rename("line", LOSING);
+        settle_box(&b, &jar, &mut h);
+        h.app.chrome.dock(crate::editor::Pane::Claude, true);
+        h.wait(0.2);
+        if h.app.chrome.rect("agent instruction").is_none() {
+            h.press("tab claude");
+        }
+        ask_the_box(&mut h, how, LOSING);
+        h.frame(vec![]);
+        let asked = h.bv().chat_sent.len();
+        h.bv().instruct.draft = "invert the lamp".into();
+        h.frame(vec![]);
+        let why = h.bv().instruct.refusal();
+        match &why {
+            None => wrong.push(format!("{how}: Send is on while the request has no reply")),
+            Some(w) => {
+                let low = w.to_lowercase();
+                if low.contains("agent") || low.contains("generation") {
+                    wrong.push(format!("{how}: the reason is not for the engineer: {w:?}"));
+                }
+            }
+        }
+        h.press("agent send");
+        settle_box(&b, &jar, &mut h);
+        if h.bv().chat_sent.len() != asked {
+            wrong.push(format!("{how}: a request went to the Agent while the act waits"));
+        }
+        // The reply arrives (the box did it): Send is back, when a project is open.
+        if how != "delete" {
+            if how == "replace" {
+                open_project_named(&b, &jar, &mut h, LOSING);
+            }
+            h.bv().instruct.draft = "invert the lamp".into();
+            // Typed: the row's one button is Send again.
+            h.frame(vec![]);
+            h.press("agent send");
+            settle_box(&b, &jar, &mut h);
+            if h.bv().chat_sent.len() == asked {
+                wrong.push(format!("{how}: Send did not come back after the reply"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// After a plain upload raised the name with no request asked (the box had
+/// lost the project behind the page's back and took the upload as new), the
+/// change held for it is discard-only, and its tip does not name a request
+/// the page asked long before (here the rename that gave the project its
+/// name), nor claim a request at all.
+#[test]
+fn on_a_box_a_raised_name_does_not_blame_an_earlier_request() {
+    use crate::instruct_tests::LAMP;
+    let (b, jar) = (Bench::new(), Jar::default());
+    let mut h = box_held_named(&b, &jar, LOSING);
+    // The box loses the project behind the page's back.
+    let gone = PReq::delete(
+        crate::box_projects::PCall::Delete(LOSING.into()),
+        format!("/api/projects/{LOSING}"),
+    );
+    assert!(
+        (200..300).contains(&b.send(&jar, &gone).status),
+        "setup: deleted on the box"
+    );
+    h.bv()
+        .projects
+        .upload(&format!("{LOSING}.zip"), zip_named(LAMP), false);
+    settle_box(&b, &jar, &mut h);
+    open_project_named(&b, &jar, &mut h, LOSING);
+    h.app.chrome.show_code();
+    h.wait(0.3);
+    assert!(drawn_on_page(&h, "agent apply"), "setup: Apply is on the page");
+    let tip = box_tip_of(&mut h, "agent apply").to_lowercase();
+    assert!(!tip.is_empty(), "Apply has a tip");
+    assert!(
+        !tip.contains("rename") && !tip.contains("asked to") && !tip.contains("line to"),
+        "the tip names a request the page did not ask: {tip:?}"
+    );
+    assert!(
+        tip.contains("discard"),
+        "it says the change can only be discarded: {tip:?}"
+    );
+    let before = on_box(&b, LOSING, "main.st");
+    h.press("agent apply");
+    settle_box(&b, &jar, &mut h);
+    assert_eq!(on_box(&b, LOSING, "main.st"), before, "nothing written");
 }
 
 /// One way to ask for a deploy on the page.
@@ -6615,3 +9438,1690 @@ fn the_sheet_names_the_outputs_whose_logic_changes() {
         "a comment switches no output: {outputs:?}"
     );
 }
+
+// ---- the project's names on a Skipper's page (Nick, 2026-11-29) ----
+//
+// From a screen recording: a page this box served edited a new project
+// `first_time` (no io.map) and watched a Skipper running `drive` (the
+// MDrive, eight points), `iologik_e1213` (one point) and a `sim` group,
+// which the Devices tab showed. Renaming `drive` to `motor` made io.map
+// with `motor` alone and no points; the E1213 added as `IO` with DI-00
+// named `light_switch` was refused on Deploy ("the same channel"), and
+// the deploy wrote the Skipper's names back into io.map. The contract:
+// A. the first edit starts from what is shown; B. the project's names
+// survive a deploy and an Apply; C. the project's name wins on the same
+// device or channel in the map sent; D. a device the library knows by
+// its identity offers its points; (E, the point rows' pencil, is in
+// ui_tests/device_rename.rs).
+
+mod skipper_names {
+    use super::*;
+    use crate::skipper_map_tests::{DRIVE_POINTS, lines_of, recorded, renamed};
+
+    const E1213_PROFILE: &str = include_str!("../../../docs/devices/moxa-iologik-e1213.device");
+    const MDRIVE_PROFILE: &str = include_str!("../../../docs/devices/novanta-mdrive.device");
+
+    /// The program of `first_time` in the recording's last state.
+    const FIRST: &str = "PROGRAM first_time\nVAR_INPUT\n  light_switch : BOOL;\nEND_VAR\nVAR_OUTPUT\n  lamp_on : BOOL;\nEND_VAR\nlamp_on := light_switch;\nEND_PROGRAM\n";
+
+    const MOTOR_LINE: &str = "device motor enip-io 192.168.33.1 config=1 o2t=112:36 t2o=100:16 rpi_ms=20";
+    const DRIVE_LINE: &str = "device drive enip-io 192.168.33.1 config=1 o2t=112:36 t2o=100:16 rpi_ms=20";
+    const SKIPPER_E1213_LINE: &str =
+        "device iologik_e1213 enip-io 192.168.33.60 profile=moxa-e1213 rpi_ms=100";
+    const SKIPPER_DI_00: &str = "in iologik_e1213_di_00 bool iologik_e1213 di:0";
+
+    /// `first_time` open on a page this box served, signed in as an
+    /// engineer, watching the recording's Skipper, the Devices tab up.
+    fn skippers_page(b: &Bench, jar: &Jar, files: &[(&str, &str)]) -> Harness {
+        let mut v = page(b, jar, Some(("alice", ALICE)));
+        make(b, jar, &mut v.projects, "first_time", files);
+        v.watches_node = true;
+        // As the Skipper's `GET /api/io_map` leaves it.
+        v.state.io_map = Some(recorded());
+        v.state.io_map_node = true;
+        let session = v.session.clone();
+        let mut h = Harness::new(v, session);
+        h.press("pane devices");
+        h.wait(0.3);
+        h
+    }
+
+    /// What the page asks of the box, answered, until it asks nothing
+    /// more. A call to the watched Skipper is not the box's: dropped.
+    fn quiet(b: &Bench, jar: &Jar, h: &mut Harness) {
+        for _ in 0..30 {
+            let reqs: Vec<PReq> = h.sent().into_iter().filter(|q| !q.call.on_node()).collect();
+            if reqs.is_empty() {
+                h.wait(0.2);
+                return;
+            }
+            deliver(b, jar, &mut h.bv().projects, reqs);
+        }
+        panic!("the page never went quiet");
+    }
+
+    /// The project's io.map as the page holds it.
+    fn io_map(h: &mut Harness) -> Option<String> {
+        h.bv()
+            .projects
+            .open
+            .as_ref()
+            .and_then(|o| o.bufs.get(helmsman_project::IO_MAP))
+            .map(|b| b.text.clone())
+    }
+
+    #[track_caller]
+    fn has_line(map: &str, want: &str) {
+        assert!(
+            lines_of(map).iter().any(|l| l == want),
+            "no `{want}` in io.map:\n{map}"
+        );
+    }
+
+    /// No device line or point names `name` as its name or its device.
+    #[track_caller]
+    fn names_nothing(map: &str, name: &str) {
+        for l in lines_of(map) {
+            let w: Vec<&str> = l.split(' ').collect();
+            let named = match w.first() {
+                Some(&"device") => w.get(1) == Some(&name),
+                Some(&"in" | &"out") => w.get(1) == Some(&name) || w.get(3) == Some(&name),
+                _ => false,
+            };
+            assert!(!named, "`{l}` names {name}:\n{map}");
+        }
+    }
+
+    /// Selects what `field` holds and types `text` over it.
+    fn type_over(h: &mut Harness, field: &str, text: &str) {
+        h.press(field);
+        h.frame(vec![Event::Key {
+            key: egui::Key::A,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::COMMAND,
+        }]);
+        h.frame(vec![Event::Text(text.into())]);
+        h.wait(0.2);
+    }
+
+    fn rename_device(h: &mut Harness, from: &str, to: &str) {
+        h.press(&format!("edit device {from}"));
+        h.wait(0.3);
+        assert!(
+            h.app.chrome.rect("device form").is_some(),
+            "Edit opens {from}'s form"
+        );
+        type_over(h, "device name", to);
+        h.press("device ok");
+        h.wait(0.3);
+        assert!(
+            h.app.chrome.rect("device form").is_none(),
+            "the form closed: {:?}",
+            h.bv().devices_ui.adding.as_ref().map(|d| &d.error)
+        );
+    }
+
+    /// Everything the Skipper's list has, the drive under `drive_as`
+    /// with `points` (the eight, as edited), the rest as shown.
+    #[track_caller]
+    fn the_shown_map_with(map: &str, drive_as: &str, points: &[String]) {
+        assert_eq!(helmsman_project::iomap::skim(map).odd, 0, "{map}");
+        has_line(map, &DRIVE_LINE.replace(" drive ", &format!(" {drive_as} ")));
+        for p in points {
+            has_line(map, p);
+        }
+        has_line(map, SKIPPER_E1213_LINE);
+        // Nick 2026-11-29 (as on 2026-11-25): a new project does not inherit
+        // another program's placeholders, so the Skipper's `sim` group and
+        // its header are not copied.
+        names_nothing(map, "start");
+        names_nothing(map, "running");
+        assert!(
+            !lines_of(map).iter().any(|l| l.split(' ').nth(3) == Some("sim")),
+            "no sim point of the Skipper's in the new io.map:\n{map}"
+        );
+        assert!(
+            !map.contains(crate::placeholders::HEADER),
+            "no placeholder header:\n{map}"
+        );
+        if drive_as != "drive" {
+            names_nothing(map, "drive");
+        }
+    }
+
+    fn drive_points(dev: &str) -> Vec<String> {
+        DRIVE_POINTS
+            .iter()
+            .map(|(dir, name, ty, at)| format!("{dir} {name} {ty} {dev} {at}"))
+            .collect()
+    }
+
+    /// A: the recording's first edit. The tab showed the Skipper's list;
+    /// renaming `drive` makes io.map from that list with the rename:
+    /// `motor` and its eight points, the E1213 and its point, the `sim`
+    /// group.
+    #[test]
+    fn the_first_rename_on_a_skippers_map_makes_io_map_from_the_map_shown() {
+        let b = Bench::new();
+        let jar = Jar::default();
+        let mut h = skippers_page(&b, &jar, &[("main.st", FIRST)]);
+        assert_eq!(io_map(&mut h), None, "a new project, no io.map yet");
+        assert!(
+            h.app.chrome.rect("edit device drive").is_some(),
+            "the Skipper's drive is shown"
+        );
+        rename_device(&mut h, "drive", "motor");
+        quiet(&b, &jar, &mut h);
+        let map = io_map(&mut h).expect("the rename made io.map");
+        the_shown_map_with(&map, "motor", &drive_points("motor"));
+        has_line(&map, SKIPPER_DI_00);
+        for k in [
+            "device motor",
+            "point enabled",
+            "point slew",
+            "device iologik_e1213",
+            "point iologik_e1213_di_00",
+        ] {
+            assert!(h.app.chrome.rect(k).is_some(), "the tab shows {k}");
+        }
+        assert!(h.app.chrome.rect("device drive").is_none());
+        // On the box as well: the first edit saved it.
+        let on_box = b.json("/api/projects/first_time/files/io.map");
+        let t = on_box["text"]
+            .as_str()
+            .unwrap_or_else(|| panic!("io.map was not saved on the box: {on_box}"));
+        the_shown_map_with(t, "motor", &drive_points("motor"));
+    }
+
+    /// A, with a name typed with a space: saved with `_`, the eight
+    /// points under it.
+    #[test]
+    fn the_first_rename_to_a_name_with_a_space_saves_it_with_an_underscore() {
+        let b = Bench::new();
+        let jar = Jar::default();
+        let mut h = skippers_page(&b, &jar, &[("main.st", FIRST)]);
+        rename_device(&mut h, "drive", "my motor");
+        quiet(&b, &jar, &mut h);
+        let map = io_map(&mut h).expect("the rename made io.map");
+        assert!(!map.contains("my motor"), "{map}");
+        the_shown_map_with(&map, "my_motor", &drive_points("my_motor"));
+    }
+
+    /// A, a point renamed first (its row's menu): io.map is the shown
+    /// map with the rename.
+    #[test]
+    fn a_first_point_rename_on_a_skippers_map_starts_from_the_map_shown() {
+        {
+            let b = Bench::new();
+            let jar = Jar::default();
+            let mut h = skippers_page(&b, &jar, &[("main.st", FIRST)]);
+            h.right_click(h.rect("point moving").center());
+            h.press("menu rename point");
+            h.wait(0.2);
+            assert!(h.app.chrome.rect("rename form").is_some());
+            type_over(&mut h, "rename name", "running_now");
+            h.press("rename ok");
+            h.wait(0.3);
+            quiet(&b, &jar, &mut h);
+            let map = io_map(&mut h).expect("the rename made io.map");
+            let points: Vec<String> = drive_points("drive")
+                .into_iter()
+                .map(|p| p.replace(" moving ", " running_now "))
+                .collect();
+            the_shown_map_with(&map, "drive", &points);
+            has_line(&map, SKIPPER_DI_00);
+            names_nothing(&map, "moving");
+        }
+    }
+
+    /// A, a point removed first: io.map is the shown map without it.
+    #[test]
+    fn a_first_point_removal_on_a_skippers_map_starts_from_the_map_shown() {
+        {
+            let b = Bench::new();
+            let jar = Jar::default();
+            let mut h = skippers_page(&b, &jar, &[("main.st", FIRST)]);
+            h.right_click(h.rect("point position").center());
+            h.press("menu remove point");
+            h.wait(0.2);
+            h.press("remove io ok");
+            h.wait(0.3);
+            quiet(&b, &jar, &mut h);
+            let map = io_map(&mut h).expect("the removal made io.map");
+            let points: Vec<String> = drive_points("drive")
+                .into_iter()
+                .filter(|p| !p.contains(" position "))
+                .collect();
+            the_shown_map_with(&map, "drive", &points);
+            has_line(&map, SKIPPER_DI_00);
+            names_nothing(&map, "position");
+        }
+    }
+
+    /// A, a point added first (to the Skipper's E1213): io.map is the
+    /// shown map with it.
+    #[test]
+    fn a_first_point_added_on_a_skippers_map_starts_from_the_map_shown() {
+        {
+            let b = Bench::new();
+            let jar = Jar::default();
+            let mut h = skippers_page(&b, &jar, &[("main.st", FIRST)]);
+            h.press("add io iologik_e1213");
+            h.wait(0.3);
+            h.press("io add DI1");
+            h.wait(0.3);
+            h.press("io done");
+            h.wait(0.3);
+            quiet(&b, &jar, &mut h);
+            let map = io_map(&mut h).expect("the add made io.map");
+            the_shown_map_with(&map, "drive", &drive_points("drive"));
+            has_line(&map, SKIPPER_DI_00);
+            assert_eq!(
+                lines_of(&map)
+                    .iter()
+                    .filter(|l| l.starts_with("in ") && l.split(' ').nth(3) == Some("iologik_e1213"))
+                    .count(),
+                2,
+                "DI-00 and the one added: {map}"
+            );
+        }
+    }
+
+    /// A, a device added from the tab: io.map is the shown map with it.
+    #[test]
+    fn a_first_device_added_on_a_skippers_map_keeps_the_map_shown() {
+        let b = Bench::new();
+        let jar = Jar::default();
+        let mut h = skippers_page(&b, &jar, &[("main.st", FIRST)]);
+        h.right_click(h.rect("devices blank").center());
+        h.press("menu new device");
+        h.wait(0.2);
+        assert!(h.app.chrome.rect("device form").is_some());
+        type_over(&mut h, "device name", "IO");
+        h.press("device modbus-tcp");
+        h.wait(0.2);
+        type_over(&mut h, "device endpoint", "192.168.33.70");
+        h.press("device ok");
+        h.wait(0.3);
+        assert!(
+            h.app.chrome.rect("device form").is_none(),
+            "{:?}",
+            h.bv().devices_ui.adding.as_ref().map(|d| &d.error)
+        );
+        quiet(&b, &jar, &mut h);
+        let map = io_map(&mut h).expect("the new device made io.map");
+        the_shown_map_with(&map, "drive", &drive_points("drive"));
+        has_line(&map, SKIPPER_DI_00);
+        assert!(
+            lines_of(&map)
+                .iter()
+                .any(|l| l.starts_with("device IO modbus-tcp 192.168.33.70")),
+            "{map}"
+        );
+    }
+
+    /// io.map there but empty is the user's: the tab does not show the
+    /// Skipper's devices as the project's, and a deploy does not fill it
+    /// with them.
+    #[test]
+    fn an_empty_io_map_stays_the_users_and_is_not_filled_from_the_skipper() {
+        let b = Bench::new();
+        let jar = Jar::default();
+        let mut h = skippers_page(&b, &jar, &[("main.st", FIRST), (helmsman_project::IO_MAP, "")]);
+        assert!(
+            h.app.chrome.rect("edit device drive").is_none(),
+            "the project's map is shown"
+        );
+        let p = &mut h.bv().projects;
+        p.node_map = Some(recorded());
+        p.to_node = true;
+        let _ = to_the_skipper(&b, &jar, p);
+        let map = io_map(&mut h).unwrap_or_default();
+        assert!(
+            !lines_of(&map).iter().any(|l| l.starts_with("device ")),
+            "no device of the Skipper's in the user's io.map:\n{map}"
+        );
+        names_nothing(&map, "iologik_e1213_di_00");
+        names_nothing(&map, "enabled");
+    }
+
+    /// A deploy run against the real box until its first call to the
+    /// Skipper (returned) or until it stops (`None`).
+    fn to_the_skipper(b: &Bench, jar: &Jar, p: &mut BoxProjects) -> Option<PReq> {
+        p.deploy();
+        on_to_the_skipper(b, jar, p)
+    }
+
+    /// A deploy under way, carried on as [`to_the_skipper`]. Each read of
+    /// the Skipper's list (`GET /api/io_map`) is answered as a Skipper
+    /// whose list is still `p.node_map` answers it, and the first write
+    /// must come after such a read (dev R1, 2026-11-30: a write goes only
+    /// on a read it compared): the first other call to the Skipper is
+    /// returned.
+    pub(super) fn on_to_the_skipper(b: &Bench, jar: &Jar, p: &mut BoxProjects) -> Option<PReq> {
+        let mut read = false;
+        for _ in 0..40 {
+            let reqs = p.poll();
+            if reqs.is_empty() {
+                return None;
+            }
+            for q in reqs {
+                if skippers_read_answered(p, &q) {
+                    read = true;
+                    continue;
+                }
+                if q.call.on_node() {
+                    assert!(
+                        read,
+                        "a write to the Skipper with no read of its list before it: {q:?}"
+                    );
+                    return Some(q);
+                }
+                let a = b.send(jar, &q);
+                p.answer(q.call, &a);
+            }
+        }
+        panic!("the deploy never stopped: {:?}", p.deploy);
+    }
+
+    /// When `q` is a read of the Skipper's list (`GET /api/io_map`), it
+    /// answered as a Skipper whose list is still `p.node_map` answers it.
+    fn skippers_read_answered(p: &mut BoxProjects, q: &PReq) -> bool {
+        if !(q.call.on_node() && q.method == "GET" && q.url == "/api/io_map") {
+            return false;
+        }
+        let mut v = crate::node_api_tests::view();
+        v.io_map = p.node_map.clone().unwrap_or_default();
+        let a = crate::box_projects::Answer {
+            status: 200,
+            retry_after: None,
+            body: helmsman_nodecore::api::io_map(&v).to_string(),
+        };
+        p.answer(q.call.clone(), &a);
+        true
+    }
+
+    /// The text a Skipper's router reads from the page's map check.
+    pub(super) fn checked_text(q: &PReq) -> String {
+        use helmsman_nodecore::router::{Effect, Outcome};
+        assert_eq!(
+            (q.method, q.url.as_str()),
+            ("POST", "/api/io_map/check"),
+            "the map goes first: {q:?}"
+        );
+        match crate::node_api_tests::routed(q, crate::node_map_tests::TOKEN) {
+            Outcome::Effect(Effect::CheckIoMap { text, .. }) => text,
+            other => panic!("the Skipper's router did not take the map: {other:?}"),
+        }
+    }
+
+    /// The user's own lines of `renamed()` are all in `map`, by their
+    /// words, and none of the Skipper's names for them.
+    #[track_caller]
+    fn the_users_names_are_in(map: &str) {
+        for l in lines_of(&renamed()) {
+            has_line(map, &l);
+        }
+        names_nothing(map, "drive");
+        names_nothing(map, "iologik_e1213");
+        names_nothing(map, "iologik_e1213_di_00");
+    }
+
+    /// B and C: the recording's deploy. The project names the drive
+    /// `motor` and the E1213 `IO` with `light_switch` on DI-00. Deploy is
+    /// not refused, the map the Skipper is sent has the project's names
+    /// (one connection a unit), and the project's io.map, on the page
+    /// and on the box, still has every name the user gave.
+    #[test]
+    fn the_recordings_deploy_reaches_the_skipper_under_the_projects_names_and_keeps_them() {
+        let b = Bench::new();
+        let jar = Jar::default();
+        let mut h = skippers_page(
+            &b,
+            &jar,
+            &[
+                ("main.st", FIRST),
+                (helmsman_project::IO_MAP, &renamed()),
+                ("moxa-iologik-e1213.device", E1213_PROFILE),
+            ],
+        );
+        let p = &mut h.bv().projects;
+        p.node_map = Some(recorded());
+        p.to_node = true;
+        let sent = to_the_skipper(&b, &jar, p);
+        let q = sent.unwrap_or_else(|| panic!("nothing reached the Skipper: {:?}", p.deploy));
+        assert!(!matches!(p.deploy, Deploy::Failed(_)), "{:?}", p.deploy);
+        let text = checked_text(&q);
+        has_line(&text, MOTOR_LINE);
+        for l in drive_points("motor") {
+            has_line(&text, &l);
+        }
+        has_line(&text, "in light_switch bool IO di:0");
+        assert!(
+            lines_of(&text)
+                .iter()
+                .any(|l| l.starts_with("device IO enip-io 192.168.33.60 ")),
+            "{text}"
+        );
+        names_nothing(&text, "drive");
+        names_nothing(&text, "iologik_e1213_di_00");
+        assert_eq!(text.matches("192.168.33.1 ").count(), 1, "{text}");
+        assert_eq!(text.matches("192.168.33.60 ").count(), 1, "{text}");
+
+        let map = io_map(&mut h).expect("io.map");
+        the_users_names_are_in(&map);
+        let on_box = b.json("/api/projects/first_time/files/io.map")["text"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        the_users_names_are_in(&on_box);
+    }
+
+    /// B, a deploy that is refused (a channel the E1213's profile lacks)
+    /// leaves io.map with the user's names too, and nothing is sent.
+    #[test]
+    fn a_refused_deploy_leaves_the_users_names_in_io_map() {
+        let b = Bench::new();
+        let jar = Jar::default();
+        let users = format!("{}in  extra bool IO ch:DI-99\n", renamed());
+        let mut h = skippers_page(
+            &b,
+            &jar,
+            &[
+                ("main.st", FIRST),
+                (helmsman_project::IO_MAP, &users),
+                ("moxa-iologik-e1213.device", E1213_PROFILE),
+            ],
+        );
+        let p = &mut h.bv().projects;
+        p.node_map = Some(recorded());
+        p.to_node = true;
+        let sent = to_the_skipper(&b, &jar, p);
+        assert!(sent.is_none(), "nothing goes to the Skipper: {sent:?}");
+        let Deploy::Failed(why) = p.deploy.clone() else {
+            panic!("refused: {:?}", p.deploy)
+        };
+        assert!(why.contains("extra") && why.contains("DI-99"), "{why}");
+        assert!(!why.contains("the same channel"), "{why}");
+        let map = io_map(&mut h).expect("io.map");
+        the_users_names_are_in(&map);
+        has_line(&map, "in extra bool IO ch:DI-99");
+        let on_box = b.json("/api/projects/first_time/files/io.map")["text"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        the_users_names_are_in(&on_box);
+    }
+
+    /// B, after a Describe answer is applied on the Skipper's page: the
+    /// io.map written (its placeholder added) still has the user's names.
+    #[test]
+    fn an_applied_answer_on_a_skipper_keeps_the_users_names_in_io_map() {
+        use crate::box_agent::Incoming;
+        use crate::instruct_tests::LAMP;
+        use serde_json::json;
+
+        let b = Bench::new();
+        let jar = Jar::default();
+        let ctx = egui::Context::default();
+        let mut v = page(&b, &jar, Some(("alice", ALICE)));
+        make(
+            &b,
+            &jar,
+            &mut v.projects,
+            "first_time",
+            &[
+                ("main.st", LAMP),
+                (helmsman_project::IO_MAP, &renamed()),
+                ("moxa-iologik-e1213.device", E1213_PROFILE),
+            ],
+        );
+        v.projects.open_file("main.st");
+        let run = |v: &mut BoxView, seen: &mut Vec<PReq>| {
+            for _ in 0..10 {
+                v.tick(&ctx);
+                seen.extend(v.psent.iter().cloned());
+                pump(&b, &jar, v, &ctx, 1.0);
+            }
+        };
+        let mut seen = Vec::new();
+        run(&mut v, &mut seen);
+        v.watches_node = true;
+        v.state.io_map = Some(recorded());
+        v.state.io_map_node = true;
+        v.tick(&ctx);
+
+        v.instruct.draft = "hold the lamp off while jog is on".into();
+        v.send_instruction(&ctx);
+        assert_eq!(v.chat_sent.len(), 1, "{:?}", v.instruct.outcome);
+        let jogged = LAMP
+            .replace("  start : BOOL;\n", "  start : BOOL;\n  jog : BOOL;\n")
+            .replace("lamp := start;", "lamp := start AND NOT jog;");
+        let scenario = "(* The lamp stays off while jog is on. *)\nPROGRAM test_jog\nVAR_INPUT lamp : BOOL; END_VAR\nVAR_OUTPUT start : BOOL; jog : BOOL; done : BOOL; END_VAR\nVAR n : INT; off_with_jog : ASSERT; END_VAR\nstart := TRUE;\njog := TRUE;\nn := n + 1;\nIF n > 3 THEN off_with_jog(COND := NOT lamp); done := TRUE; END_IF;\nEND_PROGRAM\n";
+        let answer =
+            format!("Why: jog holds the lamp off.\n\n```st\n{jogged}```\n\n```st scenario\n{scenario}```\n");
+        let seq = v.chat_sent[0].seq;
+        let ev = |n: &str, d: Json| format!("event: {n}\ndata: {d}\n\n");
+        let body = [
+            ev("session", json!({"id": "s1"})),
+            ev("text", json!({ "delta": answer })),
+            ev("done", json!({"stop": "end_turn", "why": null})),
+        ]
+        .concat();
+        v.agent.apply(Incoming::Chunk { seq, text: body });
+        v.agent.apply(Incoming::End { seq });
+        let mut sent = Vec::new();
+        run(&mut v, &mut sent);
+        apply_on_box(&mut v);
+        run(&mut v, &mut sent);
+        for q in sent
+            .iter()
+            .filter(|q| q.method == "PUT" && q.url.ends_with("/files/io.map"))
+        {
+            let body: Json = serde_json::from_slice(q.body.as_ref().unwrap()).unwrap();
+            the_users_names_are_in(body["text"].as_str().unwrap());
+        }
+        let map = v.projects.open.as_ref().unwrap().bufs[helmsman_project::IO_MAP]
+            .text
+            .clone();
+        the_users_names_are_in(&map);
+        let on_box = b.json("/api/projects/first_time/files/io.map")["text"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        the_users_names_are_in(&on_box);
+    }
+
+    // ---- D: a device the library knows offers its points ----
+
+    /// A static file server on loopback (`path -> body`, else 404): the
+    /// device library's index and files, as helmsman-plc's
+    /// tests/discover.rs serves them.
+    struct Files {
+        addr: SocketAddr,
+        stop: Arc<AtomicBool>,
+        thread: Option<JoinHandle<()>>,
+    }
+
+    impl Files {
+        fn serve(files: BTreeMap<&'static str, String>) -> Self {
+            let l = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+            let addr = l.local_addr().unwrap();
+            l.set_nonblocking(true).unwrap();
+            let stop = Arc::new(AtomicBool::new(false));
+            let s2 = Arc::clone(&stop);
+            let thread = thread::spawn(move || {
+                while !s2.load(Ordering::Relaxed) {
+                    let Ok((mut c, _)) = l.accept() else {
+                        thread::sleep(Duration::from_millis(5));
+                        continue;
+                    };
+                    // An accepted socket inherits the listener's
+                    // non-blocking mode on macOS.
+                    c.set_nonblocking(false).unwrap();
+                    c.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+                    let mut buf = [0u8; 4096];
+                    let n = c.read(&mut buf).unwrap_or(0);
+                    let head = String::from_utf8_lossy(&buf[..n]).to_string();
+                    let path = head.split_whitespace().nth(1).unwrap_or("/");
+                    let (status, body) = match files.get(path) {
+                        Some(b) => ("200 OK", b.clone()),
+                        None => ("404 Not Found", String::new()),
+                    };
+                    let _ = write!(
+                        c,
+                        "HTTP/1.1 {status}\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                }
+            });
+            Self {
+                addr,
+                stop,
+                thread: Some(thread),
+            }
+        }
+
+        fn url(&self, path: &str) -> String {
+            format!("http://{}{path}", self.addr)
+        }
+    }
+
+    impl Drop for Files {
+        fn drop(&mut self) {
+            self.stop.store(true, Ordering::Relaxed);
+            if let Some(t) = self.thread.take() {
+                let _ = t.join();
+            }
+        }
+    }
+
+    /// The library's entry for the `MDrive` (helmsman-project devlib.rs's
+    /// fixture: vendor 243, product 15362, profile novanta-mdrive.device).
+    const INDEX: &str = r#"{ "format": "helmsman-devices-index 1", "devices": [
+      { "folder": "devices/novanta/lexium-mdrive-ethernet", "vendor": "Novanta IMS",
+        "model": "Liberty / Lexium MDrive Ethernet (LMD), EtherNet/IP", "kind": "drive",
+        "profile": "novanta-mdrive.device",
+        "identity": { "enip": { "vendor_id": 243, "product_code": 15362 } },
+        "protocols": { "enip": { "driver": "enip-io" } } } ] }"#;
+
+    fn library() -> Files {
+        Files::serve(BTreeMap::from([
+            ("/index.json", INDEX.to_string()),
+            (
+                "/devices/novanta/lexium-mdrive-ethernet/novanta-mdrive.device",
+                MDRIVE_PROFILE.to_string(),
+            ),
+        ]))
+    }
+
+    /// A page on a box with the library, `first_time` open with `map`,
+    /// the Devices tab up and every ask answered.
+    fn with_library(b: &Bench, jar: &Jar, map: &str) -> Harness {
+        let mut v = page(b, jar, Some(("alice", ALICE)));
+        make(
+            b,
+            jar,
+            &mut v.projects,
+            "first_time",
+            &[("main.st", FIRST), (helmsman_project::IO_MAP, map)],
+        );
+        let session = v.session.clone();
+        let mut h = Harness::new(v, session);
+        h.press("pane devices");
+        h.wait(0.3);
+        settle_page(b, jar, &mut h);
+        h
+    }
+
+    /// Frames and the box's answers (through the page, as the browser's
+    /// transports deliver them) until a frame asks nothing more.
+    fn settle_page(b: &Bench, jar: &Jar, h: &mut Harness) {
+        for _ in 0..30 {
+            h.frame(vec![]);
+            if h.bv().psent.is_empty() && h.bv().sent.is_empty() {
+                h.frame(vec![]);
+                if h.bv().psent.is_empty() {
+                    return;
+                }
+            }
+            let Harness { ctx, app, time, .. } = h;
+            pump(b, jar, app.boxv.as_mut().unwrap(), ctx, *time);
+        }
+        panic!("the page never went quiet");
+    }
+
+    /// The renamed drive by the identity a scan writes: two of its eight
+    /// points in the project.
+    const MOTOR_BY_IDENTITY: &str = "device motor enip-io cip=243:15362:0x3cad8920 config=1 o2t=112:36 t2o=100:16 rpi_ms=20\nin  enabled bool motor in:0.0\nout slew int motor out:20:i32\n";
+
+    /// D: the `MDrive` is known to the library by its identity, so + Add
+    /// I/O lists its named points (the six the project lacks), as the
+    /// E1213's does, and a click adds one; no address is asked for.
+    #[test]
+    fn a_device_the_library_knows_by_its_identity_offers_its_named_points() {
+        let lib = library();
+        let b = Bench::with_library(&lib.url("/index.json"));
+        let jar = Jar::default();
+        let mut h = with_library(&b, &jar, MOTOR_BY_IDENTITY);
+        let left = h.rect("left").right();
+        assert!(h.app.chrome.rect("add io motor").is_some());
+        assert!(
+            h.drew("6 more available"),
+            "the row counts the six the project lacks"
+        );
+        h.press("add io motor");
+        h.wait(0.3);
+        settle_page(&b, &jar, &mut h);
+        assert!(h.app.chrome.rect("io form").is_some());
+        assert!(
+            h.app.chrome.rect("io custom point").is_none(),
+            "no address asked for a device the library knows"
+        );
+        for c in [
+            "moving",
+            "position",
+            "error-code",
+            "max-velocity",
+            "enable",
+            "run-current",
+        ] {
+            assert!(
+                h.app.chrome.rect(&format!("io add {c}")).is_some(),
+                "{c} is offered"
+            );
+        }
+        for c in ["enabled", "slew"] {
+            assert!(
+                h.app.chrome.rect(&format!("io add {c}")).is_none(),
+                "{c} is in the project already"
+            );
+        }
+        h.press("io add moving");
+        h.wait(0.3);
+        h.press("io done");
+        h.wait(0.3);
+        let map = io_map(&mut h).expect("io.map");
+        let added: Vec<String> = lines_of(&map)
+            .into_iter()
+            .filter(|l| l.starts_with("in moving bool motor "))
+            .collect();
+        assert_eq!(added.len(), 1, "{map}");
+        assert!(
+            added[0].ends_with(" in:0.1") || added[0].ends_with(" ch:moving"),
+            "moving at its place in the profile: {map}"
+        );
+        assert!(
+            (h.rect("left").right() - left).abs() <= 1.0,
+            "the pane kept its width"
+        );
+    }
+
+    /// D, negative: an identity the library has no entry for (vendor 244)
+    /// takes a point by its address, as a device nobody knows does.
+    #[test]
+    fn an_identity_the_library_does_not_know_takes_a_point_by_its_address() {
+        let lib = library();
+        let b = Bench::with_library(&lib.url("/index.json"));
+        let jar = Jar::default();
+        let mut h = with_library(&b, &jar, &MOTOR_BY_IDENTITY.replace("cip=243:", "cip=244:"));
+        assert!(!h.drew("more available"));
+        h.press("add io motor");
+        h.wait(0.3);
+        settle_page(&b, &jar, &mut h);
+        assert!(h.app.chrome.rect("io form").is_some());
+        assert!(h.app.chrome.rect("io custom point").is_some(), "by its address");
+        assert!(h.app.chrome.rect("io search").is_none(), "no list");
+    }
+    // ---- D2: a device a scan on this page identified (Nick, 2026-11-29) ----
+    //
+    // The Skipper's own drive line carries no identity (`enip-io
+    // 192.168.33.1 config=1 ...`), but the page had scanned and listed that
+    // host as the library's `MDrive`. Such a device offers the entry's points
+    // as a `cip=` line does. Without a scan result for its host it asks for
+    // an address, and an `eds=` param alone identifies nothing.
+
+    /// What a real box answered `POST /api/devices/discover` with on
+    /// 2026-11-29: helmsman-plc with the library index of [`INDEX`],
+    /// sweeping a simulated adapter that has the bench `MDrive`'s identity
+    /// (vendor 243, device type 43, product 15362, revision 2.36, serial
+    /// 0x3cad8920). The simulator answered on 127.0.0.1;
+    /// [`scan_answer`] puts the unit at the recording's address.
+    const RECORDED_SCAN: &str = r#"{"age_ms":3,"devices":[{"address":"127.0.0.1","cip":"cip=243:15362:0x3cad8920","device_type":43,"library":{"driver":"enip-io","eds":null,"folder":"devices/novanta/lexium-mdrive-ethernet","kind":"drive","map":null,"model":"Liberty / Lexium MDrive Ethernet (LMD), EtherNet/IP","networked":true,"products":[],"profile":null,"profile_file":"novanta-mdrive.device","vendor":"Novanta IMS","wired":"novanta/lexium-mdrive-ethernet"},"mac":null,"mapped":null,"product_code":15362,"product_name":"MDrive Ethernet","revision":"2.36","serial":"0x3cad8920","vendor_id":243}],"found":[{"address":"127.0.0.1","identities":[{"address":"127.0.0.1","device_type":43,"identity":"cip=243:15362:0x3cad8920","product_code":15362,"product_name":"MDrive Ethernet","protocol":"ethernet-ip","revision":"2.36","serial":"0x3cad8920","vendor_id":243}],"library":{"driver":"enip-io","eds":null,"folder":"devices/novanta/lexium-mdrive-ethernet","kind":"drive","map":null,"model":"Liberty / Lexium MDrive Ethernet (LMD), EtherNet/IP","networked":true,"products":[],"profile":null,"profile_file":"novanta-mdrive.device","vendor":"Novanta IMS","wired":"novanta/lexium-mdrive-ethernet"},"mac":null,"mapped":null}],"library":{"devices":1},"protocols":[{"looked":true,"protocol":"ethernet-ip"},{"looked":false,"protocol":"modbus-tcp","why":"Modbus was not looked for: this box does not probe for Modbus devices"},{"looked":false,"protocol":"profinet","why":"PROFINET was not looked for: this build cannot send raw Ethernet frames (it is built without profinet-io)"}]}"#;
+
+    /// [`RECORDED_SCAN`] with the `MDrive` found at `host`.
+    fn scan_answer(host: &str) -> String {
+        RECORDED_SCAN.replace("127.0.0.1", host)
+    }
+
+    /// The recording's drive line after the rename to `motor`: the
+    /// Skipper's own line (no identity), with `points` of its eight.
+    fn skippers_motor(points: &[&str]) -> String {
+        let mut m =
+            String::from("device motor enip-io 192.168.33.1 config=1 o2t=112:36 t2o=100:16 rpi_ms=20\n");
+        for (dir, name, ty, at) in DRIVE_POINTS.iter().filter(|p| points.contains(&p.1)) {
+            let _ = writeln!(m, "{dir:<3} {name} {ty} motor {at}");
+        }
+        m
+    }
+
+    /// Scan for Device pressed, and the box's scan answered with `body`
+    /// (the other asks go to the real box); the page then settles.
+    fn scanned(b: &Bench, jar: &Jar, h: &mut Harness, body: &str) {
+        h.press("devices scan");
+        let mut answered = false;
+        for _ in 0..10 {
+            h.frame(vec![]);
+            let reqs = std::mem::take(&mut h.bv().psent);
+            let mut answers = Vec::new();
+            for q in reqs {
+                if matches!(q.call, crate::box_projects::PCall::Discover) {
+                    answered = true;
+                    answers.push((
+                        q.call,
+                        Answer {
+                            status: 200,
+                            retry_after: None,
+                            body: body.to_string(),
+                        },
+                    ));
+                } else if !q.call.on_node() {
+                    let a = b.send(jar, &q);
+                    answers.push((q.call, a));
+                }
+            }
+            let Harness { ctx, app, time, .. } = h;
+            app.boxv.as_mut().unwrap().step_all(ctx, vec![], answers, *time);
+            if answered {
+                break;
+            }
+        }
+        assert!(answered, "Scan for Device asked the box nothing");
+        h.wait(0.3);
+        settle_page(b, jar, h);
+        assert!(
+            h.drew("Novanta IMS"),
+            "the scan lists the MDrive by vendor and model"
+        );
+    }
+
+    /// Hovers `key` until its tip would show.
+    fn hover(h: &mut Harness, key: &str) {
+        let at = h.rect(key).center();
+        h.frame(vec![Event::PointerMoved(at)]);
+        h.wait(1.0);
+    }
+
+    /// D2, the recording's case: the Skipper's drive line renamed `motor`,
+    /// all eight of its points in the project. The scan identified
+    /// 192.168.33.1 as the `MDrive`, whose profile has eight channels, each
+    /// at the address one of the eight points has: none is left to add.
+    /// The row then says nothing more is available as the E1213's does
+    /// with every channel taken (no "N more available", + Add I/O opens
+    /// nothing) and never asks for an address.
+    #[test]
+    fn the_skippers_drive_a_scan_identified_with_every_point_taken_asks_for_no_address() {
+        let lib = library();
+        let b = Bench::with_library(&lib.url("/index.json"));
+        let jar = Jar::default();
+        let all: Vec<&str> = DRIVE_POINTS.iter().map(|p| p.1).collect();
+        let mut h = with_library(&b, &jar, &skippers_motor(&all));
+        scanned(&b, &jar, &mut h, &scan_answer("192.168.33.1"));
+        assert!(h.app.chrome.rect("add io motor").is_some());
+        assert!(!h.drew("more available"), "nothing is left to add");
+        hover(&mut h, "add io motor");
+        assert!(
+            !h.drew("by its address"),
+            "a device the library knows is not added to by its address"
+        );
+        h.press("add io motor");
+        h.wait(0.3);
+        settle_page(&b, &jar, &mut h);
+        assert!(
+            h.app.chrome.rect("io custom point").is_none(),
+            "no address asked for"
+        );
+        assert!(
+            h.app.chrome.rect("io form").is_none(),
+            "+ Add I/O is off when no channel is left, as on the E1213"
+        );
+    }
+
+    /// D2 with two of the eight left out: "2 more available", and the
+    /// picker offers those two by the profile's names, not the six the
+    /// project has at their addresses.
+    #[test]
+    fn the_skippers_drive_a_scan_identified_offers_the_profiles_points_it_lacks() {
+        let lib = library();
+        let b = Bench::with_library(&lib.url("/index.json"));
+        let jar = Jar::default();
+        let six = ["enabled", "moving", "fault", "vmax", "enable", "current"];
+        let mut h = with_library(&b, &jar, &skippers_motor(&six));
+        let left = h.rect("left").right();
+        scanned(&b, &jar, &mut h, &scan_answer("192.168.33.1"));
+        assert!(h.drew("2 more available"), "position and slew are left to add");
+        h.press("add io motor");
+        h.wait(0.3);
+        settle_page(&b, &jar, &mut h);
+        assert!(h.app.chrome.rect("io form").is_some());
+        assert!(
+            h.app.chrome.rect("io custom point").is_none(),
+            "no address asked for"
+        );
+        for c in ["position", "slew"] {
+            assert!(
+                h.app.chrome.rect(&format!("io add {c}")).is_some(),
+                "{c} is offered"
+            );
+        }
+        for c in [
+            "enabled",
+            "moving",
+            "error-code",
+            "max-velocity",
+            "enable",
+            "run-current",
+        ] {
+            assert!(
+                h.app.chrome.rect(&format!("io add {c}")).is_none(),
+                "{c} is in the project already, at its address"
+            );
+        }
+        h.press("io add slew");
+        h.wait(0.3);
+        h.press("io done");
+        h.wait(0.3);
+        let map = io_map(&mut h).expect("io.map");
+        let added: Vec<String> = lines_of(&map)
+            .into_iter()
+            .filter(|l| l.starts_with("out slew int motor "))
+            .collect();
+        assert_eq!(added.len(), 1, "{map}");
+        assert!(
+            added[0].ends_with(" out:20:i32") || added[0].ends_with(" ch:slew"),
+            "slew at its place in the profile: {map}"
+        );
+        assert!(
+            (h.rect("left").right() - left).abs() <= 1.0,
+            "the pane kept its width"
+        );
+    }
+
+    /// D2, negative: the scan found the `MDrive` at another host, so this
+    /// device (192.168.33.1) is not known by it, and is added to by its
+    /// address.
+    #[test]
+    fn a_scan_that_found_the_mdrive_at_another_host_does_not_identify_this_device() {
+        let lib = library();
+        let b = Bench::with_library(&lib.url("/index.json"));
+        let jar = Jar::default();
+        let six = ["enabled", "moving", "fault", "vmax", "enable", "current"];
+        let mut h = with_library(&b, &jar, &skippers_motor(&six));
+        scanned(&b, &jar, &mut h, &scan_answer("192.168.33.2"));
+        assert!(!h.drew("more available"));
+        hover(&mut h, "add io motor");
+        assert!(h.drew("by its address"), "the tip says how it is added");
+        h.press("add io motor");
+        h.wait(0.3);
+        settle_page(&b, &jar, &mut h);
+        assert!(h.app.chrome.rect("io custom point").is_some(), "by its address");
+        assert!(h.app.chrome.rect("io search").is_none(), "no list");
+    }
+
+    /// D2, negative: no scan on this page, and a line whose only clue is
+    /// an `eds=` param: both are added to by their address.
+    #[test]
+    fn without_a_scan_or_with_an_eds_alone_the_skippers_drive_takes_a_point_by_its_address() {
+        let lib = library();
+        let six = ["enabled", "moving", "fault", "vmax", "enable", "current"];
+        for map in [
+            skippers_motor(&six),
+            skippers_motor(&six).replacen(" rpi_ms=20\n", " rpi_ms=20 eds=SEM_MDrivever1_2.eds\n", 1),
+        ] {
+            let b = Bench::with_library(&lib.url("/index.json"));
+            let jar = Jar::default();
+            let mut h = with_library(&b, &jar, &map);
+            assert!(!h.drew("more available"), "{map}");
+            h.press("add io motor");
+            h.wait(0.3);
+            settle_page(&b, &jar, &mut h);
+            assert!(
+                h.app.chrome.rect("io custom point").is_some(),
+                "by its address: {map}"
+            );
+            assert!(h.app.chrome.rect("io search").is_none(), "no list: {map}");
+        }
+    }
+    // ---- round two (Nick, 2026-11-29, review of draft PR #684) ----
+
+    use crate::box_projects::PCall;
+
+    /// The recording's E1213 as `IO`, `light_switch` on DI-00, and the
+    /// output's placeholder the user keeps: a project whose io.map does
+    /// not name the Skipper's drive.
+    fn io_only() -> String {
+        "device IO device:moxa-iologik-e1213 192.168.33.60\nin  light_switch bool IO ch:DI-00\nout lamp_on bool sim\n"
+            .to_string()
+    }
+
+    /// The recording's project with its output's placeholder kept: every
+    /// port of `FIRST` has a point in the project's own io.map, so a page
+    /// that fell back to that map alone would send the Skipper a list
+    /// without its drive.
+    fn deployable() -> String {
+        format!("{}out lamp_on bool sim\n", renamed())
+    }
+
+    /// A program that reads the Skipper's `enabled` (on its drive, which
+    /// the project's io.map does not name) and the project's
+    /// `light_switch`.
+    const READS_ENABLED: &str = "PROGRAM first_time\nVAR_INPUT\n  light_switch : BOOL;\n  enabled : BOOL;\nEND_VAR\nVAR_OUTPUT\n  lamp_on : BOOL;\nEND_VAR\nlamp_on := enabled AND light_switch;\nEND_PROGRAM\n";
+
+    /// A deploy against the real box until its first call to the Skipper
+    /// (returned) or until it stops, with every call the box answered and
+    /// the status it answered.
+    fn to_the_skipper_logged(b: &Bench, jar: &Jar, p: &mut BoxProjects) -> (Option<PReq>, Vec<(PReq, u16)>) {
+        p.deploy();
+        let mut log = Vec::new();
+        let mut read = false;
+        for _ in 0..40 {
+            let reqs = p.poll();
+            if reqs.is_empty() {
+                return (None, log);
+            }
+            for q in reqs {
+                if skippers_read_answered(p, &q) {
+                    read = true;
+                    continue;
+                }
+                if q.call.on_node() {
+                    assert!(
+                        read,
+                        "a write to the Skipper with no read of its list before it: {q:?}"
+                    );
+                    return (Some(q), log);
+                }
+                let a = b.send(jar, &q);
+                log.push((q.clone(), a.status));
+                p.answer(q.call, &a);
+            }
+        }
+        panic!("the deploy never stopped: {:?}", p.deploy);
+    }
+
+    /// The replays the box was asked for, by the status it answered.
+    fn replays(log: &[(PReq, u16)]) -> Vec<u16> {
+        log.iter()
+            .filter(|(q, _)| matches!(q.call, PCall::Replay { .. }))
+            .map(|(_, s)| *s)
+            .collect()
+    }
+
+    /// 1: a program reading a point only the Skipper's list has goes to
+    /// the Skipper only after a replay of it ran on the box and passed
+    /// (201, a replay id). The replay is given a stand-in for `enabled`;
+    /// none is saved: io.map ends up exactly the user's lines.
+    #[test]
+    fn a_skipper_only_point_is_replayed_with_a_stand_in_before_anything_goes_to_the_skipper() {
+        let b = Bench::new();
+        let jar = Jar::default();
+        let users = io_only();
+        let mut h = skippers_page(
+            &b,
+            &jar,
+            &[
+                ("main.st", READS_ENABLED),
+                (helmsman_project::IO_MAP, &users),
+                ("moxa-iologik-e1213.device", E1213_PROFILE),
+            ],
+        );
+        let p = &mut h.bv().projects;
+        p.node_map = Some(recorded());
+        p.to_node = true;
+        let (sent, log) = to_the_skipper_logged(&b, &jar, p);
+        let rs = replays(&log);
+        assert!(
+            rs.last() == Some(&201),
+            "a replay ran (201) before the Skipper: replays answered {rs:?}, deploy {:?}, sent {:?}",
+            p.deploy,
+            sent.as_ref().map(|q| &q.url)
+        );
+        let q = sent.unwrap_or_else(|| panic!("nothing reached the Skipper: {:?}", p.deploy));
+        let text = checked_text(&q);
+        has_line(&text, "in enabled bool drive in:0.0");
+        has_line(&text, "in light_switch bool IO di:0");
+        assert_eq!(
+            io_map(&mut h).as_deref(),
+            Some(users.as_str()),
+            "no stand-in saved"
+        );
+        assert_eq!(
+            b.json("/api/projects/first_time/files/io.map")["text"],
+            users,
+            "no stand-in saved on the box"
+        );
+    }
+
+    /// 1 (owner's decision, 2026-11-29): the replay before a Skipper
+    /// deploy runs on the map the Skipper will be sent, given to the box in
+    /// the replay request's `io_map`. Pinned: every line of the map sent is
+    /// in it; anything more is a `sim` stand-in for a port that map does
+    /// not name. Here the sent map binds `enabled` itself (the drive's line
+    /// loads on a box), so it needs none.
+    #[test]
+    fn the_replay_before_a_skipper_deploy_runs_on_the_map_the_skipper_is_sent() {
+        let b = Bench::new();
+        let jar = Jar::default();
+        let mut h = skippers_page(
+            &b,
+            &jar,
+            &[
+                ("main.st", READS_ENABLED),
+                (helmsman_project::IO_MAP, &io_only()),
+                ("moxa-iologik-e1213.device", E1213_PROFILE),
+            ],
+        );
+        let p = &mut h.bv().projects;
+        p.node_map = Some(recorded());
+        p.to_node = true;
+        let (sent, log) = to_the_skipper_logged(&b, &jar, p);
+        let passed: Vec<&PReq> = log
+            .iter()
+            .filter(|(q, s)| matches!(q.call, PCall::Replay { .. }) && *s == 201)
+            .map(|(q, _)| q)
+            .collect();
+        let replay = passed
+            .last()
+            .unwrap_or_else(|| panic!("no replay answered 201: {log:?}"));
+        let body: Json =
+            serde_json::from_slice(replay.body.as_deref().unwrap_or(b"{}")).unwrap_or(Json::Null);
+        let given = body["io_map"]
+            .as_str()
+            .unwrap_or_else(|| panic!("the replay was not given the map: {body}"))
+            .to_string();
+        let q = sent.unwrap_or_else(|| panic!("nothing reached the Skipper: {:?}", p.deploy));
+        let text = checked_text(&q);
+        let given_lines = lines_of(&given);
+        for l in lines_of(&text)
+            .into_iter()
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        {
+            assert!(
+                given_lines.contains(&l),
+                "`{l}` of the map sent is not in the replay's:\n{given}"
+            );
+        }
+        let sent_lines = lines_of(&text);
+        for l in given_lines
+            .iter()
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        {
+            if sent_lines.contains(l) {
+                continue;
+            }
+            let w: Vec<&str> = l.split(' ').collect();
+            assert!(
+                w.len() == 4
+                    && w[3] == "sim"
+                    && !sent_lines.iter().any(|s| s.split(' ').nth(1) == Some(w[1])),
+                "`{l}` is in the replay's map and is no stand-in:\n{given}"
+            );
+        }
+        assert!(
+            !given_lines
+                .iter()
+                .any(|l| l.starts_with("in enabled ") && l.ends_with(" sim")),
+            "the sent map binds enabled: no stand-in for it:\n{given}"
+        );
+    }
+
+    /// 1: the recording's own deploy runs its replay on the box (201)
+    /// before the Skipper is sent anything.
+    #[test]
+    fn the_recordings_deploy_is_replayed_on_the_box_before_the_skipper() {
+        let b = Bench::new();
+        let jar = Jar::default();
+        let mut h = skippers_page(
+            &b,
+            &jar,
+            &[
+                ("main.st", FIRST),
+                (helmsman_project::IO_MAP, &renamed()),
+                ("moxa-iologik-e1213.device", E1213_PROFILE),
+            ],
+        );
+        let p = &mut h.bv().projects;
+        p.node_map = Some(recorded());
+        p.to_node = true;
+        let (sent, log) = to_the_skipper_logged(&b, &jar, p);
+        assert!(sent.is_some(), "{:?}", p.deploy);
+        assert_eq!(replays(&log).last(), Some(&201), "{log:?}");
+    }
+
+    /// 1: a replay refused for a type mismatch beside a port the
+    /// Skipper's list backs stops the deploy: nothing goes to the Skipper.
+    #[test]
+    fn a_replay_refusal_for_a_type_mismatch_beside_a_backed_port_sends_nothing() {
+        let b = Bench::new();
+        let jar = Jar::default();
+        let main = READS_ENABLED
+            .replace("  light_switch : BOOL;", "  light_switch : INT;")
+            .replace("enabled AND light_switch", "enabled AND light_switch > 0");
+        let mut h = skippers_page(
+            &b,
+            &jar,
+            &[
+                ("main.st", &main),
+                (helmsman_project::IO_MAP, &io_only()),
+                ("moxa-iologik-e1213.device", E1213_PROFILE),
+            ],
+        );
+        let p = &mut h.bv().projects;
+        p.node_map = Some(recorded());
+        p.to_node = true;
+        let (sent, log) = to_the_skipper_logged(&b, &jar, p);
+        assert!(sent.is_none(), "sent to the Skipper: {sent:?} after {log:?}");
+        let Deploy::Failed(why) = p.deploy.clone() else {
+            panic!("refused: {:?}", p.deploy)
+        };
+        assert!(
+            why.to_ascii_lowercase().contains("light_switch"),
+            "names the port that does not fit: {why}"
+        );
+    }
+
+    /// 2: a page that has not read the Skipper's list sends it nothing and
+    /// says why; a read that failed (500) is not a list either; once the
+    /// list is read the deploy goes as usual.
+    #[test]
+    fn no_deploy_to_a_skipper_before_its_list_is_read() {
+        use crate::remote::Fetch;
+        let b = Bench::new();
+        let jar = Jar::default();
+        let ctx = egui::Context::default();
+        let mut v = page(&b, &jar, Some(("alice", ALICE)));
+        make(
+            &b,
+            &jar,
+            &mut v.projects,
+            "first_time",
+            &[
+                ("main.st", FIRST),
+                (helmsman_project::IO_MAP, &deployable()),
+                ("moxa-iologik-e1213.device", E1213_PROFILE),
+            ],
+        );
+        v.watches_node = true;
+        let try_deploy = |v: &mut BoxView, what: &str| {
+            v.tick(&ctx);
+            v.projects.to_node = true;
+            let (sent, log) = to_the_skipper_logged(&b, &jar, &mut v.projects);
+            assert!(
+                sent.is_none(),
+                "{what}: the Skipper was sent {:?} after {log:?}",
+                sent.as_ref().map(|q| &q.url)
+            );
+            let Deploy::Failed(why) = v.projects.deploy.clone() else {
+                panic!("{what}: {:?}", v.projects.deploy)
+            };
+            assert!(
+                why.contains("Skipper") && !why.contains("node_map") && !why.contains("io_map"),
+                "{what}: said in plain words: {why}"
+            );
+        };
+        // The page has just loaded: nothing read.
+        try_deploy(&mut v, "unread");
+        // The read failed once.
+        v.state
+            .apply(crate::remote::Msg::Got(Fetch::IoMap, Err("HTTP 500".into())), 1.0);
+        try_deploy(&mut v, "a 500");
+        // The list arrives: the deploy goes on, with the Skipper's drive.
+        let body = serde_json::json!({ "text": recorded(), "snapshot": "node" }).to_string();
+        v.state
+            .apply(crate::remote::Msg::Got(Fetch::IoMap, Ok(body)), 2.0);
+        v.tick(&ctx);
+        v.projects.to_node = true;
+        let (sent, _) = to_the_skipper_logged(&b, &jar, &mut v.projects);
+        let q = sent.unwrap_or_else(|| panic!("read: nothing reached the Skipper: {:?}", v.projects.deploy));
+        has_line(&checked_text(&q), MOTOR_LINE);
+    }
+
+    /// 2, through the page: Deploy on the sheet while the Skipper's list
+    /// is unread sends the Skipper nothing; the list arrives while the
+    /// sheet is open, and Deploy then goes as usual.
+    #[test]
+    fn the_skippers_list_arriving_while_the_sheet_is_open_lets_the_deploy_go() {
+        use crate::remote::Fetch;
+        let b = Bench::new();
+        let jar = Jar::default();
+        let mut v = page(&b, &jar, Some(("alice", ALICE)));
+        make(
+            &b,
+            &jar,
+            &mut v.projects,
+            "first_time",
+            &[
+                ("main.st", FIRST),
+                (helmsman_project::IO_MAP, &deployable()),
+                ("moxa-iologik-e1213.device", E1213_PROFILE),
+            ],
+        );
+        v.projects.open_file("main.st");
+        v.watches_node = true;
+        let session = v.session.clone();
+        let mut h = Harness::new(v, session);
+        // A page this box served, watching the Skipper by address with its
+        // token held, as the sign-in panel holds it.
+        let r = h.app.review.as_mut().unwrap();
+        r.token_held = true;
+        r.remote = Some("http://192.168.33.10:8088".into());
+        h.app.chrome.show_code();
+        h.wait(0.3);
+        assert!(h.bv().watches_node, "the page watches the Skipper");
+        // Every call the page makes, the box's answered by the box, until
+        // the first to the Skipper (returned) or quiet.
+        let drive = |h: &mut Harness, reads: bool| -> Option<PReq> {
+            for _ in 0..60 {
+                h.frame(vec![]);
+                let reqs = std::mem::take(&mut h.bv().psent);
+                if reqs.is_empty() {
+                    h.frame(vec![]);
+                    if h.bv().psent.is_empty() {
+                        return None;
+                    }
+                    continue;
+                }
+                let mut answers = Vec::new();
+                for q in reqs {
+                    // The Skipper's clock and uptime are read too: only a
+                    // deploy's calls are what this waits for.
+                    if matches!(q.call, PCall::NodeMapSend { .. } | PCall::DeployModule { .. }) {
+                        return Some(q);
+                    }
+                    // A read of the Skipper's list before a write (dev R1)
+                    // is answered with the list the Skipper has.
+                    if reads && q.call.on_node() && q.method == "GET" && q.url == "/api/io_map" {
+                        let mut view = crate::node_api_tests::view();
+                        view.io_map = recorded();
+                        let a = crate::box_projects::Answer {
+                            status: 200,
+                            retry_after: None,
+                            body: helmsman_nodecore::api::io_map(&view).to_string(),
+                        };
+                        answers.push((q.call, a));
+                        continue;
+                    }
+                    if q.call.on_node() {
+                        continue;
+                    }
+                    let a = b.send(&jar, &q);
+                    answers.push((q.call, a));
+                }
+                let Harness { ctx, app, time, .. } = h;
+                app.boxv.as_mut().unwrap().step_all(ctx, vec![], answers, *time);
+            }
+            panic!("the page never went quiet");
+        };
+        h.press("code deploy");
+        assert!(drive(&mut h, false).is_none());
+        h.wait(0.3);
+        assert!(h.app.chrome.rect("deploy sheet").is_some(), "the sheet is up");
+        if let Some(r) = h.app.chrome.rect("deploy sheet deploy") {
+            h.click(r.center());
+        }
+        let sent = drive(&mut h, false);
+        assert!(
+            sent.is_none(),
+            "unread: the Skipper was sent {:?}",
+            sent.as_ref().map(|q| &q.url)
+        );
+        // Open again, and the list arrives while it is up.
+        h.wait(0.3);
+        if h.app.chrome.rect("deploy sheet").is_none() {
+            h.press("code deploy");
+            assert!(drive(&mut h, false).is_none());
+            h.wait(0.3);
+        }
+        assert!(
+            h.app.chrome.rect("deploy sheet").is_some(),
+            "the sheet is up again"
+        );
+        let body = serde_json::json!({ "text": recorded(), "snapshot": "node" }).to_string();
+        let t = h.time;
+        h.bv()
+            .state
+            .apply(crate::remote::Msg::Got(Fetch::IoMap, Ok(body)), t);
+        h.wait(0.3);
+        assert!(drive(&mut h, true).is_none());
+        h.wait(0.3);
+        h.press("deploy sheet deploy");
+        let q = drive(&mut h, true)
+            .unwrap_or_else(|| panic!("read: nothing reached the Skipper: {:?}", h.bv().projects.deploy));
+        has_line(&checked_text(&q), MOTOR_LINE);
+    }
+
+    /// 3: the user adds DO-00 of `IO` as `lamp` from + Add I/O; the
+    /// Skipper lists only di:0 on that unit, and the program writes
+    /// `lamp`. Until 2026-11-30 (#684 round two) it was sent on `IO` at
+    /// do:0; dev's W5 (main session, 2026-11-30, card
+    /// `skipper-wrong-unit`) refuses a used point where the Skipper's
+    /// device lists none until it is on the Skipper's own I/O list. So:
+    /// refused before anything reaches the Skipper, naming `lamp`, its
+    /// channel and the Skipper's own list, and no `sim` placeholder stands
+    /// in for it, on the page or on the box.
+    #[test]
+    fn a_used_point_added_on_a_skippers_device_is_refused_by_name_never_a_placeholder() {
+        let b = Bench::new();
+        let jar = Jar::default();
+        let users = "device IO device:moxa-iologik-e1213 192.168.33.60\nin  light_switch bool IO ch:DI-00\nout lamp bool IO ch:DO-00 safe=false\n";
+        let main = "PROGRAM first_time\nVAR_INPUT\n  light_switch : BOOL;\nEND_VAR\nVAR_OUTPUT\n  lamp : BOOL;\nEND_VAR\nlamp := light_switch;\nEND_PROGRAM\n";
+        let mut h = skippers_page(
+            &b,
+            &jar,
+            &[
+                ("main.st", main),
+                (helmsman_project::IO_MAP, users),
+                ("moxa-iologik-e1213.device", E1213_PROFILE),
+            ],
+        );
+        let p = &mut h.bv().projects;
+        p.node_map = Some(recorded());
+        p.to_node = true;
+        let (sent, log) = to_the_skipper_logged(&b, &jar, p);
+        let deploy = p.deploy.clone();
+        assert!(
+            sent.is_none(),
+            "the Skipper was sent {sent:?} ({deploy:?}) after {log:?}"
+        );
+        let Deploy::Failed(why) = &deploy else {
+            panic!("refused: {deploy:?}")
+        };
+        let low = why.to_lowercase();
+        assert!(
+            why.contains("lamp")
+                && (why.contains("DO-00") || why.contains("do:0"))
+                && low.contains("skipper's own i/o list"),
+            "names lamp, its channel and the Skipper's own I/O list: {why}"
+        );
+        assert!(crate::skipper_map_tests::rewires(why).is_none(), "{why}");
+        assert_eq!(
+            io_map(&mut h).as_deref(),
+            Some(users),
+            "no placeholder for lamp ({deploy:?})"
+        );
+        assert_eq!(b.json("/api/projects/first_time/files/io.map")["text"], users);
+    }
+
+    // ---- R-1 (review of the salvage, round 3): a port bound to a real
+    // Skipper point is never quietly switched to a simulated one ----
+
+    /// The project names one of the Skipper's channels `new` while the
+    /// program, left alone, still reads or writes the Skipper's point by
+    /// its own name `old`. The merge would rename `old` to `new`, leave
+    /// port `old` with no point and fill it with a `sim` line: the
+    /// program would read FALSE, or write nothing, where the real wire is.
+    /// Refused before anything reaches the Skipper, naming `old`, the
+    /// channel and `new`, and saying to use `new` in the program or name
+    /// the point `old`; io.map on the page and the box stays the user's,
+    /// with no `sim` line for `old`.
+    #[track_caller]
+    fn a_renamed_skipper_point_the_program_reads_is_refused(
+        users: &str,
+        main: &str,
+        old: &str,
+        new: &str,
+        channel: &[&str],
+    ) {
+        let why = refused_with_nothing_sent(users, main, old);
+        assert!(
+            why.contains(old) && why.contains(new) && channel.iter().any(|c| why.contains(c)),
+            "names {old}, {new} and the channel {channel:?}: {why}"
+        );
+        assert!(
+            why.to_lowercase().contains("in the program"),
+            "says to use {new} in the program (or name the point {old}): {why}"
+        );
+    }
+
+    /// `main` with `users` as io.map, deployed to the recording's Skipper:
+    /// refused before anything reaches it, naming `old`, with io.map on
+    /// the page and on the box exactly the user's (no `sim` line added).
+    /// The reason.
+    #[track_caller]
+    fn refused_with_nothing_sent(users: &str, main: &str, old: &str) -> String {
+        let b = Bench::new();
+        let jar = Jar::default();
+        let mut h = skippers_page(
+            &b,
+            &jar,
+            &[
+                ("main.st", main),
+                (helmsman_project::IO_MAP, users),
+                ("moxa-iologik-e1213.device", E1213_PROFILE),
+            ],
+        );
+        let p = &mut h.bv().projects;
+        p.node_map = Some(recorded());
+        p.to_node = true;
+        let (sent, log) = to_the_skipper_logged(&b, &jar, p);
+        let deploy = p.deploy.clone();
+        assert!(
+            sent.is_none(),
+            "{old}: the Skipper was sent {sent:?} ({deploy:?}) after {log:?}"
+        );
+        let Deploy::Failed(why) = &deploy else {
+            panic!("{old}: refused: {deploy:?}")
+        };
+        assert!(why.contains(old), "names {old}: {why}");
+        assert_eq!(
+            io_map(&mut h).as_deref(),
+            Some(users),
+            "{old}: io.map is the user's, no sim line ({deploy:?})"
+        );
+        assert_eq!(b.json("/api/projects/first_time/files/io.map")["text"], users);
+        why.clone()
+    }
+
+    /// An input: the Skipper's `iologik_e1213_di_00` on di:0, named
+    /// `start` by the project, read by the program as
+    /// `iologik_e1213_di_00`.
+    #[test]
+    fn a_program_input_on_a_skipper_point_the_project_renamed_is_refused_never_simulated() {
+        a_renamed_skipper_point_the_program_reads_is_refused(
+            "device IO device:moxa-iologik-e1213 192.168.33.60\nin  start bool IO ch:DI-00\n",
+            "PROGRAM first_time\nVAR_INPUT\n  iologik_e1213_di_00 : BOOL;\nEND_VAR\nVAR_OUTPUT\n  seen : BOOL;\nEND_VAR\nseen := iologik_e1213_di_00;\nEND_PROGRAM\n",
+            "iologik_e1213_di_00",
+            "start",
+            &["DI-00", "di:0"],
+        );
+    }
+
+    /// An output, which is worse: the real wire keeps its last value while
+    /// the program writes a `sim`. The Skipper's drive `vmax` on
+    /// out:8:u32, named `speed` by the project, written as `vmax`.
+    #[test]
+    fn a_program_output_on_a_skipper_point_the_project_renamed_is_refused_never_simulated() {
+        a_renamed_skipper_point_the_program_reads_is_refused(
+            "device drive enip-io 192.168.33.1 config=1 o2t=112:36 t2o=100:16 rpi_ms=20\nout speed int drive out:8:u32\n",
+            "PROGRAM first_time\nVAR_OUTPUT\n  vmax : INT;\nEND_VAR\nvmax := 5;\nEND_PROGRAM\n",
+            "vmax",
+            "speed",
+            &["out:8"],
+        );
+    }
+
+    /// R-1's dodges (round 4). The placeholder for the old name is already
+    /// in io.map, saved by an earlier deploy, so the page adds nothing:
+    /// the port would still read a `sim` where the real input is. Refused,
+    /// naming it, nothing sent.
+    #[test]
+    fn a_saved_placeholder_for_a_renamed_skipper_points_old_name_is_refused_never_simulated() {
+        let users = format!(
+            "device IO device:moxa-iologik-e1213 192.168.33.60\nin  start bool IO ch:DI-00\n{}\nin  iologik_e1213_di_00 bool sim\n",
+            crate::placeholders::HEADER
+        );
+        refused_with_nothing_sent(
+            &users,
+            "PROGRAM first_time\nVAR_INPUT\n  iologik_e1213_di_00 : BOOL;\nEND_VAR\nVAR_OUTPUT\n  seen : BOOL;\nEND_VAR\nseen := iologik_e1213_di_00;\nEND_PROGRAM\n",
+            "iologik_e1213_di_00",
+        );
+    }
+
+    /// The output renamed on a device the project renamed too (the
+    /// Skipper's `drive` is the project's `motor`): refused the same way,
+    /// naming both names and the channel.
+    #[test]
+    fn a_program_output_renamed_on_a_renamed_device_is_refused_never_simulated() {
+        a_renamed_skipper_point_the_program_reads_is_refused(
+            "device motor enip-io 192.168.33.1 config=1 o2t=112:36 t2o=100:16 rpi_ms=20\nout speed int motor out:8:u32\n",
+            "PROGRAM first_time\nVAR_OUTPUT\n  vmax : INT;\nEND_VAR\nvmax := 5;\nEND_PROGRAM\n",
+            "vmax",
+            "speed",
+            &["out:8"],
+        );
+    }
+
+    /// The project names the Skipper's di:0 `start` and gives the old
+    /// name `iologik_e1213_di_00` to another point (the drive's in:0.0,
+    /// the Skipper's `enabled`). FEATURES (W1): a point under a real
+    /// Skipper point's name is refused unless it is that point. Refused,
+    /// naming it, nothing sent.
+    #[test]
+    fn the_old_name_of_a_renamed_skipper_point_on_another_point_is_refused() {
+        refused_with_nothing_sent(
+            "device IO device:moxa-iologik-e1213 192.168.33.60\nin  start bool IO ch:DI-00\ndevice drive enip-io 192.168.33.1 config=1 o2t=112:36 t2o=100:16 rpi_ms=20\nin  iologik_e1213_di_00 bool drive in:0.0\n",
+            "PROGRAM first_time\nVAR_INPUT\n  iologik_e1213_di_00 : BOOL;\nEND_VAR\nVAR_OUTPUT\n  seen : BOOL;\nEND_VAR\nseen := iologik_e1213_di_00;\nEND_PROGRAM\n",
+            "iologik_e1213_di_00",
+        );
+    }
+
+    /// The program uses both names: `start` is the real point, so
+    /// `iologik_e1213_di_00` would be the `sim`. Refused the same way.
+    #[test]
+    fn a_program_using_both_names_of_a_renamed_skipper_point_is_refused() {
+        a_renamed_skipper_point_the_program_reads_is_refused(
+            "device IO device:moxa-iologik-e1213 192.168.33.60\nin  start bool IO ch:DI-00\n",
+            "PROGRAM first_time\nVAR_INPUT\n  iologik_e1213_di_00 : BOOL;\n  start : BOOL;\nEND_VAR\nVAR_OUTPUT\n  seen : BOOL;\nEND_VAR\nseen := iologik_e1213_di_00 AND start;\nEND_PROGRAM\n",
+            "iologik_e1213_di_00",
+            "start",
+            &["DI-00", "di:0"],
+        );
+    }
+}
+
+// ---- What the Skipper runs, beside the open project (2026-11-29) ----
+
+mod skipper_running_tests;
+
+// ---- What a deploy to a Skipper does about its running program (2026-11-29,
+// re-targeted to #761's firmware) ----
+
+mod skipper_stop_tests;
+
+// ---- A deploy to a Skipper sends exactly what was replayed (2026-11-29) ----
+
+mod skipper_frozen_tests;
+
+// ---- Space over a side pane on a box (Nick, 2026-12-01) ----
+
+mod space_snap_tests;
+
+// ---- A change over the cap goes on in steps, on a box (Nick, 2026-12-02) ----
+
+mod too_big_steps_tests;
+
+// ---- A note typed while the Agent works steers the run, on a box (Nick,
+// 2026-12-05) ----
+
+mod steer_notes_lost_tests;
+mod steer_notes_tests;
+
+// ---- Enter for the deployment, on a box (Nick, 2026-12-03) ----
+
+mod enter_deploy_tests;
+
+// ---- The wait is one line and the most it should take, on a box (Nick,
+// 2026-12-04) ----
+
+mod wait_line_tests;
+
+// ---- Simulated is one entry in the Devices tab, on a box (Nick,
+// 2026-12-05) ----
+
+mod simulated_device_tests;
+
+// ---- Enter stops only the simulation, not a box (Nick, 2026-12-12) ----
+
+mod enter_stop_tests;
+
+// ---- Eight Describe and deploy messages that said the wrong thing or nothing
+// (the cards of 2026-12-14) ----
+
+mod describe_wording_tests;
+
+// ---- The Monitor's controls over a Skipper's shared values (Nick,
+// 2026-12-13) ----
+
+mod hmi_controls_tests;

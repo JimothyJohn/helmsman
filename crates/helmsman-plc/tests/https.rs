@@ -99,6 +99,8 @@ type TlsStream = StreamOwned<ClientConnection, TcpStream>;
 
 /// A TLS connection to `addr` trusting only `pin`, handshake done.
 fn connect(addr: SocketAddr, pin: &str) -> Result<TlsStream, String> {
+    // rustls 0.23.48 deprecates the ring-only provider (no PQ kx); backend unchanged.
+    #[allow(deprecated)]
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let cfg = ClientConfig::builder_with_provider(Arc::clone(&provider))
         .with_safe_default_protocol_versions()
@@ -204,9 +206,15 @@ fn start(state: &Path, extra: &[&str]) -> Plc {
         .unwrap();
     let mut stderr = BufReader::new(child.stderr.take().unwrap());
     let (mut api, mut cert) = (None, String::new());
+    let mut said = String::new();
     while api.is_none() {
         let mut line = String::new();
-        assert!(stderr.read_line(&mut line).unwrap() > 0, "PLC exited");
+        assert!(
+            stderr.read_line(&mut line).unwrap() > 0,
+            "PLC exited ({:?}) before it said where its API is:\n{said}",
+            child.wait()
+        );
+        said.push_str(&line);
         if line.starts_with("helmsman-plc: TLS certificate") || line.contains("--https off") {
             cert = line.trim_end().to_string();
         }

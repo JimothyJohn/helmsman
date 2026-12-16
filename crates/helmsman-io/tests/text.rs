@@ -480,3 +480,86 @@ fn a_malformed_share_line_is_reported_with_its_number() {
     assert_eq!(errs[0].0, 2);
     assert!(errs[0].1.contains("shared twice"));
 }
+
+// ---- share options: what an HMI may change (docs/EDGE.md, 2026-12-13) ----
+
+const SHARE_OPTIONS: &str = "\
+device rio modbus-tcp 192.168.3.50
+in  start bool rio di:1
+share fill_weight real hr:20:f32 unit=g min=50 max=500 decimals=1
+share run_cmd     bool coil:0
+share recipe      int  hr:30 locked
+share level       real ir:4:f32 unit=mm min=0 max=1200 warn=..1000 alarm=..1150
+share pos         int  hr:10:i32sw locked min=-5 max=5 warn=-4..4 alarm=-4.5.. decimals=0 unit=mm/s
+";
+
+#[test]
+fn a_box_keeps_every_share_option_as_written_through_a_render() {
+    let f = parse(SHARE_OPTIONS).unwrap();
+    let opts: Vec<(&str, Vec<&str>)> = f
+        .shares
+        .iter()
+        .map(|s| (s.name.as_str(), s.options.iter().map(String::as_str).collect()))
+        .collect();
+    assert_eq!(
+        opts,
+        [
+            ("fill_weight", vec!["unit=g", "min=50", "max=500", "decimals=1"]),
+            ("run_cmd", vec![]),
+            ("recipe", vec!["locked"]),
+            (
+                "level",
+                vec!["unit=mm", "min=0", "max=1200", "warn=..1000", "alarm=..1150"]
+            ),
+            (
+                "pos",
+                vec![
+                    "locked",
+                    "min=-5",
+                    "max=5",
+                    "warn=-4..4",
+                    "alarm=-4.5..",
+                    "decimals=0",
+                    "unit=mm/s"
+                ]
+            ),
+        ]
+    );
+    let out = render(&f);
+    for line in [
+        "fill_weight real hr:20:f32 unit=g min=50 max=500 decimals=1",
+        "recipe int hr:30 locked",
+        "level real ir:4:f32 unit=mm min=0 max=1200 warn=..1000 alarm=..1150",
+        "pos int hr:10:i32sw locked min=-5 max=5 warn=-4..4 alarm=-4.5.. decimals=0 unit=mm/s",
+    ] {
+        let squeezed: Vec<String> = out
+            .lines()
+            .map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "))
+            .collect();
+        assert!(
+            squeezed.iter().any(|l| l == &format!("share {line}")),
+            "{line:?} not written back as written:\n{out}"
+        );
+    }
+    let again = parse(&out).unwrap();
+    assert_eq!(again, f, "the options survive a render:\n{out}");
+    assert_eq!(render(&again), out, "a second render is the first");
+    f.map.validate().unwrap();
+}
+
+#[test]
+fn an_unknown_word_after_a_share_address_is_refused_with_its_line() {
+    for text in [
+        "share a int hr:0 extra\n",
+        "share a int hr:0 locked bogus\n",
+        "share a int hr:0 bogus=1\n",
+        "share a int hr:0 min=1 lockd\n",
+    ] {
+        let errs = parse(&format!("# first\n{text}")).unwrap_err();
+        assert_eq!(errs.len(), 1, "{text:?}: {errs:?}");
+        assert_eq!(errs[0].0, 2, "{text:?}: {errs:?}");
+    }
+    // An option before the address is no address.
+    let errs = parse("share a int locked hr:0\n").unwrap_err();
+    assert_eq!(errs[0].0, 1, "{errs:?}");
+}

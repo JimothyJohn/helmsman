@@ -1,0 +1,14 @@
+{
+  "id": "edit-blink-faster",
+  "tags": [
+    "edit",
+    "timer",
+    "easy"
+  ],
+  "instruction": "make it blink twice as fast",
+  "expect": "code",
+  "scope": {
+    "kind": "file",
+    "file": "main.st"
+  }
+}

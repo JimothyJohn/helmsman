@@ -25,6 +25,15 @@ A pure soft PLC: field I/O lives in junction boxes and remote I/O modules
 writes and runs Structured Text against a simulated controller, with its
 live diagram; no install.
 
+**Download:** not yet; the playground is the way to try it. If you do,
+[tell us how it went](https://github.com/JimothyJohn/helmsman/issues).
+
+**Safety:** do not rely on this software for safety. It is provided as is,
+without warranty (Apache License 2.0, sections 7 and 8). Machinery must be
+designed to comply with local and national safety codes, and that is the
+machine builder's job. The playground and its tour say the same on their
+first card and in Help › About.
+
 ## For developers
 
 `docs/ARCHITECTURE.md` is the map of the code, `docs/UI.md` the shape of the

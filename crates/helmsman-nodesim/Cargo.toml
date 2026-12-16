@@ -1,0 +1,18 @@
+[package]
+name = "helmsman-nodesim"
+version = "0.1.0"
+description = "A stand-in Skipper for a Mac or Linux host: the P4 node's API and behaviour (helmsman-nodecore) over loopback, with a control port for tests. It drives no device"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+# All three are in the workspace's tree already.
+[dependencies]
+helmsman-iec = { path = "../helmsman-iec" }
+helmsman-nodecore = { path = "../helmsman-nodecore" }
+serde_json = "1.0"
+
+[lints]
+workspace = true

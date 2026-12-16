@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/helmsman-proto", "crates/helmsman-agent", "crates/helmsman-adapter", "crates/helmsman-canvas", "crates/helmsman-compat", "crates/helmsman-devconf", "crates/helmsman-dhcp", "crates/helmsman-diagram", "crates/helmsman-drawing", "crates/helmsman-iec", "crates/helmsman-io", "crates/helmsman-iolink", "crates/helmsman-l2", "crates/helmsman-modbus", "crates/helmsman-nodecore", "crates/helmsman-plc", "crates/helmsman-profinet", "crates/helmsman-project", "crates/helmsman-sim"]
+members = ["crates/helmsman-proto", "crates/helmsman-agent", "crates/helmsman-adapter", "crates/helmsman-canvas", "crates/helmsman-compat", "crates/helmsman-devconf", "crates/helmsman-dhcp", "crates/helmsman-diagram", "crates/helmsman-drawing", "crates/helmsman-iec", "crates/helmsman-io", "crates/helmsman-iolink", "crates/helmsman-l2", "crates/helmsman-modbus", "crates/helmsman-nodecore", "crates/helmsman-nodesim", "crates/helmsman-plc", "crates/helmsman-profinet", "crates/helmsman-project", "crates/helmsman-sim"]
 # The edge node's firmware (docs/EDGE.md): the Xtensa target needs the esp
 # toolchain and build-std, so it is its own package with its own lock,
 # built by `make node-build`; the host gate never sees it.
@@ -17,3 +17,23 @@ all = { level = "warn", priority = -1 }
 pedantic = { level = "warn", priority = -1 }
 missing_panics_doc = "allow"
 module_name_repetitions = "allow"
+
+# Tests build at opt-level 1. The canvas unit tests drive egui frame by
+# frame and at opt-level 0 took 747 s of the gate's 20-minute test step
+# (1764 CPU-seconds locally; 250 at opt-level 1). debug-assertions and
+# overflow checks stay on: `test` inherits them from `dev`. `cargo build`
+# and `cargo run` are unchanged.
+[profile.test]
+opt-level = 1
+
+# The canvas for the browser (scripts/canvas-web.sh and build-playground.sh
+# pick it with trunk's --cargo-profile): download size is the first-load time,
+# so it trades build time for bytes. The box's own release profile is
+# untouched. panic stays the default: wasm32-unknown-unknown has no unwinding
+# anyway, a panic is a trap the page's loading screen already reports.
+[profile.release-wasm]
+inherits = "release"
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+strip = true

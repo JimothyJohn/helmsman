@@ -14,10 +14,16 @@
 //! GET  /api/modules               the one module
 //! GET  /api/modules/{name}        with its source
 //! PUT  /api/modules/{name}        token: Deploy the body (ST text, or {"source": ...})
-//! POST /api/modules/{name}/run|stop|restart   token: Control
+//! POST /api/deploy                token: a program and its I/O list in one, {"name", "source", "io_map", "base_io_map_sha256"}: DeployMap (or Deploy when the list is the one the node has); 412 when the node's list is not the base
+//! POST /api/modules/{name}/run|restart   token: Control
+//! POST /api/modules/{name}/stop   Control, with no token: anyone on the network may stop the machine, from any web page that sends `X-Helmsman-Request` (it takes any name: it stops whatever runs)
 //! GET  /api/events                the values stream
 //! PUT  /api/signals/{name}        token: SetSim {"value": true | 12 | 3.5}: sets a sim input (409 for any other signal)
+//! PUT  /api/time                  token: SetTime {"unix_ms": <ms since 1970>}: the node's wall clock (RAM only, set again after a restart); 400 for a non-number, 0 or a date outside 2020..2100
 //! GET  /api/signals  /api/devices  /api/io_map  /api/site  /api/node  /api/settings
+//! GET  /registers  /api/registers  /api/registers.csv   the shared values as an outside HMI reads them: a page, JSON, CSV
+//! PUT  /api/registers/{name}     WriteShare {"value": true | 12 | 3.5}: a shared value the running program takes as an input, inside its limits; open (from a web page, only one on `pages` that sends `X-Helmsman-Request`), and the token for a `locked` one; 404 no such share, 400 not a value of its kind, 409 read-only, 401/403 locked, 422 outside its limits; logged
+//! GET  /writes  /api/writes       ReadWrites: who tried to change a shared value, over Modbus TCP or this API, and what came of it, newest first (a page, JSON)
 //! PUT  /api/settings              token: SaveSettings from JSON
 //! PUT  /api/io_map                token: SaveIoMap from {"text"} or text/plain; 422 names the bad line; 409 until the check of that text passed
 //! POST /api/io_map/check          token: CheckIoMap: the node asks every device of the map (202; poll the GET)
@@ -36,9 +42,12 @@ use serde_json::json;
 
 use crate::api::{self, NodeView, SignalValue};
 use crate::http::{Request, Response, form_pairs};
-use crate::iomap::{Dir, Point, Ty};
+use crate::iomap::{Dir, Point, Share, Ty};
+use crate::modbus_server::ShareWrite;
 use crate::ota;
+use crate::sequence::Refused;
 use crate::settings::Settings;
+use crate::writelog::{self, Attempt, WriteLog};
 
 /// What the firmware must do before the reply.
 #[derive(Debug, Clone, PartialEq)]
@@ -46,6 +55,15 @@ pub enum Effect {
     /// Compile `source` as module `name`; run it and keep it if it
     /// compiles ([`deployed`]), else [`deploy_refused`].
     Deploy { name: String, source: String },
+    /// Compile `source` against the new list `io_map`, write both in one
+    /// frame recorded as stopped, and restart ([`deployed_on_map`]), else
+    /// [`deploy_refused`] with nothing changed. The list parsed and this
+    /// board runs it.
+    DeployMap {
+        name: String,
+        source: String,
+        io_map: String,
+    },
     /// Run, stop or restart module `name` ([`controlled`]).
     Control { name: String, action: Control },
     /// Write the record and restart the network ([`settings_saved`]); the
@@ -70,6 +88,22 @@ pub enum Effect {
     /// `point` is the map's sim `in` point; `value` is of its kind and in
     /// its range, so the image takes it as given.
     SetSim { point: Point, value: SignalValue },
+    /// Set the wall clock to `unix_ms` now ([`time_set`]); the firmware
+    /// keeps `unix_ms` minus its uptime, in RAM.
+    SetTime { unix_ms: u64 },
+    /// Commit `write` to the share bank if there is one, put `attempt`
+    /// in the write log with the address the request came from, and
+    /// answer `reply`: a `PUT /api/registers/{name}` the node decided
+    /// ([`crate::sharewrite::decide`]), written or refused.
+    WriteShare {
+        attempt: Attempt,
+        write: Option<ShareWrite>,
+        reply: Response,
+    },
+    /// Answer with the node's write log ([`writes`]): the page when
+    /// `page` is set, else the JSON. The log is the firmware's, since
+    /// only it sees the Modbus connections.
+    ReadWrites { page: bool },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -128,6 +162,69 @@ fn authorize(token: Option<&str>, settings: &Settings) -> Result<(), Response> {
     }
 }
 
+/// Whether a request that carries no token came from a web page without
+/// the header Helmsman's own page sends (`X-Helmsman-Request`). A browser
+/// names the page's `Origin` on every such request, and a form or a
+/// `no-cors` fetch on some other page cannot add the header, so this is
+/// a page the person did not mean to control the machine with. A panel
+/// or a script that is no browser sends no `Origin` and is not asked.
+fn from_a_form(req: &Request) -> bool {
+    req.header("origin").is_some() && req.header("x-helmsman-request").is_none()
+}
+
+/// What a refusal says of the token a request carried: none, or one
+/// that is not this Skipper's.
+fn token_said(req: &Request) -> &'static str {
+    if req.bearer().is_some() {
+        "the token it carried is not this Skipper's"
+    } else {
+        "it carried no token"
+    }
+}
+
+/// 403 for a request with no valid token that a page sent without the
+/// header Helmsman's page sends ([`from_a_form`]).
+fn form_refusal(req: &Request) -> Option<Response> {
+    from_a_form(req).then(|| {
+        Response::error(
+            403,
+            &format!(
+                "this request came from a web page that is not Helmsman's, and {}, so the Skipper did not act on it. Nothing was changed.",
+                token_said(req)
+            ),
+        )
+    })
+}
+
+/// What to do, the end of each refusal below that names a page.
+const ADD_THE_PAGE: &str = "To control the Skipper from that page without signing in, add its address on the Skipper's own page under \"Pages that may control this Skipper without sign-in\"; or sign in with the Skipper's token.";
+
+/// Why a write with no valid token is refused because of the web page it
+/// came from, if it is: a page that sends no `X-Helmsman-Request`
+/// ([`form_refusal`]), or one that is not on [`Settings::pages`]. A
+/// request with no `Origin` is no browser's and is not asked. A Stop
+/// meets only the first (Nick, 2026-12-13: Stop open, from any page).
+fn page_refusal(req: &Request, settings: &Settings) -> Option<Response> {
+    let origin = req.header("origin")?;
+    if let Some(no) = form_refusal(req) {
+        return Some(no);
+    }
+    let token = token_said(req);
+    let why = match crate::settings::page_origin(origin) {
+        Some(o) if settings.pages.contains(&o) => return None,
+        Some(o) if settings.pages.is_empty() => format!(
+            "the web page at {o} may not control this Skipper without sign-in, and {token}: no page is on the Skipper's list of pages that may, so it did not act on this request. Nothing was changed. {ADD_THE_PAGE}"
+        ),
+        Some(o) => format!(
+            "the web page at {o} is not on this Skipper's list of pages that may control it without sign-in, and {token}, so it did not act on this request. Nothing was changed. {ADD_THE_PAGE}"
+        ),
+        None => format!(
+            "this request came from a web page whose address the Skipper cannot check (a page opened from a file, or one in a sandbox), and {token}, so the Skipper did not act on it. Nothing was changed. Open the page from its http:// or https:// address, or sign in with the Skipper's token."
+        ),
+    };
+    Some(Response::error(403, &why))
+}
+
 fn module_named<'a>(view: &'a NodeView, name: &str) -> Option<&'a api::ModuleView> {
     view.module.as_ref().filter(|m| m.name == name)
 }
@@ -173,25 +270,9 @@ pub fn handle(req: &Request, view: &NodeView, settings: &Settings) -> Outcome {
             Some(m) => Outcome::Reply(Response::json(200, &api::module_detail(m))),
             None => Outcome::Reply(Response::error(404, "no such module on this node")),
         },
-        ("PUT", ["api", "modules", name]) => deploy(req, settings, name),
-        ("POST", ["api", "modules", name, action]) => {
-            if let Err(e) = authorize(req.bearer(), settings) {
-                return Outcome::Reply(e);
-            }
-            if module_named(view, name).is_none() {
-                return Outcome::Reply(Response::error(404, "no such module on this node"));
-            }
-            let action = match *action {
-                "run" => Control::Run,
-                "stop" => Control::Stop,
-                "restart" => Control::Restart,
-                _ => return Outcome::Reply(Response::error(404, "run, stop or restart")),
-            };
-            Outcome::Effect(Effect::Control {
-                name: String::from(*name),
-                action,
-            })
-        }
+        ("PUT", ["api", "modules", name]) => deploy(req, view, settings, name),
+        ("POST", ["api", "deploy"]) => deploy_with_map(req, view, settings),
+        ("POST", ["api", "modules", name, action]) => control(req, view, settings, name, action),
         (
             "GET",
             ["api", "modules", _, "trace"]
@@ -201,15 +282,26 @@ pub fn handle(req: &Request, view: &NodeView, settings: &Settings) -> Outcome {
         ("GET", ["api", "events"]) => Outcome::Stream,
         ("GET", ["api", "signals"]) => Outcome::Reply(Response::json(200, &api::signals(view))),
         ("PUT", ["api", "signals", name]) => sim_put(req, view, settings, name),
+        ("PUT", ["api", "time"]) => time_put(req, settings),
         ("GET", ["api", "devices"]) => Outcome::Reply(Response::json(200, &api::devices(view))),
         ("GET", ["api", "io_map"]) => Outcome::Reply(Response::json(200, &api::io_map(view))),
+        ("GET", ["registers"]) => Outcome::Reply(Response::html(200, api::registers_page(view))),
+        ("GET", ["api", "registers"]) => Outcome::Reply(Response::json(200, &api::registers_json(view))),
+        ("GET", ["api", "registers.csv"]) => Outcome::Reply(Response::new(
+            200,
+            "text/csv; charset=utf-8",
+            api::registers_csv(view).into_bytes(),
+        )),
+        ("PUT", ["api", "registers", name]) => register_put(req, view, settings, name),
+        ("GET", ["writes"]) => Outcome::Effect(Effect::ReadWrites { page: true }),
+        ("GET", ["api", "writes"]) => Outcome::Effect(Effect::ReadWrites { page: false }),
         ("GET", ["api", "site"]) => Outcome::Reply(Response::json(200, &api::site(view, settings))),
         ("GET", ["api", "node"]) => Outcome::Reply(Response::json(200, &api::node(view, settings))),
         ("GET", ["api", "settings"]) => Outcome::Reply(Response::json(200, &api::settings_json(settings))),
         ("PUT", ["api", "settings"]) => settings_put(req, settings),
         ("GET", ["api", ..]) => Outcome::Reply(Response::error(
             404,
-            "not on a node (a node serves modules, events, signals, devices, io_map, site, node, settings)",
+            "not on a node (a node serves modules, events, signals, devices, io_map, registers, writes, site, node, settings)",
         )),
         ("GET", _) => Outcome::Reply(Response::error(404, "not found")),
         _ => Outcome::Reply(Response::error(405, "method not allowed")),
@@ -245,6 +337,130 @@ fn sim_put(req: &Request, view: &NodeView, settings: &Settings, name: &str) -> O
         point: point.clone(),
         value,
     })
+}
+
+/// `POST /api/modules/{name}/run|stop|restart`.
+fn control(req: &Request, view: &NodeView, settings: &Settings, name: &str, action: &str) -> Outcome {
+    let action = match action {
+        "run" => Control::Run,
+        "stop" => Control::Stop,
+        "restart" => Control::Restart,
+        _ => return Outcome::Reply(Response::error(404, "run, stop or restart")),
+    };
+    // Anyone on the network may stop the machine (Nick,
+    // 2026-12-13: an operator at a screen with no sign-in must be
+    // able to); starting it again takes the token.
+    let token = authorize(req.bearer(), settings);
+    if action != Control::Stop
+        && let Err(e) = token
+    {
+        return Outcome::Reply(e);
+    }
+    // Only a Stop gets here without a valid token. It stays open to
+    // every page (Nick, 2026-12-13); a form or link on another page,
+    // which cannot send Helmsman's header, is still turned away.
+    if token.is_err()
+        && let Some(no) = form_refusal(req)
+    {
+        return Outcome::Reply(no);
+    }
+    // A Stop stops whatever is loaded, whatever name it was sent
+    // with; Run and Restart need the program's name, and a list
+    // this board can run.
+    if action == Control::Stop {
+        let loaded = view.module.as_ref().map_or(name, |m| m.name.as_str());
+        return Outcome::Effect(Effect::Control {
+            name: String::from(loaded),
+            action,
+        });
+    }
+    if module_named(view, name).is_none() {
+        return Outcome::Reply(Response::error(404, "no such module on this node"));
+    }
+    if view.map_error.is_some() {
+        return Outcome::Reply(refused(Refused::MapUnusable));
+    }
+    Outcome::Effect(Effect::Control {
+        name: String::from(name),
+        action,
+    })
+}
+
+/// `PUT /api/registers/{name}`: `{"value": true | 12 | 3.5}`. Open, as
+/// a Modbus write is, for a value others may change; the token unlocks a
+/// `locked` one.
+fn register_put(req: &Request, view: &NodeView, settings: &Settings, name: &str) -> Outcome {
+    let Ok(map) = crate::iomap::parse(&view.io_map) else {
+        return Outcome::Reply(Response::error(
+            409,
+            "the Skipper's I/O list cannot be read, so it shares no values: check the list on the Skipper's page. Nothing was changed.",
+        ));
+    };
+    let token = authorize(req.bearer(), settings);
+    if token.is_err()
+        && let Some(no) = page_refusal(req, settings)
+    {
+        return Outcome::Reply(no);
+    }
+    match crate::sharewrite::decide(&map.shares, &view.shares, name, &req.body, &token) {
+        Ok(d) => Outcome::Effect(Effect::WriteShare {
+            attempt: d.attempt,
+            write: d.write,
+            reply: d.reply,
+        }),
+        Err(reply) => Outcome::Reply(reply),
+    }
+}
+
+/// Unix ms of 2020-01-01 and 2100-01-01: what a clock set by a client may be.
+const TIME_MIN_MS: u64 = 1_577_836_800_000;
+const TIME_MAX_MS: u64 = 4_102_444_800_000;
+
+/// `PUT /api/time`: `{"unix_ms": <integer>}`.
+fn time_put(req: &Request, settings: &Settings) -> Outcome {
+    if let Err(e) = authorize(req.bearer(), settings) {
+        return Outcome::Reply(e);
+    }
+    let Ok(serde_json::Value::Object(obj)) = serde_json::from_slice::<serde_json::Value>(&req.body) else {
+        return Outcome::Reply(Response::error(
+            400,
+            "want {\"unix_ms\": milliseconds since 1970}",
+        ));
+    };
+    let Some(ms) = obj.get("unix_ms").and_then(serde_json::Value::as_u64) else {
+        return Outcome::Reply(Response::error(
+            400,
+            "unix_ms is a whole number of milliseconds since 1970",
+        ));
+    };
+    if !(TIME_MIN_MS..TIME_MAX_MS).contains(&ms) {
+        return Outcome::Reply(Response::error(400, "unix_ms is a time between 2020 and 2100"));
+    }
+    Outcome::Effect(Effect::SetTime { unix_ms: ms })
+}
+
+/// The reply to an [`Effect::ReadWrites`]: `log` as the firmware holds it
+/// now, `shares` the map's in its order, `uptime_ms` the node's uptime
+/// and `clock_offset_ms` what a [`Effect::SetTime`] left, if one came.
+#[must_use]
+pub fn writes(
+    log: &WriteLog,
+    shares: &[Share],
+    uptime_ms: u64,
+    clock_offset_ms: Option<u64>,
+    page: bool,
+) -> Response {
+    if page {
+        Response::html(200, writelog::page(log, shares, uptime_ms, clock_offset_ms))
+    } else {
+        Response::json(200, &writelog::json(log, shares, uptime_ms, clock_offset_ms))
+    }
+}
+
+/// The reply to an [`Effect::SetTime`] the firmware has applied.
+#[must_use]
+pub fn time_set(unix_ms: u64) -> Response {
+    Response::json(200, &json!({ "unix_ms": unix_ms }))
 }
 
 fn not_sim_input() -> Response {
@@ -508,6 +724,14 @@ fn firmware_fetch(req: &Request, view: &NodeView, settings: &Settings) -> Outcom
             "a firmware update is already running; read GET /api/firmware",
         ));
     }
+    // Only with no program scanning: stopped, faulted or none (S2).
+    if view
+        .module
+        .as_ref()
+        .is_some_and(|m| !matches!(m.state, api::State::Stopped | api::State::Faulted(_)))
+    {
+        return Outcome::Reply(refused(Refused::Scanning));
+    }
     match ota::request::Fetch::from_json(&req.body) {
         Ok(fetch) => Outcome::Effect(Effect::FirmwareFetch { fetch }),
         Err(why) => Outcome::Reply(Response::error(422, &format!("{why}"))),
@@ -585,7 +809,7 @@ fn settings_put(req: &Request, settings: &Settings) -> Outcome {
 }
 
 /// `PUT /api/modules/{name}`: the body is the program.
-fn deploy(req: &Request, settings: &Settings, name: &str) -> Outcome {
+fn deploy(req: &Request, view: &NodeView, settings: &Settings, name: &str) -> Outcome {
     if let Err(e) = authorize(req.bearer(), settings) {
         return Outcome::Reply(e);
     }
@@ -606,23 +830,336 @@ fn deploy(req: &Request, settings: &Settings, name: &str) -> Outcome {
             Err(_) => return Outcome::Reply(Response::error(400, "source is not UTF-8")),
         }
     };
+    deploy_source(view, name, source)
+}
+
+/// A program's name may be stored: letters, digits, `_` and `-`, up to 32.
+fn good_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 32
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+}
+
+const BAD_NAME: &str = "module name: letters, digits, '_' and '-', up to 32";
+
+/// `PUT /api/modules/{name}` once the body is read.
+fn deploy_source(view: &NodeView, name: &str, source: String) -> Outcome {
     if source.trim().is_empty() {
         return Outcome::Reply(Response::error(400, "empty program"));
     }
-    if name.len() > 32
-        || !name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
-    {
-        return Outcome::Reply(Response::error(
-            400,
-            "module name: letters, digits, '_' and '-', up to 32",
-        ));
+    if !good_name(name) {
+        return Outcome::Reply(Response::error(400, BAD_NAME));
+    }
+    if view.map_error.is_some() {
+        return Outcome::Reply(refused(Refused::MapUnusable));
     }
     Outcome::Effect(Effect::Deploy {
         name: String::from(name),
         source,
     })
+}
+
+/// The JSON object `body` (one that parses) names a key of its own twice,
+/// escapes decoded. Keys of nested objects are not its own.
+fn names_a_key_twice(body: &[u8]) -> bool {
+    let mut keys: Vec<String> = Vec::new();
+    let mut depth = 0usize;
+    let mut key_next = false;
+    let mut i = 0;
+    while i < body.len() {
+        match body[i] {
+            b'"' => {
+                let start = i;
+                i += 1;
+                while i < body.len() && body[i] != b'"' {
+                    if body[i] == b'\\' {
+                        i += 1;
+                    }
+                    i += 1;
+                }
+                if depth == 1 && key_next {
+                    key_next = false;
+                    let key = body
+                        .get(start..=i)
+                        .and_then(|raw| serde_json::from_slice::<String>(raw).ok());
+                    let Some(key) = key else { return true };
+                    if keys.contains(&key) {
+                        return true;
+                    }
+                    keys.push(key);
+                }
+            }
+            b'{' | b'[' => {
+                depth += 1;
+                key_next = depth == 1;
+            }
+            b'}' | b']' => depth = depth.saturating_sub(1),
+            b',' if depth == 1 => key_next = true,
+            _ => {}
+        }
+        i += 1;
+    }
+    false
+}
+
+/// `POST /api/deploy`: `{"name", "source", "io_map", "base_io_map_sha256"}`.
+fn deploy_with_map(req: &Request, view: &NodeView, settings: &Settings) -> Outcome {
+    const WANT: &str =
+        "want {\"name\", \"source\", \"io_map\", \"base_io_map_sha256\"}, all text, and nothing else";
+    if let Err(e) = authorize(req.bearer(), settings) {
+        return Outcome::Reply(e);
+    }
+    let Ok(serde_json::Value::Object(obj)) = serde_json::from_slice::<serde_json::Value>(&req.body) else {
+        return Outcome::Reply(Response::error(400, WANT));
+    };
+    // A key named twice would let the last copy win unseen.
+    if names_a_key_twice(&req.body) {
+        return Outcome::Reply(Response::error(400, WANT));
+    }
+    let keys = ["name", "source", "io_map", "base_io_map_sha256"];
+    if obj.len() != keys.len() || !obj.keys().all(|k| keys.contains(&k.as_str())) {
+        return Outcome::Reply(Response::error(400, WANT));
+    }
+    let text = |k: &str| obj.get(k).and_then(serde_json::Value::as_str);
+    let (Some(name), Some(source), Some(io_map), Some(base)) = (
+        text("name"),
+        text("source"),
+        text("io_map"),
+        text("base_io_map_sha256"),
+    ) else {
+        return Outcome::Reply(Response::error(400, WANT));
+    };
+    if base.len() != 64 || !base.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+        return Outcome::Reply(Response::error(
+            400,
+            "base_io_map_sha256 is the I/O list's SHA-256 as 64 lowercase hex digits",
+        ));
+    }
+    if !good_name(name) {
+        return Outcome::Reply(Response::error(400, BAD_NAME));
+    }
+    let current = api::text_sha256(&view.io_map);
+    if base != current {
+        return Outcome::Reply(Response::json(
+            412,
+            &json!({
+                "error": "the I/O list on this node changed since it was read; nothing was deployed. Read it again and redeploy",
+                "io_map_sha256": current,
+            }),
+        ));
+    }
+    if io_map == view.io_map {
+        return deploy_source(view, name, String::from(source));
+    }
+    if source.trim().is_empty() {
+        return Outcome::Reply(Response::error(400, "empty program"));
+    }
+    if let Err(bad) = map_this_board_runs(io_map, view) {
+        return Outcome::Reply(Response::error(422, &alloc::format!("{bad}")));
+    }
+    if let Err(why) = save_or_check(io_map, view) {
+        return Outcome::Reply(not_checked(&why, view));
+    }
+    if let Err(big) = crate::program::fits(name, source, io_map) {
+        return Outcome::Reply(Response::error(
+            413,
+            &alloc::format!("too big to keep on this node: {big}; nothing was deployed"),
+        ));
+    }
+    Outcome::Effect(Effect::DeployMap {
+        name: String::from(name),
+        source: String::from(source),
+        io_map: String::from(io_map),
+    })
+}
+
+/// The reply once a [`Effect::DeployMap`] is on flash: the node restarts
+/// with the new program and list loaded, stopped, until Run.
+#[must_use]
+pub fn deployed_on_map(name: &str, io_map: &str) -> Response {
+    Response::json(
+        202,
+        &json!({
+            "module": name,
+            "action": "deploy",
+            "restarting": true,
+            "status": { "state": "stopped" },
+            "io_map_sha256": api::text_sha256(io_map),
+        }),
+    )
+}
+
+/// The reply to a Stop when no program is loaded: nothing was stopped.
+#[must_use]
+pub fn nothing_to_stop() -> Response {
+    Response::error(
+        404,
+        "no program is loaded on this node, so there was nothing to stop",
+    )
+}
+
+/// The reply to a Stop: program `name` is stopped, `saved` says whether
+/// that is on flash, and `outputs` what became of the zeroed outputs for
+/// each device.
+#[must_use]
+pub fn stopped(name: &str, saved: bool, outputs: &[(&str, crate::zeros::Took)]) -> Response {
+    use crate::zeros::Took;
+    let confirmed = outputs
+        .iter()
+        .all(|(_, t)| matches!(t, Took::Answered | Took::NoOutputs));
+    let unconfirmed: Vec<&str> = outputs
+        .iter()
+        .filter(|(_, t)| !matches!(t, Took::Answered | Took::NoOutputs))
+        .map(|(d, _)| *d)
+        .collect();
+    let mut note = String::new();
+    if !saved {
+        note.push_str(
+            "The program is stopped now, but this could not be written to flash: if the node restarts, check that it is still stopped.",
+        );
+    }
+    if !confirmed {
+        if !note.is_empty() {
+            note.push(' ');
+        }
+        note.push_str("No device confirmed the outputs were switched off for ");
+        note.push_str(&unconfirmed.join(", "));
+        note.push_str(": check the machine is safe.");
+    }
+    Response::json(
+        200,
+        &json!({
+            "module": name,
+            "action": "stop",
+            "status": { "state": "stopped" },
+            "saved": saved,
+            "outputs": outputs
+                .iter()
+                .map(|(d, t)| json!({ "device": d, "zeros": t.word() }))
+                .collect::<Vec<_>>(),
+            "note": if note.is_empty() { serde_json::Value::Null } else { json!(note) },
+        }),
+    )
+}
+
+/// The reply to a Run, Restart or deploy that did not start because
+/// "running" could not be written to flash; `stopped_saved`: flash says
+/// stopped.
+#[must_use]
+pub fn start_not_saved(name: &str, action: Control, stopped_saved: bool) -> Response {
+    let error = if stopped_saved {
+        "not started: the node could not write to flash that the program runs, so it stays stopped (flash says stopped)"
+    } else {
+        "not started: the node could not write to flash, so the program stays stopped; flash may not say so, so check it is still stopped after a restart"
+    };
+    Response::json(
+        500,
+        &json!({
+            "module": name,
+            "action": action.name(),
+            "status": { "state": "stopped" },
+            "saved": stopped_saved,
+            "error": error,
+        }),
+    )
+}
+
+/// The reply to a request the node did not take; nothing was changed.
+#[must_use]
+pub fn refused(why: Refused) -> Response {
+    let (status, text) = refusal(why);
+    Response::error(status, text)
+}
+
+/// A refusal's status and plain words.
+#[must_use]
+pub const fn refusal(why: Refused) -> (u16, &'static str) {
+    match why {
+        Refused::Busy => (
+            503,
+            "the node is busy with another start, deploy or save; nothing was changed. Try again in a moment",
+        ),
+        Refused::Restarting => (
+            503,
+            "the node is restarting; nothing was changed. Try again when it is back",
+        ),
+        Refused::Updating => (
+            503,
+            "the node is updating its firmware; nothing was changed. Try again when the update is done",
+        ),
+        Refused::Scanning => (409, "the program is running: stop it first (nothing was changed)"),
+        Refused::MapUnusable => (
+            409,
+            "the I/O list saved on this node cannot run here, so nothing starts; save a list that works (nothing was changed)",
+        ),
+        Refused::TooSoon => (
+            429,
+            "too many starts in a short time; nothing was changed. Wait a minute and try again",
+        ),
+        Refused::NoProgram => (404, "there is no program on this node to start; deploy one"),
+    }
+}
+
+/// A request the node took but did not finish in time: it may still
+/// happen, so it is neither done nor refused.
+#[must_use]
+pub fn not_finished(what: &str) -> Response {
+    Response::error(
+        504,
+        &format!(
+            "the node did not finish the {what} in time; it may still happen, so read GET /api/modules before trying again"
+        ),
+    )
+}
+
+/// A start or deploy a Stop overtook: not done, and it never will be.
+#[must_use]
+pub fn cancelled(what: &str) -> Response {
+    Response::error(
+        409,
+        &format!("a Stop came first: the {what} was not done and will not be; the program is stopped"),
+    )
+}
+
+/// A start whose program faulted on its first scan.
+#[must_use]
+pub fn faulted_at_start(name: &str, action: &str) -> Response {
+    Response::json(
+        500,
+        &json!({
+            "module": name,
+            "action": action,
+            "status": { "state": "faulted" },
+            "error": "the program started and faulted on its first scan; it is stopped and its outputs are being set to zero (a device keeps its last outputs until its link is back)",
+        }),
+    )
+}
+
+/// A Stop that holds (the program is stopped, its outputs zeroed) but
+/// that the node has not yet written down.
+#[must_use]
+pub fn stop_pending(name: &str) -> Response {
+    Response::json(
+        202,
+        &json!({
+            "module": name,
+            "action": "stop",
+            "status": { "state": "stopped" },
+            "saved": false,
+            "error": "the program is stopped and its outputs are being set to zero, but the node has not confirmed yet that it wrote this down; if it restarts now it still comes back stopped",
+        }),
+    )
+}
+
+/// A deploy on a new list whose program and list could not be written.
+#[must_use]
+pub fn deploy_on_map_not_saved() -> Response {
+    Response::error(
+        500,
+        "the program and the list could not be written to flash; nothing was changed and the program is stopped",
+    )
 }
 
 /// The reply once a [`Effect::Deploy`] compiled and runs.
@@ -641,6 +1178,45 @@ pub fn deploy_refused(errors: &[String]) -> Response {
     Response::json(
         422,
         &json!({ "error": "the program does not compile", "errors": errors }),
+    )
+}
+
+/// The reply when a deploy did not compile on a node whose program was
+/// running, so the refusal changed something: `state` is the state the
+/// program `name` is in now. "stopped": a deploy with a new list stopped
+/// it first; "running": the program before it was loaded again and
+/// started from its beginning. [`deploy_refused`] is for a node that was
+/// stopped already: its program stays stopped, loaded again for the check
+/// (its variables start from their initial values at the next Run).
+#[must_use]
+pub fn deploy_refused_after(name: &str, errors: &[String], state: &str) -> Response {
+    let error = if state == "running" {
+        "the program does not compile, so it was not deployed. The program that was running was started again from its beginning and is running now"
+    } else {
+        "the program does not compile, so it was not deployed. The program that was running was stopped before the check and stays stopped: press Run to start it again"
+    };
+    Response::json(
+        422,
+        &json!({
+            "module": name,
+            "status": { "state": state },
+            "error": error,
+            "errors": errors,
+        }),
+    )
+}
+
+/// The reply when a deploy did not compile and the program loaded before
+/// it could not be loaded again: nothing is loaded now.
+#[must_use]
+pub fn deploy_refused_unloaded(errors: &[String]) -> Response {
+    Response::json(
+        422,
+        &json!({
+            "status": { "state": "stopped" },
+            "error": "the program does not compile, so it was not deployed. The program that was loaded before could not be loaded again, so no program is loaded now: deploy one",
+            "errors": errors,
+        }),
     )
 }
 
@@ -1595,20 +2171,36 @@ mod tests {
 
     #[test]
     fn a_firmware_fetch_with_the_token() {
-        let v = sample_view();
+        // A program that scans takes no update (S2): every view here has no
+        // program running, so each answer is for its own reason.
+        let with_program = |state: Option<crate::api::State>| {
+            let mut v = sample_view();
+            match state {
+                Some(st) => v.module.as_mut().expect("the sample has a program").state = st,
+                None => v.module = None,
+            }
+            v
+        };
+        let v = with_program(Some(crate::api::State::Stopped));
         let s = settings();
         let auth = "Authorization: Bearer tok\r\n";
         let body = format!(r#"{{"url":"http://10.0.0.9:8000/n.bin","sha256":"{SHA}"}}"#);
-        match handle(&fw_post(auth, "/api/firmware", &body), &v, &s) {
-            Outcome::Effect(Effect::FirmwareFetch { fetch }) => {
-                assert_eq!(fetch.host, [10, 0, 0, 9]);
-                assert_eq!(fetch.port, 8000);
-                assert_eq!(fetch.path, "/n.bin");
-                let r = firmware_accepted(&fetch);
-                assert_eq!(r.status, 202);
-                assert!(String::from_utf8_lossy(&r.body).contains(SHA));
+        for view in [
+            v.clone(),
+            with_program(Some(crate::api::State::Faulted("x".into()))),
+            with_program(None),
+        ] {
+            match handle(&fw_post(auth, "/api/firmware", &body), &view, &s) {
+                Outcome::Effect(Effect::FirmwareFetch { fetch }) => {
+                    assert_eq!(fetch.host, [10, 0, 0, 9]);
+                    assert_eq!(fetch.port, 8000);
+                    assert_eq!(fetch.path, "/n.bin");
+                    let r = firmware_accepted(&fetch);
+                    assert_eq!(r.status, 202);
+                    assert!(String::from_utf8_lossy(&r.body).contains(SHA));
+                }
+                other => panic!("{other:?}"),
             }
-            other => panic!("{other:?}"),
         }
         for bad in [
             "not json".to_string(),
@@ -1621,7 +2213,7 @@ mod tests {
             assert_eq!(r.status, 422, "{bad}");
         }
         // One at a time.
-        let mut busy = sample_view();
+        let mut busy = v.clone();
         busy.firmware.as_mut().unwrap().fetch = crate::ota::status::Fetch::Fetching {
             received: 10,
             size: 100,
@@ -1645,7 +2237,7 @@ mod tests {
             handle(&fw_post(auth, "/api/firmware/confirm", ""), &v, &s),
             Outcome::Effect(Effect::FirmwareConfirm)
         );
-        let mut one_slot = sample_view();
+        let mut one_slot = v.clone();
         one_slot.firmware = None;
         assert_eq!(
             reply(handle(&fw_post(auth, "/api/firmware", &body), &one_slot, &s)).status,

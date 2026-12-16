@@ -1,0 +1,52 @@
+{
+ "rung": "sim4",
+ "seconds": 1799,
+ "samples": 1800,
+ "unanswered": 0,
+ "scans": 179894,
+ "late_scans": 18,
+ "exec_us": {
+  "mean": 547.1,
+  "max": 1829.0
+ },
+ "late_us_max": 12909.0,
+ "loops": 127595,
+ "loop_ms": {
+  "worst": 280.0,
+  "hist_scans": {
+   "h1": 112077,
+   "h2": 5120,
+   "h3": 1326,
+   "h4": 68,
+   "h5": 3,
+   "h10": 8,
+   "h20": 8992,
+   "hmore": 1
+  },
+  "lost": 0
+ },
+ "worst_by_device_ms": {
+  "moxa": 280.0,
+  "s01": 110.0,
+  "s02": 50.0,
+  "s03": 40.0,
+  "s04": 40.0
+ },
+ "heap_used_max": 229348,
+ "heap_peak": 368528,
+ "heap_external_used_max": 58208,
+ "samples_down_by_device": {},
+ "api_ms_max": 178.6,
+ "loop_pct": {
+  "one_scan": 87.84,
+  "over_20_scans": 0.001
+ },
+ "late_scans_pct": 0.01,
+ "sim": {
+  "requests": 5461115,
+  "resent_pct": 0.0,
+  "reconnects": 0,
+  "round_mean_ms": 5.24,
+  "round_max_ms": 116.99
+ }
+}

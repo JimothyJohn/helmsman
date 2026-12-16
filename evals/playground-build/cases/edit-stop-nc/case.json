@@ -1,0 +1,13 @@
+{
+  "id": "edit-stop-nc",
+  "tags": [
+    "edit",
+    "easy"
+  ],
+  "instruction": "invert the stop button, its wired normally closed now",
+  "expect": "code",
+  "scope": {
+    "kind": "file",
+    "file": "main.st"
+  }
+}

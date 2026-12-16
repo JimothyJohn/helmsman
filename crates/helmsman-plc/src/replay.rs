@@ -127,6 +127,21 @@ impl Timeline {
             .find(|t| t.signal.eq_ignore_ascii_case(signal))
     }
 
+    /// Whether there is at least one module and every one of them had a
+    /// real scan: it ran (or faulted in a scan), and was not held for the
+    /// whole window. An empty recording, or one shorter than a module's
+    /// period, has none.
+    #[must_use]
+    pub fn every_module_ran(&self) -> bool {
+        !self.modules.is_empty()
+            && self.ticks > 0
+            && self.modules.iter().all(|m| {
+                m.spans
+                    .iter()
+                    .any(|s| matches!(s.status, Status::Running | Status::Faulted(_)))
+            })
+    }
+
     #[must_use]
     pub fn module(&self, name: &str) -> Option<&ModuleTrack> {
         self.modules.iter().find(|m| m.name == name)
@@ -231,6 +246,10 @@ impl Coverage {
     }
 }
 
+/// Where a recorded channel feeds the table: its index and kind, `None` when
+/// it feeds nothing.
+type Slot = Option<(usize, Kind)>;
+
 /// Each recorded channel's table index and kind (`None`: not in the map
 /// any more, ignored), or the channels whose type or role changed.
 fn channel_slots(table: &SignalTable, rec: &Recording) -> Result<Vec<Option<(usize, Kind)>>, ReplayError> {
@@ -278,9 +297,10 @@ fn check_modules(
     modules: &mut [Module],
     slots: &[Option<(usize, Kind)>],
     rec: &Recording,
+    standing: &[usize],
     mut unrecorded: Option<&mut Vec<(String, String)>>,
 ) -> Result<Vec<(String, usize)>, ReplayError> {
-    let recorded = |i: usize| slots.iter().flatten().any(|(j, _)| *j == i);
+    let recorded = |i: usize| slots.iter().flatten().any(|(j, _)| *j == i) || standing.contains(&i);
     let mut drives = Vec::new();
     let mut ticks = 0u64;
     let window = rec.end.saturating_sub(rec.start).as_nanos();
@@ -329,7 +349,7 @@ pub fn replay(
     rec: &Recording,
 ) -> Result<Timeline, ReplayError> {
     let slots = channel_slots(table, rec)?;
-    run(table, i_len, q_len, modules, rec, &slots, None)
+    run(table, i_len, q_len, modules, rec, (&slots, &[]), None)
 }
 
 /// [`replay`] against `table` built from another I/O map or calendar than
@@ -351,10 +371,122 @@ pub fn replay_onto(
 ) -> Result<(Timeline, Coverage), ReplayError> {
     let (slots, changed) = channel_slots_lenient(table, rec);
     let mut unrecorded = Vec::new();
-    let tl = run(table, i_len, q_len, modules, rec, &slots, Some(&mut unrecorded))?;
+    let tl = run(
+        table,
+        i_len,
+        q_len,
+        modules,
+        rec,
+        (&slots, &[]),
+        Some(&mut unrecorded),
+    )?;
     unrecorded.sort();
     unrecorded.dedup();
     Ok((tl, Coverage { changed, unrecorded }))
+}
+
+const fn zero_of(ty: Ty) -> Value {
+    match ty {
+        Ty::Bool => Value::Bool(false),
+        Ty::Int => Value::Int(0),
+        Ty::Real => Value::Real(0.0),
+    }
+}
+
+/// What a replay on a given map fed its modules, by signal name, sorted.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Fed {
+    /// Real inputs a module reads that the box has no recording of: read
+    /// as FALSE, 0 or the type's zero for the whole replay.
+    pub stand_ins: Vec<String>,
+    /// Real inputs a module reads that the replay fed from the box's own
+    /// recording (by name and type).
+    pub recorded: Vec<String>,
+}
+
+/// [`replay_onto`] for a map a Skipper will run, where nothing is held for
+/// want of a recording. A real input a module reads is fed from the
+/// recording only when the recording has it by name and type, from a real
+/// device of the box's running map (`running`), with a value, and no force
+/// wrote it (`forced`, per channel); otherwise it is a stand-in, read as
+/// zero throughout, so the module really runs. Sims and module outputs are
+/// never stand-ins.
+///
+/// # Errors
+/// As [`replay_onto`].
+pub fn replay_standing_in(
+    table: &SignalTable,
+    (i_len, q_len): (usize, usize),
+    modules: Vec<Module>,
+    rec: &Recording,
+    running: &SignalTable,
+    forced: &[bool],
+) -> Result<(Timeline, Coverage, Fed), ReplayError> {
+    let (mut slots, changed) = channel_slots_lenient(table, rec);
+    for (k, c) in rec.channels.iter().enumerate() {
+        if c.kind != Kind::Input {
+            continue;
+        }
+        let answered = rec.base.get(k).copied().flatten().is_some()
+            || rec
+                .events
+                .iter()
+                .any(|e| e.channel as usize == k && e.value.is_some());
+        let real = running.index(&c.name).is_some_and(|j| {
+            kind_of(running, j) == Some(Kind::Input) && running.signal(j).map(|(_, ty)| ty) == Some(c.ty)
+        });
+        if !(answered && real) || forced.get(k).copied().unwrap_or(false) {
+            slots[k] = None;
+        }
+    }
+    let recorded = |i: usize| slots.iter().flatten().any(|(j, _)| *j == i);
+    let mut stand_ins = Vec::new();
+    let mut fed = Vec::new();
+    for m in &modules {
+        for p in m.program.ports() {
+            if p.dir != PortDir::Input || m.params.iter().any(|(q, _)| q.eq_ignore_ascii_case(&p.name)) {
+                continue;
+            }
+            let Some(i) = table.index(&p.name) else { continue };
+            if kind_of(table, i) != Some(Kind::Input) {
+                continue;
+            }
+            if recorded(i) {
+                fed.push(i);
+            } else {
+                stand_ins.push(i);
+            }
+        }
+    }
+    stand_ins.sort_unstable();
+    stand_ins.dedup();
+    fed.sort_unstable();
+    fed.dedup();
+    let mut unrecorded = Vec::new();
+    let tl = run(
+        table,
+        i_len,
+        q_len,
+        modules,
+        rec,
+        (&slots, &stand_ins),
+        Some(&mut unrecorded),
+    )?;
+    unrecorded.sort();
+    unrecorded.dedup();
+    let names = |v: &[usize]| {
+        let mut n: Vec<String> = v
+            .iter()
+            .filter_map(|&i| table.name(i).map(str::to_string))
+            .collect();
+        n.sort();
+        n
+    };
+    let fed = Fed {
+        stand_ins: names(&stand_ins),
+        recorded: names(&fed),
+    };
+    Ok((tl, Coverage { changed, unrecorded }, fed))
 }
 
 fn run(
@@ -363,10 +495,10 @@ fn run(
     q_len: usize,
     mut modules: Vec<Module>,
     rec: &Recording,
-    slots: &[Option<(usize, Kind)>],
+    (slots, standing): (&[Slot], &[usize]),
     unrecorded: Option<&mut Vec<(String, String)>>,
 ) -> Result<Timeline, ReplayError> {
-    let drives = check_modules(table, &mut modules, slots, rec, unrecorded)?;
+    let drives = check_modules(table, &mut modules, slots, rec, standing, unrecorded)?;
     let names: Vec<String> = modules.iter().map(|m| m.name.clone()).collect();
     let mut t = table.clone();
     t.reset();
@@ -382,6 +514,12 @@ fn run(
             (Kind::Driven, None) => t.make_safe(i),
         }
     };
+    // A stand-in reads zero for the whole replay: no channel feeds it.
+    for &i in standing {
+        if let Some((_, ty)) = t.signal(i) {
+            t.set_input(i, Some(zero_of(ty)));
+        }
+    }
     for (k, v) in rec.base.iter().enumerate() {
         apply(&mut t, k, *v);
     }
@@ -593,5 +731,34 @@ pub fn propose_change(
             diff,
         },
         coverage,
+    ))
+}
+
+/// [`propose_change`] for a map a Skipper will run: the target side is
+/// [`replay_standing_in`], against the recording and the running map's
+/// `forced` channels. What runs is replayed strictly, as always.
+///
+/// # Errors
+/// Either replay's [`ReplayError`], the current one's first.
+pub fn propose_standing_in(
+    table: &SignalTable,
+    running: Vec<Module>,
+    target_table: &SignalTable,
+    target: Vec<Module>,
+    sizes: (usize, usize),
+    rec: &Recording,
+    forced: &[bool],
+) -> Result<(Proposal, Coverage, Fed), ReplayError> {
+    let current = replay(table, sizes.0, sizes.1, running, rec)?;
+    let (proposed, coverage, fed) = replay_standing_in(target_table, sizes, target, rec, table, forced)?;
+    let diff = compare(&current, &proposed);
+    Ok((
+        Proposal {
+            current,
+            proposed,
+            diff,
+        },
+        coverage,
+        fed,
     ))
 }

@@ -1,0 +1,13 @@
+{
+  "id": "fix-type-mismatch",
+  "tags": [
+    "fix",
+    "analog"
+  ],
+  "instruction": "getting a type error on the speed line, I want 1.5 times ramp",
+  "expect": "code",
+  "scope": {
+    "kind": "file",
+    "file": "main.st"
+  }
+}

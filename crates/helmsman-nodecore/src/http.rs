@@ -215,8 +215,12 @@ impl Response {
 
     /// The reply's bytes: status line, headers, the CORS headers every
     /// node reply carries (a canvas served by a box or a dev server reads
-    /// a node from another origin; the token is a header, so a wildcard
-    /// origin gains nothing a LAN peer did not already have), a body.
+    /// a node from another origin), a body. A write that carries the
+    /// token is a header no other page has. One that needs none (a Stop,
+    /// an open shared value) can be sent by any page a browser on the
+    /// network has open: the router turns away the ones a form can send
+    /// (`router::from_a_form`), and which pages may send the rest is an
+    /// open question (TODO.md `skipper-open-writes-from-pages`).
     #[must_use]
     pub fn encode(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(256 + self.body.len());

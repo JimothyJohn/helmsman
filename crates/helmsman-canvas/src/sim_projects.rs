@@ -183,38 +183,94 @@ pub fn example_project(src: &str) -> (String, String) {
 /// binds every program port to a signal, and an example comes with none.
 /// BOOL inputs on the box's own `di` channels and BOOL outputs on its `do`
 /// channels, in order, as the old starters had them, so it runs with
-/// nothing wired; a number output on the screen.
+/// nothing wired; a number output on the screen. A number input gets a
+/// comment line, not a binding: a box refuses a screen tile on an input.
 #[must_use]
 pub fn example_io_map(src: &str) -> String {
     use crate::playground::Dir;
     use helmsman_iec::Ty;
     let s = crate::playground::Session::new(src);
     let mut out = String::from(
-        "# This example's inputs and outputs, on the box's own channels so it\n\
-         # runs with nothing wired. If this box's own channels are wired to\n\
-         # anything, these lines drive it: check them first. To use a remote\n\
-         # I/O module: Devices tab, Scan for Device, add the module, then\n\
-         # Add I/O on it and give each point to its variable.\n",
+        "# This example's inputs and outputs. On/off points are on the box's\n\
+         # own channels: if those are wired to anything, these lines drive\n\
+         # it, so check them first. Number inputs are held in memory and\n\
+         # number outputs go to the screen, so nothing needs wiring. To use\n\
+         # a remote I/O module: Devices tab, Scan for Device, add the module,\n\
+         # then Add I/O on it and give each point to its variable.\n",
     );
+    let ports: Vec<_> = s.inputs().chain(s.outputs()).collect();
+    // A name that fits a tile as it is keeps it, whatever comes before
+    // it: those are taken first, and only a cut name gets a number.
+    let mut tiles: std::collections::BTreeSet<String> = ports
+        .iter()
+        .filter(|p| p.dir == Dir::Out && number(p.dir, p.ty).is_some())
+        .map(|p| p.name.to_ascii_lowercase())
+        .filter(|n| n.chars().count() <= TILE_MAX)
+        .collect();
     let (mut di, mut dq) = (0, 0);
-    for p in s.inputs().chain(s.outputs()) {
+    for p in ports {
         let name = p.name.to_ascii_lowercase();
-        let line = match (p.dir, p.ty) {
-            (Dir::In, Ty::Bool) => {
+        let line = match (p.dir, p.ty, number(p.dir, p.ty)) {
+            (Dir::In, Ty::Bool, _) => {
                 di += 1;
                 format!("in  {name} bool box di:{}", di - 1)
             }
-            (Dir::Out, Ty::Bool) => {
+            (Dir::Out, Ty::Bool, _) => {
                 dq += 1;
                 format!("out {name} bool box do:{} safe=false", dq - 1)
             }
-            (Dir::Out, _) => format!("out {name} int screen {name} safe=0"),
-            (Dir::In, _) => format!("in  {name} int screen {name}"),
+            // A screen tile is something a box shows, so a box refuses it
+            // on an input: a number input is a point held in memory.
+            (Dir::In, _, Some(kind)) => format!("in  {name} {kind} sim"),
+            (Dir::Out, _, Some(kind)) => {
+                let tile = tile_id(&name, &mut tiles);
+                format!("out {name} {kind} screen {tile} safe=0")
+            }
+            (_, _, None) => format!(
+                "# {name}: a box has no signal for this type, so the program \
+                 will not start on one until it is a number or on/off"
+            ),
         };
         out.push_str(&line);
         out.push('\n');
     }
     out
+}
+
+/// The signal type a box carries a number port on, if it carries it:
+/// whole numbers on `int`, REAL and LREAL on `real`. No signal carries a
+/// time or a date, nor a 64-bit unsigned output.
+const fn number(dir: crate::playground::Dir, ty: helmsman_iec::Ty) -> Option<&'static str> {
+    use crate::playground::Dir;
+    use helmsman_iec::Ty;
+    match (ty, dir) {
+        (Ty::Real | Ty::LReal, _) => Some("real"),
+        (Ty::ULInt | Ty::LWord, Dir::Out) | (Ty::Bool | Ty::Time | Ty::Date | Ty::Tod | Ty::Dt, _) => None,
+        _ => Some("int"),
+    }
+}
+
+/// The characters a box takes for a tile id.
+const TILE_MAX: usize = 32;
+
+/// The screen tile for a number output: its name when that fits
+/// (`taken` holds every such name already), else the name cut to
+/// [`TILE_MAX`] characters, with a number at the end when the cut is
+/// taken.
+fn tile_id(name: &str, taken: &mut std::collections::BTreeSet<String>) -> String {
+    if name.chars().count() <= TILE_MAX {
+        return name.into();
+    }
+    let cut: String = name.chars().take(TILE_MAX).collect();
+    let mut id = cut.clone();
+    let mut n = 1_usize;
+    while !taken.insert(id.clone()) {
+        n += 1;
+        let tail = format!("_{n}");
+        let keep = TILE_MAX.saturating_sub(tail.len());
+        id = cut.chars().take(keep).chain(tail.chars()).collect();
+    }
+    id
 }
 
 fn examples() -> BTreeMap<String, Files> {
@@ -293,6 +349,9 @@ pub struct SimProjects {
     /// Each project's revisions, oldest first (the newest
     /// [`MAX_SIM_REVISIONS`]).
     pub history: BTreeMap<String, Vec<SimRevision>>,
+    /// What was done to each project name here, which what is made for a
+    /// project is checked against ([`crate::instruct::Gens`]).
+    pub gens: crate::instruct::Gens,
 }
 
 impl std::fmt::Debug for SimProjects {
@@ -326,6 +385,7 @@ impl SimProjects {
             pending_file: None,
             held: false,
             history: BTreeMap::new(),
+            gens: crate::instruct::Gens::default(),
         };
         let mut open = None;
         match s.store.load() {
@@ -445,14 +505,7 @@ impl SimProjects {
         };
         name.clone_into(&mut self.open);
         self.files = files.0;
-        self.current = self
-            .files
-            .keys()
-            .find(|f| *f == "main.st")
-            .or_else(|| self.files.keys().find(|f| file_name(f) == Some(FileKind::St)))
-            .or_else(|| self.files.keys().next())
-            .cloned()
-            .unwrap_or_default();
+        self.current = self.first_shown();
         self.pending = None;
         self.pending_file = None;
         if self.is_example()
@@ -843,6 +896,50 @@ impl SimProjects {
         self.note(format!("Made {name}."), false);
     }
 
+    /// Puts `files` in as project `name`, quietly (a copy the account
+    /// sent, `crate::account_sync`): replacing what was stored under it.
+    /// The open project's editor takes it only when it holds no edits.
+    /// Refused (`false`, nothing changed) when the store could not take
+    /// it back ([`storable`]).
+    pub fn put_quiet(&mut self, name: &str, files: Files) -> bool {
+        if !storable(name, &files) {
+            return false;
+        }
+        if self.saved.contains_key(name) {
+            self.gens.done(&[name], &format!("replace {name}"));
+        }
+        if self.open == name && !self.dirty() {
+            self.files.clone_from(&files.0);
+            if !self.files.contains_key(&self.current) {
+                self.current = self.first_shown();
+            }
+        }
+        self.saved.insert(name.to_string(), files);
+        // A held store stays as it was until the person saves.
+        self.persist();
+        true
+    }
+
+    /// Removes project `name` from this browser, quietly (an
+    /// organization's copy when its person signs out). The open one is
+    /// left for the first example.
+    pub fn remove_quiet(&mut self, name: &str) {
+        if self.saved.remove(name).is_none() {
+            return;
+        }
+        self.history.remove(name);
+        self.gens.done(&[name], &format!("delete {name}"));
+        if self.running.as_deref() == Some(name) {
+            self.running = None;
+        }
+        if self.open == name {
+            let first = example_project(EXAMPLES[0].src).0;
+            self.open_project(&first);
+        } else {
+            self.persist();
+        }
+    }
+
     pub fn rename(&mut self, from: &str, to: &str) {
         if !project_name(to) || self.exists(to) {
             self.note(format!("{to:?} is taken or not a project name."), true);
@@ -852,6 +949,7 @@ impl SimProjects {
             return;
         };
         self.saved.insert(to.to_string(), files);
+        self.gens.done(&[from, to], &format!("rename {from} to {to}"));
         if let Some(revisions) = self.history.remove(from) {
             self.history.insert(to.to_string(), revisions);
         }
@@ -871,6 +969,7 @@ impl SimProjects {
             return;
         }
         self.history.remove(name);
+        self.gens.done(&[name], &format!("delete {name}"));
         self.held = false;
         if self.running.as_deref() == Some(name) {
             self.running = None;
@@ -924,9 +1023,22 @@ impl SimProjects {
         }
     }
 
+    /// The file to show when none is chosen: main.st, else the first
+    /// program file, else the first file that is not a kept one (those
+    /// stay shut).
+    fn first_shown(&self) -> String {
+        self.files
+            .keys()
+            .find(|f| *f == "main.st")
+            .or_else(|| self.files.keys().find(|f| file_name(f) == Some(FileKind::St)))
+            .or_else(|| self.files.keys().find(|f| !helmsman_project::kept_name(f)))
+            .cloned()
+            .unwrap_or_default()
+    }
+
     pub fn delete_file(&mut self, file: &str) {
         if self.files.remove(file).is_some() && self.current == file {
-            self.current = self.files.keys().next().cloned().unwrap_or_default();
+            self.current = self.first_shown();
         }
     }
 
@@ -986,6 +1098,9 @@ impl SimProjects {
     }
 
     fn install(&mut self, name: &str, files: Files) {
+        if self.saved.contains_key(name) {
+            self.gens.done(&[name], &format!("replace {name}"));
+        }
         self.saved.insert(name.to_string(), files);
         self.held = false;
         self.open_project(name);
@@ -1130,6 +1245,13 @@ fn render(
     .to_string()
 }
 
+/// Whether project `name` with `files` may be kept in the store: what
+/// [`parse`] takes back. Anything written quietly is held to it too.
+#[must_use]
+pub fn storable(name: &str, files: &Files) -> bool {
+    project_name(name) && files.check_buildable().is_ok()
+}
+
 /// What [`render`] wrote, each project held to the rules (one that breaks
 /// them is dropped, not trusted).
 type Parsed = (
@@ -1159,7 +1281,7 @@ fn parse(text: &str) -> Option<(Parsed, usize)> {
                 .filter_map(|(f, t)| Some((f.clone(), t.as_str()?.to_string())))
                 .collect(),
         );
-        if project_name(name) && read.0.len() == files.len() && read.check_buildable().is_ok() {
+        if read.0.len() == files.len() && storable(name, &read) {
             out.insert(name.clone(), read);
         } else {
             left_out += 1;
