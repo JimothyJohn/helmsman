@@ -849,6 +849,7 @@ impl Api {
     ///
     /// # Errors
     /// The bind fails.
+    #[allow(clippy::too_many_lines)] // one constructor: a line per field of `Ctx`
     pub fn start_secure(
         cfg: Config,
         mut shared: Shared,
