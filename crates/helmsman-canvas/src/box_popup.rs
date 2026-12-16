@@ -211,7 +211,8 @@ fn monitor_text(p: Popup, now: f64, here: &str) -> Option<(String, Vec<String>)>
 }
 
 /// The Monitor's reconnect notice, drawn in the page's own layout (a row
-/// above the verdict, wrapped to the page, never over other content): the
+/// above the verdict, or under the Controls when there are any; wrapped to
+/// the page, never over other content): the
 /// same words as the floating popup but for "controller", the same buttons
 /// and hit keys. What was pressed. `k` scales text up for a wall screen.
 pub fn inline(ui: &mut egui::Ui, chrome: &mut Chrome, p: Popup, here: &str, k: f32) -> Option<Act> {

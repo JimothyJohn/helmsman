@@ -943,11 +943,24 @@ impl Monitor {
                 // The content's top on the screen: above the view by the
                 // scroll offset.
                 let mut start = 0.0;
+                // The reconnect notice is a row of the page. With Controls it
+                // goes under them, so nothing above it moves when the link
+                // comes back and the controls are live again (2026-12-16,
+                // card monitor-reconnect-notice-place); the verdict at the
+                // top already says the link is down. With none it stays the
+                // first row, where its Simulate and Hide are in view.
+                let notice_under_controls =
+                    top_level && self.controls.as_ref().is_some_and(crate::hmi::Hmi::any);
                 let scrolled = egui::ScrollArea::vertical()
                     .id_salt("monitor-scroll")
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         start = ui.cursor().top();
+                        if !notice_under_controls && let Some((p, here)) = self.notice.clone() {
+                            self.notice_act = crate::box_popup::inline(ui, chrome, p, &here, k);
+                            self.notice_drawn = true;
+                            ui.add_space(10.0 * k);
+                        }
                         // Is everything OK, and if not why: the first
                         // question (Nick, 2026-12-05).
                         if top_level {
@@ -980,13 +993,7 @@ impl Monitor {
                             c.ui(ui, k, chrome, self.token, trouble.as_deref());
                             ui.add_space(8.0 * k);
                         }
-                        // The reconnect notice: a row of the page, under the
-                        // Controls, so nothing above it moves when the link
-                        // comes back and the controls are live again
-                        // (2026-12-16, card monitor-reconnect-notice-place).
-                        // The verdict at the top already says the link is
-                        // down.
-                        if let Some((p, here)) = self.notice.clone() {
+                        if notice_under_controls && let Some((p, here)) = self.notice.clone() {
                             self.notice_act = crate::box_popup::inline(ui, chrome, p, &here, k);
                             self.notice_drawn = true;
                             ui.add_space(10.0 * k);
