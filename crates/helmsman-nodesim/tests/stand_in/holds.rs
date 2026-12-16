@@ -454,3 +454,64 @@ fn a_power_cut_clears_the_hold_and_what_waited() {
     assert_eq!(sim.source("press"), PRESS);
     sim.wait_stopped("recorded", true);
 }
+
+/// docs/EDGE.md: "A Stop also calls off a Run, a Restart or a first
+/// deploy that is still under way, as it always has; now anyone can send
+/// it": a Stop with no token, and one from any page with Helmsman's
+/// header, listed or not (docs/EDGE.md, "Pages that may control the
+/// Skipper without sign-in": the Stop is open), call off a Run that
+/// waits. One from a page without the header is turned away (403) and
+/// calls off nothing: the Run is done.
+#[test]
+fn a_tokenless_stop_calls_off_a_run_and_one_turned_away_does_not() {
+    for (head, calls_off) in [
+        ("", true),
+        (
+            "Origin: http://helmsman.example:8081\r\nX-Helmsman-Request: 1\r\n",
+            true,
+        ),
+        ("Origin: http://evil.example\r\nX-Helmsman-Request: 1\r\n", true),
+        ("Origin: null\r\nX-Helmsman-Request: 1\r\n", true),
+        ("Origin: http://helmsman.example:8081\r\n", false),
+        ("Origin: http://evil.example\r\n", false),
+    ] {
+        let sim = Start::with(MAP, ("press", PRESS)).start();
+        assert_eq!(
+            sim.list_pages(&["http://helmsman.example:8081"]),
+            json!(["http://helmsman.example:8081"])
+        );
+        sim.wait_stopped("recorded", true);
+        sim.hold(Some("store"));
+        let run = ask(sim.api, act("run"));
+        sim.wait_waiting("write");
+        let stop = format!(
+            "POST /api/modules/press/stop HTTP/1.1\r\nHost: skipper\r\n{head}Content-Length: 0\r\n\r\n"
+        );
+        let mut stop = Some(ask(sim.api, stop.into_bytes()));
+        if calls_off {
+            wait("the stop to be taken", || {
+                let s = sim.stopped();
+                when(s["why"] == "asked", s)
+            });
+        } else {
+            let (r, _) = reply(stop.take().unwrap(), "stop");
+            assert_eq!(r.status, 403, "{head:?}: {}", r.text());
+        }
+        sim.hold(None);
+        let (r, took) = reply(run, "run");
+        assert!(took < APPLY_TIMEOUT, "{took:?}: let go too late to test this");
+        if calls_off {
+            assert_eq!(
+                r.expect(409),
+                json!({ "error": "a Stop came first: the run was not done and will not be; the program is stopped" }),
+                "{head:?}"
+            );
+            let (r, _) = reply(stop.take().unwrap(), "stop");
+            assert_eq!(r.expect(200)["saved"], true, "{head:?}");
+            assert_eq!(sim.state()["run"], "stopped", "{head:?}");
+        } else {
+            assert_eq!(r.expect(200)["status"]["state"], "running", "{head:?}");
+            sim.wait_run("running");
+        }
+    }
+}

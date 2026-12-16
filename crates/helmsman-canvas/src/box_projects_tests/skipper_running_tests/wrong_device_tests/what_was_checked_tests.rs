@@ -289,6 +289,39 @@ fn after_name(line: &str) -> String {
     line.split_whitespace().skip(2).collect::<Vec<_>>().join(" ")
 }
 
+/// What a second deploy of the same project wrote, if it was not what it
+/// had to: the Skipper already has the list the first one sent (under the
+/// project's names, contract C), and a list is saved only when it differs
+/// from the Skipper's, so the second sends the program the first sent and
+/// nothing of the list.
+fn not_as_the_first(first: &Went, second: &Went) -> Option<String> {
+    let program: Vec<String> = first
+        .wrote
+        .iter()
+        .filter(|w| w.starts_with("PUT /api/modules/"))
+        .cloned()
+        .collect();
+    if !matches!(second.deploy, Deploy::Done(_)) {
+        return Some(format!("not deployed: {:?}", second.deploy));
+    }
+    if second.wrote != program {
+        return Some(format!(
+            "wrote {:?}, not only the program {program:?}",
+            second.wrote
+        ));
+    }
+    if second.on_box != first.on_box || second.page != first.page {
+        return Some(format!("io.map {:?}, first {:?}", second.on_box, first.on_box));
+    }
+    if second.list != first.list {
+        return Some(format!(
+            "the Skipper's list {:?}, first {:?}",
+            second.list, first.list
+        ));
+    }
+    None
+}
+
 /// What is wrong with `saved` as the project's io.map that still has
 /// `point` on `device` (the whole line, as the project had it).
 fn not_loading(saved: &str, device: &str, point: &str) -> Option<String> {
@@ -321,7 +354,7 @@ fn not_loading(saved: &str, device: &str, point: &str) -> Option<String> {
 /// The program uses only `valve`; the project has a point on the
 /// Skipper's unit, on a channel with no Skipper point, under a device name
 /// of its own. Deployed, the saved io.map loads and has that point on that
-/// device; deployed again, the same happens. Where the Skipper has a
+/// device; deployed again, it ends as the first did. Where the Skipper has a
 /// device of that name elsewhere, it may also be refused, sending nothing.
 #[test]
 fn a_kept_point_keeps_its_device_line_and_a_second_deploy_goes_as_the_first() {
@@ -366,17 +399,15 @@ fn a_kept_point_keeps_its_device_line_and_a_second_deploy_goes_as_the_first() {
             wrong.push(format!("## {what}: the io.map saved: {e}:\n{}", first.on_box));
             continue;
         }
-        let second = deploy_once(&b, &jar, &mut sk, &mut h);
-        if !matches!(second.deploy, Deploy::Done(_))
-            || second.wrote != first.wrote
-            || second.on_box != first.on_box
-            || second.page != first.page
-            || second.list != first.list
-        {
+        if !device_lines_named(&first.list, "line") || device_lines_named(&first.list, "rio") {
             wrong.push(format!(
-                "## {what}: deployed again it went otherwise: {:?}, wrote {:?} (first {:?}), io.map {:?} (first {:?}), the Skipper's list {:?} (first {:?})",
-                second.deploy, second.wrote, first.wrote, second.on_box, first.on_box, second.list, first.list
+                "## {what}: the Skipper's list is not under the project's device name line: {:?}",
+                first.list
             ));
+        }
+        let second = deploy_once(&b, &jar, &mut sk, &mut h);
+        if let Some(e) = not_as_the_first(&first, &second) {
+            wrong.push(format!("## {what}: deployed again: {e}"));
         }
     }
     none_wrong(&wrong, 2);
@@ -413,15 +444,15 @@ fn a_kept_point_by_profile_or_on_the_drive_keeps_its_device_line() {
             wrong.push(format!("## {point}: the io.map saved: {e}:\n{}", first.on_box));
             continue;
         }
-        let second = deploy_once(&b, &jar, &mut sk, &mut h);
-        if !matches!(second.deploy, Deploy::Done(_))
-            || second.on_box != first.on_box
-            || second.wrote != first.wrote
-        {
+        if first.on_box != map {
             wrong.push(format!(
-                "## {point}: deployed again: {:?}, wrote {:?} (first {:?}), io.map {:?}",
-                second.deploy, second.wrote, first.wrote, second.on_box
+                "## {point}: io.map is not the project's lines: {:?}",
+                first.on_box
             ));
+        }
+        let second = deploy_once(&b, &jar, &mut sk, &mut h);
+        if let Some(e) = not_as_the_first(&first, &second) {
+            wrong.push(format!("## {point}: deployed again: {e}"));
         }
     }
     none_wrong(&wrong, 2);

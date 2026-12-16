@@ -90,6 +90,11 @@ pub struct Trends {
     untracked: bool,
     /// Why the last write of the pins file failed, if it did.
     save_error: Option<String>,
+    /// The signals of the catalog [`Trends::sample_in`] last saw, by name,
+    /// so a sample looks a track's signal up instead of searching.
+    names: Vec<String>,
+    index: std::collections::HashMap<String, usize>,
+    indexed: Option<std::sync::Arc<super::Catalog>>,
 }
 
 /// What [`Trends::want`] made of a list of names.
@@ -269,6 +274,40 @@ impl Trends {
         if view.seq == self.seq {
             return;
         }
+        let index = Self::index_of(names);
+        self.take(view, names, &index);
+    }
+
+    /// [`Trends::sample`] with the signals of `catalog`; their names are
+    /// copied and indexed once per catalog, not once per sample.
+    pub(super) fn sample_in(&mut self, view: &View, catalog: &std::sync::Arc<super::Catalog>) {
+        if view.seq == self.seq {
+            return;
+        }
+        if !self
+            .indexed
+            .as_ref()
+            .is_some_and(|c| std::sync::Arc::ptr_eq(c, catalog))
+        {
+            self.names = catalog.signals.iter().map(|s| s.name.clone()).collect();
+            self.index = Self::index_of(&self.names);
+            self.indexed = Some(std::sync::Arc::clone(catalog));
+        }
+        let (names, index) = (std::mem::take(&mut self.names), std::mem::take(&mut self.index));
+        self.take(view, &names, &index);
+        (self.names, self.index) = (names, index);
+    }
+
+    /// Each name's first position.
+    fn index_of(names: &[String]) -> std::collections::HashMap<String, usize> {
+        let mut index = std::collections::HashMap::with_capacity(names.len());
+        for (i, n) in names.iter().enumerate() {
+            index.entry(n.clone()).or_insert(i);
+        }
+        index
+    }
+
+    fn take(&mut self, view: &View, names: &[String], index: &std::collections::HashMap<String, usize>) {
         self.seq = view.seq;
         self.now = view.at;
         if self.untracked {
@@ -285,10 +324,9 @@ impl Trends {
         let now = view.at;
         let from = now.saturating_sub(WINDOW);
         for (name, t) in &mut self.tracks {
-            let v = names
-                .iter()
-                .position(|n| n == name)
-                .and_then(|i| view.signals.get(i).copied().flatten());
+            let v = index
+                .get(name)
+                .and_then(|&i| view.signals.get(i).copied().flatten());
             if t.points.back().is_none_or(|(_, last)| *last != v) {
                 t.points.push_back((now, v));
             }
@@ -346,11 +384,10 @@ fn known(ctx: &Ctx) -> Vec<String> {
     ctx.catalog().signals.iter().map(|s| s.name.clone()).collect()
 }
 
-/// Samples the newest view (the API's accept loop, every stream period).
+/// Samples the newest view (the API's timer thread, every stream period).
 pub(super) fn sample(ctx: &Ctx) {
     let view = ctx.box_.live.view();
-    let names = known(ctx);
-    ctx.trends().sample(&view, &names);
+    ctx.trends().sample_in(&view, &ctx.catalog());
 }
 
 /// Names from `?signals=a,b` (empty parts skipped).

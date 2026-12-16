@@ -173,7 +173,11 @@ The canvas must feel alive and professionally built. The theme basics stay
   inputs and outputs a described change adds are pinned at the bottom
   and their lanes pop for a second and a half; at the cap of six the
   oldest pin nobody chose makes room, and the engineer's own stay. It
-  opens 320 pt tall (the diagram keeps about 430 pt at 1280x800).
+  opens 320 pt tall (the diagram keeps about 430 pt at 1280x800). The
+  signals to pin start folded into one button a device, then Simulated
+  and Other, with how many are on, as on the box page (Nick, 2026-12-14:
+  "I want them to be collapsed so they don't take up so much room";
+  `signal_picker::designated_groups`); a click opens a device's signals.
 - **Log**, the bottom panel's second tab beside the trend (Nick,
   2026-11-26: they are historic and run long; under the left pane's tabs
   from 2026-11-23), the two tab glyphs stacked at the panel's left, the
@@ -248,6 +252,11 @@ The canvas must feel alive and professionally built. The theme basics stay
   it does not, which goes to the first error's line (Nick 2026-11-23).
   Ctrl F is the program's find even with the keyboard off the canvas
   (loading/loading.js hands the key over),
+  In the Code tab's editor a list of the project's names drops down under
+  the caret as a word is typed (two characters, matched anywhere in the
+  name; Tab or a click takes the highlighted one, Up and Down choose, Esc
+  closes it, Enter stays a new line; Nick, 2026-12-13, `crate::complete`, the Describe tab's
+  rules above). Closed, Tab indents and Enter breaks the line as before.
   Devices (Nick, 2026-11-02: the I/O map's devices as a tree like the file
   system's, each with its points under it, live values and the link's
   state, which on a box says the protocol a device by its profile is
@@ -412,13 +421,29 @@ The canvas must feel alive and professionally built. The theme basics stay
   a failure leaves it open, and one more click or Enter sends the
   instruction with the answer. No example prompts in the empty tab (he found them
   confusing). The output can be selected. The arrows restore the prompt and the output of the step
-  shown and log nothing; the clock beside them turns the answer area into
+  shown and log nothing; the clock after them turns the answer area into
   the searchable list of versions. No "Stop and reset" checkbox: a
   described change runs at once in the simulation unless View › Reset
   after a described change is on. Shift
   or Ctrl Enter goes on with a list (`- `, `* `, `1. `, ending it on an
   empty item) and Tab indents; while the Agent works the box shows the
-  instruction sent, greyed. "Design a machine…" takes the description and, in the same window, pasted
+  instruction sent, greyed.
+  **Names as you type** (Nick, 2026-12-13, `crate::complete`; the Code
+  tab's editor has the same): the word before the caret, from two
+  characters, is looked for inside the names of the open project and the
+  I/O (anywhere in a name, not only its start, any case); up to eight show
+  over the caret (under it when there is no room above; under it in the
+  editor) and follow it, exact match first, then those that start with
+  it, then the rest, each with its kind (`BOOL input`, `TON`), in the
+  spelling the program declares. The list opens only while typing, never
+  with the caret inside a name and never in a read-only editor; a name
+  taken in the editor is an edit like any other.
+  The list is drawn on its own layer, so a panel never widens for it. Up and Down
+  choose, Tab or a click puts the name in place of the word, Esc closes it
+  until the word changes (the field keeps the keyboard). Enter is never
+  the list's (decided 2026-12-13): it sends, answers or deploys exactly as
+  before, and closes the list. While the list is open its Tab is taken, so
+  it indents nothing. Closed, every key does what it did. "Design a machine…" takes the description and, in the same window, pasted
   text or `.md` and `.txt` files (`crate::documents`, Nick, 2026-11-23: one
   entry, not a second "From a spec" button), with the total against the cap.
   "Design a machine…" (`crate::design_step`, `crate::design_ui`;
@@ -501,6 +526,27 @@ The canvas must feel alive and professionally built. The theme basics stay
   longer pans the diagram: Space and a drag, or the middle button, do; the
   arrow keys too, and the wheel zooms (no W A S D since 2026-11-26: those
   letters are view keys). Hovering empty space says nothing.
+- **Find on the diagram (Nick, 2026-12-14: "a search feature that allows
+  the user to find instances of a node/variable/IO point whatever on the
+  canvas like you can do with the Find and Replace feature on the code ...
+  quickly jump to points of interest, when highlighted it will show parent
+  and children connections like when you click on them now").** Ctrl F
+  opens it when the diagram has the keyboard or the pointer (the Code
+  tab's find when the editor has it), and so does a magnifier left of the
+  corner controls. A box over the diagram's top right: the query, "3 of 7"
+  or "No matches", next and previous, a whole-words toggle (off at first,
+  unlike the code's), close, and under it a scrolling list of the matches,
+  each row the name and what it is (input, output, variable, block
+  instance). Names only, as drawn (not block types, literals or comments),
+  anywhere in the name, any case; each place a name is drawn is one match,
+  in reading order, in the scope on screen only. Enter / Shift Enter step,
+  a click on a row jumps, Esc closes with the current match left selected.
+  The current match is picked as a click on its block picks it (what drives
+  it and what it feeds lit, the rest dimmed) and the view eases to it, no
+  closer than the current zoom; the others are outlined in violet
+  (`Theme::find`). `st_find.rs`; hit names `diagram find` (box), `diagram
+  find box`, `... next`, `... previous`, `... whole`, `... close`, `...
+  row N`, `diagram find magnifier`.
 - **The zoom only scales (Nick, 2026-11-26).** The zoom ladder of
   2026-11-23 (cards per statement, section and program, a rung picker,
   clicks that flew in) was removed: it was broken, and the diagram is
@@ -605,6 +651,11 @@ The canvas must feel alive and professionally built. The theme basics stay
   or presses it, or takes a typed number (written on Enter). On a Pi, the same click **forces** the input, for an
   engineer only: the block shows FORCED in the warning colour, a banner
   lists every force with "release all", and forces end on logout or deploy.
+  In the simulation a BOOL input named like a run permissive (`run`, `enable`,
+  `en`, `auto`, `permit`, `allow`, or with one of them as a `_` part; `ready`
+  only as the whole name, since `part_ready` is a sensor)
+  starts on when its declaration gives no initial value (2026-12-13); `:= FALSE`
+  keeps it off, and the push-button names (`start`, `stop`) are never on.
 
 ## Show Changes (Nick, 2026-11-27)
 
@@ -629,6 +680,44 @@ staged and slowly implemented specs.
   brings a new change to hold; after Stop, a failed request, a refused
   answer or a reply that is only words, it is still pending and the reply
   is shown. A pending change lives in the page; a reload drops it.
+- **Speak instead of typing** (Nick, 2026-12-12: "simply describe
+  what's happening"; `crate::dictate`). Where the browser recognises
+  speech on the device itself, a microphone is the first button at the
+  left of the Describe tab's row. A press listens (a red ring breathes
+  round the button while the microphone is open), the next press stops.
+  The words are typed at the end of the box as they are heard, the ones
+  the recogniser may still change replaced as it settles on them; the
+  box can be edited meanwhile. Speaking sends nothing: Send or Enter
+  does, as for typed text, and that stops the listening (so does a note
+  sent while the Agent works, and a question that takes the box, whose
+  answer comes first). On-device only (Nick, the same day): the
+  recogniser is asked for with `processLocally`, and a browser that
+  cannot promise it (no `SpeechRecognition.available`, no
+  `processLocally`, a page that is not a secure context such as a
+  Skipper's) gets no microphone and no word about one. Whether the
+  browser has a speech pack for its language (else for en-US) is asked
+  at the first press and never at load: a headless Chromium 145 lost
+  its whole page to that question (2026-12-13), so a page nobody
+  speaks to does not ask it. While it is asked, and while a pack that
+  is not installed yet downloads, the button is off; then it listens,
+  or after a download the next press does. A browser that answers it
+  has no pack loses the microphone and says so once. A press that ends in no words
+  says why in plain words (microphone refused, none found, nothing
+  heard, pack not downloaded), that nothing was added or sent, and what
+  to check: on a red line of its own above the answer, which stays as
+  it was with its offers (a microphone that failed is no outcome of an
+  instruction), in the button's tip, and in Messages; the line goes at
+  the next press or Send. A wait that runs out says it timed out and
+  gives the button back: 15 s for the browser's answer, 5 minutes for
+  a pack. The words the recogniser may still change are taken back only
+  where the engineer's edits left them whole (typing after them leaves
+  them in place, typing before them moves them), so the same words
+  typed elsewhere are never removed, and nothing is taken back from a
+  box the page itself refilled. Any send closes the microphone, by
+  Send, an offer or a plan's button. The
+  microphone closes when the Describe tab is not on show, since nothing
+  would say that it listens. Reading the Agent's questions aloud is
+  a later card (TODO.md `describe-read-aloud`).
 - **Enter for the instruction, Enter for the answer, Enter for the
   deployment** (Nick, 2026-12-03: "Buttery smooth"). **One button** sits
   at the right end of the Describe tab's row (Nick, 2026-12-05: "even
@@ -916,7 +1005,7 @@ focused text field alone, never to the editor's history as well
 | Alt Shift U | Release every force (box, engineer) | (Ctrl Shift U is Edge's Read aloud) |
 | Alt ] | Into the picked block instance's diagram; a stopped simulation steps one scan | (Ctrl ] is Forward) |
 | Alt [ | Out to the caller's diagram, the instance left picked; a stopped simulation steps one scan | (Ctrl [ is Back) |
-| Ctrl F | Find in the ST: every match marked, the current one brighter and scrolled to; Enter / Shift Enter next / previous, Esc closes with the match selected | |
+| Ctrl F | Find: on the diagram when it has the keyboard or the pointer (names, outlined; a list; Enter / Shift Enter next / previous), else in the ST: every match marked, the current one brighter and scrolled to; Esc closes with the match selected | |
 | Ctrl G, Ctrl Shift G | Next / previous match | |
 | Alt ↑ | Up one level in the diagram | |
 | . , | The next or the previous function block call, IF, CASE or loop on the diagram, zoomed in and framed (pointer over the diagram, nothing typed in) | (keys of our own; E and Q until 2026-11-26) |

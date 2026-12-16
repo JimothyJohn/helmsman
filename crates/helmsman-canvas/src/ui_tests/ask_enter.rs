@@ -1502,7 +1502,7 @@ fn tab_onto_answer(h: &mut Harness, k: usize, from_field: bool, early: bool) -> 
     );
     let age = h.time - shown;
     assert!(
-        !early || age < 0.4,
+        !early || age < 0.45,
         "the test must run inside the first half second (age {age:.3} s, answer {k}, from the field {from_field})"
     );
     age

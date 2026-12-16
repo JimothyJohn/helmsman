@@ -88,6 +88,20 @@
 //! its own bank ([`SHARE_BYTES`]), not in the process image: it moves no
 //! point, and a point moves no share. [`Share::at`] is its place there.
 //!
+//! After the address a share takes what an HMI needs to show and to guard
+//! it (docs/EDGE.md, "Guarding what an HMI may change"): `unit=`, and for
+//! an `int` or a `real` the `min=`, `max=`, `warn=`, `alarm=` and
+//! `decimals=` a point has; and the word `locked`. On a share another
+//! controller may write, `min=` and `max=` are also the limits of what it
+//! may write: a value outside them is refused and nothing is written.
+//! `locked` keeps a `coil` or `hr` share readable and refuses every write
+//! of it over Modbus, which has no sign-in to tell an engineer by:
+//!
+//! ```text
+//! share fill_weight real hr:20:f32 unit=g min=50 max=500 decimals=1
+//! share recipe      int  hr:30 locked
+//! ```
+//!
 //! # The process image
 //!
 //! Each direction (`%I`, `%Q`) is [`IMAGE_BYTES`] bytes: a bool area
@@ -445,6 +459,13 @@ pub struct Share {
     /// Its place in the share bank ([`SHARE_BYTES`]), laid out like the
     /// process image: bools by bit, numbers in 2 or 4 byte slots.
     pub at: At,
+    /// The engineering unit (`unit=`), if the line gives one.
+    pub unit: Option<String>,
+    /// How it is shown (`min=`, `warn=`, ...). On a share that may be
+    /// written, `min` and `max` are the limits of a write too.
+    pub show: Show,
+    /// `locked`: a `coil` or `hr` share no Modbus write may change.
+    pub locked: bool,
 }
 
 impl Share {
@@ -1425,10 +1446,49 @@ fn share_token(ty: Ty, token: &str, n: usize) -> Result<(Table, u16, Option<Fmt>
     Ok((table, addr, fmt, swapped))
 }
 
+/// Whether a share's words after its address say `locked`. Any word that
+/// is neither that nor one of the display options is refused.
+fn share_locked(name: &str, options: &[&str], n: usize) -> Result<bool, Bad> {
+    let mut locked = false;
+    for word in options {
+        if *word == "locked" {
+            if core::mem::replace(&mut locked, true) {
+                return Err(bad(n, alloc::format!("{name}: locked is written twice")));
+            }
+        } else if let Some(unit) = word.strip_prefix("unit=")
+            && !((1..=16).contains(&unit.len()) && unit.bytes().all(|b| b.is_ascii_graphic() && b != b'#'))
+        {
+            // On a point a unit that cannot be shown is dropped, as it
+            // always was; a share line is new and says so.
+            return Err(bad(
+                n,
+                alloc::format!(
+                    "{name}: unit={unit}: a unit is 1 to 16 printable characters with no space and no '#'"
+                ),
+            ));
+        } else if !word.split_once('=').is_some_and(|(k, _)| {
+            // A key nobody knows is refused, not skipped: a limit spelt
+            // wrong would leave the value unguarded and say nothing.
+            matches!(k, "unit" | "min" | "max" | "warn" | "alarm" | "decimals")
+        }) {
+            return Err(bad(
+                n,
+                alloc::format!(
+                    "{name}: {word:?}: want share NAME bool|int|real TABLE:ADDR[:FMT] and after it only locked, unit=, min=, max=, warn=, alarm= or decimals="
+                ),
+            ));
+        }
+    }
+    Ok(locked)
+}
+
 /// One `share` line, checked against the lines before it.
 fn share_line(t: &[&str], n: usize, taken: &Taken) -> Result<Share, Bad> {
-    let [_, name, type_word, address_word] = t else {
-        return Err(bad(n, "want share NAME bool|int|real TABLE:ADDR[:FMT]"));
+    let [_, name, type_word, address_word, options @ ..] = t else {
+        return Err(bad(
+            n,
+            "want share NAME bool|int|real TABLE:ADDR[:FMT] [locked] [unit=.. min=.. max=.. decimals=..]",
+        ));
     };
     let ty = match *type_word {
         "bool" => Ty::Bool,
@@ -1484,6 +1544,16 @@ fn share_line(t: &[&str], n: usize, taken: &Taken) -> Result<Share, Bad> {
             ),
         ));
     }
+    let locked = share_locked(name, options, n)?;
+    if locked && !matches!(table, Table::Coil | Table::Holding) {
+        return Err(bad(
+            n,
+            alloc::format!(
+                "{name}: locked is for a coil or an hr, which others may write; a di or an ir is never written"
+            ),
+        ));
+    }
+    let (unit, show) = display_options(name, ty, options, n)?;
     Ok(Share {
         name: (*name).to_string(),
         ty,
@@ -1491,6 +1561,9 @@ fn share_line(t: &[&str], n: usize, taken: &Taken) -> Result<Share, Bad> {
         addr,
         fmt,
         swapped,
+        unit,
+        show,
+        locked,
         // Placed once the map is read (`place_shares`).
         at: At {
             byte: 0,

@@ -426,8 +426,36 @@ pub struct RecordStats {
     pub restarts: u64,
 }
 
+/// When a force held a channel: the last observation at which one did, and
+/// the first after it at which none did (`None` while it still does). A
+/// forced value is in a recording while either is inside it, or the value
+/// the recording starts with is one a force wrote.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Forced {
+    last: Option<Duration>,
+    released: Option<Duration>,
+}
+
+impl Forced {
+    fn observe(&mut self, now: Duration, forced: bool) {
+        if forced {
+            self.last = Some(now);
+            self.released = None;
+        } else if self.last.is_some() && self.released.is_none() {
+            self.released = Some(now);
+        }
+    }
+
+    /// Whether a forced value is part of a recording that starts at `start`.
+    fn in_window(self, start: Duration) -> bool {
+        self.last
+            .is_some_and(|l| l >= start || self.released.is_none_or(|r| r > start))
+    }
+}
+
 #[derive(Debug)]
 struct Ring {
+    forced: Vec<Forced>,
     cap: usize,
     window: Duration,
     start: Duration,
@@ -507,6 +535,25 @@ impl RecordTap {
         }
     }
 
+    /// [`RecordTap::snapshot`], and per channel whether a value a force
+    /// wrote is in it (still forced, forced inside the window, or the value
+    /// it starts with was forced): such a value says nothing about the
+    /// real input.
+    #[must_use]
+    pub fn snapshot_with_forces(&self) -> (Recording, Vec<bool>) {
+        let ring = self.ring();
+        let forced = ring.forced.iter().map(|f| f.in_window(ring.start)).collect();
+        let rec = Recording {
+            wall_ms: self.0.wall_ms,
+            start: ring.start,
+            end: ring.end,
+            channels: self.0.channels.clone(),
+            base: ring.base.clone(),
+            events: ring.events.iter().copied().collect(),
+        };
+        (rec, forced)
+    }
+
     /// Holds the ring as a slow reader would, for tests of the handover.
     #[doc(hidden)]
     #[must_use]
@@ -521,6 +568,8 @@ pub struct Recorder {
     /// Table index of each channel.
     signals: Vec<usize>,
     kinds: Vec<Kind>,
+    /// What forces held, per channel (copied to the ring at a handover).
+    forced: Vec<Forced>,
     /// What each channel was at the last observation.
     view: Vec<Option<Value>>,
     backlog: Vec<Event>,
@@ -555,6 +604,7 @@ impl Recorder {
         Self {
             signals,
             kinds,
+            forced: vec![Forced::default(); n],
             view: vec![None; n],
             backlog: Vec::with_capacity(backlog_cap),
             backlog_cap,
@@ -567,6 +617,7 @@ impl Recorder {
                 channels,
                 wall_ms,
                 ring: Mutex::new(Ring {
+                    forced: vec![Forced::default(); n],
                     cap,
                     window: cfg.window,
                     start: Duration::ZERO,
@@ -634,7 +685,10 @@ impl Recorder {
         self.observed = true;
         for (k, &i) in self.signals.iter().enumerate() {
             let v = match self.kinds[k] {
-                Kind::Input => table.value(i),
+                Kind::Input => {
+                    self.forced[k].observe(now, table.is_forced(i));
+                    table.value(i)
+                }
                 Kind::Driven => table.command(i),
             };
             if same(self.view[k], v) {
@@ -676,6 +730,7 @@ impl Recorder {
                 ring.push(e);
             }
         }
+        ring.forced.copy_from_slice(&self.forced);
         ring.age(now);
         self.stats.evicted = ring.evicted;
     }

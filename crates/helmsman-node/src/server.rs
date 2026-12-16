@@ -169,20 +169,6 @@ fn take_seen(ctx: &Ctx, ask: Ask, job: Option<Job>) -> Result<(Ticket, bool, boo
     state::with(ctx.shared, |live| take_locked(live, ask, job, now))
 }
 
-/// [`take`] for a list save, or `None` (nothing taken, nothing stopped)
-/// while a failed write has parted what is stored from what runs; checked
-/// in the same lock hold.
-fn take_list(ctx: &Ctx, job: Job) -> Option<Result<Ticket, Refused>> {
-    let now = embassy_time::Instant::now().as_millis();
-    state::with(ctx.shared, |live| {
-        if live.diverged {
-            return None;
-        }
-        live.list_refused = false;
-        Some(take_locked(live, Ask::Save(Save::Map), Some(job), now).map(|(t, ..)| t))
-    })
-}
-
 fn take_locked(
     live: &mut state::Live,
     ask: Ask,
@@ -281,8 +267,25 @@ async fn perform(effect: Effect, ctx: &Ctx) -> Response {
             });
             router::time_set(unix_ms)
         }
+        // This board serves no Modbus, so nothing can have written.
+        Effect::ReadWrites { page } => {
+            let offset = state::with(ctx.shared, |live| live.clock_offset_ms);
+            router::writes(
+                &helmsman_nodecore::writelog::WriteLog::new(),
+                &[],
+                embassy_time::Instant::now().as_millis(),
+                offset,
+                page,
+            )
+        }
+        // This board shares no values: the router finds no share to name.
+        Effect::WriteShare { .. } => Response::error(
+            409,
+            "this board shares no values, so there is none to change. Nothing was changed.",
+        ),
         Effect::SaveIoMap { text, page } => {
-            let Some(taken) = take_list(ctx, Job::Map(text.clone())) else {
+            let allowed = list_save_allowed_now(ctx);
+            if allowed == Some(false) {
                 // A store that no longer reads is the truer cause.
                 let bad = ctx
                     .store
@@ -291,8 +294,12 @@ async fn perform(effect: Effect, ctx: &Ctx) -> Response {
                     .borrow()
                     .as_ref()
                     .is_none_or(|s| matches!(s.found(), helmsman_nodecore::program::Found::Bad));
-                let why = if bad { UNREADABLE_LIST } else { DIVERGED_LIST };
+                let why = if bad { UNREADABLE_LIST } else { NOT_LOADED_LIST };
                 return router::io_map_not_saved(page, &ctx.view(), ctx.settings, why);
+            }
+            let taken = match allowed {
+                None => Err(Refused::Busy),
+                Some(_) => take(ctx, Ask::Save(Save::Map), Some(Job::Map(text.clone()))),
             };
             let t = match taken {
                 Ok(t) => t,
@@ -312,11 +319,11 @@ async fn perform(effect: Effect, ctx: &Ctx) -> Response {
                         .borrow()
                         .as_ref()
                         .is_some_and(|s| s.program().is_some_and(|p| p.map == text));
-                    let refused = state::with(ctx.shared, |live| core::mem::take(&mut live.list_refused));
-                    let why = if refused {
-                        DIVERGED_LIST_STOPPED
-                    } else if landed {
+                    let why = if landed {
                         LIST_LANDED
+                    } else if !list_save_allowed(ctx).await {
+                        // The scan loop refused it after the program was stopped.
+                        NOT_LOADED_LIST_STOPPED
                     } else if unreadable(ctx) {
                         UNREADABLE_LIST
                     } else {
@@ -425,6 +432,32 @@ fn refusal_reply(ctx: &Ctx, t: Ticket, was_running: bool, was_loaded: bool) -> R
     router::deploy_refused_after(&name, &errors, if running { "running" } else { "stopped" })
 }
 
+/// Whether flash holds the loaded program on the list this boot runs on
+/// (`stored` is what flash holds).
+fn list_save_check(ctx: &Ctx, stored: Option<&helmsman_nodecore::program::Stored>) -> bool {
+    state::with(ctx.shared, |live| {
+        let loaded = (!live.module.source.trim().is_empty())
+            .then_some((live.module.name.as_str(), live.module.source.as_str()));
+        helmsman_nodecore::program::list_save_ok(stored, loaded, &live.boot_list, live.map_error.is_some() || live.boot_uncompiled)
+    })
+}
+
+/// [`list_save_check`], waiting for the store.
+async fn list_save_allowed(ctx: &Ctx) -> bool {
+    let store = ctx.store.lock().await;
+    let store = store.borrow();
+    list_save_check(ctx, store.as_ref().and_then(|s| s.program()))
+}
+
+/// [`list_save_check`] before the request is taken, which must answer at
+/// once: `None` while someone else holds the store, which is busy.
+fn list_save_allowed_now(ctx: &Ctx) -> Option<bool> {
+    ctx.store.try_lock().ok().map(|store| {
+        let store = store.borrow();
+        list_save_check(ctx, store.as_ref().and_then(|s| s.program()))
+    })
+}
+
 /// Neither program slot reads ([`helmsman_nodecore::sequence::Sequence::unreadable`]).
 fn unreadable(ctx: &Ctx) -> bool {
     state::with(ctx.shared, |live| {
@@ -436,8 +469,8 @@ fn unreadable(ctx: &Ctx) -> bool {
 
 const DEPLOY_MAP_LANDED: &str = "the node could not confirm that the program and the list were written to flash, but they are there now; it did not restart onto them. The program that was loaded before, if any, is loaded again, stopped, and the new program and list load at the node's next restart. A program deployed before then is stored with the list the node runs on now, which replaces them";
 const LIST_LANDED: &str = "the node could not confirm that the list was written to flash, but it is there now; it did not restart onto it. The program is stopped, on the list it had until the node restarts, and the new list loads at the next restart. A program deployed before then is stored with the list the node runs on now, which replaces the new one";
-const DIVERGED_LIST: &str = "the list was not saved and nothing was changed: what is stored on this node differs from what it runs, since an earlier save could not be confirmed. Restart the node to load what is stored, then save the list again";
-const DIVERGED_LIST_STOPPED: &str = "the list was not saved and the program is stopped: what is stored on this node differs from what it runs, since an earlier save could not be confirmed. Restart the node to load what is stored, then save the list again";
+const NOT_LOADED_LIST: &str = "the list was not saved and nothing was changed: the stored program is not the one this node is running, since a deploy did not fit or a save could not be confirmed. Deploy a program that fits, or restart the node, then save the list again";
+const NOT_LOADED_LIST_STOPPED: &str = "the list was not saved and the program is stopped: the stored program is not the one this node is running, since a deploy did not fit or a save could not be confirmed. Deploy a program that fits, or restart the node, then save the list again";
 const UNREADABLE_SETTINGS: &str = "the program stored on this node cannot be read, so the settings were not saved and nothing was changed. Deploy a program to repair the store, then save the settings again";
 const UNREADABLE_LIST: &str = "the program stored on this node cannot be read, so the list was not saved and nothing was changed. Deploy a program with this list to repair the store";
 

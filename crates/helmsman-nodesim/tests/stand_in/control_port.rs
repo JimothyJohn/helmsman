@@ -103,7 +103,7 @@ const NOT_WRITTEN: &str =
     "the list could not be written to flash; nothing was changed and the program is stopped";
 /// server.rs:489 and 490, 9ed8eabf.
 const LIST_LANDED: &str = "the node could not confirm that the list was written to flash, but it is there now; it did not restart onto it. The program is stopped, on the list it had until the node restarts, and the new list loads at the next restart. A program deployed before then is stored with the list the node runs on now, which replaces the new one";
-const DIVERGED_LIST: &str = "the list was not saved and nothing was changed: what is stored on this node differs from what it runs, since an earlier save could not be confirmed. Restart the node to load what is stored, then save the list again";
+const NOT_LOADED: &str = "the list was not saved and nothing was changed: the stored program is not the one this node is running, since a deploy did not fit or a save could not be confirmed. Deploy a program that fits, or restart the node, then save the list again";
 
 /// What the node itself says when it has not done the step: server.rs's
 /// check (a check under way), router.rs's module read (no such module).
@@ -186,7 +186,7 @@ fn a_save_is_judged_by_what_flash_reads_back() {
 /// the store and finds the new list there: 500 with `LIST_LANDED`, no
 /// restart, the program stopped on the list it had. From then on what is
 /// stored differs from what runs, and a list save is refused before
-/// anything stops (server.rs:184-196, 322-333: `DIVERGED_LIST`), a running
+/// anything stops (server.rs:184-196, 322-333: `NOT_LOADED`), a running
 /// program left running. A cut of the power loads what is stored: the
 /// new list, stopped.
 #[test]
@@ -202,7 +202,7 @@ fn a_save_that_landed_but_was_not_confirmed_is_said_and_holds_off_the_next_save(
     sim.run("press");
     sim.pass_check(MAP_2);
     let j = sim.put_map(MAP_2).expect(500);
-    assert_eq!(j, json!({ "error": DIVERGED_LIST }));
+    assert_eq!(j, json!({ "error": NOT_LOADED }));
     assert_eq!(sim.state()["run"], "running", "refused before anything stops");
     assert_eq!(sim.boots(), 1);
     sim.power_cycle();
@@ -445,7 +445,9 @@ fn a_request_the_node_turns_away_itself_meets_no_fault() {
             ("PUT", "/api/modules/other", OTHER),
             ("POST", "/api/io_map/check", MAP),
             ("PUT", "/api/io_map", MAP_2),
-            ("POST", "/api/modules/press/stop", ""),
+            // A Stop needs no token (docs/EDGE.md, Nick 2026-12-13), so
+            // it is no request the node turns away: Restart stands in.
+            ("POST", "/api/modules/press/restart", ""),
         ] {
             assert_eq!(
                 sim.ask(method, path, token, text, body).status,

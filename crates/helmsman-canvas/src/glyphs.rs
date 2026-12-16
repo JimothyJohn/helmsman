@@ -58,6 +58,8 @@ pub enum Icon {
     Messages,
     /// A paper plane: send to the Agent (Nick, 2026-11-13: no words).
     Send,
+    /// A microphone on its stand: speak into the Describe box.
+    Mic,
     /// An arrow hooked back to the left: undo the Agent's last change.
     Undo,
     /// A screen on a stand: the Monitor.
@@ -170,6 +172,19 @@ pub fn send_off(ui: &mut egui::Ui, width: f32) -> Response {
         Icon::Send,
         t.ink(RED),
     );
+    r
+}
+
+/// Send while the box holds an instruction it refuses (too long, held for
+/// another file): gray and off as ever, but a click says why in the
+/// answer. The caller tips it with why.
+pub fn send_refused(ui: &mut egui::Ui, width: f32) -> Response {
+    let size = Vec2::new(width, TAP * 0.75);
+    let (rect, r) = ui.allocate_exact_size(size, Sense::click());
+    let t = theme(ui);
+    let painter = ui.painter();
+    painter.rect_filled(rect, CornerRadius::same(5), t.rule.gamma_multiply(0.5));
+    draw(painter, glyph_box(rect), Icon::Send, t.muted.gamma_multiply(0.5));
     r
 }
 
@@ -611,6 +626,24 @@ fn draw(p: &egui::Painter, b: Rect, icon: Icon, color: Color32) {
                 stroke,
             ));
             p.line_segment([fold, tip], stroke);
+        }
+        Icon::Mic => {
+            // The capsule, the cradle under it, the stem and the foot.
+            let half = b.width() * 0.17;
+            let cradle = b.width() * 0.34;
+            let mid = t + b.height() * 0.42;
+            let capsule = Rect::from_min_max(Pos2::new(c.x - half, t), Pos2::new(c.x + half, mid + half));
+            p.rect_stroke(capsule, CornerRadius::same(3), stroke, egui::StrokeKind::Inside);
+            let arc = (0..=12u8)
+                .map(|k| {
+                    let a = std::f32::consts::PI * f32::from(k) / 12.0;
+                    Pos2::new(c.x - cradle * a.cos(), mid + cradle * a.sin())
+                })
+                .collect();
+            p.add(egui::Shape::line(arc, stroke));
+            p.line_segment([Pos2::new(c.x, mid + cradle), Pos2::new(c.x, bt)], stroke);
+            let foot = bt - w * 0.5;
+            p.line_segment([Pos2::new(c.x - half, foot), Pos2::new(c.x + half, foot)], stroke);
         }
         Icon::Undo => {
             // From the right, a half ring down and back left, ending in an

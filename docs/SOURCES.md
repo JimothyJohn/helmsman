@@ -1338,6 +1338,29 @@ into the code.
   `OpENer`'s code shows what each direction carries).
 - **How to cite:** `OpENer opener_sample_app.eds@0e1ab7e l.N`.
 
+### Web Speech API: on-device speech recognition (MDN, read 2026-12-12)
+
+- **What:** the browser API the Describe box's microphone uses. MDN,
+  "Using the Web Speech API", section "On-device speech recognition"
+  (developer.mozilla.org/en-US/docs/Web/API/Web_Speech_API/Using_the_Web_Speech_API):
+  `recognition.processLocally = true` demands recognition on the device;
+  the statics `SpeechRecognition.available({ langs, processLocally })`
+  (resolves `available`, `downloadable`, `downloading` or `unavailable`)
+  and `SpeechRecognition.install(...)` (resolves `true` or `false`); a
+  `start()` with `processLocally` and no installed pack fires `error`
+  with `service-not-allowed`; both statics are governed by the
+  `on-device-speech-recognition` Permissions-Policy, default `self`.
+  MDN, `SpeechRecognition`: "On some browsers ... speech recognition
+  uses a server-based recognition engine by default", which is why the
+  page never starts a recogniser without `processLocally`. Secondary: the
+  specification itself (the Web Speech API draft) was not read.
+- **Not established:** which browsers and versions ship it (MDN's
+  compatibility table was not read), and nothing here has been heard
+  through a real microphone yet (TODO.md `voice-dictation-first-listen`).
+- **Leaned on by:** `crates/helmsman-canvas/src/dictate.rs`.
+- **How to cite:** `MDN Using the Web Speech API, "On-device speech
+  recognition"`.
+
 ## Test corpora (fetched, not vendored)
 
 ### Beremiz and OpenPLC Editor example projects (PLCopen TC6 XML)

@@ -719,6 +719,9 @@ pub struct Instruct {
     pub run_sent: Option<u64>,
     /// The instruction box.
     pub draft: String,
+    /// The box's microphone ([`crate::dictate`]): what is said is typed
+    /// into [`Self::draft`], and sent by hand like anything typed.
+    pub dictation: crate::dictate::Dictation,
     /// The prompt the arrows last put in the box ([`Self::show_step`]):
     /// while the box still holds it, the next step may replace it.
     pub stepped: Option<String>,
@@ -940,15 +943,20 @@ impl Instruct {
     pub fn stop_between_steps(&mut self) {
         let Some(run) = self.ahead.take() else { return };
         let Mode::Steps(plan) = &run.mode else { return };
-        let mut o = Outcome::new(
-            Kind::Failed,
-            format!(
-                "Stopped after step {} of {}: it was applied and sent to the box to save, and the steps after it were not asked for.",
-                plan.done + 1,
-                plan.steps.len()
-            ),
+        let (k, n) = (plan.done + 1, plan.steps.len());
+        if k >= n {
+            // The last step was written: the plan is over as it is when
+            // [`Self::advance`] finds no step left. Its outcome stands.
+            self.keep_notes();
+            return;
+        }
+        let status = format!(
+            "Stopped after step {k} of {n}: it was applied and sent to the box to save, and the steps after it were not asked for."
         );
+        let mut o = Outcome::new(Kind::Failed, status);
         o.problems.clone_from(&self.step_notes);
+        // The step just written keeps its Undo.
+        o.undo = self.outcome.take().and_then(|w| w.undo);
         self.outcome = Some(o);
         self.keep_notes();
         self.recall_held(&run.instruction, &run.project);
@@ -1084,6 +1092,7 @@ impl Instruct {
             return false;
         }
         self.draft = text.to_string();
+        self.dictation.settle();
         // The arrows through the revisions may still replace it.
         self.stepped = Some(text.to_string());
         true
@@ -1136,6 +1145,10 @@ impl Instruct {
             return Err(why);
         }
         let instruction = std::mem::take(&mut self.draft).trim().to_string();
+        // However it was sent (Send, an offer, a plan's button): what is
+        // said after it would land in the emptied box.
+        self.dictation.cut();
+        self.dictation.forget();
         self.held = None;
         let text = if plan {
             crate::steps::plan_request(&instruction, false)
@@ -1294,6 +1307,8 @@ impl Instruct {
             return false;
         }
         self.draft.clear();
+        self.dictation.cut();
+        self.dictation.forget();
         let old = notes_envelope(&self.notes);
         let base = self.about.strip_suffix(&old).unwrap_or(&self.about).len();
         self.about.truncate(base);
@@ -1709,6 +1724,7 @@ impl Instruct {
         } else {
             draft
         };
+        self.dictation.settle();
         Ok(ask)
     }
 
@@ -1836,16 +1852,42 @@ impl Instruct {
             format!("Steps {} to {}", before + 1, before + k)
         };
         if applied_by_step(plan) && k > 0 {
+            // The advice after the reason must survive the head's clip
+            // ([`MAX_REASON`]): the reason is cut, never the sentence after
+            // it. The whole reason stays in Messages, as a line of its own.
+            let status = |reason: &str| {
+                format!(
+                    "{done} of {n} applied; step {} was not done and changed nothing{after}.{reason} {STEPS_KEPT_BOX} Send the instruction again for the rest.",
+                    k + 1
+                )
+            };
+            let whole = reason.trim().trim_end_matches('.').to_string();
+            let room = MAX_REASON.saturating_sub(status("").chars().count() + 2);
+            let cut = whole.chars().count() > room;
+            let reason = if whole.is_empty() {
+                String::new()
+            } else if cut {
+                format!(" {}", clean(&whole, room.max(1)))
+            } else {
+                format!(" {whole}.")
+            };
+            let reason = if cut && !reason.ends_with(['.', '\u{2026}']) {
+                format!("{reason}.")
+            } else {
+                reason
+            };
             self.steps_kept = true;
             let notes = std::mem::take(&mut self.step_notes);
             self.run = Some(run);
-            self.failed(&tried);
+            self.failed_keeping_undo(&tried);
             if let Some(o) = &mut self.outcome {
-                o.status = format!(
-                    "{done} of {n} applied; step {} was not done and changed nothing{after}.{reason} {STEPS_KEPT} Send the instruction again for the rest.",
-                    k + 1
-                );
-                o.problems = notes.into_iter().chain(not_done).collect();
+                // Not clipped here, so Messages hold what the head cut.
+                o.status = status(&reason).replace(STEPS_KEPT_BOX, STEPS_KEPT);
+                o.problems = notes
+                    .into_iter()
+                    .chain(not_done)
+                    .chain(cut.then(|| format!("Why step {} was not done: {whole}.", k + 1)))
+                    .collect();
             }
             self.keep_notes();
             return Step::Done;
@@ -2763,6 +2805,16 @@ impl Instruct {
     /// The request could not be made, was stopped, or its answer broke:
     /// the instruction ends with nothing written.
     pub fn failed(&mut self, why: &str) {
+        self.ended(why, false);
+    }
+
+    /// [`Self::failed`] for a Stop or a plan's end in the same project: the
+    /// step already written keeps its Undo.
+    pub fn failed_keeping_undo(&mut self, why: &str) {
+        self.ended(why, true);
+    }
+
+    fn ended(&mut self, why: &str, keep_undo: bool) {
         let run = self.run.take();
         self.auto_retried = None;
         let back = run.is_some();
@@ -2800,6 +2852,11 @@ impl Instruct {
         }
         if wrote_steps {
             o.problems.clone_from(&self.step_notes);
+            // The step just written keeps its Undo, whichever way the
+            // plan ends after it (a Stop while the next one is asked).
+            if keep_undo {
+                o.undo = self.outcome.as_ref().and_then(|w| w.undo.clone());
+            }
         }
         self.outcome = Some(o);
         if back {
@@ -2877,6 +2934,7 @@ impl Instruct {
             self.held = Some((std::mem::take(&mut self.draft), self.outcome.take()));
         }
         self.draft.clone_from(&prompt);
+        self.dictation.settle();
         self.stepped = Some(prompt);
         let mut o = Outcome::new(
             Kind::Applied,
@@ -2897,6 +2955,7 @@ impl Instruct {
     pub fn leave_steps(&mut self) {
         if let Some((draft, outcome)) = self.held.take() {
             self.draft = draft;
+            self.dictation.settle();
             self.outcome = outcome;
             self.stepped = None;
         }
@@ -3001,8 +3060,8 @@ pub fn limit_reached(why: &str) -> Option<String> {
         return Some("It timed out: the answer reached the time limit before it was finished.".into());
     }
     match what.split_once(' ')? {
-        (_, "model turns" | "relay steps") => Some(format!(
-            "It reached the limit of {what} for one answer before it was finished."
+        (n, "model turns" | "relay steps") => Some(format!(
+            "It reached the most back-and-forth one answer may take ({n} rounds) before it was finished."
         )),
         _ => None,
     }
@@ -3513,25 +3572,10 @@ pub fn fit(earlier: &[String], budget: usize) -> Vec<String> {
 
 // ------------------------------------------------------------------ view
 
-/// How an instruction goes out. A big ask sent as `Ask` is held for the
-/// engineer's pick ([`big_ui`]); small ones go at once.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Way {
-    Ask,
-    /// Planned in steps first, each checked.
-    Steps,
-    /// As typed, in one request, however big.
-    OneGo,
-}
-
 /// What the tab asks its owner to do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Act {
     Send,
-    /// The big ask on show, in steps ([`Way::Steps`]).
-    Split,
-    /// The big ask on show, in one go ([`Way::OneGo`]).
-    OneGo,
     Stop,
     Undo,
     /// Run this revision of the open project (the arrows).
@@ -3587,9 +3631,6 @@ pub struct View {
     pub card: Option<crate::ask::Card>,
     /// A menu of the page is open (the diagram's): Enter belongs to it.
     pub menu_open: bool,
-    /// A big ask waiting for the engineer's pick, with the time it takes
-    /// in one go ([`estimate_secs`]).
-    pub big: Option<(u64, u64)>,
     /// The program's inputs and outputs, for the phrasing help
     /// ([`crate::phrasing`]); `None`: no help (a box).
     pub io: Option<Vec<crate::phrasing::Io>>,
@@ -3901,7 +3942,7 @@ pub(crate) fn chat_box(
     hint: String,
     tip: String,
 ) -> (egui::Response, bool) {
-    chat_box_sized(ui, draft, id_salt, hint, tip, None)
+    chat_box_sized(ui, draft, id_salt, hint, tip, None, &[])
 }
 
 /// [`chat_box`], `height` points tall when given (it scrolls past that),
@@ -3913,11 +3954,18 @@ pub(crate) fn chat_box_sized(
     hint: String,
     tip: String,
     height: Option<f32>,
+    names: &[crate::complete::Name],
 ) -> (egui::Response, bool) {
     use egui::TextBuffer as _;
     use egui::text::{CCursor, CCursorRange, CharIndex};
 
     let edit = |draft: &mut String, ui: &mut egui::Ui| {
+        // The box's id as the last frame drew it: the list keys off it.
+        let field = ui.data(|d| d.get_temp::<egui::Id>(egui::Id::unique(("complete-field", id_salt))));
+        if let Some(id) = field.filter(|_| !names.is_empty()) {
+            // The draft is read as it stands: no edit to mark.
+            let _took = crate::complete::before(ui, id, draft);
+        }
         let e = egui::TextEdit::multiline(draft) // tip: exempt, `.tip(tip)` on its output below
             .id_salt(id_salt)
             .hint_text(hint)
@@ -3946,6 +3994,11 @@ pub(crate) fn chat_box_sized(
         None => edit(draft, ui),
     }
     .tip(tip);
+    if !names.is_empty() {
+        let id = out.response.id;
+        ui.data_mut(|d| d.insert_temp(egui::Id::unique(("complete-field", id_salt)), id));
+        let _took = crate::complete::after(ui, id, &out, draft, names, crate::complete::Side::Above);
+    }
     ui.data_mut(|d| d.insert_temp(egui::Id::unique("agent-instruction-rows"), out.galley.rows.len()));
     let mut send = false;
     if out.response.has_focus() {
@@ -4181,42 +4234,6 @@ pub fn waiting_at(run: &Run, clock: Option<&str>, secs: f64) -> String {
     clock.map_or_else(|| format!("{words}…"), |c| format!("{words} · {c}"))
 }
 
-/// The notice for a big ask, before anything is sent: steps are the way
-/// on offer (the first button), one go the engineer's own risk.
-fn big_ui(ui: &mut egui::Ui, chrome: &mut crate::editor::Chrome, (least, most): (u64, u64)) -> Option<Act> {
-    use egui::RichText;
-
-    let t = crate::theme::theme(ui);
-    let mut act = None;
-    let r = ui
-        .add(
-            egui::Label::new(
-                RichText::new(big_notice(least, most))
-                    .color(t.ink(crate::st_view::brand::WARN)),
-            )
-            .wrap(),
-        )
-        .tip("Nothing has been sent yet. In steps the change is planned first, then does and checks one step at a time, and the file is written once, at the end.");
-    chrome.hit("agent big ask", r.rect);
-    ui.horizontal_wrapped(|ui| {
-        let r = ui
-            .add(egui::Button::new(RichText::new(SPLIT).strong()))
-            .tip("Plans the change as short steps, each checked on a copy before the next. The file is written once, at the end.");
-        chrome.hit("agent split", r.rect);
-        if r.clicked() {
-            act = Some(Act::Split);
-        }
-        let r = ui
-            .button(ONE_GO)
-            .tip("Sends the whole instruction as one request. It can take the longer time above and is less likely to pass its checks.");
-        chrome.hit("agent one go", r.rect);
-        if r.clicked() {
-            act = Some(Act::OneGo);
-        }
-    });
-    act
-}
-
 /// How the answer area reads: done, done with something to look at, or
 /// nothing changed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -4299,30 +4316,29 @@ pub fn answer(o: &Outcome) -> Answer {
     // The engineer's notes all show, whatever else is cut short: each is
     // what they asked for, and whether it was sent.
     let (notes, rest): (Vec<&String>, Vec<&String>) = o.problems.iter().partition(|p| note_line(p));
+    // Under "N checks did not pass:" only the checks that failed: the
+    // steps not done are in Messages, counted in `more`.
+    let checks_headed = head.ends_with("did not pass:") && rest.iter().any(|p| p.starts_with(NOT_DONE));
+    let shown: Vec<&String> = if checks_headed {
+        rest.iter()
+            .copied()
+            .filter(|p| !p.starts_with(NOT_DONE))
+            .collect()
+    } else {
+        rest.clone()
+    };
     let lines = closed
         .into_iter()
-        .chain(rest.iter().take(ANSWER_LINES).map(|p| clean(p, ANSWER_CHARS)))
+        .chain(shown.iter().take(ANSWER_LINES).map(|p| clean(p, ANSWER_CHARS)))
         .chain(notes.iter().map(|p| clean(p, ANSWER_CHARS)))
         .collect();
     Answer {
         tone,
         head,
         lines,
-        more: rest.len().saturating_sub(ANSWER_LINES),
+        more: rest.len().saturating_sub(shown.len().min(ANSWER_LINES)),
     }
 }
-
-/// The big-ask notice's words.
-#[must_use]
-pub fn big_notice(least: u64, most: u64) -> String {
-    format!(
-        "This is a big change (about {least} to {most} s in one go). Splitting it into checked steps is faster to get right."
-    )
-}
-
-/// The big-ask notice's buttons: the way on offer, then the other.
-pub const SPLIT: &str = "Split into steps";
-pub const ONE_GO: &str = "Send in one go";
 
 /// What the plan's head says on hover: a plan written once at the end,
 /// or one whose steps the engineer applies.
@@ -4535,10 +4551,39 @@ fn box_height(ui: &egui::Ui, text_empty: bool) -> f32 {
 /// of it. Idle, it offers examples in the program's own names and the
 /// fixes for names the draft spells another way ([`crate::phrasing`]).
 pub fn ui(ui: &mut egui::Ui, chrome: &mut crate::editor::Chrome, s: &mut Instruct, v: &View) -> Option<Act> {
+    dictation_pass(ui, s, v);
     let pick = enter_pick(ui, s, v);
     let deploy = enter_deploy(ui, s, v);
     let act = tab_ui(ui, chrome, s, v);
-    pick.map(Act::Answer).or(deploy).or(act)
+    let act = pick.map(Act::Answer).or(deploy).or(act);
+    if act == Some(Act::Send) {
+        // What was said is sent as it stands; words that come after it
+        // would land in the emptied box.
+        s.dictation.cut();
+        s.dictation.forget();
+    }
+    act
+}
+
+/// A question on show has the box until it is answered ([`box_ui`]).
+fn question_waits(s: &Instruct, v: &View) -> bool {
+    s.run.is_some()
+        && v.card
+            .as_ref()
+            .is_some_and(|c| c.state == crate::ask::State::Open)
+}
+
+/// What the microphone heard since the last pass goes into the box
+/// ([`crate::dictate`]). While a question has the box nothing is
+/// listened for. A press that ended in no words says why on a line of its
+/// own above the answer ([`answer_area`]), which stays as it was: the
+/// microphone failing is no outcome of an instruction. The page puts the
+/// same line in its Messages ([`crate::dictate::Dictation::tick`]).
+fn dictation_pass(ui: &egui::Ui, s: &mut Instruct, v: &View) {
+    if question_waits(s, v) {
+        s.dictation.cut();
+    }
+    s.dictation.poll(&mut s.draft, ui.ctx());
 }
 
 /// What the input of a pass says, read before egui touches it and before
@@ -4833,11 +4878,6 @@ fn tab_ui(ui: &mut egui::Ui, chrome: &mut crate::editor::Chrome, s: &mut Instruc
         let empty = s.run.as_ref().map_or(&s.draft, |r| &r.instruction).is_empty();
         let enter = box_ui(ui, chrome, s, v, Some(box_height(ui, empty)));
         let mut act = buttons_ui(ui, chrome, s, v, enter);
-        if let Some(estimate) = v.big
-            && !s.busy()
-        {
-            act = big_ui(ui, chrome, estimate).or(act);
-        }
         act = question_ui(ui, chrome, s, v).or(act);
         return area_ui(ui, chrome, s, v, None).or(act);
     };
@@ -4847,11 +4887,6 @@ fn tab_ui(ui: &mut egui::Ui, chrome: &mut crate::editor::Chrome, s: &mut Instruc
     let height = box_height(ui, empty);
     let enter = box_ui(ui, chrome, s, v, Some(height));
     let mut act = buttons_ui(ui, chrome, s, v, enter);
-    if let Some(estimate) = v.big
-        && !s.busy()
-    {
-        act = big_ui(ui, chrome, estimate).or(act);
-    }
     act = question_ui(ui, chrome, s, v).or(act);
     let fill = (ui.available_height() - 2.0 * ANSWER_MARGIN - 2.0 - below).max(0.0);
     area_ui(ui, chrome, s, v, Some(fill)).or(act)
@@ -4909,7 +4944,7 @@ fn box_ui(
         .as_ref()
         .is_some_and(|o| matches!(o.kind, Kind::Refused | Kind::Failed));
     let tip = format!(
-        "Enter sends; Shift+Enter starts a new line and goes on with a list (- , * or 1. ); Tab indents. \
+        "Enter sends; Shift+Enter starts a new line and goes on with a list (- , * or 1. ); Tab indents, or takes the highlighted name while a list of names shows. \
          The Up arrow in the empty box brings back the last message you sent.\n\
          Say what {target} should do: it is checked before anything is written."
     );
@@ -4943,25 +4978,23 @@ fn box_ui(
     // A question on show has the keyboard until it is answered: the box
     // waits for it, and says so. Before it shows and once it is
     // answered, the box takes notes.
-    let waits = s.run.is_some()
-        && v.card
-            .as_ref()
-            .is_some_and(|c| c.state == crate::ask::State::Open);
+    let waits = question_waits(s, v);
     let tip = if waits {
         "A question waits for your answer above. Answer it first; then a note typed here steers the run."
             .to_string()
     } else {
         tip
     };
+    let names = chrome.names.clone();
     let (field, enter) = {
         let mut sent = s.run.as_ref().map(|r| r.instruction.clone()).unwrap_or_default();
         let out = ui
             .add_enabled_ui(!waits, |ui| {
                 if waits {
                     chrome.focus_describe = false;
-                    chat_box_sized(ui, &mut sent, "agent-instruction", hint, tip, height)
+                    chat_box_sized(ui, &mut sent, "agent-instruction", hint, tip, height, &[])
                 } else {
-                    chat_box_sized(ui, &mut s.draft, "agent-instruction", hint, tip, height)
+                    chat_box_sized(ui, &mut s.draft, "agent-instruction", hint, tip, height, &names)
                 }
             })
             .inner;
@@ -5030,10 +5063,52 @@ fn box_ui(
     enter
 }
 
-/// One row, left to right (Nick, 2026-11-23): the clock of the
-/// versions' index, the arrows through the revisions (or Undo), and at
-/// the row's right end Send, or Stop while an answer is under way, with
-/// Deploy in green at its right when the owner has one (Nick, 2026-12-03).
+/// The microphone at the row's left end, where the browser recognises
+/// speech on the device ([`crate::dictate`]; nowhere else is it drawn): a
+/// press listens, the next one stops, and a red ring breathes round it
+/// for as long as the microphone is open.
+fn microphone_ui(
+    ui: &mut egui::Ui,
+    chrome: &mut crate::editor::Chrome,
+    s: &mut Instruct,
+    v: &View,
+    wide: f32,
+) {
+    use crate::dictate::Phase;
+
+    let waits = question_waits(s, v);
+    let on = !waits && s.dictation.phase() != Phase::Preparing;
+    let r = crate::glyphs::action_wide(ui, crate::glyphs::Icon::Mic, on, false, wide).tip(if waits {
+        "A question waits for your answer. Answer it first; then the microphone listens again.".to_string()
+    } else {
+        s.dictation.tip()
+    });
+    chrome.hit("agent microphone", r.rect);
+    if s.dictation.listening() {
+        let time = ui.input(|i| i.time);
+        #[allow(clippy::cast_possible_truncation)]
+        let phase = ((time * std::f64::consts::TAU).sin() * 0.5 + 0.5) as f32;
+        let red = crate::theme::theme(ui).ink(crate::st_view::brand::RED);
+        ui.painter().rect_stroke(
+            r.rect.expand(1.0 + 2.0 * phase),
+            egui::CornerRadius::same(7),
+            egui::Stroke::new(2.0, red.gamma_multiply(1.0 - 0.6 * phase)),
+            egui::StrokeKind::Outside,
+        );
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(33));
+    }
+    if r.clicked() {
+        s.dictation.press(ui.ctx());
+    }
+}
+
+/// One row, left to right (Nick, 2026-11-23): the microphone where the
+/// browser has one ([`microphone_ui`]), the arrows through the
+/// revisions (or Undo), the clock of the versions' index (after the
+/// arrows since 2026-12-12), and at the row's right end Send, or Stop
+/// while an answer is under way, with Deploy in green at its right when
+/// the owner has one (Nick, 2026-12-03).
 fn buttons_ui(
     ui: &mut egui::Ui,
     chrome: &mut crate::editor::Chrome,
@@ -5053,11 +5128,19 @@ fn buttons_ui(
         .blocked
         .clone()
         .or_else(|| if empty { None } else { s.refusal() });
+    // A refusal of the instruction itself: the button is off but a click
+    // says why (not while the box is blocked, nor while a run is on).
+    let refused = if v.blocked.is_some() || empty {
+        None
+    } else {
+        s.refusal()
+    };
     // As many buttons as the row holds share its width, none wider than
     // an action button is: four of those do not fit the pane's default.
     let go = deploy_act(s, v);
     let count = 1
         + usize::from(v.versions.is_some())
+        + usize::from(s.dictation.shown())
         + if v.steps.is_some() {
             3
         } else {
@@ -5077,17 +5160,8 @@ fn buttons_ui(
         .clamp(if count > 5 { 24.0 } else { 30.0 }, crate::glyphs::ACTION_W);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = gap;
-        if v.versions.is_some() {
-            let on = s.versions_open;
-            let r = crate::glyphs::action_wide(ui, crate::glyphs::Icon::History, true, on, wide).tip(if on {
-                "Versions: back to the answer."
-            } else {
-                "Versions: every saved version of this project, to search and step to."
-            });
-            chrome.hit("agent versions", r.rect);
-            if r.clicked() {
-                s.versions_open = !on;
-            }
+        if s.dictation.shown() {
+            microphone_ui(ui, chrome, s, v, wide);
         }
         if let Some(steps) = &v.steps {
             for (k, (key, icon, to, end)) in [
@@ -5144,6 +5218,20 @@ fn buttons_ui(
                 act = Some(Act::Undo);
             }
         }
+        // The clock after the arrows (Nick, 2026-12-12): between Forward
+        // and the green Deploy arrow, so two right arrows never touch.
+        if v.versions.is_some() {
+            let on = s.versions_open;
+            let r = crate::glyphs::action_wide(ui, crate::glyphs::Icon::History, true, on, wide).tip(if on {
+                "Versions: back to the answer."
+            } else {
+                "Versions: every saved version of this project, to search and step to."
+            });
+            chrome.hit("agent versions", r.rect);
+            if r.clicked() {
+                s.versions_open = !on;
+            }
+        }
         // One button at the right end of the row, under the box's right
         // edge (Nick, 2026-12-05: "even having 2 to me is tacky"): Stop
         // while an answer is under way; with nothing typed and a change
@@ -5172,6 +5260,7 @@ fn buttons_ui(
                 });
                 chrome.hit("agent send", r.rect);
                 if !full && (r.clicked() || enter) {
+                    s.dictation.cut();
                     s.add_note();
                 }
             } else if s.stoppable() {
@@ -5216,6 +5305,8 @@ fn buttons_ui(
                 ui.data_mut(|m| m.remove::<egui::Id>(deploy_id_key()));
                 let r = if let Some(why) = &unreachable {
                     crate::glyphs::send_off(ui, wide).tip(why)
+                } else if let Some(why) = &refused {
+                    crate::glyphs::send_refused(ui, wide).tip(why)
                 } else {
                     crate::glyphs::action_wide(ui, crate::glyphs::Icon::Send, why_not.is_none(), true, wide).tip(
                         why_not.clone().unwrap_or_else(|| {
@@ -5232,8 +5323,13 @@ fn buttons_ui(
                     )
                 };
                 chrome.hit("agent send", r.rect);
-                if r.clicked() || (enter && why_not.as_ref().is_none_or(|_| unreachable.is_some())) {
+                if r.clicked() || (enter && why_not.as_ref().is_none_or(|_| unreachable.is_some() || refused.is_some())) {
                     if let Some(why) = &unreachable {
+                        s.failed(why);
+                    } else if let Some(why) = &refused {
+                        // The reason is only in the tooltip otherwise: a
+                        // click puts it where refusals show. Nothing is sent
+                        // and the file is as it was.
                         s.failed(why);
                     } else if empty {
                         s.failed("Say what it should do first.");
@@ -5378,6 +5474,19 @@ fn answer_area(
 
     let t = crate::theme::theme(ui);
     let mut act = None;
+    // Why the microphone's last press ended in no words, until the next
+    // press or Send; what is under it is untouched.
+    if let Some(why) = s.dictation.problem() {
+        let r = ui
+            .add(
+                egui::Label::new(RichText::new(why).color(t.ink(RED)))
+                    .wrap()
+                    .selectable(true),
+            )
+            .tip("The microphone: nothing was sent, and the answer below is as it was.");
+        chrome.hit("agent microphone problem", r.rect);
+        ui.add_space(8.0);
+    }
     // The green arrow beside the box applies the held change: no Apply
     // of its own under it (Nick, 2026-12-05).
     // Only while it shows: with other text typed the button is Send, and
@@ -5861,6 +5970,7 @@ fn fixes_ui(
             chrome.hit(format!("phrase fix {k}"), b.rect);
             if b.clicked() {
                 s.draft = crate::phrasing::apply(&s.draft, f);
+                s.dictation.settle();
             }
         });
     }
@@ -5893,6 +6003,7 @@ fn fixes_ui(
                             to: name.clone(),
                         },
                     );
+                    s.dictation.settle();
                 }
             }
         });

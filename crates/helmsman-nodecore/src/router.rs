@@ -15,11 +15,15 @@
 //! GET  /api/modules/{name}        with its source
 //! PUT  /api/modules/{name}        token: Deploy the body (ST text, or {"source": ...})
 //! POST /api/deploy                token: a program and its I/O list in one, {"name", "source", "io_map", "base_io_map_sha256"}: DeployMap (or Deploy when the list is the one the node has); 412 when the node's list is not the base
-//! POST /api/modules/{name}/run|stop|restart   token: Control (stop takes any name: it stops whatever runs)
+//! POST /api/modules/{name}/run|restart   token: Control
+//! POST /api/modules/{name}/stop   Control, with no token: anyone on the network may stop the machine, from any web page that sends `X-Helmsman-Request` (it takes any name: it stops whatever runs)
 //! GET  /api/events                the values stream
 //! PUT  /api/signals/{name}        token: SetSim {"value": true | 12 | 3.5}: sets a sim input (409 for any other signal)
 //! PUT  /api/time                  token: SetTime {"unix_ms": <ms since 1970>}: the node's wall clock (RAM only, set again after a restart); 400 for a non-number, 0 or a date outside 2020..2100
 //! GET  /api/signals  /api/devices  /api/io_map  /api/site  /api/node  /api/settings
+//! GET  /registers  /api/registers  /api/registers.csv   the shared values as an outside HMI reads them: a page, JSON, CSV
+//! PUT  /api/registers/{name}     WriteShare {"value": true | 12 | 3.5}: a shared value the running program takes as an input, inside its limits; open (from a web page, only one on `pages` that sends `X-Helmsman-Request`), and the token for a `locked` one; 404 no such share, 400 not a value of its kind, 409 read-only, 401/403 locked, 422 outside its limits; logged
+//! GET  /writes  /api/writes       ReadWrites: who tried to change a shared value, over Modbus TCP or this API, and what came of it, newest first (a page, JSON)
 //! PUT  /api/settings              token: SaveSettings from JSON
 //! PUT  /api/io_map                token: SaveIoMap from {"text"} or text/plain; 422 names the bad line; 409 until the check of that text passed
 //! POST /api/io_map/check          token: CheckIoMap: the node asks every device of the map (202; poll the GET)
@@ -38,10 +42,12 @@ use serde_json::json;
 
 use crate::api::{self, NodeView, SignalValue};
 use crate::http::{Request, Response, form_pairs};
-use crate::iomap::{Dir, Point, Ty};
+use crate::iomap::{Dir, Point, Share, Ty};
+use crate::modbus_server::ShareWrite;
 use crate::ota;
 use crate::sequence::Refused;
 use crate::settings::Settings;
+use crate::writelog::{self, Attempt, WriteLog};
 
 /// What the firmware must do before the reply.
 #[derive(Debug, Clone, PartialEq)]
@@ -85,6 +91,19 @@ pub enum Effect {
     /// Set the wall clock to `unix_ms` now ([`time_set`]); the firmware
     /// keeps `unix_ms` minus its uptime, in RAM.
     SetTime { unix_ms: u64 },
+    /// Commit `write` to the share bank if there is one, put `attempt`
+    /// in the write log with the address the request came from, and
+    /// answer `reply`: a `PUT /api/registers/{name}` the node decided
+    /// ([`crate::sharewrite::decide`]), written or refused.
+    WriteShare {
+        attempt: Attempt,
+        write: Option<ShareWrite>,
+        reply: Response,
+    },
+    /// Answer with the node's write log ([`writes`]): the page when
+    /// `page` is set, else the JSON. The log is the firmware's, since
+    /// only it sees the Modbus connections.
+    ReadWrites { page: bool },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -143,6 +162,69 @@ fn authorize(token: Option<&str>, settings: &Settings) -> Result<(), Response> {
     }
 }
 
+/// Whether a request that carries no token came from a web page without
+/// the header Helmsman's own page sends (`X-Helmsman-Request`). A browser
+/// names the page's `Origin` on every such request, and a form or a
+/// `no-cors` fetch on some other page cannot add the header, so this is
+/// a page the person did not mean to control the machine with. A panel
+/// or a script that is no browser sends no `Origin` and is not asked.
+fn from_a_form(req: &Request) -> bool {
+    req.header("origin").is_some() && req.header("x-helmsman-request").is_none()
+}
+
+/// What a refusal says of the token a request carried: none, or one
+/// that is not this Skipper's.
+fn token_said(req: &Request) -> &'static str {
+    if req.bearer().is_some() {
+        "the token it carried is not this Skipper's"
+    } else {
+        "it carried no token"
+    }
+}
+
+/// 403 for a request with no valid token that a page sent without the
+/// header Helmsman's page sends ([`from_a_form`]).
+fn form_refusal(req: &Request) -> Option<Response> {
+    from_a_form(req).then(|| {
+        Response::error(
+            403,
+            &format!(
+                "this request came from a web page that is not Helmsman's, and {}, so the Skipper did not act on it. Nothing was changed.",
+                token_said(req)
+            ),
+        )
+    })
+}
+
+/// What to do, the end of each refusal below that names a page.
+const ADD_THE_PAGE: &str = "To control the Skipper from that page without signing in, add its address on the Skipper's own page under \"Pages that may control this Skipper without sign-in\"; or sign in with the Skipper's token.";
+
+/// Why a write with no valid token is refused because of the web page it
+/// came from, if it is: a page that sends no `X-Helmsman-Request`
+/// ([`form_refusal`]), or one that is not on [`Settings::pages`]. A
+/// request with no `Origin` is no browser's and is not asked. A Stop
+/// meets only the first (Nick, 2026-12-13: Stop open, from any page).
+fn page_refusal(req: &Request, settings: &Settings) -> Option<Response> {
+    let origin = req.header("origin")?;
+    if let Some(no) = form_refusal(req) {
+        return Some(no);
+    }
+    let token = token_said(req);
+    let why = match crate::settings::page_origin(origin) {
+        Some(o) if settings.pages.contains(&o) => return None,
+        Some(o) if settings.pages.is_empty() => format!(
+            "the web page at {o} may not control this Skipper without sign-in, and {token}: no page is on the Skipper's list of pages that may, so it did not act on this request. Nothing was changed. {ADD_THE_PAGE}"
+        ),
+        Some(o) => format!(
+            "the web page at {o} is not on this Skipper's list of pages that may control it without sign-in, and {token}, so it did not act on this request. Nothing was changed. {ADD_THE_PAGE}"
+        ),
+        None => format!(
+            "this request came from a web page whose address the Skipper cannot check (a page opened from a file, or one in a sandbox), and {token}, so the Skipper did not act on it. Nothing was changed. Open the page from its http:// or https:// address, or sign in with the Skipper's token."
+        ),
+    };
+    Some(Response::error(403, &why))
+}
+
 fn module_named<'a>(view: &'a NodeView, name: &str) -> Option<&'a api::ModuleView> {
     view.module.as_ref().filter(|m| m.name == name)
 }
@@ -190,37 +272,7 @@ pub fn handle(req: &Request, view: &NodeView, settings: &Settings) -> Outcome {
         },
         ("PUT", ["api", "modules", name]) => deploy(req, view, settings, name),
         ("POST", ["api", "deploy"]) => deploy_with_map(req, view, settings),
-        ("POST", ["api", "modules", name, action]) => {
-            if let Err(e) = authorize(req.bearer(), settings) {
-                return Outcome::Reply(e);
-            }
-            let action = match *action {
-                "run" => Control::Run,
-                "stop" => Control::Stop,
-                "restart" => Control::Restart,
-                _ => return Outcome::Reply(Response::error(404, "run, stop or restart")),
-            };
-            // A Stop stops whatever is loaded, whatever name it was sent
-            // with; Run and Restart need the program's name, and a list
-            // this board can run.
-            if action == Control::Stop {
-                let loaded = view.module.as_ref().map_or(*name, |m| m.name.as_str());
-                return Outcome::Effect(Effect::Control {
-                    name: String::from(loaded),
-                    action,
-                });
-            }
-            if module_named(view, name).is_none() {
-                return Outcome::Reply(Response::error(404, "no such module on this node"));
-            }
-            if view.map_error.is_some() {
-                return Outcome::Reply(refused(Refused::MapUnusable));
-            }
-            Outcome::Effect(Effect::Control {
-                name: String::from(*name),
-                action,
-            })
-        }
+        ("POST", ["api", "modules", name, action]) => control(req, view, settings, name, action),
         (
             "GET",
             ["api", "modules", _, "trace"]
@@ -233,13 +285,23 @@ pub fn handle(req: &Request, view: &NodeView, settings: &Settings) -> Outcome {
         ("PUT", ["api", "time"]) => time_put(req, settings),
         ("GET", ["api", "devices"]) => Outcome::Reply(Response::json(200, &api::devices(view))),
         ("GET", ["api", "io_map"]) => Outcome::Reply(Response::json(200, &api::io_map(view))),
+        ("GET", ["registers"]) => Outcome::Reply(Response::html(200, api::registers_page(view))),
+        ("GET", ["api", "registers"]) => Outcome::Reply(Response::json(200, &api::registers_json(view))),
+        ("GET", ["api", "registers.csv"]) => Outcome::Reply(Response::new(
+            200,
+            "text/csv; charset=utf-8",
+            api::registers_csv(view).into_bytes(),
+        )),
+        ("PUT", ["api", "registers", name]) => register_put(req, view, settings, name),
+        ("GET", ["writes"]) => Outcome::Effect(Effect::ReadWrites { page: true }),
+        ("GET", ["api", "writes"]) => Outcome::Effect(Effect::ReadWrites { page: false }),
         ("GET", ["api", "site"]) => Outcome::Reply(Response::json(200, &api::site(view, settings))),
         ("GET", ["api", "node"]) => Outcome::Reply(Response::json(200, &api::node(view, settings))),
         ("GET", ["api", "settings"]) => Outcome::Reply(Response::json(200, &api::settings_json(settings))),
         ("PUT", ["api", "settings"]) => settings_put(req, settings),
         ("GET", ["api", ..]) => Outcome::Reply(Response::error(
             404,
-            "not on a node (a node serves modules, events, signals, devices, io_map, site, node, settings)",
+            "not on a node (a node serves modules, events, signals, devices, io_map, registers, writes, site, node, settings)",
         )),
         ("GET", _) => Outcome::Reply(Response::error(404, "not found")),
         _ => Outcome::Reply(Response::error(405, "method not allowed")),
@@ -277,6 +339,79 @@ fn sim_put(req: &Request, view: &NodeView, settings: &Settings, name: &str) -> O
     })
 }
 
+/// `POST /api/modules/{name}/run|stop|restart`.
+fn control(req: &Request, view: &NodeView, settings: &Settings, name: &str, action: &str) -> Outcome {
+    let action = match action {
+        "run" => Control::Run,
+        "stop" => Control::Stop,
+        "restart" => Control::Restart,
+        _ => return Outcome::Reply(Response::error(404, "run, stop or restart")),
+    };
+    // Anyone on the network may stop the machine (Nick,
+    // 2026-12-13: an operator at a screen with no sign-in must be
+    // able to); starting it again takes the token.
+    let token = authorize(req.bearer(), settings);
+    if action != Control::Stop
+        && let Err(e) = token
+    {
+        return Outcome::Reply(e);
+    }
+    // Only a Stop gets here without a valid token. It stays open to
+    // every page (Nick, 2026-12-13); a form or link on another page,
+    // which cannot send Helmsman's header, is still turned away.
+    if token.is_err()
+        && let Some(no) = form_refusal(req)
+    {
+        return Outcome::Reply(no);
+    }
+    // A Stop stops whatever is loaded, whatever name it was sent
+    // with; Run and Restart need the program's name, and a list
+    // this board can run.
+    if action == Control::Stop {
+        let loaded = view.module.as_ref().map_or(name, |m| m.name.as_str());
+        return Outcome::Effect(Effect::Control {
+            name: String::from(loaded),
+            action,
+        });
+    }
+    if module_named(view, name).is_none() {
+        return Outcome::Reply(Response::error(404, "no such module on this node"));
+    }
+    if view.map_error.is_some() {
+        return Outcome::Reply(refused(Refused::MapUnusable));
+    }
+    Outcome::Effect(Effect::Control {
+        name: String::from(name),
+        action,
+    })
+}
+
+/// `PUT /api/registers/{name}`: `{"value": true | 12 | 3.5}`. Open, as
+/// a Modbus write is, for a value others may change; the token unlocks a
+/// `locked` one.
+fn register_put(req: &Request, view: &NodeView, settings: &Settings, name: &str) -> Outcome {
+    let Ok(map) = crate::iomap::parse(&view.io_map) else {
+        return Outcome::Reply(Response::error(
+            409,
+            "the Skipper's I/O list cannot be read, so it shares no values: check the list on the Skipper's page. Nothing was changed.",
+        ));
+    };
+    let token = authorize(req.bearer(), settings);
+    if token.is_err()
+        && let Some(no) = page_refusal(req, settings)
+    {
+        return Outcome::Reply(no);
+    }
+    match crate::sharewrite::decide(&map.shares, &view.shares, name, &req.body, &token) {
+        Ok(d) => Outcome::Effect(Effect::WriteShare {
+            attempt: d.attempt,
+            write: d.write,
+            reply: d.reply,
+        }),
+        Err(reply) => Outcome::Reply(reply),
+    }
+}
+
 /// Unix ms of 2020-01-01 and 2100-01-01: what a clock set by a client may be.
 const TIME_MIN_MS: u64 = 1_577_836_800_000;
 const TIME_MAX_MS: u64 = 4_102_444_800_000;
@@ -302,6 +437,24 @@ fn time_put(req: &Request, settings: &Settings) -> Outcome {
         return Outcome::Reply(Response::error(400, "unix_ms is a time between 2020 and 2100"));
     }
     Outcome::Effect(Effect::SetTime { unix_ms: ms })
+}
+
+/// The reply to an [`Effect::ReadWrites`]: `log` as the firmware holds it
+/// now, `shares` the map's in its order, `uptime_ms` the node's uptime
+/// and `clock_offset_ms` what a [`Effect::SetTime`] left, if one came.
+#[must_use]
+pub fn writes(
+    log: &WriteLog,
+    shares: &[Share],
+    uptime_ms: u64,
+    clock_offset_ms: Option<u64>,
+    page: bool,
+) -> Response {
+    if page {
+        Response::html(200, writelog::page(log, shares, uptime_ms, clock_offset_ms))
+    } else {
+        Response::json(200, &writelog::json(log, shares, uptime_ms, clock_offset_ms))
+    }
 }
 
 /// The reply to an [`Effect::SetTime`] the firmware has applied.

@@ -163,8 +163,9 @@ fn until_ended(b: &Bench, jar: &Jar, sk: &mut Skipper, h: &mut Harness, rounds: 
 /// ends (here by two minutes of page time, however the page reads again),
 /// the program is not sent, and the page says the list WAS saved and the
 /// new program was NOT sent, and that the program the Skipper had stored
-/// is what runs on the new list. Never "nothing more was sent", which
-/// hides the save.
+/// is what it has on the new list (stopped, since #761: a list save
+/// restarts it, and no restart starts a program). Never "nothing more was
+/// sent", which hides the save.
 #[test]
 fn a_skipper_silent_after_this_deploy_saved_its_list_is_said_to_have_the_list_and_not_the_program() {
     let b = Bench::new();
@@ -215,7 +216,7 @@ fn a_skipper_silent_after_this_deploy_saved_its_list_is_said_to_have_the_list_an
             "program it had",
         ],
     ) {
-        missing.push("that the program the Skipper had stored runs now");
+        missing.push("that the program the Skipper had stored is what it has now");
     }
     if plain(why).contains("nothing more was sent") {
         missing.push("never \"nothing more was sent\"");

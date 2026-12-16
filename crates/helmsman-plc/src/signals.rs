@@ -53,6 +53,8 @@ struct Sig {
     /// polls or writes it at; `None` for module outputs and the box's own
     /// inputs (the calendar's).
     point: Option<(String, String)>,
+    /// A force holds this input's value this scan ([`SignalTable::force_input`]).
+    forced: bool,
 }
 
 /// Why an I/O map and its safe values cannot become a table.
@@ -181,6 +183,7 @@ impl SignalTable {
                     command: safe,
                     safe,
                     error: None,
+                    forced: false,
                     point: match &s.binding {
                         Binding::Device { device, point } => Some((device.clone(), point.clone())),
                         Binding::Local { channel } => Some((helmsman_io::text::BOX.into(), channel.clone())),
@@ -278,6 +281,33 @@ impl SignalTable {
         }
     }
 
+    /// Writes a force over an input signal: [`SignalTable::set_input`], and
+    /// the signal counts as forced until [`SignalTable::clear_forced`].
+    /// Allocates nothing: the scan calls it.
+    pub fn force_input(&mut self, i: usize, v: Option<Value>) {
+        self.set_input(i, v);
+        if let Some(s) = self
+            .sigs
+            .get_mut(i)
+            .filter(|s| s.dir == Dir::In && s.source.is_none())
+        {
+            s.forced = true;
+        }
+    }
+
+    /// Forgets every force marker, before the scan applies the current set.
+    pub fn clear_forced(&mut self) {
+        for s in &mut self.sigs {
+            s.forced = false;
+        }
+    }
+
+    /// Whether a force wrote signal `i` in the scan just applied.
+    #[must_use]
+    pub fn is_forced(&self, i: usize) -> bool {
+        self.sigs.get(i).is_some_and(|s| s.forced)
+    }
+
     /// Whether signal `i` is a placeholder no device backs.
     #[must_use]
     pub fn is_sim(&self, i: usize) -> bool {
@@ -366,6 +396,7 @@ impl SignalTable {
             sim: false,
             error: None,
             point: None,
+            forced: false,
         });
         Ok(self.sigs.len() - 1)
     }
@@ -507,6 +538,9 @@ pub(crate) fn watched(b: &PortBinding, ports: &[PortBinding]) -> bool {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BindError {
     UnknownSignal(String),
+    /// A `VAR_OUTPUT` with no signal of its name: said as an output, so
+    /// the engineer does not look for an input that is not there.
+    UnknownOutput(String),
     /// A `VAR_OUTPUT` bound to an input signal (including another module's
     /// output).
     DrivesInput(String),
@@ -524,6 +558,7 @@ impl fmt::Display for BindError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::UnknownSignal(p) => write!(f, "port {p}: no signal of that name"),
+            Self::UnknownOutput(p) => write!(f, "output port {p}: no signal of that name"),
             Self::DrivesInput(p) => write!(f, "port {p}: a VAR_OUTPUT cannot drive an input signal"),
             Self::ReadsOwnOutput(p) => write!(f, "port {p}: a module cannot read its own output"),
             Self::Type { port, signal, st } => {
@@ -571,7 +606,11 @@ pub(crate) fn bind(module: &str, ports: &[Port], table: &SignalTable) -> (Vec<Po
                 });
                 continue;
             }
-            errs.push(BindError::UnknownSignal(p.name.clone()));
+            errs.push(if p.dir == PortDir::Output {
+                BindError::UnknownOutput(p.name.clone())
+            } else {
+                BindError::UnknownSignal(p.name.clone())
+            });
             continue;
         };
         let s = &table.sigs[i];

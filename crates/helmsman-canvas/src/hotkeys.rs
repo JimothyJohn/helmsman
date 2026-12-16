@@ -36,7 +36,7 @@
 //! | Release every force (box) | Alt Shift U | (a key of our own; Ctrl Shift U is Edge's Read aloud) |
 //! | Into the picked instance's diagram, one scan (stopped) | Alt ] | (a key of our own; Ctrl ] is Forward on a Mac and in Firefox) |
 //! | Out to the caller's diagram, one scan (stopped) | Alt [ | (a key of our own; Ctrl [ is Back) |
-//! | Find in the Structured Text | Ctrl/⌘ F | (a key of our own) |
+//! | Find: on the diagram (with the keyboard or the pointer), else in the Structured Text | Ctrl/⌘ F | (a key of our own) |
 //! | Next / previous match | Ctrl/⌘ G, Ctrl/⌘ Shift G | (a key of our own) |
 //! | Up one level in the diagram | Alt ↑ | (`st_view`, as before) |
 //! | Next / previous function block call, IF, CASE or loop, framed | . , | (`jump`; keys of our own, read by the diagram while the pointer is over it and nothing is typed in) |
@@ -531,7 +531,9 @@ const fn does(action: Action) -> &'static str {
         Action::ReleaseAll => "Release every force on the box",
         Action::StepInto => "Into the picked block instance's diagram; a stopped simulation steps one scan",
         Action::StepOut => "Out to the caller's diagram; a stopped simulation steps one scan",
-        Action::Find => "Find in the Structured Text (Enter: next, Esc: close)",
+        Action::Find => {
+            "Find a name on the diagram, or text in the Structured Text (Enter: next, Esc: close)"
+        }
         Action::FindNext => "The next match",
         Action::FindPrevious => "The previous match",
         Action::Describe => "The Agent tab, its instruction field ready to type in",
@@ -611,6 +613,12 @@ pub fn markdown() -> String {
          it asks first (\"Stop the machine?\"; Enter or Space answers yes once the question has \
          been up half a second, Esc cancels). Space held while you drag pans the diagram and does \
          not run or stop | |\n",
+    );
+    out.push_str(
+        "| Enter | In the simulation, with no menu or dialog open and no field or button selected: \
+         stop the program, as the Stop button does (every value back to its initial one, the clock \
+         to zero). Enter never starts it. In the Describe tab, an Enter that sends, answers or \
+         deploys does only that | |\n",
     );
     out.push_str("| Alt ↑ | Up one level in the diagram | |\n");
     out.push_str(

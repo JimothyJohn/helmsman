@@ -276,3 +276,219 @@ fn a_new_ethernet_ip_device_still_needs_a_profile_or_an_eds() {
         assert!(check_settings_for("modbus-tcp", "timeout_ms=60001", editing).is_err());
     }
 }
+
+// ---- a point row's pencil (Nick, 2026-11-29, from a screen recording) ----
+//
+// A point renamed only on a double click; the device row had a pencil
+// (`edit device NAME`) and its points none. Each point row now has one
+// (`rename point NAME`), enabled as the device row's is, opening the
+// same rename question a double click opens, inside the pane's default
+// width.
+
+/// Clicks twice at `at`, as a double click.
+fn double_click(h: &mut Harness, at: eframe::egui::Pos2) {
+    h.frame(vec![Event::PointerMoved(at)]);
+    for _ in 0..2 {
+        h.frame(vec![Harness::button(at, true)]);
+        h.frame(vec![Harness::button(at, false)]);
+    }
+    h.frame(vec![]);
+}
+
+/// Types `to` over the rename question's name and answers OK.
+fn answer_rename(h: &mut Harness, to: &str) {
+    assert!(h.has("rename form"), "the rename question is open");
+    h.press("rename name");
+    h.frame(vec![Event::Key {
+        key: egui::Key::A,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::COMMAND,
+    }]);
+    h.frame(vec![Event::Text(to.into())]);
+    h.wait(0.2);
+    h.press("rename ok");
+    h.wait(0.3);
+    assert!(!h.has("rename form"), "the question closed");
+}
+
+#[test]
+fn a_point_row_has_a_pencil_inside_the_panes_default_width() {
+    for skipper in [false, true] {
+        let h = bench(skipper);
+        let left = h.rect("left").right();
+        assert!(
+            left <= crate::editor::LEFT_W + 8.0,
+            "skipper={skipper}: the pane at its default width: it ends at {left}"
+        );
+        for p in ["enabled", "moving", "vmax", "iologik_e1213_di_00"] {
+            let k = format!("rename point {p}");
+            assert!(h.has(&k), "skipper={skipper}: {k}");
+            let r = h.rect(&k);
+            assert!(
+                r.left() >= 0.0 && r.right() <= left + 1.0,
+                "skipper={skipper}: {k} {r:?} is outside the pane, which ends at {left}"
+            );
+            let row = h.rect(&format!("point {p}"));
+            assert!(
+                r.center().y >= row.top() && r.center().y <= row.bottom(),
+                "skipper={skipper}: {k} {r:?} is not on its row {row:?}"
+            );
+        }
+        let now = h.rect("left").right();
+        assert!(
+            (now - left).abs() <= 1.0,
+            "skipper={skipper}: the pane grew with the pencils: {left} -> {now}"
+        );
+    }
+}
+
+/// The pencil and a double click open the one question, and renaming
+/// through either leaves the same map.
+#[test]
+fn the_point_pencil_renames_as_a_double_click_does() {
+    let by_pencil = {
+        let mut h = bench(true);
+        let left = h.rect("left").right();
+        h.press("rename point moving");
+        h.wait(0.2);
+        answer_rename(&mut h, "running_now");
+        assert!(
+            (h.rect("left").right() - left).abs() <= 1.0,
+            "the pane kept its width"
+        );
+        map(&h)
+    };
+    let by_double_click = {
+        let mut h = bench(true);
+        let at = h.rect("point moving").center();
+        double_click(&mut h, at);
+        h.wait(0.2);
+        answer_rename(&mut h, "running_now");
+        map(&h)
+    };
+    assert_eq!(by_pencil, by_double_click);
+    assert!(
+        by_pencil
+            .lines()
+            .any(|l| words(l) == "in running_now bool drive in:0.1 # status word, bit 1"),
+        "{by_pencil}"
+    );
+    assert!(!by_pencil.contains(" moving "), "{by_pencil}");
+}
+
+/// The recording's rename, through the pencil: `light switch`, typed with
+/// a space, is saved as `light_switch`.
+#[test]
+fn a_point_renamed_with_a_space_through_the_pencil_is_saved_with_an_underscore() {
+    let mut h = bench(true);
+    h.press("rename point iologik_e1213_di_00");
+    h.wait(0.2);
+    answer_rename(&mut h, "light switch");
+    let got = map(&h);
+    assert!(
+        got.lines()
+            .any(|l| words(l) == "in light_switch bool iologik_e1213 di:0"),
+        "{got}"
+    );
+    assert!(!got.contains("light switch"), "{got}");
+}
+
+/// The texts drawn in the last frame.
+fn drawn(h: &Harness) -> Vec<String> {
+    fn walk(shape: &egui::Shape, out: &mut Vec<String>) {
+        match shape {
+            egui::Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
+            egui::Shape::Text(t) => out.push(t.galley.job.text.clone()),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    h.shapes.iter().for_each(|c| walk(&c.shape, &mut out));
+    out
+}
+
+/// A pencil on a point row is enabled whenever the project can be written
+/// (docs/FEATURES.md, "Rename a point with its pencil", changed
+/// 2026-12-12 from "enabled as its device row's pencil is"): a device the
+/// Edit form cannot open (a profile nothing here knows) greys its own
+/// pencil, while its point's pencil, inside the pane's default width,
+/// still opens the rename question a double click opens.
+#[test]
+fn a_point_pencil_is_enabled_whenever_the_project_can_be_written() {
+    let mut h = Harness::new(App::sim());
+    {
+        let sim = h.app.sim.as_mut().unwrap();
+        sim.proj.create("mine", None);
+        sim.proj.add_file(
+            helmsman_project::IO_MAP,
+            "device rio device:acme-widget 10.0.0.57\nin part bool rio ch:X\n".into(),
+        );
+    }
+    h.press("pane devices");
+    h.wait(0.3);
+    let left = h.rect("left").right();
+    assert!(
+        left <= crate::editor::LEFT_W + 8.0,
+        "the pane at its default width: it ends at {left}"
+    );
+    h.press("edit device rio");
+    h.wait(0.2);
+    assert!(!h.has("device form"), "setup: the device's own pencil is greyed");
+    assert!(h.has("rename point part"), "a pencil on the point");
+    let r = h.rect("rename point part");
+    assert!(
+        r.left() >= 0.0 && r.right() <= left + 1.0,
+        "the pencil {r:?} is inside the pane, which ends at {left}"
+    );
+    h.press("rename point part");
+    h.wait(0.2);
+    assert!(
+        h.has("rename form"),
+        "the point's pencil opens the rename question though its device's pencil is greyed"
+    );
+    assert!(
+        (h.rect("left").right() - left).abs() <= 1.0,
+        "the pane kept its width"
+    );
+}
+
+/// Where the project cannot be written (a box with nobody signed in, whose
+/// map is a file on the box), the point's pencil is greyed: it opens
+/// nothing, and hovering it says why, never what it would do.
+#[test]
+fn a_point_pencil_is_greyed_with_its_reason_where_the_project_cannot_be_written() {
+    let mut h = Harness::new(App::boxed());
+    h.wait(0.2);
+    h.app.boxv.as_mut().unwrap().state.io_map = Some(
+        "device rio modbus-tcp 10.0.0.57:502 unit=1\nin ready bool box di:0\nin part bool rio di:4\n".into(),
+    );
+    h.wait(0.2);
+    h.press("pane devices");
+    h.wait(0.3);
+    let left = h.rect("left").right();
+    assert!(
+        left <= crate::editor::LEFT_W + 8.0,
+        "the pane at its default width: it ends at {left}"
+    );
+    assert!(h.has("rename point part"), "the pencil is shown, greyed");
+    let before = drawn(&h);
+    let at = h.rect("rename point part").center();
+    h.frame(vec![Event::PointerMoved(at)]);
+    h.wait(1.0);
+    let tip: Vec<String> = drawn(&h).into_iter().filter(|t| !before.contains(t)).collect();
+    let tip = tip.join(" ");
+    assert!(!tip.trim().is_empty(), "hovering the greyed pencil says why");
+    assert!(
+        !tip.to_lowercase().starts_with("rename"),
+        "the tip is the reason, not what the pencil would do: {tip}"
+    );
+    h.press("rename point part");
+    h.wait(0.2);
+    assert!(!h.has("rename form"), "the greyed pencil opens nothing");
+    assert!(
+        (h.rect("left").right() - left).abs() <= 1.0,
+        "the pane kept its width"
+    );
+}

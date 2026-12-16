@@ -265,6 +265,9 @@ pub struct Chrome {
     /// set by the workspace each frame; drawn only while the editor's text
     /// is what the Agent wrote ([`crate::agent_marks`]).
     pub st_marks: Option<crate::agent_marks::StMarks>,
+    /// The names of the open project, set by the workspace each frame, for
+    /// the lists that finish a word as it is typed ([`crate::complete`]).
+    pub names: crate::complete::Names,
     /// Word wrap in the Code tab: long lines wrap at the pane's width
     /// (on, the default) or run on behind a sideways scroll bar (Nick,
     /// 2026-11-08). The toggle sits in the Code header.
@@ -364,6 +367,7 @@ impl Default for Chrome {
             glyph_strip: Rect::NOTHING,
             find: None,
             st_marks: None,
+            names: crate::complete::Names::default(),
             wrap: true,
             history: false,
             colors: Vec::new(),
@@ -1997,7 +2001,11 @@ pub fn st_editor(
     // out with no height. A fold opens when a line inside it has to be
     // seen: a problem's, the one a block click went to, the caret moving
     // in; and all of them while the find box is open, so every match shows.
-    let blocks = crate::st_fold::foldable(text.as_str());
+    let cache = render_cache(ui, id);
+    let blocks = cache
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .blocks(text.as_str());
     let caret = TextEditState::load(ui.ctx(), id)
         .and_then(|s| s.cursor.char_range())
         .map(|r| {
@@ -2072,9 +2080,19 @@ pub fn st_editor(
                 };
                 // The rows the text takes at that width: each source line
                 // numbered on its first row, its wrapped rows blank.
-                let mut job = highlight(text.as_str(), &lines, at, &added, &font, edit_wrap, &t);
-                crate::find::mark(&mut job, &marks);
-                let galley = hang(ui, job, digit);
+                let paint = Paint {
+                    lines: &lines,
+                    at,
+                    added: &added,
+                    font: &font,
+                    t: &t,
+                    marks: &marks,
+                    digit,
+                };
+                let galley = cache
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .galley(ui, text.as_str(), edit_wrap, &paint);
                 let mut gutter = LayoutJob::default();
                 for (n, number) in numbering(galley.rows.iter().map(|r| r.ends_with_newline)) {
                     if crate::st_fold::hidden(&folded, u32::try_from(n).unwrap_or(u32::MAX)) {
@@ -2113,13 +2131,15 @@ pub fn st_editor(
                 let mut layouter = |ui: &egui::Ui, buf: &dyn egui::TextBuffer, wrap: f32| {
                     let wrap = if wrap_on { wrap } else { f32::INFINITY };
                     ui.data_mut(|d| d.insert_temp(wrap_key, wrap));
-                    let mut job = highlight(buf.as_str(), &lines, at, &added, &font, wrap, &t);
-                    crate::find::mark(&mut job, &marks);
-                    hang(ui, job, digit)
+                    cache
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .galley(ui, buf.as_str(), wrap, &paint)
                 };
                 // A tooltip would sit over the code under the pointer while
                 // the engineer types; the pane's tab button has one.
-                let out = egui::TextEdit::multiline(text) // tip: exempt
+                let took = crate::complete::before(ui, id, &mut *text);
+                let mut out = egui::TextEdit::multiline(&mut *text) // tip: exempt
                     .id(id)
                     .code_editor()
                     .desired_width(desired)
@@ -2128,6 +2148,12 @@ pub fn st_editor(
                     .lock_focus(true)
                     .layouter(&mut layouter)
                     .show(ui);
+                // A name the list took is an edit, as typing it would be.
+                if crate::complete::after(ui, id, &out, text, &chrome.names, crate::complete::Side::Below)
+                    || took
+                {
+                    out.response.response.mark_changed();
+                }
                 // The gutter was laid out a frame behind a change of width.
                 if wrap_on
                     && ui
@@ -2144,6 +2170,169 @@ pub fn st_editor(
             .inner
         })
         .inner
+}
+
+/// A text's tint runs ([`crate::st_syntax::tints`]), shared.
+type Runs = std::sync::Arc<Vec<(usize, crate::st_syntax::Tint)>>;
+
+/// What the Code editor keeps between frames, one per editor (its id), so
+/// two editors never read each other's: the text's tint runs and fold
+/// blocks, and the last galley laid out, with every input it was made
+/// from. Typing re-reads them; a frame with nothing changed lays
+/// nothing out (the gutter and the text edit share the galley).
+#[derive(Default)]
+struct RenderCache {
+    tints: Option<(String, Runs)>,
+    blocks: Option<(String, Vec<crate::st_fold::Foldable>)>,
+    laid: Option<Laid>,
+}
+
+/// Everything about the editor a highlight depends on, borrowed for a frame.
+struct Paint<'a> {
+    lines: &'a Lines<'a>,
+    at: Option<u32>,
+    added: &'a [u32],
+    font: &'a FontId,
+    t: &'a Theme,
+    marks: &'a [(std::ops::Range<usize>, Color32)],
+    digit: f32,
+}
+
+/// A galley and the inputs it was laid out from.
+struct Laid {
+    text: String,
+    wrap: u32,
+    ppp: u32,
+    digit: u32,
+    errors: Vec<(u32, u32)>,
+    warnings: Vec<(u32, u32)>,
+    hints: Vec<(u32, u32)>,
+    folded: Vec<crate::st_fold::Foldable>,
+    at: Option<u32>,
+    added: Vec<u32>,
+    font: FontId,
+    theme: Theme,
+    marks: Vec<(std::ops::Range<usize>, Color32)>,
+    /// The glyph atlas the galley points into: its text options and how
+    /// full it was. Cleared (epaint does it past 80 % full or when the
+    /// options change), it is stale: the ratio is then lower.
+    atlas: (egui::epaint::text::TextOptions, f32),
+    galley: std::sync::Arc<egui::Galley>,
+}
+
+impl Laid {
+    fn is(
+        &self,
+        text: &str,
+        wrap: f32,
+        ppp: f32,
+        atlas: &(egui::epaint::text::TextOptions, f32),
+        p: &Paint,
+    ) -> bool {
+        self.atlas.0 == atlas.0
+            && self.atlas.1 <= atlas.1
+            && self.wrap == wrap.to_bits()
+            && self.ppp == ppp.to_bits()
+            && self.digit == p.digit.to_bits()
+            && self.at == p.at
+            && self.errors == p.lines.errors
+            && self.warnings == p.lines.warnings
+            && self.hints == p.lines.hints
+            && self.folded == p.lines.folded
+            && self.added == p.added
+            && self.font == *p.font
+            && self.theme == *p.t
+            && self.marks == p.marks
+            && self.text == text
+    }
+}
+
+impl RenderCache {
+    fn blocks(&mut self, text: &str) -> Vec<crate::st_fold::Foldable> {
+        if let Some((t, b)) = &self.blocks
+            && t == text
+        {
+            return b.clone();
+        }
+        let b = crate::st_fold::foldable(text);
+        self.blocks = Some((text.to_owned(), b.clone()));
+        b
+    }
+
+    fn tints(&mut self, text: &str) -> Runs {
+        if let Some((t, r)) = &self.tints
+            && t == text
+        {
+            return r.clone();
+        }
+        let r = std::sync::Arc::new(crate::st_syntax::tints(text));
+        self.tints = Some((text.to_owned(), r.clone()));
+        r
+    }
+
+    /// `text` highlighted and laid out at `wrap`, as [`highlight`], the
+    /// find marks and [`hang`] do, unless the last call had all the same.
+    fn galley(&mut self, ui: &egui::Ui, text: &str, wrap: f32, p: &Paint) -> std::sync::Arc<egui::Galley> {
+        let ppp = ui.pixels_per_point();
+        let atlas = ui.fonts(|f| (*f.options(), f.font_atlas_fill_ratio()));
+        if let Some(l) = &self.laid
+            && l.is(text, wrap, ppp, &atlas, p)
+        {
+            return l.galley.clone();
+        }
+        let runs = self.tints(text);
+        let mut job = highlight_runs(text, &runs, p.lines, p.at, p.added, p.font, wrap, p.t);
+        crate::find::mark(&mut job, p.marks);
+        let galley = hang(ui, job, p.digit);
+        let atlas = ui.fonts(|f| (*f.options(), f.font_atlas_fill_ratio()));
+        self.laid = Some(Laid {
+            atlas,
+            text: text.to_owned(),
+            wrap: wrap.to_bits(),
+            ppp: ppp.to_bits(),
+            digit: p.digit.to_bits(),
+            errors: p.lines.errors.to_vec(),
+            warnings: p.lines.warnings.to_vec(),
+            hints: p.lines.hints.to_vec(),
+            folded: p.lines.folded.to_vec(),
+            at: p.at,
+            added: p.added.to_vec(),
+            font: p.font.clone(),
+            theme: *p.t,
+            marks: p.marks.to_vec(),
+            galley: galley.clone(),
+        });
+        galley
+    }
+}
+
+/// The caches of the editors drawn lately, by editor id. One map, so an
+/// id that is no longer drawn (a history view per revision) is let go:
+/// what was not asked for in the last two passes goes.
+#[derive(Default)]
+struct RenderCaches {
+    pass: u64,
+    by_id: std::collections::HashMap<egui::Id, (u64, std::sync::Arc<std::sync::Mutex<RenderCache>>)>,
+}
+
+/// The editor `id`'s cache.
+fn render_cache(ui: &egui::Ui, id: egui::Id) -> std::sync::Arc<std::sync::Mutex<RenderCache>> {
+    let key = egui::Id::unique("editor render caches");
+    let all = ui.data_mut(|d| {
+        d.get_temp_mut_or_insert_with(key, || {
+            std::sync::Arc::new(std::sync::Mutex::new(RenderCaches::default()))
+        })
+        .clone()
+    });
+    let mut all = all.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let pass = ui.ctx().cumulative_pass_nr();
+    if all.pass != pass {
+        all.pass = pass;
+        all.by_id.retain(|_, (seen, _)| pass.saturating_sub(*seen) <= 1);
+    }
+    let entry = all.by_id.entry(id).or_default();
+    entry.0 = pass;
+    entry.1.clone()
 }
 
 /// `job` laid out so that a wrapped line continues under its own
@@ -2787,8 +2976,34 @@ pub struct Lines<'a> {
 /// line `at` (a block click sent the editor there) on a grey ground; a
 /// line the Agent's last change added (`added`) on a green ground.
 #[must_use]
+#[cfg(test)]
 pub fn highlight(
     text: &str,
+    lines: &Lines,
+    at: Option<u32>,
+    added: &[u32],
+    font: &FontId,
+    wrap: f32,
+    t: &Theme,
+) -> LayoutJob {
+    highlight_runs(
+        text,
+        &crate::st_syntax::tints(text),
+        lines,
+        at,
+        added,
+        font,
+        wrap,
+        t,
+    )
+}
+
+/// [`highlight`] with the text's tint runs ([`crate::st_syntax::tints`])
+/// already read, so a caller that has them kept does not scan again.
+#[allow(clippy::too_many_arguments)]
+fn highlight_runs(
+    text: &str,
+    runs: &[(usize, crate::st_syntax::Tint)],
     lines: &Lines,
     at: Option<u32>,
     added: &[u32],
@@ -2802,11 +3017,10 @@ pub fn highlight(
     let (diags, warns) = (lines.errors, lines.warnings);
     // Each run of code in its own colour (`crate::st_syntax`); a word a
     // diagnostic underlines keeps the page's ink.
-    let runs = crate::st_syntax::tints(text);
     let tinted = |job: &mut LayoutJob, piece: &str, base: usize, format: &TextFormat| {
         let mut at = 0;
         while at < piece.len() {
-            let (end, tint) = crate::st_syntax::tint_at(&runs, base + at);
+            let (end, tint) = crate::st_syntax::tint_at(runs, base + at);
             let to = end.saturating_sub(base).clamp(at + 1, piece.len());
             // A run never ends inside a character, but a clamp may.
             let to = (to..=piece.len())

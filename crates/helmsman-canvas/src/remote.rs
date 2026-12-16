@@ -1215,6 +1215,12 @@ impl BoxState {
         }
     }
 
+    /// Whether the Monitor shows.
+    #[must_use]
+    pub const fn monitor(&self) -> bool {
+        self.monitor
+    }
+
     /// Whether the Monitor shows. On: every module's traces on one stream
     /// (the selected module's own stream closes, a slot the box has few
     /// of); off: back to the selected module's.

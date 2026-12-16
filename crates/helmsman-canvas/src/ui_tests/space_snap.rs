@@ -265,9 +265,26 @@ fn space_over_a_pane_snaps_it_to_its_widest_row_on_every_tab_and_side() {
             let on = running(&h);
             snap(&mut h, right);
             let w = width(&h, right);
-            let ctx = format!("{p:?} right={right}: pane {was} -> {w}, the name is {nat}");
-            assert!(w >= nat + PAD, "wider than it was, to hold the name: {ctx}");
-            assert!(w <= nat + SLACK, "no wider than the name and its padding: {ctx}");
+            // A point row in the Devices tab carries its rename pencil
+            // after the name (#684, `rename point <name>`): what the row
+            // needs is the name, the pane's slack, and that button with
+            // the gap before it, measured as drawn.
+            let pencil = (p == Pane::Devices)
+                .then(|| h.app.chrome.rect(&format!("rename point {MID}")))
+                .map_or(0.0, |r| {
+                    let r = r.unwrap_or_else(|| panic!("setup: right={right}: the point row has its pencil"));
+                    r.width() + h.ctx.global_style().spacing.item_spacing.x
+                });
+            let ctx =
+                format!("{p:?} right={right}: pane {was} -> {w}, the name is {nat}, its pencil {pencil}");
+            assert!(
+                w >= nat + PAD + pencil,
+                "wider than it was, to hold the name: {ctx}"
+            );
+            assert!(
+                w <= nat + SLACK + pencil,
+                "no wider than the name and its padding: {ctx}"
+            );
             assert!(
                 whole_in_pane(&h, MID, right),
                 "the name is shown whole in the snapped pane: {ctx}: {:?}",
@@ -1659,6 +1676,30 @@ fn the_describe_tabs_send_row_is_whole_after_a_snap_from_any_start() {
             let (lo, hi) = if right { (h.size.x - w, h.size.x) } else { (0.0, w) };
             for key in ["agent instruction", "agent versions", "agent send"] {
                 let r = h.rect(key);
+                assert!(
+                    r.left() >= lo - 0.5 && r.right() <= hi + 0.5,
+                    "right={right} from {took}: {key} {r:?} is cut by the pane's edge ({lo}..{hi})"
+                );
+            }
+            // The clock is no longer the row's leftmost (Nick, 2026-12-12:
+            // it follows the arrows), so every button in the Send row is
+            // probed, whichever of them shows.
+            let send = h.rect("agent send");
+            let row: Vec<(String, egui::Rect)> = h
+                .app
+                .chrome
+                .hits
+                .iter()
+                .filter(|(k, r)| {
+                    k.starts_with("agent ")
+                        && *k != "agent instruction"
+                        && r.center().y > send.top()
+                        && r.center().y < send.bottom()
+                })
+                .cloned()
+                .collect();
+            assert!(row.len() >= 2, "right={right} from {took}: the Send row: {row:?}");
+            for (key, r) in &row {
                 assert!(
                     r.left() >= lo - 0.5 && r.right() <= hi + 0.5,
                     "right={right} from {took}: {key} {r:?} is cut by the pane's edge ({lo}..{hi})"

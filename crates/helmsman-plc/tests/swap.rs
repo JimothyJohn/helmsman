@@ -440,7 +440,7 @@ fn a_swap_whose_ports_do_not_bind_is_refused() {
     let cases = [
         (
             "PROGRAM horn VAR_OUTPUT horn : BOOL; siren : BOOL; END_VAR VAR n : UINT; END_VAR END_PROGRAM",
-            BindError::UnknownSignal("SIREN".into()),
+            BindError::UnknownOutput("SIREN".into()),
         ),
         (
             "PROGRAM horn VAR_OUTPUT horn : BOOL; start : BOOL; END_VAR VAR n : UINT; END_VAR END_PROGRAM",

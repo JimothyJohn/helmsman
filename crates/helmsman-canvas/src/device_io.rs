@@ -131,13 +131,46 @@ fn of_profile(text: &str) -> Vec<Channel> {
         .collect()
 }
 
+/// What the device library said of a device's identity.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Library {
+    /// Asked; no answer yet.
+    Asked,
+    /// The profile's text.
+    Known(String),
+    /// No entry, or none with a profile.
+    Unknown,
+}
+
+/// The channels of a library profile on `dev`'s transport: each at the
+/// address the profile gives it there (`in:0.1`), else by its name.
+#[must_use]
+pub fn library_channels(dev: &MapDevice, profile: &str) -> Vec<Channel> {
+    let at = crate::skipper_map::profile_addresses(profile);
+    let mut all = of_profile(profile);
+    for c in &mut all {
+        if let Some(a) = at
+            .get(&c.label.to_ascii_uppercase())
+            .and_then(|t| t.get(&dev.driver))
+        {
+            c.point.clone_from(a);
+            // A transport's own address stands alone, as the Skipper reads it.
+            c.tail = Some(String::new());
+        }
+    }
+    all
+}
+
 /// The channels of `all` no signal of `map` is on yet.
 #[must_use]
 pub fn free(all: &[Channel], map: &MapText, device: &str) -> Vec<Channel> {
     all.iter()
         .filter(|c| {
             !map.signals.iter().any(|s| {
-                s.device == device && s.dir == c.dir.word() && s.point.eq_ignore_ascii_case(&c.point)
+                s.device == device
+                    && s.dir == c.dir.word()
+                    && (s.point.eq_ignore_ascii_case(&c.point)
+                        || s.point.eq_ignore_ascii_case(&format!("ch:{}", c.label)))
             })
         })
         .cloned()
@@ -384,7 +417,69 @@ impl DevicesUi {
     /// knows them (or the map has no such device).
     #[must_use]
     pub fn channels_of(&self, name: &str) -> Option<Vec<Channel>> {
-        channels_in(&self.map, &self.profiles, name)
+        channels_in(&self.map, &self.profiles, name).or_else(|| {
+            let dev = self.map.devices.iter().find(|d| d.name == name)?;
+            match self.library.get(&self.library_key(dev)?) {
+                Some(Library::Known(text)) => Some(library_channels(dev, text)),
+                _ => None,
+            }
+        })
+    }
+
+    /// The identity the library is asked about for `dev`: the `cip=` the
+    /// line names, else the one a scan on this page saw at its host.
+    /// `None` for a device the library cannot be asked about by identity.
+    fn library_key(&self, dev: &MapDevice) -> Option<(u16, u16)> {
+        let ids = |c: &str| {
+            let mut it = c.split(':').map(|x| x.parse::<u16>().unwrap_or(0));
+            let (v, p) = (it.next().unwrap_or(0), it.next().unwrap_or(0));
+            (v != 0 && p != 0).then_some((v, p))
+        };
+        if let Some(c) = dev.endpoint.strip_prefix("cip=") {
+            return ids(c);
+        }
+        if let Some((_, c)) = dev.params.iter().find(|(k, _)| k == "cip") {
+            return ids(c);
+        }
+        // An identity of another kind, or none to ask by: its address.
+        if dev.endpoint.contains('=') || !matches!(dev.driver.as_str(), "modbus-tcp" | "enip-io") {
+            return None;
+        }
+        let host = dev
+            .endpoint
+            .rsplit_once(':')
+            .map_or(dev.endpoint.as_str(), |(h, _)| h);
+        self.found
+            .iter()
+            .find(|f| f.address == host || f.address == dev.endpoint)
+            .and_then(|f| (f.vendor_id != 0 && f.product_code != 0).then_some((f.vendor_id, f.product_code)))
+    }
+
+    /// The next identity of a map device nobody has asked the library
+    /// about, marked as asked: the view sends the request. One a frame.
+    pub fn library_wanted(&mut self) -> Option<(u16, u16)> {
+        let next = self
+            .map
+            .devices
+            .iter()
+            .filter(|d| channels_in(&self.map, &self.profiles, &d.name).is_none())
+            .filter_map(|d| self.library_key(d))
+            .find(|k| !self.library.contains_key(k))?;
+        self.library.insert(next, Library::Asked);
+        Some(next)
+    }
+
+    /// Takes in the box's answer to `GET /api/devices/library?vendor=&product=`
+    /// for a device of the map.
+    pub fn library_of_answer(&mut self, key: (u16, u16), status: u16, body: &str) {
+        let j: serde_json::Value = serde_json::from_str(body).unwrap_or(serde_json::Value::Null);
+        let text = j["matches"][0]["profile_text"]
+            .as_str()
+            .filter(|_| (200..300).contains(&status));
+        self.library.insert(
+            key,
+            text.map_or(Library::Unknown, |t| Library::Known(t.to_string())),
+        );
     }
 
     /// Opens the picker on `device`.

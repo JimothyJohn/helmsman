@@ -1756,13 +1756,16 @@ and MCP (`POST /mcp`, below) (`api/`; contract in `tests/api.rs`). Endpoints are
   policy (below). A project deploy (`projects`, below) is an apply of
   the project's build, through the same path, by an engineer's session.
 - **The scan never waits on it.** The scheduler publishes a view (signal
-  values, module status and stats, `%Q`) at most every 100 ms with a
-  `try_lock`, dropping it if a reader holds the slot; the API reads only
+  values, module status and stats, `%Q`) every 100 ms on a fixed grid
+  with a `try_lock`, retried on the next scan if a reader holds the slot; the API reads only
   that, the catalog fixed at startup, the trace taps, and the snapshot
   store (its own SQLite connection, on API threads only). While the API
   runs the scan loop wakes at least every 100 ms to publish.
 - **Bounded.** Hand-rolled on `std::net` (no new crates; `serde_json`, already
-  in the workspace, for JSON): one request per connection, 32 at once (503
+  in the workspace, for JSON): one request per connection unless the client sends
+  `Connection: keep-alive` (then up to 100, 10 s idle; waiting connections do not
+  count toward the cap, but at most as many as the cap wait, so up to twice
+  the cap in threads, and one that sends its next request is not checked again), 32 at once (503
   beyond), 8 event streams, 16 KiB head, 64 headers, 1 MiB body,
   `Content-Length` only, 5 s for the whole request however slowly it
   arrives, 2 s for any write before a client is dropped, 10 min for an
@@ -1888,7 +1891,37 @@ and `api/approve.rs` (the apply path); contracts in `tests/policy.rs` and
   another map or calendar runs against its own (`replay::propose_change`):
   a signal the recording lacks is missing there, its readers held, and
   the evidence's `reload` says which (`unrecorded`, `complete`, `note`).
-  The ids hash the map and calendar, so evidence binds to them too. An apply that
+  The ids hash the map and calendar, so evidence binds to them too.
+  `POST /api/projects/{p}/replay` takes an empty body or an object with
+  `io_map` (a map text replayed in place of the project's stored `io.map`
+  for that one replay, held to what a stored file may be, never stored)
+  and `replay`; anything else is 400, text a stored file may not hold 422,
+  and a proposal's or rollback's replay refuses an `io_map` (400). Its 201
+  gives `io_map_sha256`, the SHA-256 of the map text replayed (the given
+  one, else the project's own; `null`: it has none), and the audit line
+  of a replay on a given map carries that hash, never the text.
+  With a given map (a Skipper's) the replay runs the program on
+  stand-ins (`replay::replay_standing_in`): a real input a module reads
+  that the box has no recording of (absent, another type or role, never
+  answered, a `sim` on the box, or forced while recorded: `Recorder`
+  keeps when a force held a channel, in preallocated slots, so the scan
+  allocates and waits for nothing) is read as FALSE, 0 or the type's zero
+  for the whole replay, so the module runs. The 201 lists them
+  (`stand_ins`), the inputs fed from the recording (`recorded_inputs`)
+  and whether every module had a real scan (`every_module_ran`). A replay
+  with stand-ins is kept as such (`Evidence::stand_ins`) and is never
+  evidence: a deploy, apply or rollback citing it is refused (428), even
+  though its content id is the same as a replay without them.
+  A deploy to a Skipper (`box_projects.rs`) fixes what it sends when it
+  starts: the program, the map made from the Skipper's list, and that list
+  (`Frozen`). Every check, replay and map step carries the deploy's
+  number, and an answer of another deploy, or one already taken, drives
+  nothing. It always replays, on that map, and goes on only when the
+  201's `io_map_sha256` is that map's SHA-256, the replay says what ran
+  and on what, every module ran and none faulted. An edit or save of the
+  project before the Skipper has the map, another project, a start over
+  or a changed Skipper list ends it at once; once the map is saved the
+  replayed program goes. An apply that
   needs one names it (`"replay": N`) and is refused (428) unless its base
   is exactly what runs and its content exactly the target, over at least
   `min-replay`: an old replay, or one of other content, never counts.
@@ -2461,7 +2494,7 @@ in `relay_usage`; the box treats it as a label.
   fails (`relay_error`, the model API's `error`, a stream that ends without
   `relay_usage`, malformed events, a timeout) is discarded whole and none
   of its tools run; `refusal` runs nothing; a `max_tokens` turn's tool
-  calls are answered unrun. Retryable failures are retried (2 s doubling,
+  calls are answered unrun. Retryable failures are retried (2 s doubling, 0.4 s first when the request never reached the relay,
   jittered). Budgets per message: 24 model turns, 200k output tokens, 16
   tool calls per turn, 15 minutes; a spent budget leaves the tool results
   last, so the next message continues.

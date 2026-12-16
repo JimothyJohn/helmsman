@@ -93,13 +93,18 @@ pub struct Share {
     pub ty: Ty,
     /// `TABLE:ADDR[:FMT]` as written: `hr:0`, `coil:3`, `ir:4:f32`.
     pub address: String,
+    /// What follows the address, as written: `locked`, `unit=g`,
+    /// `min=50` (the Skipper reads them; a box keeps them).
+    pub options: Vec<String>,
 }
 
 /// The formats a share's register may have, as a modbus-tcp point's do.
 const SHARE_FMTS: [&str; 8] = ["u16", "i16", "u32", "u32sw", "i32", "i32sw", "f32", "f32sw"];
 
-/// `share NAME TYPE TABLE:ADDR[:FMT]`, kept as written.
-fn share_line(name: &str, t: &str, address: &str, out: &mut MapFile) -> Result<(), String> {
+/// `share NAME TYPE TABLE:ADDR[:FMT] [locked] [unit=.. min=.. ..]`, kept
+/// as written. The Skipper judges the options' values; here only their
+/// words are known.
+fn share_line(name: &str, t: &str, address: &str, options: &[&str], out: &mut MapFile) -> Result<(), String> {
     if !is_ident(name) {
         return Err(format!("share name {name:?}: an identifier"));
     }
@@ -108,10 +113,22 @@ fn share_line(name: &str, t: &str, address: &str, out: &mut MapFile) -> Result<(
     if out.shares.iter().any(|s| s.name.eq_ignore_ascii_case(name)) {
         return Err(format!("{name}: shared twice"));
     }
+    for word in options {
+        let known = *word == "locked"
+            || word
+                .split_once('=')
+                .is_some_and(|(k, _)| matches!(k, "unit" | "min" | "max" | "warn" | "alarm" | "decimals"));
+        if !known {
+            return Err(format!(
+                "share: want share NAME TYPE TABLE:ADDR[:FMT] and after it only locked, unit=, min=, max=, warn=, alarm= or decimals=; {name} has {word:?}"
+            ));
+        }
+    }
     out.shares.push(Share {
         name: name.into(),
         ty,
         address: address.into(),
+        options: options.iter().map(|w| (*w).to_string()).collect(),
     });
     Ok(())
 }
@@ -400,7 +417,7 @@ fn declaration(words: &[&str], out: &mut MapFile) -> Result<(), String> {
             });
             Ok(())
         }
-        ["share", name, t, address] => share_line(name, t, address, out),
+        ["share", name, t, address, options @ ..] => share_line(name, t, address, options, out),
         [dir @ ("in" | "out"), name, t, SIM, rest @ ..] => sim_point(dir, name, t, rest, out),
         [dir @ ("in" | "out"), name, t, device, point, rest @ ..] => {
             let dir = if *dir == "in" { Dir::In } else { Dir::Out };
@@ -631,7 +648,11 @@ pub fn render(file: &MapFile) -> String {
             Ty::Int => "int",
             Ty::Real => "real",
         };
-        let _ = writeln!(s, "share {} {ty} {}", sh.name, sh.address);
+        let _ = write!(s, "share {} {ty} {}", sh.name, sh.address);
+        for word in &sh.options {
+            let _ = write!(s, " {word}");
+        }
+        s.push('\n');
     }
     s
 }

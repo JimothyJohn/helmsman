@@ -18,6 +18,7 @@ use helmsman_nodecore::ioplan;
 use helmsman_nodecore::outputs::Outputs;
 use helmsman_nodecore::sequence::{Sequence, Ticket};
 use helmsman_nodecore::settings::Settings;
+use helmsman_nodecore::writelog::WriteLog;
 use helmsman_nodecore::zeros::Zeros;
 
 /// Bytes of the process image the I/O tasks move each way: the map's bool
@@ -176,14 +177,12 @@ pub struct Live {
     pub stop_names: Vec<(Ticket, Option<String>)>,
     /// A deploy's checker lines, for its reply.
     pub refused: Vec<(Ticket, Vec<String>)>,
-    /// A write failed in this boot and left flash holding a record other
-    /// than the one before it, and flash does not hold the loaded program
-    /// on the list it runs on: a list save would pair a list with a
-    /// program nobody ran with it, so it is refused until the restart.
-    pub diverged: bool,
-    /// The last list save was refused by that guard after it stopped the
-    /// program (its reply says so).
-    pub list_refused: bool,
+    /// The list text stored when this boot loaded its list: the list every
+    /// program loaded until the next restart runs with. A list save needs
+    /// flash to hold the loaded program on it.
+    pub boot_list: String,
+    /// This boot could not compile the stored program, so none is loaded.
+    pub boot_uncompiled: bool,
     /// The zeros' way to the devices.
     pub zeros: Zeros,
     /// The reply of the request being saved went out.
@@ -197,6 +196,8 @@ pub struct Live {
     pub check: helmsman_nodecore::check::Check,
     /// Wall clock minus uptime in ms, set by `PUT /api/time`; RAM only.
     pub clock_offset_ms: Option<u64>,
+    /// Who tried to change a shared value over Modbus TCP, since boot.
+    pub writes: WriteLog,
 }
 
 impl Default for Live {
@@ -215,8 +216,8 @@ impl Default for Live {
             jobs: Vec::new(),
             stop_names: Vec::new(),
             refused: Vec::new(),
-            diverged: false,
-            list_refused: false,
+            boot_list: String::new(),
+            boot_uncompiled: false,
             zeros: Zeros::new(&[]),
             flushed: false,
             map_error: None,
@@ -225,6 +226,7 @@ impl Default for Live {
             fw: FwLive::default(),
             check: helmsman_nodecore::check::Check::default(),
             clock_offset_ms: None,
+            writes: WriteLog::new(),
         }
     }
 }

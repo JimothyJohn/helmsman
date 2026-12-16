@@ -17,10 +17,12 @@ use helmsman_nodecore::api;
 use helmsman_nodecore::check::Check;
 use helmsman_nodecore::http::{self, Read as HttpRead, Response};
 use helmsman_nodecore::ioplan;
+use helmsman_nodecore::modbus_server::ShareWrite;
 use helmsman_nodecore::program::Found;
 use helmsman_nodecore::router::{self, Control, Effect, Outcome};
 use helmsman_nodecore::runstate::Why;
 use helmsman_nodecore::sequence::{Answer, Ask, Refused, Save, Sequence, Ticket};
+use helmsman_nodecore::writelog::Attempt;
 use helmsman_nodecore::zeros::Took;
 
 use crate::node::{Boot, Job, Live, LogEntry, Mode, Sim, Step, lock, view};
@@ -117,6 +119,10 @@ fn serve(sim: &Arc<Sim>, boot: &Arc<Boot>, mut stream: TcpStream) {
     if !boot.is_alive() {
         return;
     }
+    let peer = match stream.peer_addr() {
+        Ok(std::net::SocketAddr::V4(a)) => Some(a.ip().octets()),
+        _ => None,
+    };
     match router::handle(&request, &view(boot), &boot.settings) {
         Outcome::Reply(r) => {
             let segments = request.segments();
@@ -148,7 +154,7 @@ fn serve(sim: &Arc<Sim>, boot: &Arc<Boot>, mut stream: TcpStream) {
             events(boot, &mut stream);
         }
         Outcome::Effect(effect) => {
-            let Some(reply) = perform(sim, boot, effect) else {
+            let Some(reply) = perform(sim, boot, effect, peer) else {
                 return;
             };
             if !send(boot, &mut stream, &reply) {
@@ -299,25 +305,6 @@ fn take_seen(boot: &Boot, ask: Ask, job: Option<Job>, gate: &Gate) -> Taken<(Tic
     boot.with(|live| take_locked(live, ask, job, now, gate))
 }
 
-/// server.rs:184-196. `None`: refused, as the stored list differs from
-/// what runs.
-fn take_list(boot: &Boot, job: Job, gate: &Gate) -> Option<Taken<Ticket>> {
-    let now = boot.node_ms();
-    boot.with(|live| {
-        if live.diverged {
-            return None;
-        }
-        live.list_refused = false;
-        Some(
-            match take_locked(live, Ask::Save(Save::Map), Some(job), now, gate) {
-                Taken::Yes((t, ..)) => Taken::Yes(t),
-                Taken::No(r) => Taken::No(r),
-                Taken::Dropped => Taken::Dropped,
-            },
-        )
-    })
-}
-
 /// server.rs:198-215. The step machine is asked on a copy first, so the
 /// test tool's fault is taken only for a request it takes; a dropped one
 /// is never asked for real.
@@ -394,10 +381,23 @@ fn store_read<R>(sim: &Sim, boot: &Boot, f: impl FnOnce(&crate::flash::Flash) ->
     Some(f(&lock(&sim.flash)))
 }
 
+/// Commits a write to a shared value, if it was approved, and lists the
+/// attempt in the write log either way.
+fn write_share(boot: &Arc<Boot>, peer: Option<[u8; 4]>, attempt: Attempt, write: Option<ShareWrite>) {
+    let at = boot.uptime_ms();
+    boot.with(|live| {
+        if let Some(w) = write {
+            let shares = live.shares.clone();
+            live.out.bank.apply(&shares, &[w]);
+        }
+        live.writes.push(at, peer, attempt);
+    });
+}
+
 /// Carries an effect out (server.rs:247-318); the reply, or `None` for a
 /// request the test tool drops (closed unanswered, not carried out) or one
 /// the node went down under.
-fn perform(sim: &Arc<Sim>, boot: &Arc<Boot>, effect: Effect) -> Option<Response> {
+fn perform(sim: &Arc<Sim>, boot: &Arc<Boot>, effect: Effect, peer: Option<[u8; 4]>) -> Option<Response> {
     let gate = match &effect {
         Effect::Deploy { .. } | Effect::DeployMap { .. } => Gate::new(sim, Step::Deploy, |_| true),
         Effect::Control { .. } => Gate::new(sim, Step::Control, |_| true),
@@ -479,6 +479,21 @@ fn perform(sim: &Arc<Sim>, boot: &Arc<Boot>, effect: Effect) -> Option<Response>
             boot.with(|live| live.clock_offset_ms = Some(unix_ms.saturating_sub(up)));
             router::time_set(unix_ms)
         }
+        // The stand-in serves no Modbus: its log holds the writes that
+        // came over this API.
+        Effect::ReadWrites { page } => {
+            let (log, shares, offset) =
+                boot.with(|live| (live.writes.clone(), live.shares.clone(), live.clock_offset_ms));
+            router::writes(&log, &shares, boot.uptime_ms(), offset, page)
+        }
+        Effect::WriteShare {
+            attempt,
+            write,
+            reply,
+        } => {
+            write_share(boot, peer, attempt, write);
+            reply
+        }
         Effect::SaveIoMap { text, page } => save_io_map(sim, boot, &text, page, &gate)?,
     };
     if let Some((ms, since)) = gate.delay() {
@@ -487,13 +502,42 @@ fn perform(sim: &Arc<Sim>, boot: &Arc<Boot>, effect: Effect) -> Option<Response>
     boot.is_alive().then_some(reply)
 }
 
+/// Whether flash holds the loaded program on the list this boot runs on.
+fn list_save_allowed(sim: &Sim, boot: &Boot) -> Option<bool> {
+    store_read(sim, boot, |f| {
+        boot.with(|live| {
+            let loaded = (!live.module.source.trim().is_empty())
+                .then_some((live.module.name.as_str(), live.module.source.as_str()));
+            helmsman_nodecore::program::list_save_ok(
+                f.program(),
+                loaded,
+                &live.boot_list,
+                live.map_error.is_some() || live.boot_uncompiled,
+            )
+        })
+    })
+}
+
+/// [`list_save_allowed`] before the request is taken, which answers at
+/// once: with the store held the check is left to the write, which refuses
+/// the same way. (The firmware answers busy here; the stand-in's hold also
+/// stands for a write waiting on the store, which the existing hold tests
+/// need taken.)
+fn list_save_allowed_now(sim: &Sim, boot: &Boot) -> Option<bool> {
+    if sim.store_held() {
+        return Some(true);
+    }
+    list_save_allowed(sim, boot)
+}
+
 /// server.rs:320-367.
 fn save_io_map(sim: &Sim, boot: &Boot, text: &str, page: bool, gate: &Gate) -> Option<Response> {
-    let Some(taken) = take_list(boot, Job::Map(text.to_string()), gate) else {
+    if !list_save_allowed_now(sim, boot)? {
         let bad = store_read(sim, boot, |f| matches!(f.found(), Found::Bad))?;
-        let why = if bad { UNREADABLE_LIST } else { DIVERGED_LIST };
+        let why = if bad { UNREADABLE_LIST } else { NOT_LOADED_LIST };
         return Some(router::io_map_not_saved(page, &view(boot), &boot.settings, why));
-    };
+    }
+    let taken = take(boot, Ask::Save(Save::Map), Some(Job::Map(text.to_string())), gate);
     let t = match taken {
         Taken::Yes(t) => t,
         Taken::Dropped => return None,
@@ -511,11 +555,10 @@ fn save_io_map(sim: &Sim, boot: &Boot, text: &str, page: bool, gate: &Gate) -> O
         Some(Answer::Restarting) => router::io_map_saved(page, true),
         Some(Answer::NotSaved { .. }) => {
             let landed = store_read(sim, boot, |f| f.program().is_some_and(|p| p.map == text))?;
-            let refused = boot.with(|live| std::mem::take(&mut live.list_refused));
-            let why = if refused {
-                DIVERGED_LIST_STOPPED
-            } else if landed {
+            let why = if landed {
                 LIST_LANDED
+            } else if !list_save_allowed(sim, boot)? {
+                NOT_LOADED_LIST_STOPPED
             } else if unreadable(boot) {
                 UNREADABLE_LIST
             } else {
@@ -639,8 +682,8 @@ fn unreadable(boot: &Boot) -> bool {
 // server.rs:488-493, the firmware's texts.
 const DEPLOY_MAP_LANDED: &str = "the node could not confirm that the program and the list were written to flash, but they are there now; it did not restart onto them. The program that was loaded before, if any, is loaded again, stopped, and the new program and list load at the node's next restart. A program deployed before then is stored with the list the node runs on now, which replaces them";
 const LIST_LANDED: &str = "the node could not confirm that the list was written to flash, but it is there now; it did not restart onto it. The program is stopped, on the list it had until the node restarts, and the new list loads at the next restart. A program deployed before then is stored with the list the node runs on now, which replaces the new one";
-const DIVERGED_LIST: &str = "the list was not saved and nothing was changed: what is stored on this node differs from what it runs, since an earlier save could not be confirmed. Restart the node to load what is stored, then save the list again";
-const DIVERGED_LIST_STOPPED: &str = "the list was not saved and the program is stopped: what is stored on this node differs from what it runs, since an earlier save could not be confirmed. Restart the node to load what is stored, then save the list again";
+const NOT_LOADED_LIST: &str = "the list was not saved and nothing was changed: the stored program is not the one this node is running, since a deploy did not fit or a save could not be confirmed. Deploy a program that fits, or restart the node, then save the list again";
+const NOT_LOADED_LIST_STOPPED: &str = "the list was not saved and the program is stopped: the stored program is not the one this node is running, since a deploy did not fit or a save could not be confirmed. Deploy a program that fits, or restart the node, then save the list again";
 const UNREADABLE_SETTINGS: &str = "the program stored on this node cannot be read, so the settings were not saved and nothing was changed. Deploy a program to repair the store, then save the settings again";
 const UNREADABLE_LIST: &str = "the program stored on this node cannot be read, so the list was not saved and nothing was changed. Deploy a program with this list to repair the store";
 

@@ -181,6 +181,8 @@ pub struct BoxView {
     pub node_token: bool,
     /// The page watches a node by address (`?box=`): Deploy sends there.
     pub watches_node: bool,
+    /// The Monitor's controls over the watched Skipper's shared values.
+    pub hmi: crate::hmi::Hmi,
     /// The Agent's last answer was written and has not been deployed: the
     /// Agent tab's Deploy pulses.
     pub(crate) agent_pending: bool,
@@ -226,6 +228,24 @@ pub fn is_engineer(s: Option<&Session>) -> Result<(), String> {
             s.label()
         )),
     }
+}
+
+/// The Skipper's map as a project's first io.map takes it: its real devices
+/// and their points, not the simulated placeholders (`device sim`, its
+/// points and their comment).
+fn without_sim(map: &str) -> String {
+    let mut out = String::new();
+    for l in map.lines() {
+        let one = helmsman_project::iomap::skim(l.split('#').next().unwrap_or(""));
+        let sim = one.devices.first().is_some_and(|d| d.name == "sim")
+            || one.signals.first().is_some_and(|p| p.device == "sim")
+            || l.trim() == crate::placeholders::HEADER;
+        if !sim {
+            out.push_str(l);
+            out.push('\n');
+        }
+    }
+    out
 }
 
 impl BoxView {
@@ -287,6 +307,7 @@ impl BoxView {
     fn put_back(&mut self, d: crate::desk::Desk, keep_here: bool) {
         if !keep_here || self.instruct.draft.is_empty() {
             self.instruct.draft.clone_from(&d.agent);
+            self.instruct.dictation.settle();
         }
         let has_conversation = !self.agent.turns.is_empty() || self.instruct.outcome.is_some();
         let keep_conversation = keep_here && has_conversation;
@@ -483,6 +504,7 @@ impl BoxView {
             psent: Vec::new(),
             node_token: false,
             watches_node: false,
+            hmi: crate::hmi::Hmi::default(),
             clock: crate::skipper_clock::SkipperClock::default(),
             agent_pending: false,
             fresh: None,
@@ -535,6 +557,10 @@ impl BoxView {
         for r in self.clock.step(now, self.watches_node) {
             self.projects.enqueue(r);
         }
+        let controls = self.watches_node && self.state.monitor();
+        for r in self.hmi.step(now, controls) {
+            self.projects.enqueue(r);
+        }
         self.on_box.step(self.session.as_ref());
         for m in msgs {
             self.state.apply(m, now);
@@ -557,6 +583,7 @@ impl BoxView {
                     self.projects.scanned(found);
                 }
                 PCall::Library => self.devices_ui.library_answer(a.status, &a.body),
+                PCall::LibraryOf(v, p) => self.devices_ui.library_of_answer((v, p), a.status, &a.body),
                 PCall::Wired(wired) => self.devices_ui.wired_answer(&wired, a.status, &a.body),
                 PCall::Wiring(device) => self.devices_ui.wiring_answer(&device, a.status, &a.body),
                 PCall::FindWired => {
@@ -577,6 +604,7 @@ impl BoxView {
                         .node_info(&a, now, crate::sim_projects::wall_ms(), self.node_token);
                 }
                 PCall::SetTime => self.clock.time_set(&a),
+                call @ (PCall::Registers | PCall::Register(_)) => self.hmi.answer(&call, &a, now),
                 PCall::NodeSource(m, seq) => self.run_read_got(&m, seq, a.status, &a.body),
                 PCall::NodeMap(op) => self.devices_ui.node_map.answer(op, a.status, &a.body),
                 PCall::DesignProject(name) => self.design_project_answer(&name, &a),
@@ -768,6 +796,9 @@ impl BoxView {
         self.deploy_after_save();
         self.design_settle(ctx);
         self.watch(now);
+        if let Some(why) = self.instruct.dictation.tick(ctx) {
+            self.log.error(now, why);
+        }
     }
 
     #[cfg(target_arch = "wasm32")]
@@ -894,19 +925,12 @@ impl BoxView {
                 .projects
                 .for_skipper()
                 .unwrap_or_else(|| crate::skipper_map::for_skipper(None, n, &|_| None, &|_| None));
-            // The same point under the project's other name: the program
-            // must use the Skipper's (Nick, 2026-11-24: the Agent kept a
-            // 40-character name for the MDrive's `enabled`).
-            let same: Vec<String> = made
-                .same
-                .iter()
-                .map(|(p, sp)| format!("\n- {}.", crate::skipper_map::same_words(p, sp)))
-                .collect();
             // What the project's I/O list has that cannot go to this
             // Skipper: the program must not be moved onto the Skipper's
-            // points to get round it.
-            let same = if made.refused.is_empty() {
-                same.concat()
+            // points to get round it. The project's names are what a
+            // deploy sends, so nothing here asks for the Skipper's.
+            let refused = if made.refused.is_empty() {
+                String::new()
             } else {
                 format!(
                     "\n- The project's I/O list cannot go to this Skipper as it is. {}. Leave the program's names as they are.",
@@ -916,8 +940,9 @@ impl BoxView {
             format!(
                 "The Skipper's I/O list. The program's VAR_INPUTs and VAR_OUTPUTs bind to its `in` and `out` points by name: use these names for what they are. A VAR_INPUT or VAR_OUTPUT with no point here is fine: the page adds a placeholder (`sim`) point for it, set from the I/O tab, so do not write io.map lines for it. A Skipper takes names of at most {} characters: keep every VAR_INPUT and VAR_OUTPUT name that short.{}\n{}",
                 crate::skipper_map::NAME_MAX,
-                same,
-                made.map.trim()
+                refused,
+                // A refused merge is no list: the Skipper's own, as it has it.
+                if made.refused.is_empty() { made.map.trim() } else { n.trim() }
             )
         });
         let env = crate::instruct::Env {
@@ -1135,7 +1160,12 @@ impl BoxView {
                     } else {
                         format!("the answer stopped ({stop})")
                     };
-                    let why = why.unwrap_or(said);
+                    // A limit the box named is said as the page says it, and
+                    // what to do (not the box's own "send another message").
+                    let why = match limit.as_ref().filter(|_| !steps) {
+                        Some(l) => format!("{l} Send the instruction again."),
+                        None => why.unwrap_or(said),
+                    };
                     // A plan's step that ran out of room goes as it does on the
                     // page: split, or tried again by itself, or the plan ends.
                     if cut && steps {
@@ -1167,7 +1197,7 @@ impl BoxView {
                 return;
             }
             Some(End::Stopped) | None => {
-                self.instruct.failed("stopped");
+                self.instruct.failed_keeping_undo("stopped");
                 return;
             }
         };
@@ -1247,6 +1277,37 @@ impl BoxView {
             .map(|c| c.lines().clone());
         if let Some(v) = &mut self.view {
             v.baseline = c.and_then(|c| c.baseline.clone());
+        }
+    }
+
+    /// The names of the open project for the lists that finish a word as it
+    /// is typed ([`crate::complete`]): what its files declare, then the
+    /// box's signals (its I/O map's points).
+    fn project_names(&self, ctx: &egui::Context, chrome: &mut Chrome) {
+        let mut names = crate::complete::names_of_files(
+            ctx,
+            self.projects
+                .open
+                .iter()
+                .flat_map(|o| o.bufs.iter())
+                .filter(|(f, b)| {
+                    b.loaded
+                        && f.to_ascii_lowercase().ends_with(".st")
+                        && !helmsman_project::agent::is_agent_file(f)
+                })
+                .map(|(f, b)| (f.as_str(), b.text.as_str())),
+        );
+        names.extend(self.state.signals.iter().map(|s| {
+            let kind = match (s.dir.as_str(), &s.unit) {
+                ("in", Some(u)) => format!("input, {u}"),
+                ("in", None) => "input".to_string(),
+                (_, Some(u)) => format!("output, {u}"),
+                (_, None) => "output".to_string(),
+            };
+            crate::complete::Name::new(&s.name, kind)
+        }));
+        if *chrome.names != names {
+            chrome.names = std::sync::Arc::new(names);
         }
     }
 
@@ -1602,7 +1663,7 @@ impl BoxView {
         self.agent.stop();
         #[cfg(target_arch = "wasm32")]
         self.chat.abort();
-        self.instruct.failed("stopped");
+        self.instruct.failed_keeping_undo("stopped");
     }
 
     // ---- the design step (`crate::design_step`) ----
@@ -2228,7 +2289,6 @@ impl BoxView {
             // `agent-wait-questions`: a box after `agent-progress-box`).
             card: None,
             menu_open: false,
-            big: None,
             io: None,
             versions: self.versions(),
             deploy: Some(self.agent_deploy()),
@@ -2281,7 +2341,7 @@ impl BoxView {
             Some(Act::Revision(n)) => self.step_to(n),
             Some(Act::Details(n)) => self.show_revision(n),
             Some(a @ (Act::ShowChanges | Act::ApplyChange | Act::DiscardChange)) => self.change_act(a),
-            Some(Act::Answer(_) | Act::Split | Act::OneGo) | None => {}
+            Some(Act::Answer(_)) | None => {}
         }
     }
 
@@ -2501,7 +2561,7 @@ impl BoxView {
     /// `old` renamed to `new` in the open project, saved on the box in
     /// every file with one History entry.
     pub fn rename_everywhere(&mut self, old: &str, new: &str) {
-        let files: crate::scope::Files = self.loaded_files().into_iter().collect();
+        let files: crate::scope::Files = self.rename_files().into_iter().collect();
         let plan = match crate::offers::plan(&files, old, new) {
             Ok(p) => p,
             Err(why) => {
@@ -2637,6 +2697,7 @@ impl BoxView {
     pub fn show(&mut self, ui: &mut egui::Ui, chrome: &mut Chrome) {
         self.tick(&ui.ctx().clone());
         self.agent_marks(chrome);
+        self.project_names(ui.ctx(), chrome);
         editor::show(ui, chrome, self);
         if self.devices_ui.take_import() {
             #[cfg(target_arch = "wasm32")]
@@ -2675,29 +2736,17 @@ impl BoxView {
         self.devices_ui.wire_it_ui(&ui.ctx().clone(), chrome);
         if let Some(crate::devices::DeviceAct::Remove(names)) =
             self.devices_ui.remove_ui(&ui.ctx().clone(), chrome)
-            && let Some(b) = self
-                .projects
-                .open
-                .as_mut()
-                .and_then(|o| o.bufs.get_mut(helmsman_project::IO_MAP))
-                .filter(|b| b.loaded)
         {
-            b.text = crate::device_form::remove_signals(&b.text, &names);
+            self.edit_io_map(|t| crate::device_form::remove_signals(t, &names));
         }
         if self.devices_ui.renaming.is_some() {
-            let files = self.loaded_files();
+            let files = self.rename_files();
             self.devices_ui.plan_rename(&files);
         }
         if let Some(crate::devices::DeviceAct::Delete(name)) =
             self.devices_ui.delete_ui(&ui.ctx().clone(), chrome)
-            && let Some(b) = self
-                .projects
-                .open
-                .as_mut()
-                .and_then(|o| o.bufs.get_mut(helmsman_project::IO_MAP))
-                .filter(|b| b.loaded)
         {
-            b.text = crate::device_form::remove_device(&b.text, &name);
+            self.edit_io_map(|t| crate::device_form::remove_device(t, &name));
         }
         if let Some(crate::devices::DeviceAct::Rename(plan)) =
             self.devices_ui.rename_ui(&ui.ctx().clone(), chrome)
@@ -2892,13 +2941,7 @@ impl BoxView {
             }
             b.text = src;
         }
-        match o.bufs.get_mut(helmsman_project::IO_MAP) {
-            Some(b) if b.loaded => b.text = crate::device_form::apply_map(&b.text, w),
-            Some(_) => {}
-            None => self
-                .projects
-                .new_file_with(helmsman_project::IO_MAP, &crate::device_form::apply_map("", w)),
-        }
+        self.edit_io_map(|t| crate::device_form::apply_map(t, w));
         Ok(())
     }
 
@@ -3002,12 +3045,45 @@ impl BoxView {
     }
 
     fn add_device_line(&mut self, line: &str) {
+        self.edit_io_map(|t| crate::devices::appended(t, line));
+    }
+
+    /// The project's io.map edited by `f`. A project with no io.map starts
+    /// it from the map the Devices tab shows (the Skipper's), with the
+    /// edit applied, so the first edit does not drop what was shown.
+    fn edit_io_map(&mut self, f: impl FnOnce(&str) -> String) {
+        let shown = self
+            .state
+            .io_map
+            .clone()
+            .filter(|_| self.state.io_map_node)
+            .map(|t| without_sim(&t))
+            .unwrap_or_default();
         let Some(o) = &mut self.projects.open else { return };
         match o.bufs.get_mut(helmsman_project::IO_MAP) {
-            Some(b) if b.loaded => b.text = crate::devices::appended(&b.text, line),
+            Some(b) if b.loaded => b.text = f(&b.text),
             Some(_) => {}
-            None => self.projects.new_file_with(helmsman_project::IO_MAP, line),
+            None => {
+                let text = f(&shown);
+                self.projects.start_file(helmsman_project::IO_MAP, &text);
+            }
         }
+    }
+
+    /// The files a rename reads: the loaded ones, and the map the Devices
+    /// tab shows as `io.map` while the project has none of its own.
+    fn rename_files(&self) -> Vec<(String, String)> {
+        let mut files = self.loaded_files();
+        if let Some(shown) = self.state.io_map.as_ref().filter(|_| self.state.io_map_node)
+            && self
+                .projects
+                .open
+                .as_ref()
+                .is_some_and(|o| !o.bufs.contains_key(helmsman_project::IO_MAP))
+        {
+            files.push((helmsman_project::IO_MAP.to_string(), without_sim(shown)));
+        }
+        files
     }
 
     /// Whether the running module may be edited and deployed here: on a
@@ -3344,9 +3420,9 @@ impl BoxView {
             ui.add(
                 egui::Label::new(
                     RichText::new(if self.projects.map_saved {
-                        "The Skipper has the new I/O list and is running its earlier program on it. Fix what this names and deploy again."
+                        "The Skipper has the new I/O list, and its earlier program is stopped on it. Fix what this names and deploy again."
                     } else {
-                        "The Skipper still runs what it ran before. Fix what this names and deploy again."
+                        "Fix what this names and deploy again."
                     })
                     .color(t.fg),
                 )
@@ -3883,6 +3959,19 @@ impl BoxView {
     }
 }
 
+impl BoxView {
+    /// The viewer the diagram pane draws now: the proposed change's while
+    /// one is on show, else the box's program when the page draws it (and
+    /// none when it says it has not run yet, or has nothing to draw).
+    fn find_viewer(&mut self) -> Option<&mut Viewer> {
+        if let Some(sh) = &mut self.shown_change {
+            return Some(&mut sh.viewer);
+        }
+        let draws = self.fresh.is_none() || self.watches_node;
+        self.view.as_mut().filter(|v| v.drawable() && draws)
+    }
+}
+
 impl Workspace for BoxView {
     fn dirty(&self) -> bool {
         self.projects.dirty()
@@ -3941,6 +4030,20 @@ impl Workspace for BoxView {
 
     fn cross_references(&mut self) -> bool {
         self.view.as_mut().is_some_and(Viewer::cross_references)
+    }
+
+    fn find_on_diagram(&mut self) -> bool {
+        self.find_viewer().map(Viewer::open_find).is_some()
+    }
+
+    fn diagram_find_focused(&mut self, ctx: &egui::Context) -> bool {
+        self.find_viewer().is_some_and(|v| v.find_focused(ctx))
+    }
+
+    fn step_diagram_find(&mut self, by: isize) {
+        if let Some(v) = self.find_viewer() {
+            v.step_find(by);
+        }
     }
 
     fn force_picked(&mut self, ctx: &egui::Context) -> bool {
@@ -4515,6 +4618,9 @@ impl Body for BoxView {
         if let Some(wired) = wanted {
             self.projects.wired(&wired);
         }
+        if let Some((vendor, product)) = self.devices_ui.library_wanted() {
+            self.projects.library_of(vendor, product);
+        }
         if let Some((device, query)) = self.devices_ui.wiring_wanted() {
             self.projects.wiring(&device, &query);
         }
@@ -5050,7 +5156,9 @@ impl Body for BoxView {
             let act =
                 crate::change_ui::banner(ui, chrome, refusal.as_deref(), warning.as_deref(), off.as_deref());
             if let Some(sh) = &mut self.shown_change {
+                sh.viewer.find_salt = 1;
                 sh.viewer.canvas(ui, None);
+                chrome.hits.append(&mut sh.viewer.find_hits);
             }
             if let Some(a) = act {
                 self.change_act(a);
@@ -5089,6 +5197,7 @@ impl Body for BoxView {
                 area = ui.available_rect_before_wrap();
                 v.flow = scan.is_some();
                 v.canvas(ui, scan);
+                chrome.hits.append(&mut v.find_hits);
                 reads = v.reads_on_screen();
                 // The force buttons over the Read blocks take the right-click first.
                 v.secondary_on_controls(ui, &reads);

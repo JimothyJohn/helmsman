@@ -2136,31 +2136,33 @@ END_PROGRAM",
         assert!(h.drew("Done: it says why the lamp is on."));
         assert!(!h.has("agent details"), "nothing to look up");
         assert!(h.has("agent back") && h.has("agent forward"));
-        // Nick, 2026-11-23: the clock on the left, the arrows between, all
-        // inside the box's width. Nick, 2026-12-03 (docs/UI.md "Enter for
-        // the instruction, Enter for the answer, Enter for the deployment"):
-        // Deploy went right of Send. Nick, 2026-12-05 ("even having
-        // 2 to me is tacky"): one button at the row's right end; with the
-        // change applied and running, nothing waits, so it is Send.
+        // Nick, 2026-11-23: the arrows and the clock, all inside the box's
+        // width. Nick, 2026-12-03 (docs/UI.md "Enter for the instruction,
+        // Enter for the answer, Enter for the deployment"): Deploy went
+        // right of Send. Nick, 2026-12-05 ("even having 2 to me is
+        // tacky"): one button at the row's right end; with the change
+        // applied and running, nothing waits, so it is Send. Nick,
+        // 2026-12-12 ("so that you don't have 2 right arrows right next to
+        // each other"): the clock after the arrows, before the end button.
         {
             assert!(!h.has("agent deploy"), "the change runs: no arrow beside Send");
-            let [clock, back, forward, send, field] = [
-                "agent versions",
+            let [back, forward, clock, send, field] = [
                 "agent back",
                 "agent forward",
+                "agent versions",
                 "agent send",
                 "agent instruction",
             ]
             .map(|k| h.rect(k));
             assert!(
-                clock.right() <= back.left() + 1.0
-                    && back.right() <= forward.left() + 1.0
-                    && forward.right() <= send.left() + 1.0,
-                "clock, back, forward, send: {clock:?} {back:?} {forward:?} {send:?}"
+                back.right() <= forward.left() + 1.0
+                    && forward.right() <= clock.left() + 1.0
+                    && clock.right() <= send.left() + 1.0,
+                "back, forward, clock, send: {back:?} {forward:?} {clock:?} {send:?}"
             );
             assert!(
-                clock.left() >= field.left() - 1.0 && send.right() <= field.right() + 1.0,
-                "inside the box's width: {clock:?} {send:?} in {field:?}"
+                back.left() >= field.left() - 1.0 && send.right() <= field.right() + 1.0,
+                "inside the box's width: {back:?} {send:?} in {field:?}"
             );
             assert!(
                 (send.right() - field.right()).abs() <= 4.0,
@@ -2207,6 +2209,29 @@ END_PROGRAM",
         h.wait(0.2);
         let main = |h: &Harness| h.app.sim.as_ref().unwrap().proj.files["main.st"].clone();
         assert_eq!(main(&h), new, "held until Apply");
+        // Nick, 2026-12-12: with a change waiting the end button is the
+        // green Deploy arrow, and Forward never sits beside it: the clock
+        // lies between them, all of it inside the box's width.
+        {
+            let [back, forward, clock, deploy, field] = [
+                "agent back",
+                "agent forward",
+                "agent versions",
+                "agent deploy",
+                "agent instruction",
+            ]
+            .map(|k| h.rect(k));
+            assert!(
+                back.right() <= forward.left() + 1.0
+                    && forward.right() <= clock.left() + 1.0
+                    && clock.right() <= deploy.left() + 1.0,
+                "back, forward, clock, deploy: {back:?} {forward:?} {clock:?} {deploy:?}"
+            );
+            assert!(
+                back.left() >= field.left() - 1.0 && (deploy.right() - field.right()).abs() <= 4.0,
+                "inside the box's width, Deploy at its right end: {back:?} {deploy:?} in {field:?}"
+            );
+        }
         h.apply_by_arrow();
         h.wait(0.2);
         assert_eq!(main(&h), newer);
@@ -2659,6 +2684,19 @@ END_PROGRAM",
             h.app.sim.as_mut().unwrap().instruct.outcome = Some(o);
             h.wait(0.2);
             assert!(h.has(key), "{key}");
+            if key == "agent undo" {
+                // Nick, 2026-12-12: Undo, then the clock, then the one
+                // button at the row's right end.
+                let end = ["agent send", "agent deploy", "agent stop"]
+                    .into_iter()
+                    .find(|k| h.has(k))
+                    .expect("one button at the row's end");
+                let [undo, clock, last] = ["agent undo", "agent versions", end].map(|k| h.rect(k));
+                assert!(
+                    undo.right() <= clock.left() + 1.0 && clock.right() <= last.left() + 1.0,
+                    "undo, clock, {end}: {undo:?} {clock:?} {last:?}"
+                );
+            }
             assert!((h.rect("left").right() - left.right()).abs() <= 8.0, "{key}");
             assert!((right.left() - h.rect("right").left()).abs() <= 8.0, "{key}");
         }
@@ -5112,107 +5150,6 @@ mod simulated {
         for name in &signals {
             assert!(v.session.trend.history.changes(name) >= 1, "{name} records");
         }
-    }
-
-    /// A program of `n` BOOL inputs with long names, loaded and running.
-    fn trend_program(n: usize) -> Harness {
-        use std::fmt::Write as _;
-        let mut src = String::from("PROGRAM cell\nVAR_INPUT\n");
-        for k in 0..n {
-            let _ = writeln!(src, "  station_{k}_part_present_sensor : BOOL;");
-        }
-        src.push_str("END_VAR\nEND_PROGRAM\n");
-        let mut h = Harness::new(App::sim());
-        h.wait(0.3);
-        {
-            let s = &mut h.app.sim.as_mut().unwrap().session;
-            assert!(s.load(&src), "{:?}", s.diag_lines());
-            s.set_running(true);
-        }
-        h.wait(0.5);
-        h
-    }
-
-    /// Nick, 2026-11-23: the signal legend is rows, not one crowded row.
-    /// A handful of signals wraps onto more than one row, every button is
-    /// on screen and whole, and nothing scrolls sideways.
-    #[test]
-    fn a_handful_of_trend_signals_wrap_onto_rows_and_all_show() {
-        let h = trend_program(6);
-        let legend = h.rect("trend signals");
-        let tab = h.rect("trend tab");
-        let mut tops = Vec::new();
-        for k in 0..6 {
-            let b = h.rect(&format!("trend signal station_{k}_part_present_sensor"));
-            assert!(b.height() >= 16.0, "button {k} is {} pt high", b.height());
-            assert!(
-                legend.contains_rect(b),
-                "button {k} {b:?} is clipped by the legend {legend:?}"
-            );
-            if !tops.iter().any(|t: &f32| (t - b.top()).abs() < 1.0) {
-                tops.push(b.top());
-            }
-        }
-        assert!(tops.len() > 1, "one row only: {tops:?}");
-        assert!(legend.height() <= tab.height() / 3.0 + 0.5, "within a third");
-        assert!(legend.right() <= tab.right() + 0.5, "no wider than the tab");
-    }
-
-    /// With 40 signals the legend stops at a third of the tab and scrolls
-    /// inside itself: the panel keeps its height, the plot its room, and
-    /// the first button is still where it was. No row widens the panel.
-    #[test]
-    fn many_trend_signals_scroll_in_a_legend_capped_at_a_third() {
-        let mut h = trend_program(40);
-        let legend = h.rect("trend signals");
-        let tab = h.rect("trend tab");
-        let plot = h.rect("trend plot");
-        let panel = tab;
-        assert!(
-            legend.height() <= tab.height() / 3.0 + 0.5,
-            "the legend is {} pt of the tab's {}",
-            legend.height(),
-            tab.height()
-        );
-        assert!(legend.height() > 34.0, "more than one row is shown");
-        assert!(
-            panel.height() <= crate::editor::BOTTOM_H,
-            "the panel grew to {}",
-            panel.height()
-        );
-        assert!(
-            plot.height() >= tab.height() * 0.4,
-            "the plot has {} pt",
-            plot.height()
-        );
-        // Later buttons are scrolled out of the legend's window, not
-        // squeezed in: the last one starts below its bottom.
-        let last = h.rect("trend signal station_39_part_present_sensor");
-        assert!(
-            last.top() >= legend.bottom() - 0.5,
-            "the last button is out of view"
-        );
-        // Wheel over the legend scrolls it, and the panel stays put.
-        h.frame(vec![Event::PointerMoved(legend.center())]);
-        for _ in 0..4 {
-            h.frame(vec![Event::MouseWheel {
-                unit: MouseWheelUnit::Point,
-                delta: Vec2::new(0.0, -400.0),
-                modifiers: Modifiers::NONE,
-                phase: eframe::egui::TouchPhase::Move,
-                source: eframe::egui::MouseWheelSource::Wheel,
-            }]);
-            h.wait(0.3);
-        }
-        let last = h.rect("trend signal station_39_part_present_sensor");
-        let legend = h.rect("trend signals");
-        assert!(
-            last.top() < legend.bottom(),
-            "scrolled into view {last:?} {legend:?}"
-        );
-        assert_eq!(h.rect("trend tab").height(), panel.height(), "the panel held");
-        assert_eq!(h.rect("trend tab").width(), panel.width(), "and its width");
-        assert_eq!(h.rect("trend plot").height(), plot.height(), "so did the plot");
     }
 
     /// Nick, 2026-11-11: a trend signal's colour is the user's to pick. A
@@ -8316,8 +8253,12 @@ mod code_wrap;
 mod design;
 mod device_io;
 mod device_rename;
+mod diagram_find;
 mod diagram_menu;
+mod dictation;
+mod editor_cache;
 mod enter_deploy;
+mod enter_stop;
 mod files_tab;
 mod find_replace;
 mod first_visit;
@@ -8335,6 +8276,7 @@ mod layouts;
 mod make_it_stick;
 mod menu_glyph_centre;
 mod multi_select;
+mod name_complete;
 mod outputs;
 mod proposal;
 mod ribbon;
@@ -8344,6 +8286,8 @@ mod shell;
 mod show_changes;
 mod sim_points;
 mod sim_popup;
+mod sim_trend;
+mod sim_trend_groups;
 mod simulated_device;
 mod skipper_clock;
 mod space_snap;

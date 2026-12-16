@@ -22,8 +22,10 @@
 //! while the box cannot be reached, is drawn grey with "stale" and the
 //! age; no lamp is lit.
 //!
-//! Nothing here writes: a [`Feed`] is read through `&self`, and the only
-//! things a tap changes are which level is shown and the Editor's scope.
+//! The tiles write nothing: a [`Feed`] is read through `&self`, and the
+//! only things a tap on one changes are which level is shown and the
+//! Editor's scope. What a screen may change on a Skipper is the Controls
+//! section's (`hmi.rs`), which asks before it sends.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -569,6 +571,10 @@ pub struct Monitor {
     /// This frame drew `notice`, for the app to take: a frame that
     /// switched screens before or after the Monitor drew gets the window.
     pub notice_drawn: bool,
+    /// The watched Skipper's controls (`hmi.rs`), lent by the app for
+    /// the frame, and whether the page holds the Skipper's token.
+    pub controls: Option<crate::hmi::Hmi>,
+    pub token: bool,
 }
 
 /// "12 s", "3 min", "2 h".
@@ -952,16 +958,33 @@ impl Monitor {
                         // question (Nick, 2026-12-05).
                         if top_level {
                             verdict_at = ui.cursor().top() - start;
+                            // Under Controls, the rows that come and go
+                            // keep their room, so they do not slide.
+                            let room = if health.simulated
+                                || !self.controls.as_ref().is_some_and(crate::hmi::Hmi::any)
+                            {
+                                Vec::new()
+                            } else {
+                                crate::monitor_health::kept_room()
+                            };
                             monitor_view::verdict(
                                 ui,
                                 &health,
+                                &room,
                                 trouble.is_some(),
                                 &mut self.issues_open,
                                 k,
                                 chrome,
                             );
                             ui.add_space(12.0 * k);
-                            monitor_view::cards(ui, &health.cards, k, chrome);
+                            monitor_view::cards(ui, &health.cards, !room.is_empty(), k, chrome);
+                        }
+                        // What someone here may change, over what is
+                        // only watched.
+                        if top_level && let Some(c) = self.controls.as_mut().filter(|c| c.any()) {
+                            monitor_view::heading(ui, "Controls", k);
+                            c.ui(ui, k, chrome, self.token, trouble.as_deref());
+                            ui.add_space(8.0 * k);
                         }
                         // The choice of what to watch leads the outputs (Nick,
                         // 2026-11-26), under the verdict and the cards.

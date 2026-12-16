@@ -259,7 +259,7 @@ const TIP_LIMIT: usize = 110;
 /// tooltip has the fault, who stopped it and, with Scan detail on, the
 /// scan period, counts and load"). It is the box's data, not an
 /// explanation to move to Help.
-const TIP_OFFENDERS: usize = 31;
+const TIP_OFFENDERS: usize = 29;
 
 /// The string literals in `stmt`, as the program sees them: `\n` a
 /// newline, a `\` at a line's end joins the next line.

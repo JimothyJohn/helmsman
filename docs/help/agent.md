@@ -8,6 +8,15 @@ no conversation to read through.
 
 <img src="img/agent-tab.png" alt="The Describe tab: the instruction box and Send." width="300">
 
+You can also say it. In a browser that recognises speech on the device
+itself, a microphone sits at the left of the row under the box. Press it and
+speak: your words are typed into the box as you say them, and a red ring
+shows the microphone is open. Press it again to stop, correct anything it
+misheard, and press **Send** as usual. Nothing is sent by speaking, and no
+audio leaves your device. The first press may download the browser's speech
+pack once. Browsers that would send your voice elsewhere to be recognised
+get no microphone button.
+
 The lower half of the tab is the answer. While it works it shows one
 line, how long the instruction has been running and the most it should take
 (up to 30 seconds for a short file, a few minutes for a long one or for
@@ -59,6 +68,14 @@ or output another way ("green lamp" for `GreenLamp`, or `StratPB` for
 `StartPB`), the area says so with a button that puts the declared name
 in. None of this is sent anywhere.
 
+As you type a name, the box offers the names of your project that contain
+what you have typed, anywhere in them, in a list over the cursor: the
+inputs, the outputs, the variables and the blocks, each with what it is.
+<kbd>Tab</kbd> puts the highlighted one in place of the word (so does a
+click on a name), <kbd>Up</kbd> and <kbd>Down</kbd> choose, and
+<kbd>Esc</kbd> closes the list. <kbd>Enter</kbd> keeps its meaning: it
+sends, and the list closes.
+
 On a box nothing runs until you deploy it, as with any edit of your own.
 In the simulation the changed program runs at once.
 
@@ -88,7 +105,9 @@ Apply under the change. <kbd>Enter</kbd> with nothing typed does what the
 arrow does, so a change takes three presses of one key: <kbd>Enter</kbd>
 sends the instruction, <kbd>Enter</kbd> takes the first answer when
 Helmsman asks a question, and <kbd>Enter</kbd> applies and deploys.
-In the simulation the program runs at once. On a box the press opens
+In the simulation the program runs at once. With nothing to send, answer
+or deploy, <kbd>Enter</kbd> in the simulation stops the program, as the
+Stop button does. On a box the press opens
 **What changes on the machine**, and one more <kbd>Enter</kbd> there, or
 its Deploy button, sends it; <kbd>Esc</kbd> cancels and sends nothing.
 A key that is held down never deploys, and neither does the press that
@@ -207,7 +226,7 @@ upload or a restore shows the same window with what it has. **Restore
 this version** puts the project's files back as they were then, saved as
 a new version; Escape or **Close** leaves the window.
 
-The clock beside the arrows turns the answer area into the list of the
+The clock after the arrows turns the answer area into the list of the
 project's versions, newest first, with a box to search what each one
 says. A click runs a version, as the arrows do; the clock again brings
 the answer back.

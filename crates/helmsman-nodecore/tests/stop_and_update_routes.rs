@@ -163,28 +163,57 @@ fn run_and_restart_still_need_the_name_of_what_is_loaded() {
     }
 }
 
+/// docs/EDGE.md, "A write over the Skipper's own API" (Nick, 2026-12-13:
+/// Stop open, Run guarded): a Stop needs no token. No token, a wrong one,
+/// one in the wrong scheme, and a node that has none set all stop what is
+/// loaded, by any name. Run and Restart still take the token. This
+/// replaces `a_stop_needs_the_token_whatever_its_name_and_whatever_is_loaded`,
+/// which pinned the rule before that decision.
 #[test]
-fn a_stop_needs_the_token_whatever_its_name_and_whatever_is_loaded() {
+fn a_stop_needs_no_token_whatever_its_name_and_whatever_is_loaded() {
+    let auths = [
+        "",
+        "Authorization: Bearer tok2\r\n",
+        "Authorization: tok\r\n",
+        "Authorization: Basic tok\r\n",
+        TOKEN,
+    ];
     for v in [view(Some(State::Running)), view(None)] {
         for name in ["press", "another"] {
             let path = format!("/api/modules/{name}/stop");
-            for auth in ["", "Authorization: Bearer tok2\r\n", "Authorization: tok\r\n"] {
-                let got = handle(&post(&path, auth, ""), &v, &node());
-                assert_eq!(status(&got), 401, "{name}, {auth:?}");
-            }
-            let fresh = Settings::default();
-            for auth in ["", TOKEN] {
-                let got = handle(&post(&path, auth, ""), &v, &fresh);
-                assert_eq!(status(&got), 403, "no token on the node: {auth:?}");
+            for settings in [node(), Settings::default()] {
+                for auth in auths {
+                    let got = handle(&post(&path, auth, ""), &v, &settings);
+                    let stop = matches!(
+                        got,
+                        Outcome::Effect(Effect::Control {
+                            action: Control::Stop,
+                            ..
+                        })
+                    );
+                    assert!(
+                        stop,
+                        "{name}, {auth:?}, token set {}: {got:?}",
+                        !settings.token.is_empty()
+                    );
+                }
             }
         }
         for word in ["Stop", "stopp", "halt"] {
             let path = format!("/api/modules/press/{word}");
-            assert_eq!(
-                status(&handle(&post(&path, TOKEN, ""), &v, &node())),
-                404,
-                "{word}"
-            );
+            assert_eq!(status(&handle(&post(&path, "", ""), &v, &node())), 404, "{word}");
+        }
+    }
+    let v = view(Some(State::Stopped));
+    for word in ["run", "restart"] {
+        let path = format!("/api/modules/press/{word}");
+        for auth in &auths[..4] {
+            let got = handle(&post(&path, auth, ""), &v, &node());
+            assert_eq!(status(&got), 401, "{word}, {auth:?}");
+        }
+        for auth in ["", TOKEN] {
+            let got = handle(&post(&path, auth, ""), &v, &Settings::default());
+            assert_eq!(status(&got), 403, "{word}, no token on the node: {auth:?}");
         }
     }
 }

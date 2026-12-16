@@ -84,6 +84,82 @@ it has no row above and no journey: the box's side of it is the rows it
 uses (`deploy`, `health`, `history`, `projects`). The canvas's own tests
 walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
 
+- **Find a name on the diagram** (Nick, 2026-12-14; the playground and the
+  box's page both). Ctrl F (Cmd F on a Mac) with the pointer over the
+  diagram and no text field holding the keyboard, or the magnifier left of
+  the diagram's corner controls, opens a find box over the diagram's top
+  right; in the Code tab's editor, in the Describe box, with the pointer on
+  the code or off the page, Ctrl F is the code's Find as before, and in the
+  diagram's find box it keeps the keyboard there. It looks for names only: a
+  variable, an input, an output or a function block instance, in any case and
+  anywhere in the name; a block's type, a literal and a comment never match,
+  and neither does a name inside a function block's own diagram (only the
+  diagram on screen is searched). "ab" switches to whole words (off to
+  begin with). The box says "N of M", or "No matches" with nothing moved;
+  under it a short list of the matches, each with its kind (input, output,
+  variable, block instance), in program order. Typing a query, Enter or
+  Shift Enter (next, previous, wrapping), the arrow buttons and a click on a
+  row make a match current: its view glides until it is in frame (never
+  closer than the zoom it had), it is picked and lit exactly as a click on
+  that block lights it (what drives it and what it feeds; the rest dimmed),
+  and the other matches are outlined faintly. Esc, or the close button,
+  shuts the box and leaves the current match picked. Tab reaches the
+  magnifier and every control of the box, and Enter or Space presses it;
+  Enter in the box steps and never presses a row or button the mouse last
+  clicked. The box stays on the diagram and the panels keep their width.
+  Tests: helmsman-canvas `ui_tests/diagram_find.rs` (the routing of Ctrl F,
+  the magnifier, what matches, the count and the steps, the pick and its
+  light against a click, the framing, the marks, Esc, the list rows, the
+  keyboard path to each control, the panels' width, and the box's page) and
+  `ui_tests/multi_select.rs` (`escape_belongs_to_a_menu_or_the_find_box_first`).
+- **Names as you type** (Nick, 2026-12-13). Describe tab: click the box
+  and type two or more letters of a name in the project (`he` for
+  `heater`, `lim` for `heat_limit`): a list of the names that hold those
+  letters anywhere, in any case, opens above the caret and follows it as
+  you type (up to 8 rows, the exact name first, then the ones that start
+  with it). Up and Down move the highlight, Tab or a click on a row puts
+  the highlighted name in place of the typed word with the caret after
+  it, Esc closes the list and the box keeps the keyboard. Enter keeps its
+  meaning (send, answer, deploy) and closes the list for that word.
+  The list opens only while typing: moving the caret with the arrow keys
+  or a click opens none, and none opens when the character after the
+  caret is part of a name, or in an editor that is read-only. The Code
+  tab's editor does the same with its list below the caret; there Enter
+  is a newline and Tab indents while no list is open. A name taken in the
+  editor is an edit like any typed one. Neither list widens a side panel.
+
+- **The playground's trend folds its signals by device, as the box's
+  does** (Nick, 2026-12-14: "I want them to be collapsed so they don't
+  take up so much room"). The simulation's Trend (`tab:trend`, the
+  bottom panel): above the lanes, after the "Signals" heading, the
+  program's inputs and outputs start folded into one button a group
+  (`trend group <device>`, the device lowercased): one per device of the
+  project's io.map with a point of the program on it, in io.map's
+  device order, then Simulated (no line, the box's own channels, the
+  screen, `sim`), then Other (another module's output). A device with
+  no point of the program has no button. A button reads `▸ zeta 2`, and
+  `(n on)` after the count when n of its signals are pinned (`▾` while
+  open). A click opens the group and shows its signals as chips (`pin
+  <name>`), and only its own; a click on a chip pins it to the trend or
+  takes it off, at most six, the engineer's own pins kept at the cap; a
+  second click on the button folds it again and leaves the lanes. A
+  point assigned to a device's channel leaves Simulated for that
+  device's group. Folded, a 40-signal program's picker is one row. The
+  picker never takes more than a third of the panel, open or folded, as
+  the old row of chips did (decided 2026-12-14: Nick asked for less
+  room). With a group open, the row of device buttons is its first row;
+  the signals that do not fit in the whole rows left are reached by
+  scrolling the picker (`trend signals`), and a chip is never cut. The
+  panel and the side panels keep their size, and the plot never has
+  less than the old rows of chips left it (104.2 pt at the default
+  size). The box page's Trend and Monitor use
+  the same picker on the box's signals. Tests: helmsman-canvas
+  `ui_tests/sim_trend.rs`, `ui_tests/sim_trend_groups.rs` (the grouping,
+  `signal_picker::designated_groups`, with a property test),
+  `ui_tests/assign.rs`
+  `the_trend_picker_moves_an_assigned_point_from_simulated_to_its_device`,
+  and the box's in `ui_tests/box_trend.rs`.
+
 - **A described change is held.** Describe tab, type an instruction,
   Send (Enter). A checked answer is not written: the tab shows the
   pending change (`agent pending`), its size in blocks and lines (`agent
@@ -179,7 +255,16 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
 - **A change over one step goes on in steps** (docs/UI.md "One step is
   small", Nick 2026-12-02). Describe tab, Send an instruction whose
   checked answer is over 8 blocks or 30 lines, or one that runs out of
-  room, or a big ask: nothing is typed again. The page asks for a plan by
+  room, or a big ask: nothing is typed again. A big ask (280 characters
+  or more, four or more parts of three words or more, or a file of 150
+  lines or more where the Agent does not answer in edits) is planned as
+  soon as Send or Enter sends it, with nothing to pick: no notice, no
+  "Split into steps" or "Send in one go", and no way to send it in one go
+  (Nick, 2026-12-13: "it should always do it in steps rather than giving
+  the user an option. Doing it at once doesn't seem to be able to pass
+  all of the tests."). Text sent while its plan is asked is a note, no
+  new request; an empty or over-long one is refused and sends nothing.
+  The page asks for a plan by
   itself and asks for step 1 with no click; while a step is asked for or
   split the plan's steps are not listed (next row), and a paused plan
   lists them all (`agent plan steps`, `agent step {k}`, the done ones
@@ -295,10 +380,54 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   plan ends with the steps saved kept, the new instruction goes out
   with none of the old plan's steps or notes, and the old plan's next
   step is never asked for. Tests: `ui_tests::too_big_steps`,
+  `ui_tests::too_big_steps::a_big_ask_sent_once_by_send_or_enter_is_planned_with_nothing_to_pick`,
+  `ui_tests::too_big_steps::a_big_ask_sent_again_while_the_plan_is_asked_sends_no_request`,
+  `ui_tests::too_big_steps::an_over_long_big_ask_is_refused_on_the_page_and_sends_nothing`,
+  `steps_tests::one_send_of_a_big_ask_asks_for_its_plan_at_once`,
+  `steps_tests::a_small_ask_goes_at_once_as_one_request`,
   `box_projects_tests::too_big_steps_tests`, `steps_tests`,
   `design_page_tests::a_design_batch_*`,
   `ui_tests::show_changes::exactly_eight_*`,
   `ui_tests::show_changes::past_the_cap_*`.
+- **Describe and deploy messages say what happened** (the cards of
+  2026-12-14, CLAUDE.md "Errors a user meets"). Describe tab, on a box:
+  a Stop that lands after the plan's last step was applied ends the plan
+  like a normal finish ("All 3 steps applied. Step 3 of 3: ...", not
+  red, the instruction not put back in the box); a Stop earlier says the
+  steps after it were not asked for, and the step just written keeps its
+  Undo (refused, as Undo always is, once the file was edited since). Only
+  a Stop keeps it: a plan that ends because the open project changed or
+  went away offers none. A reason cut for the head ends in one ellipsis,
+  never an ellipsis and a period. A step or an instruction that
+  reaches the box's limit of turns says "It reached the most
+  back-and-forth one answer may take (24 rounds) before it was
+  finished." (never "relay" or "model turns"); one instruction that
+  reaches the time limit says "{file} is unchanged: it timed out: the
+  answer reached the time limit before it was finished. Send the
+  instruction again." (never the box's "send another message"). Under
+  a head ending "N checks did not pass:" only the failed checks are
+  listed; the "Not done: step k" lines are in Messages and counted in
+  "more". A plan's per-step end whose reason is long keeps its advice
+  ("The steps applied are kept... Send the instruction again for the
+  rest."); the whole reason is in Messages as "Why step k was not done:
+  ...". Deploy: a program whose OUTPUT has no signal is refused by the
+  box as "output port o: no signal of that name" and the page says
+  "Output o has no signal on this box: assign each to a device output
+  channel (Assign to device I/O in the I/O tab), or check that the name
+  matches its io.map row, then deploy again."; an input says "Input"
+  as before, and a refusal naming both says each in its own sentence.
+  Send with an instruction the page refuses (over 2000 characters, and
+  the other refusals but an empty box) is gray but takes a click, by
+  pointer, Enter in the box, or Tab to Send then Enter or Space; it says
+  why in the tab ("An instruction is at most 2000 characters (2001
+  now).") and sends and changes nothing. Tests:
+  `box_projects_tests::describe_wording_tests`,
+  `ui_tests::send_states::a_click_on_send_with_an_instruction_over_2000_*`,
+  `ui_tests::send_states::enter_in_the_box_with_an_instruction_over_2000_*`,
+  `ui_tests::send_states::tab_onto_send_then_enter_or_space_*`,
+  `ui_tests::send_states::an_instruction_of_exactly_2000_*`,
+  `helmsman-plc` `tests/signals.rs` (an unbound output is
+  `BindError::UnknownOutput`).
 - **The wait is one line and the most it should take** (Nick,
   2026-12-04: "The user purely is curious as to how long its currently
   expected to take ... a high end pessimistic view"). Describe tab, Send
@@ -439,6 +568,58 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   Tests: `ui_tests::steer_notes`, `ui_tests::steer_notes_lost`,
   `box_projects_tests::steer_notes_tests`,
   `box_projects_tests::steer_notes_lost_tests`.
+- **Speak instead of typing** (docs/UI.md "Speak instead of typing",
+  Nick 2026-12-12; docs/help/agent.md "You can also say it."). Describe
+  tab, page or box, in a browser that recognises speech on the device
+  itself: the microphone (`agent microphone`) is the first button at the
+  left of the row. A press listens (a red ring breathes round it), the
+  next stops. What is said is typed at the end of the box, after a
+  space, as one line; the words the recogniser may still change are
+  replaced as it settles on them, never typed twice, and what the
+  engineer typed or edited meanwhile stays: unsettled words are taken
+  back only where they were put, so the same words typed by hand or
+  put in the box by an arrow are never removed. Speaking sends nothing,
+  line breaks heard included: Send or Enter does, and stops the
+  listening, as does a note sent while the Agent works; words heard
+  after that do not land in the emptied box. A question card that
+  waits for its answer stops the listening and the microphone is off
+  (no click, no Tab) until it is answered. Tab onto the microphone then
+  Enter or Space toggles it and never sends, deploys a held change or
+  answers. Where the page has the speech API the button is drawn and
+  nothing is asked of the browser until the first press (never at
+  load): that press asks, the button off meanwhile, a second press
+  starting nothing. The answer goes on with it: it listens with no
+  second press; or, where the speech pack is not installed, it
+  downloads it, the button off, and the next press listens (a
+  download that fails says so and changes nothing); or, where the
+  browser cannot recognise speech on the device, the microphone goes
+  and the tab says so once. An answer that comes after Send, a cut or
+  a question that took the box opens nothing, nor does one that comes
+  after the wait ran out: no answer in 15 s, or no pack in 5 minutes,
+  says it timed out on the problem line and gives the button back
+  (before then the button stays off and nothing is said). A start
+  refused with `service-not-allowed` asks the browser again at the
+  next press. A press that ends in no words (microphone refused, none
+  found, nothing heard, pack not downloaded, speech not available)
+  says why, that nothing was added or sent and what to check (for a
+  pack: the connection, and that the browser was not told to refuse
+  the download): on a red line of its own above the answer (`agent
+  microphone problem`), in the button's tip, and once in Messages as
+  an error, page and box alike. The answer on show, its offers and a
+  held checked change stay exactly as they were (Show Changes there,
+  Apply still applies it); no instruction is marked as failed; an open
+  question card says what it said; a run under way is not ended or
+  changed. The line goes at the next press and at Send. The microphone
+  closes when the Describe tab is not on show (another tab, a collapsed
+  pane), a press waiting for the browser's answer is dropped the same
+  way, and words reported meanwhile do not land. A browser without the
+  means for on-device recognition (no `processLocally`, or a page that
+  is not a secure context) gets no microphone and the row is as
+  before. With the row at its fullest (page and box: clock, arrows,
+  microphone, Send or Deploy) the panels keep their default width.
+  Tests: `ui_tests::dictation` (the browser's reports injected, into
+  the tab's own pass; the wasm half, `SpeechRecognition` itself, is
+  not reached by the native suite and has no automated test).
 - **Show Changes.** `agent show changes` with a change held: the Code tab
   shows the proposed file read-only (`st proposed`, `changes code note`)
   and the canvas the proposed diagram under the banner "Proposed change,
@@ -599,14 +780,113 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   Deploy is off. Deploy in the simulation is unchanged, with no sheet.
   Tests: `box_projects_tests` (`every_way_to_deploy_*`, `cancel_while_*`,
   `deploy_on_the_sheet_*`, `the_sheet_names_*`).
+- **Devices on a Skipper's page keep the project's names.** A page a box
+  served, watching a Skipper, with a project open. With no io.map in the
+  project the Devices tab shows the Skipper's list; the first edit there
+  (a device renamed with its pencil, `edit device <name>`, or added from
+  the blank space's New device…; a point renamed, removed, or added with
+  + Add I/O) makes io.map from that list with the edit applied: the
+  Skipper's devices and their points, without its `sim` placeholders or
+  their header (a new project does not inherit another program's
+  placeholders; the ports nothing backs get theirs at deploy). An io.map
+  that is there but empty is the user's and stays so. Deploy and an
+  applied Describe change never write the Skipper's names over the
+  project's io.map: the map sent to the Skipper uses the project's
+  device and point names where a project device is one of the Skipper's
+  devices (the same device, as "A deploy to a Skipper never reaches
+  another device's point" below says) or a project point is on a Skipper
+  point's channel (the Skipper's other points on that device go under
+  the project's device name), and the deploy is not refused for it or
+  told to use the Skipper's name. Where the project's name for one of
+  the Skipper's devices is the Skipper's name for another, the deploy is
+  refused (the same feature). A project point on a channel the unit does
+  not have is refused by name; one on a Skipper device's channel the
+  Skipper lists no point for is as that feature says. A project point is
+  the Skipper's point of that name only on the same device, direction
+  and channel (a `ch:` one by its profile); anywhere else the deploy is
+  refused naming both, also when a rename in the same map would free the
+  name. A `sim` point of the project under the name of a real point on
+  the Skipper's list now (input or output, in any case, one an earlier
+  deploy added too, and a name this deploy's renames would free) is
+  refused, naming the point and the Skipper's device and channel: rename
+  it, or delete its line to use the real one. A placeholder the program
+  no longer uses is taken out first and refuses nothing. The Skipper's
+  own `sim` points stop nothing. Names apart only in case go under one
+  spelling. A device of the project with a Skipper device's name at
+  another address is refused, as that feature says.
+- **A deploy to a Skipper sends what was replayed, or nothing.** A page
+  a box served, watching a Skipper. Deploy fixes the project, its
+  program, the map to send and the Skipper list that map was made from
+  when it starts, and nothing goes to the Skipper (no map check, no map,
+  no program) before its list has been read and the box has replayed
+  exactly that, whether or not the box's policy wants a replay. The
+  replay (`POST /api/projects/{p}/replay`) always has the map to be sent
+  as `io_map`, with no io.map in the project too, used for that replay
+  alone and never stored. The real inputs a module reads that the
+  recording lacks, or has as another type or role, are simulated at
+  FALSE, 0 or 0.0. A recorded value counts only where the box's running
+  map has that point on a real device which gave it a value and nobody
+  forced it in the recording. The 201 gives `io_map_sha256`, the hash of
+  the map replayed (`null` with none), `stand_ins`, the inputs
+  simulated, `recorded_inputs`, those that used the recording (each
+  sorted, `[]` for none), and `every_module_ran` (each one scanned at
+  least once). Nothing is sent unless it is a 201 of that map in which
+  every module ran and none faulted; a fault is named with its module
+  and every simulated input, and a box whose answer lacks one of these
+  needs updating. The sheet (`deploy sheet replay`) names the inputs
+  "simulated at 0 or FALSE", says that conditions needing them at
+  another value may not have run, and names the inputs that used the
+  box's recording. A Skipper never gets project.settings: a project that
+  sets a parameter of its program is refused before anything is sent,
+  naming the parameters (put the value in the program, under `VAR`; a
+  `VAR_INPUT` would get a placeholder at 0). Other settings stop
+  nothing, and the sheet gives the Skipper's scan time and the replay's
+  when they differ. The sheet says when the Skipper's I/O list changes,
+  its own placeholders dropped among the changes, and "The box already
+  runs this program" never turns Deploy off for a Skipper. Until the new
+  I/O list is saved on the Skipper, any edit or save of the open project
+  (typed, or applied from Describe; typed back too) stops the deploy,
+  which says the project changed; another project opened, the page
+  started over or the Skipper's list read as changed ends it with the
+  reason, at once for the first two. Once the list is saved the program
+  replayed with it still goes. The list is saved only when it differs
+  from the Skipper's, and a late answer from another deploy drives
+  nothing. With no `io_map` a replay is as it was (an input the
+  recording lacks holds its module). A project replay's body is empty,
+  `{}`, `{"replay": null}` (or a number, which does nothing) or a string
+  `io_map`; anything else is 400, as any `io_map` is to a proposal's or
+  a snapshot's replay. A replay with any stand-in is never evidence for
+  a deploy or rollback on the box (428), though its content id is the
+  same. The audit line of a replay on a given map has its hash and none
+  of its text. A box deploy (no Skipper) is unchanged. Tests:
+  `skipper_map_tests`, `box_projects_tests::skipper_names`,
+  `box_projects_tests::skipper_frozen_tests`, `node_api_tests`,
+  helmsman-plc `tests/projects.rs` (`*replay*`).
+- **+ Add I/O from the device library.** A device whose map line names
+  a library entry (by its EtherNet/IP identity, `cip=VENDOR:PRODUCT:...`,
+  or by `device:STEM` with its profile in the project) lists that entry's
+  named points under + Add I/O (`add io <device>`, `io add <channel>`),
+  with "N more available" on its row; only a device nothing knows asks
+  for an address (`io custom point`). Tests:
+  `box_projects_tests::skipper_names::a_device_the_library_knows_*`,
+  `ui_tests::device_io`.
+- **Rename a point with its pencil.** Each point row in the Devices tab
+  has a pencil (`rename point <name>`), enabled whenever the project can
+  be written (as a double click and the menu's Rename are, even on a row
+  whose device pencil is greyed), that opens the rename question a double
+  click opens (`rename form`); where the project cannot be written it is
+  greyed and its tooltip says why. A name typed with spaces is saved with
+  `_`. The pane keeps its default width. Tests: `ui_tests::device_rename`.
 - **A deploy to a Skipper never reaches another device's point** (card
   `skipper-wrong-unit`, 2026-11-30). On a Skipper's page, Deploy and Deploy
   on the sheet compare the project's io.map with the Skipper's I/O list
   before anything goes to the Skipper. A device is its transport, host,
   port and unit (or EtherNet/IP connection), defaults filled in, numbers
   compared as numbers; a profile's device is what its profile resolves to.
-  - An exact match is looked for first: that device merges as before, and
-    "(the same channel): use X, not Y" names a point of that very device.
+  - An exact match is looked for first: that device merges under the
+    project's names (the feature above; until 2026-12-12 it merged under
+    the Skipper's names, with "(the same channel): use X, not Y"), and
+    nothing says to use the Skipper's name for a point.
     A device with no exact match, at the host of a Skipper's device, or
     under its name (whenever it has lines in the project, used by the
     program or not, or its address is not known), is refused before
@@ -635,6 +915,24 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
     own I/O list first (which restarts the Skipper). Not used: left out
     with a note, its line kept in io.map as it was. The page never turns a
     project's real line into a `sim` line (Deploy or a Describe Apply).
+  - A hand-written EtherNet/IP device line with `profile=moxa-e1213`
+    (not only a library `device:` line) is checked against that profile
+    before a deploy to a Skipper (Nick, 2026-12-13, card
+    `handwritten-profile-channel-check`): an input at `di:12` or beyond
+    and an output at `do:8` or beyond (`di:0` to `di:11`, `do:0` to
+    `do:7` are the E1213's) is refused by name, naming the point, its
+    device and channel and the last one the profile has, on one of the
+    Skipper's own devices and on a new one of the project, used or not;
+    a `profile=` there is not (`moxa-e12l3`) is refused naming the
+    device and the one built in, saying nothing was sent and to fix the
+    `profile=` on the device line. Nothing is sent, io.map is as it was,
+    and a project saved with such a typo still opens (the refusal comes
+    at Deploy). A line with no profile (raw assembly, Modbus) is not
+    checked against one. The box and a Skipper refuse the same lines on
+    their own. Tests: the last nine in `skipper_map_tests` (from
+    `a_point_past_the_profiles_channels_is_refused_by_name_on_either_layout`),
+    `wrong_device_tests::profile_channel_tests`, and the stand-in's
+    `deploy_with_list`.
   - A program with a located address (`%QX0.0`, `%IX0.0`, with or without
     AT; not in a comment or a string) is refused, naming the address, when
     the list to send lays out the project's points otherwise than its own
@@ -652,12 +950,15 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
     exception: no answer right after this deploy's own list save (the
     Skipper restarting) is read again. When the Skipper then never
     answers, the deploy ends and says the new I/O list was saved and the
-    new program was not sent, so the Skipper's stored program runs on the
-    new list. A later deploy compares for itself and never goes on an
+    new program was not sent, so the Skipper has its stored program on
+    the new list, stopped (a Skipper never starts its program by itself,
+    below). A later deploy compares for itself and never goes on an
     earlier one's comparison.
   - A point left out and kept in io.map keeps its device line with it:
     the io.map saved still loads, means the same devices, and deploying
-    it again goes as the first time did.
+    it again ends as the first time did: the same io.map and Skipper
+    list, the program sent again, and no list sent when the Skipper
+    already has the one the first deploy sent.
   - The program sent is the program checked: an edit in the editor or a
     Describe Apply while the deploy is under way is never sent unchecked
     (the deploy sends the program it checked, or stops and says the
@@ -681,7 +982,7 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
     not read io.map nothing goes to the Skipper.
   - The bench (press-5's list of 2026-11-30, with or without its two
     placeholder lines, and with the drive named `motor` at its address)
-    deploys as it did.
+    deploys as it did, the drive named `motor` going under that name.
   Tests: `skipper_map_tests` (the merge, and the property
   `any_merge_not_refused_*`),
   `box_projects_tests::skipper_running_tests::wrong_device_tests` (the page;
@@ -722,6 +1023,27 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   `*unreadable_slots*`). A program that starts
   by itself when the power comes back (autostart, approved by an engineer)
   is card `skipper-autostart`, not built.
+  - **A list save is taken only when flash holds what runs** (card
+    `skipper-list-save-stateless-rule`, Nick, 2026-12-13). `PUT
+    /api/io_map` is taken when flash holds the loaded program (same name
+    and source) on the list the node booted with; or holds no program and
+    only has to keep that list; or nothing is stored and nothing is
+    loaded; or the stored program did not compile at boot (the node came
+    up with nothing loaded), so the save is the way out. A repeated write
+    of the same list is let through only as a retry of the same save.
+    Otherwise it is 500 with `{"error": "the list was not saved
+    and nothing was changed: the stored program is not the one this node
+    is running, since a deploy did not fit or a save could not be
+    confirmed. Deploy a program that fits, or restart the node, then save
+    the list again"}`, nothing is written, and nothing stops: the program
+    keeps running. So a list save after a deploy that ran but did not fit
+    is refused, and after a save that landed unconfirmed too; a restart
+    (which loads what is stored) or a deploy that is kept lifts it. The
+    page shows the whole advice ("The Skipper did not take the map (HTTP
+    500): ..."). Tests: `helmsman-nodecore/tests/list_save_allowed.rs`,
+    `helmsman-nodesim` stand_in `list_save_rule::*` and
+    `control_port::a_save_that_landed_but_was_not_confirmed_is_said_and_holds_off_the_next_save`,
+    `node_map_tests::a_list_save_refused_for_the_stored_program_shows_all_its_advice`.
   - `GET /api/node` says why a program is stopped and whether that is
     `saved` (`stopped`: `why` is `asked`, `fault`, `unexpected_restart`,
     `recorded`, `doubt`, `map`, `not_loaded`, `save_failed` or
@@ -777,8 +1099,15 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
     it) and, under `outputs`, what is known for each device: `answered`,
     `sent` (nothing says it arrived), `not_sent`, `link_down` or
     `no_outputs`. None of these says that a machine has stopped moving.
-  - A Stop with the token stops what is loaded, whatever name it is sent
-    to, and its answer names that program. With no program it is a 404
+  - A Stop needs no token (Nick, 2026-12-13: Stop open, Run guarded):
+    with none, a wrong one, or on a Skipper that has none set, it stops
+    what is loaded, whatever name it is sent to, and its answer names that
+    program, and it calls off a Run, a Restart or a first deploy still
+    under way. Run and Restart still need the token (401 without it). A
+    Stop with no token sent by a web page (it names the page's `Origin`)
+    is taken only with the header Helmsman's page sends
+    (`X-Helmsman-Request: 1`); a form or link on another page is a 403,
+    and the program runs on. With no program it is a 404
     that claims no stop, and still calls off a first deploy on its way.
     Run and Restart need the program's own name.
   - A Stop is always taken, also while the Skipper saves, updates or is
@@ -848,6 +1177,149 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
     `tests/stop_reply.rs`, `tests/stop_and_update_routes.rs`,
     `tests/stop_record.rs`, `tests/program_flag_frames.rs`,
     `tests/keeps_stop.rs`, and the canvas's `node_api_tests`.
+- **An HMI reads the Skipper, and changes only what the I/O list lets
+  it** (Nick, 2026-12-13; docs/EDGE.md "Guarding what an HMI may change,
+  and the register list"). Skipper routes, `GET /registers`,
+  `GET /api/registers`, `GET /api/registers.csv` and
+  `PUT /api/registers/{name}`: the table above is
+  held to the box's route list, so a Skipper's routes are written here, as
+  `GET /api/node` and `POST /api/deploy` are. Journey: put `share` lines in
+  the Skipper's I/O list, with options after the address
+  (`share fill_weight real hr:20:f32 unit=g min=50 max=500 decimals=1`,
+  `share recipe int hr:30 locked`), and deploy a program that takes
+  `fill_weight` as an input and writes `recipe` as an output. Open
+  `http://SKIPPER/registers` with no sign-in: a row a shared value, in the
+  list's order, with its
+  table, 0-based address, number (the address plus one), count (2 for a
+  32-bit value), type, format, unit, limits, decimals, access (`read`,
+  `read/write` for a coil or holding register the program takes as an
+  input, `locked`) and the function codes that read and write it.
+  `/api/registers.csv` is the same list to import (a header row, CRLF line
+  ends, a field quoted when it holds a comma or a quote) and
+  `/api/registers` is it as JSON with `modbus_port` (502, or null while
+  nothing is shared), and for each value `value`, what it holds now, and
+  `write`: `open`, `token` for a locked value the program takes as an
+  input, or null for one that is only read (an `ir` or `di`, or not an
+  input of the loaded program). The page gives the word order of a 32-bit value
+  (high word first, low first for an `sw` format) and the exceptions a
+  refused write answers with; when the saved I/O list does not read, it
+  says so and that nothing was changed, where an empty list says it shares
+  no values yet. `GET /api/io_map` gives `locked` as a locked share's
+  access, as the list does. From an HMI on the plant network: a write to
+  `recipe` (FC 6 or 16) answers exception 02 and changes nothing, while
+  the program's own writes to it show as it runs. A locked share the
+  program takes as an input reads 0 until it is written over the API
+  with the Skipper's token (below). A `fill_weight` of 500 is taken and 500.1 answers exception 03; an FC 16
+  with one value out of its limits writes none of its values. A list
+  without the options reads as it did; a bad option (`locked` on a `di` or
+  an `ir`, a limit on a bool, `min=` not below `max=`, a word or key the
+  line does not know, a unit that is empty, over 16 characters or not
+  printable) is refused with its line number. The box keeps the
+  options as written when it saves the list. From a screen that is no
+  Modbus master (a phone, a web panel), `PUT
+  http://SKIPPER/api/registers/fill_weight` with `{"value": 120.5}` and no sign-in answers 200 `{"name":
+  "fill_weight", "written": true}`, and the program reads it on its next
+  scan (also one written while it is stopped, when it runs). The same
+  guards hold: 999 is a 422 that names the limits, `level` (an `ir`) or
+  a value the program does not take is a 409, a name the list does not
+  share is a 404, and a body that is not `{"value": ...}` of the value's
+  kind or does not fit its format (a 1.5 or a 65536 for a `u16`, 1e60
+  for a real) is a 400, never wrapped. A whole number may be sent as
+  `12`, `12.0` or `1.2e1`; `12.5`, or `-1.0` for an unsigned value, is a
+  400 that gives the range. The name is matched whatever its case and is
+  not percent-decoded; a body that repeats `value` is read as its last;
+  one longer than the Skipper reads is a 413, not logged. A write with no
+  token from another web page (an `Origin` and no `X-Helmsman-Request`
+  header) is a 403 and writes nothing; with the header or the token it
+  meets the guards above. A real reads back in the list as written
+  (60.1 reads 60.1). With a saved list that does not read, a write is a
+  409 that says to check the list. `recipe`, locked, takes the write
+  only with the Skipper's token as a bearer: without it, or with a wrong
+  one, 401; on a Skipper with no token set, 403. Every refusal says what
+  was refused and ends "Nothing was changed.". Not covered: none of this
+  has run on a board or against a real HMI. Tests: helmsman-nodecore
+  `tests/share_options.rs`, `tests/share_write_props.rs`,
+  `tests/registers.rs`; helmsman-io `tests/node_share_guards.rs` (the
+  box's own Modbus client against the Skipper's server) and
+  `tests/text.rs`; helmsman-nodesim `tests/stand_in/share_writes.rs`
+  (the write over the API, end to end).
+- **A Skipper keeps a list of pages that may change its open values without sign-in**
+  (card `skipper-open-writes-from-pages`, 2026-12-13). Journey: open the
+  Skipper's own page (settings), add a page's address under "Pages that
+  may control this Skipper without sign-in", save (with a token set, type
+  it in "Current API token"), then write an open value from that page
+  with no token. Up to 4 pages, 85 characters in all (about three
+  addresses like `https://192.168.33.100:8081`; a save over either is a
+  422 that says so, at once, however long the body), each written as a
+  browser sends an `Origin` (scheme and host, the default port and case
+  dropped, no path); an address that is no page address, or one twice, is
+  refused at save. An empty list, the default and what a record saved
+  before the list reads as, lets no web page write. A `PUT
+  /api/registers/{name}` with no valid token from a page not on the list
+  is a 403 that says Nothing was changed. and how to list the page or
+  sign in, before the name or body is read; it says "it carried no
+  token", or "the token it carried is not this Skipper's" when a wrong
+  one came; from a listed page with the `X-Helmsman-Request` header it is
+  acted on. The Stop stays open to every page that sends the header,
+  listed or not (without the header it is the old 403). The Skipper's
+  token is acted on from any page, and a wrong token lets no unlisted
+  page write. A request with no `Origin` (a panel, Modbus, a script) and
+  every read are as before; the list never opens run, restart or the
+  locked `recipe`. Settings saved by older firmware still load, a record
+  with a list reads on older firmware, and stored list bytes that do not
+  read as a list load as an empty list with the token and the other
+  settings intact. Not covered: a real browser against a board. Tests:
+  helmsman-nodecore `tests/page_list.rs` (fixtures
+  `settings_v1_before_pages.bin`, `settings_v1_with_pages.bin`);
+  helmsman-nodesim `tests/stand_in/holds.rs` and `share_writes.rs`.
+- **The Skipper keeps a log of every Modbus write, written or refused**
+  (docs/EDGE.md, "The write log"). Skipper routes, `GET /writes` and
+  `GET /api/writes`, both open reads; `/registers` links to `/writes`
+  and back. Journey: with the `share` lines and program above deployed,
+  from an HMI on the plant network write `fill_weight` (FC 16) to 120.5,
+  then 999, then write `recipe` (FC 6). Open `http://SKIPPER/writes`
+  with no sign-in: three rows, newest first, each with when (time ago,
+  `40 s ago` to `2 d 4 h ago`, or the date and time in UTC once the
+  Skipper's clock was set), the address the HMI's connection came from
+  (`unknown` if it never gave one), what was asked for (`fill_weight =
+  120.5 g`, `run_cmd = on`; four values, then how many more; a value
+  the request carried only part of shows its name alone), the table,
+  first address, count and function, and the result: `written`, or
+  refused with its exception and what it means here (03, outside the
+  limits or not whole, so the 999 g row shows the 999 that was refused;
+  02, not shared, locked or not an input of the running program; 01, a
+  function the Skipper does not take, FC 22 and FC 23, an FC 23 listed
+  by the range it writes). A request for no registers, or cut before its
+  count, is listed with a count of 0 and no values. The same request
+  with the same values from the same address and with the same result
+  is one row wherever it is, counted under `Times` and moved to the top,
+  so any number of panels writing the same values every cycle keep one
+  row each; a value changed twice is two rows, and so are two requests
+  that differ only past the eight values a row shows. Written and
+  refused rows are kept apart, 64 and 32: no flood of refusals pushes
+  out a write. When a half is full, a new row takes the place of the
+  oldest row of the address that holds the most there (a tie goes
+  against the address whose oldest row is oldest; connections with no
+  address count as one), so a controller writing a changing speed every
+  cycle for hours leaves a panel's one `fill_weight = 480 g` row in the
+  list. Distinct writes from many addresses do push rows out, and the
+  page then says older rows have gone. `/api/writes` is the same as JSON (`uptime_ms`,
+  `kept`, `kept_refused`, `dropped`, `writes`, each with `names` and
+  `values` side by side and `data`, the first eight values as sent).
+  Reads leave nothing. A Skipper that has seen no write says nothing has
+  tried to change a shared value since it started; the list starts empty
+  at every start. A write over `PUT /api/registers/{name}` is listed
+  too, written or refused (not a 404 or a 400), with `function` 0, `by`
+  `api` (a Modbus write has `modbus`), the caller's address, the value
+  asked for, and for a refusal `why` and no exception; the page says
+  `web` under Function. A locked value asked for again and again without
+  the token is one row for each value it asks for, counting `Times`, and no number of such refusals
+  pushes out a write. helmsman-nodesim serves no Modbus and lists the
+  writes that came over its API. Not covered: nothing of it has run on a board or
+  against a real HMI; the P4 server's pushing of each answer into the
+  log, and the peer it reads at accept, are not reached by a host test.
+  Tests: helmsman-nodecore `tests/write_log.rs`; helmsman-nodesim
+  `tests/stand_in/writes.rs` and `tests/stand_in/share_writes.rs`.
 - **Run on a mismatch asks first.** With that line up, Run on the toolbar
   and its key (Space) send nothing: a question (`skipper run ask`) names
   the project and the Skipper's program and offers Deploy (`skipper run
@@ -949,7 +1421,10 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   Stop on a box page signs the header out (Sign in, top right, shown and
   uncovered) and the alarm says in one sentence that the session ended
   and to sign in (top right), without a chain of colons; on a Skipper page it says to enter its token under Sign in
-  (top right), as the deploy message does, and never "the box". Either
+  (top right), as the deploy message does, and never "the box". Only a
+  Skipper with firmware from before 2026-12-13 answers a Stop that way:
+  a current one takes a Stop with no token (docs/EDGE.md, "A write over
+  the Skipper's own API"). Either
   way the Stop is still not confirmed. Tests: `stop_press_tests` (V5).
 - **The Stop tooltips say what the machine is.** On a Skipper page the
   Stop tooltips (Run/Stop showing Stop, and `stop`, on the Editor and the
@@ -999,6 +1474,42 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   pane to that row either on one line or wrapped, depending on how wide
   the pane was. Tests:
   `ui_tests::space_snap`, `box_projects_tests::space_snap_tests`.
+- **A run permissive starts on in the simulation** (Nick, 2026-12-13;
+  docs/help/simulation.md "Inputs", docs/UI.md). In the simulation, a
+  BOOL program input with no initial value in its declaration starts
+  TRUE when its name reads as a run permissive: `run`, `enable`,
+  `enabled`, `en`, `auto`, `permit`, `permissive`, `allow`, whole or as
+  the first or last `_` part (`pump_run`, `auto_mode`), and `ready` only
+  as the whole name, so a new program moves without a click. A push
+  button name (`start`, `stop`, `reset`, `push`, `pb`, `button`, `btn`,
+  `pulse`, `ack`, `trigger`, `jog` and their `_` forms), a sensor
+  (`part_ready`), a permissive word beside a feedback, fault or negating
+  word (`run_fb`, `run_fault`, `run_ok`, `auto_disable`), an explicit `:= FALSE` and every non-BOOL input stay
+  as before. Stop and Restart do not reset an input, so a user's off
+  stays off, and a hot deploy carries a user-set value over by name and
+  type; an input the user never set takes the new build's start value
+  on a deploy or a load. Requirement tests and boxes are unaffected. Tests:
+  `playground_tests` (`a_bool_input_that_reads_as_a_run_permissive_starts_on`
+  and its neighbours, `a_permissive_word_next_to_a_feedback_fault_or_negating_word_starts_off`,
+  `an_untouched_permissive_takes_the_new_builds_start_value_on_deploy_and_load`), `ui_tests::io_cards::a_run_input_starts_on_so_a_new_program_moves_without_a_click`.
+- **Enter stops the simulation** (Nick, 2026-12-12: "Pressing enter
+  should stop the program", the playground run; docs/help/keyboard.md).
+  In the simulation, on the Editor or the Monitor, with the program
+  running or paused and nothing else holding the keyboard, a new plain
+  Enter (no modifier, not a repeat) does what the Stop glyph (Shift+F8)
+  does: the run ends, every value goes back to its initial one, the
+  clock to zero. Enter never starts the program: stopped, it stays
+  stopped. Ctrl/⌘ Enter is still Run or Pause and Ctrl/⌘ Shift Enter
+  still Deploy; Shift or Alt Enter stops nothing. A field with the
+  keyboard (Describe's, the code editor, Find, the start state, a name
+  prompt) keeps Enter, also in the frame Enter makes it let the keyboard
+  go; a button reached with Tab takes Enter as its click and nothing
+  more; an open menu (the page's, the diagram's, a project's) or dialog
+  keeps it too. Describe's Enter that sends, answers a question or
+  deploys a held change does only that. A held Enter stops once, and one
+  held through the window losing and regaining focus is no new press. On
+  a box Enter stops nothing, asks nothing and sends nothing. Tests:
+  `ui_tests::enter_stop`, `box_projects_tests::enter_stop_tests`.
 - **Simulated is one entry in the Devices tab** (Nick, 2026-12-05: "All
   of the simulated variables should be under their own Simulated device
   so that they can be organized easier"; docs/UI.md). Devices tab
@@ -1205,6 +1716,80 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
   of the wire), `ui_tests::accounts_offline` (no relay and no network:
   the same rules against replies shaped after docs/accounts-protocol.md,
   run in CI); in the browser, `scripts/playground-accounts-smoke.py`.
+
+- **The Monitor changes a Skipper's shared values, asking first**
+  (card `hmi-monitor-controls`, Nick 2026-12-13: a phone on the plant
+  network in place of a physical HMI). Journey: put the `share` lines of
+  the HMI row above in a Skipper's I/O list (`fill_weight` 50 to 500 g,
+  `run_cmd` a coil, `recipe` locked) with a program that takes them as
+  inputs, and open the page on the Skipper (`?box=ORIGIN&monitor`) on a
+  phone. While the Monitor shows the Skipper, the page reads `GET
+  /api/registers` about once a second, and never off the Monitor or on a
+  box that is not a Skipper. Under Controls, a value the Skipper lets the
+  page write (`write` `open`, or `token` with the token held) is a row
+  (`hmi {name}`): a BOOL has Turn on or Turn off (`hmi act {name}`), a
+  number a field (`hmi field {name}`) and Set (`hmi act {name}`). A value
+  the program writes, or one of a kind other than BOOL, INT and REAL, is
+  no control. Nothing is sent by a tap or a key on
+  them: each asks ("Turn run_cmd on?", "Set fill_weight to 120.5 g?"),
+  and only Yes (`hmi yes`) sends `PUT /api/registers/{name}` with the
+  value asked about, once. Yes takes no tap or key until the question
+  has been up 0.6 s, so a double or triple tap on Set or Turn on never
+  answers its own question; Cancel (`hmi no`) works at once and sends
+  nothing, and the question closes by itself after 30 s and sends
+  nothing. The question's words take the control's place, at least as
+  tall as it was, and Yes and Cancel are on the line below, so a tap
+  repeated where Set or Turn on was, at any pace, never lands on Yes;
+  when that line is past the bottom of the screen it comes into view by
+  itself. A Turn on or off question closes when the value changes under
+  it; a number's does not. The number sent is the one the question
+  shows: typed with more places than the value's `decimals`, it is
+  rounded to them first (120.57 asks "Set fill_weight to 120.6 g?" and
+  sends 120.6), and without `decimals` it is the 32-bit value's shortest
+  text; the limits are judged on that number. A number outside the
+  row's limits, not a number, or one 32 bits cannot hold is refused on
+  the page ("Enter a number from 50.0 to 500.0 g.") and nothing is sent;
+  the line goes when the field's text changes. Without
+  the token, a locked value says "The engineer changes this, signed in
+  with the Skipper's token (Sign in, top right)." and offers no way to
+  change it. The answer is drawn in the value's row: "{name} was
+  changed."; no answer says the Skipper did not answer and that it is
+  not known whether the value changed, never that nothing changed. A
+  change still unanswered after 10 s ("Sending…", the controls off until
+  then) is given up: "The Skipper did not answer in 10 seconds, so it is
+  not known whether {name} was changed. Check its value here before you
+  try again.", the controls come back and the list is read again. A
+  change given up on is remembered until its own answer comes: that
+  answer never ends the wait of a change sent since (which keeps its
+  "Sending…", its controls off and its own 10 s), and when it says the
+  value was changed and nothing else is on its way for that value, the
+  line says so; when it is the Skipper's refusal (a 401's locked words,
+  a 409 or 422 in the Skipper's own words) the line says that instead,
+  and a late no-answer leaves "not known". A phone that sleeps after
+  Yes ends on the refusal it finds queued. Until that answer comes, or
+  10 s after the give-up at the latest, that value's control takes no
+  tap or key (other values' controls work) and its row says "Waiting
+  for the Skipper's answer to the last change.", so a second try is never confused with the first: its
+  200 reads "{name} was changed." and the first's late answer is never
+  shown as its result; an answer to the latest change replaces its line with
+  what happened. A refused
+  token says the value is locked and to enter the token under Sign in;
+  any other 4xx shows the Skipper's own words; any other status says
+  "The Skipper answered with an error (HTTP {status}), so it is not
+  known whether {name} was changed. Check its value here before you try
+  again." One tap or
+  key press never both asks and answers, and Tab with Enter or Space
+  reaches every button. The rows fit a 390 pt phone and the desk, with
+  taps of 44 pt and text of 16 pt, and leave the side panels their
+  width. Registers that stop arriving are asked for again within 15 s,
+  and an old value never looks live: when the Skipper stops answering,
+  or its register list was last answered more than 5 s ago, the Controls
+  say the values are old, an open question closes and nothing is sent;
+  they come back once the list is answered again. Leaving the Monitor
+  drops the list: back on it, no Controls show until a list is
+  answered. A field keeps its focus and text when a row above it comes
+  or goes. Not covered: light mode, and a real phone against a board. Tests: `box_projects_tests::hmi_controls_tests`
+  (the page against a running `helmsman-nodesim`).
 
 ## The Account page (the site)
 
