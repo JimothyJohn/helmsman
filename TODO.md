@@ -4,36 +4,6 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
 
 ## Open questions for Nick
 
-- [ ] **HMI on the box: may a screen with no sign-in read values, change operator values and Stop?** — you answered (2026-12-13) "open on the plant network" and "Stop open, Run guarded", and the Skipper now does that: its reads were always open, `PUT /api/registers/{name}` changes a shared value inside its limits with no sign-in, a `locked` one takes the Skipper's token, and Stop takes none. The box is built the other way: every `/api` call, reads included, needs a session or the box token; run, stop and restart need an Engineer session (the box token gets 403); a param changes only through a proposal and its apply. So the same HMI on a box needs either a hole in that model or a sign-in. This decides what the Monitor (step 3) talks to on a box; the Skipper side and Modbus do not wait for it.
-  options: open, per box, off by default — a box setting the engineer turns on ("screens on this network may read, change operator values and Stop"); with it on, a new `/api/hmi/...` surface serves the catalogue, the guarded write and Stop with no session, every write audited with its address; everything else on the box stays signed-in | operators sign in — the HMI is the Monitor behind the box's sign-in with the Operator role: nothing opens, but every phone needs an account and a Stop needs a signed-in screen | Skipper only — the box gets no HMI surface; a machine that wants an open HMI runs its program on a Skipper
-  recommend: open, per box, off by default — it is what you asked for, it is one switch an engineer can see and audit, and a box that never turns it on is exactly as closed as today
-  stakes: this opens unauthenticated writes and Stop on a box that today refuses even reads without a session; on by default, or wider than a fixed HMI surface, it undoes the box's access model for every site
-  id: hmi-box-open-controls
-  asked: 2026-12-13
-  by: claude-session
-  answer: open, per box, off by default
-  answered: 2026-12-13
-
-- [ ] **Open Stop and open values on a Skipper: which web pages may send them?** — you answered (2026-12-13) "open on the plant network", meaning anyone on it. A review found it reaches further: the Skipper answers every web origin (it has to, the Monitor page is served by a box, the site or a dev server, never by the Skipper), so any page open in a browser on the plant network can send the tokenless Stop or change an operator value, without the person at that browser knowing. Before today every write needed the token, which no other page has. Done already (feat/hmi-json-writes): a tokenless write a browser sends must carry the header Helmsman's page sends, which turns away another page's form or link; a page written on purpose to send the header still gets through. Recent Chrome asks the person before a public page reaches a private address; a page served inside the plant network, and other browsers, are not covered.
-  options: a list of pages on the Skipper — its settings page gains "pages that may control this Skipper without sign-in" (the box's address, filled in when a box programs it); a tokenless write from a browser page not on the list is refused, a signed-in engineer and a panel that is no browser are unaffected; a few hours | leave it — "open on the plant network" includes the browsers on it; documented in docs/EDGE.md as it stands | operators hold a token — every browser write needs the token; closes it, and undoes the no-sign-in HMI you asked for
-  recommend: a list of pages on the Skipper — the phone HMI keeps working with no sign-in from the page the engineer chose, and a stray page cannot stop the machine; the cost is one field the box can fill in itself
-  stakes: until this is answered the Skipper JSON-write PR stays a draft; merged as it is, a web page opened on a plant-network laptop could stop a running machine or move an operator setpoint inside its limits
-  id: skipper-open-writes-from-pages
-  asked: 2026-12-13
-  by: claude-session
-  answer: a list of pages on the Skipper
-  answered: 2026-12-13
-
-- [ ] **EtherNet/IP adapter on the Skipper: whose Vendor ID does it announce?** — you asked (2026-12-13) for outside HMIs to reach a Skipper over EtherNet/IP as well as Modbus TCP. An adapter answers ListIdentity and the Identity object with a Vendor ID, and docs/SOURCES.md ("What this means for the project", point 5, PUB00213 p.27) says a shipped device needs ODVA's Terms of Usage and a Vendor ID of its own. Modbus TCP, the JSON API and the Monitor do not depend on this; the adapter (step 4, last) does.
-  options: you get an ODVA Vendor ID — the adapter ships announcing it; costs ODVA membership and time | bench only for now — it is built behind a feature that stays out of the default build, with a placeholder ID, until an ID exists | drop EtherNet/IP for HMIs — Modbus TCP and the JSON API only
-  recommend: bench only for now — the work can be done and tested against OpENer and EIPScanner without committing to ODVA, as `enip-io` was
-  stakes: announcing someone else's or an unregistered Vendor ID from shipped devices is a licence problem, not a technical one
-  id: skipper-enip-vendor-id
-  asked: 2026-12-13
-  by: claude-session
-  answer: bench only for now
-  answered: 2026-12-13
-
 - [x] **Add a "no video in git" line to the global CLAUDE.md?** — You said 2026-11-26 "I don't want to commit videos of any kind anywhere, they'll be stored on a file server somewhere". Today that rule lives only in Claude's memory and storyboard's CLAUDE.md (generated media), so a session in another repo can miss it. Proposed line under Code and tests: "Media (video especially) never goes in git; it lives on the file server, ~/Movies/<project> until that exists." Related: helmsman render.sh depends on untracked assets (assets/product/plug.mp4, assets/bench/tune.wav, assets/app/*.mp4) whose sources are only in .claude/handoff.md; say if you want them listed in marketing/helmsman-benefits/README.md too.
   options: add the line | memory is enough | add it and list the assets
   result: the rule holds in every repo and session
@@ -438,70 +408,7 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   by: session 18eea7e8
   answer: yes
   answered: 2026-12-13
-- [ ] **Should the staging demo require an account?** — staging.helmsman.advin.io is behind one shared password. `DEMO_REQUIRE=account` would make Describe on staging ask for a signed-in account as production will.
-  options: unset — the shared password is enough, as today | account — staging behaves like the release, testers need an account
-  recommend: account — staging should show what the release does
-  stakes: low
-  id: staging-demo-require-account
-  asked: 2026-12-07
-  by: session 18eea7e8
-  answer: account
-  answered: 2026-12-13
-- [ ] **Skipper: refuse a device-list save whenever the stored program is not the loaded one?** — after a storage write fails in a way that leaves stored and running different, #761 refuses a list save through a flag the firmware keeps. Its reviewer preferred a rule with no flag: refuse a list save unless the stored program is the loaded one on the list the node booted with. That is simpler and cannot be missed by a new path, but it also refuses a list save after a deploy that ran and was too big to keep; today that save stores the older program with the new list and restarts onto it.
-  options: keep the flag — existing behaviour holds, the guard stays as merged | the simple rule — a list save after a too-big deploy is refused with "deploy a program that fits, or restart, then save the list"
-  recommend: the simple rule — storing an older program beside a list edited for the one on screen is the same mix-up the guard exists for
-  stakes: low
-  id: skipper-list-save-stateless-rule
-  asked: 2026-12-12
-  by: session 18eea7e8
-  answer: the simple rule
-  answered: 2026-12-13
-- [ ] **Does a hand-written E1213 line with `profile=moxa-e1213` promise the unit's channel list?** — a point on a channel the device does not have is refused by name at deploy when the device comes from the library (`device:`). When the project names the unit by hand (`enip-io ... profile=moxa-e1213`), the page does not treat the profile as a list of what exists: a point on `do:99` there is only held as unwired, with no refusal. Found grading the #684 salvage, 2026-12-12; nothing waits on it.
-  options: refuse it too — a `profile=` on a hand-written line is checked against that profile's channels, so a typo is caught before deploy | leave it held — only library devices are checked; a hand-written line is taken as the engineer's word
-  recommend: refuse it too — the profile is named on the line, and a point that silently never moves is the costlier mistake at a machine
-  stakes: low
-  id: handwritten-profile-channel-check
-  asked: 2026-12-12
-  by: session 18eea7e8
-  answer: refuse it too
-  answered: 2026-12-13
-
-- [ ] **Monitor: where should the "connection lost" notice go, so the Controls don't jump when the link comes back?** — On the box page's Monitor with a Skipper, a dropped link puts the reconnect notice (about 320 pt on a phone) at the top of the page, above the verdict and the Controls. While it shows, the Controls are inert (values are old). When the link returns, the notice goes and every control jumps up by its height, at the moment they become live again, so a tap then can land on the wrong row. The late-scan line, the first values and standing issues no longer move the Controls (fix/monitor-controls-still); this case was left out because each fix changes the layout you approved.
-  options: overlay — the notice floats over the top of the Monitor, nothing moves; it covers the verdict while shown, and the page needs scroll pass-through under it (tried: 7 tests encode the inline design, and the wheel/drag stopped scrolling under it) | below the Controls — nothing above them moves; the reconnect button sits lower on the page | keep as is — the Controls jump once when the link returns
-  recommend: below the Controls — simplest, no hit-testing tricks, and the verdict already says the link is down at the top
-  stakes: low
-  result: a link coming back does not move a control under a finger
-  est: 2h
-  difficulty: med
-  id: monitor-reconnect-notice-place
-  asked: 2026-12-15
-  by: session bf5e6fea
-
-- [ ] **Box: flush each deploy's snapshot to disk less often?** — crates/helmsman-plc/src/store.rs (~795) sets SQLite `synchronous=FULL` with WAL, so each deploy's commit fsyncs before the 200 reply (about 10-100 ms on an SD card). `synchronous=NORMAL` in WAL stays corruption-safe, but a power cut can lose the last commit.
-  options: keep FULL — every deploy survives a power cut, costs about 10-100 ms per deploy | NORMAL — faster deploys, but the last deploy may be lost on a power cut (the program still runs; the box would boot the previous snapshot)
-  recommend: keep FULL — a box on a plant can lose power, and a deploy that silently reverts at boot is worse than 100 ms
-  stakes: high
-  id: box-deploy-sync-mode
-  asked: 2026-12-15
-  by: session bf5e6fea
-
-- [ ] **Relay: give the Describe functions more memory?** — agent-relay template.yaml sets MemorySize 256 on the boxes and demo functions (~lines 608, 1022). Lambda CPU scales with memory (about 0.15 vCPU at 256, 0.6 at 1024), so more memory means faster cold starts and TLS; cost per invocation rises about 1.3-2x at demo volume (small in absolute terms).
-  options: 1024 — most CPU, the largest cost step | 512 — a middle step | keep 256 — no change | measure first — compare `duration_ms` and `first_text_ms` in the "turn end" log at 512 on staging, then decide
-  recommend: measure first — set 512 on staging and compare the "turn end" timings before paying for more
-  stakes: low
-  id: relay-describe-memory
-  asked: 2026-12-15
-  by: session bf5e6fea
-
 ## Needs your hands
-
-- [ ] **press-5 does not answer on the bench: power or link** — on 2026-12-13 the Skipper at 192.168.33.56 gave no ARP reply from the Studio (nothing at 192.168.3.56 or 192.168.127.250 either) while the E1213 (.33.60) and the MDrive (.33.1) on the same switch answered. The write log (`hmi-write-log`) and the share guards have only run in host tests; their first run on a board waits on this. The Espressif board on USB that day (`/dev/cu.usbmodem83201`, serial B8:1F:3F:D0:DF:4C) is not press-5 and was left alone.
-  needs: press-5 powered and linked; then say so, or just leave it up
-  result: the session updates it over the network (no cable; it says what changes first) and reads, writes and gets refused over Modbus TCP from the Studio with `scratch/hmi-bench/modbus.py`
-  est: 10min
-  id: press-5-unreachable
-  asked: 2026-12-13
-  by: claude-session
 
 - [ ] **Speak into the Describe box once, with a real microphone** — the microphone button (feat/voice-dictation, 2026-12-12) types what you say into the Describe box, recognised on the device only. Its rules are tested natively, but the browser's half (Web Speech API with `processLocally`) has never run against a real recogniser: no headless browser here has one. Open the playground (or a box page) in a current desktop browser on a machine with a microphone. If no microphone button shows at the left of the row under the box, that browser cannot recognise speech on the device and the answer is which browser it was. If it shows: press it (the first press may download a speech pack, then press again), allow the microphone, say an instruction, watch the words land, press it again, Send.
   needs: a browser with on-device speech recognition and a microphone (the Studio over SSH has neither)
@@ -597,16 +504,6 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   status: blocked
   audit: 2026-11-25 waits for Nick: the image file and its spot.
 
-- [ ] **Check the L5X reader against RM014 and a real export** — `helmsman_iec::l5x` reads the export shape from the `l5x` Python package and memory (docs/SOURCES.md); run it on a Studio 5000 export of a bench project (controller, program, routine and rung exports) and the manual, and fix what differs.
-  needs: the RM014 PDF (403 from the agent) and a Logix Designer export
-  result: the inventory is right for real customer files
-  est: 3h
-  difficulty: low
-  id: l5x-real-export
-  notes: source (l5x-source, 2026-10-31): Nick exports one from his bench project. Later 2026-10-31: RM014 is read and cited; the ladder converter (l5x-import) also needs the real export: run `POST .../import?file=X.L5X` on it and check the refusal list (or the ST) against the project, the neutral text of each instruction it uses (JSR's `JSR(Name,0)` form, `?` pseudo-operands, v36 mnemonics such as EQ/MOVE), decorated data of TIMER/COUNTER tags, and rung Type attributes other than N. The fixtures (line3.L5X, ladder.L5X) are hand-written, not exports.
-  status: blocked
-  audit: 2026-11-25 waits for Nick: a Studio 5000 export and the RM014 PDF.
-
 - [ ] **Try the node canvas** — ComfyUI/Node-RED style editor in Rust (egui, wasm): nested function blocks, live scan sim, not wired to the PLC. Kept as a lab tool (2026-10-29); per canvas-edit-scope the operator canvas is the read-only ST view (st-graph-view), which reuses tcpethernet-graph and this renderer. Serve it: `make canvas-web`, then `python3 -m http.server 8790 --bind 0.0.0.0 --directory target/canvas-dist` and open http://10.0.0.41:8790/ from the Air (stop: `kill $(lsof -tiTCP:8790 -sTCP:LISTEN)`). In it: hold a start button, double-click a motor to go inside, select nodes + Cmd+G to make a block, `?` lists the controls.
   needs: your eyes on the UI
   result: a list of changes, or none
@@ -674,6 +571,24 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   audit: 2026-11-25 waits for Nick: the web console and the two firmware files.
 
 ## Next to build
+
+- [ ] **Monitor: put the "connection lost" notice below the Controls** — on the box page's Monitor with a Skipper, the reconnect notice (about 320 pt on a phone) sits above the verdict and the Controls, so every control jumps up by its height when the link returns, at the moment they become live again. Move it below the Controls; the verdict at the top already says the link is down.
+  result: a link coming back does not move a control under a finger
+  est: 2h
+  difficulty: med
+  id: monitor-reconnect-notice-place
+  asked: 2026-12-15
+  by: session bf5e6fea
+  notes: decided 2026-12-16 by session bf5e6fea (low stakes, reversible): below the Controls, over an overlay (needs scroll pass-through, 7 tests encode the inline design) or leaving the jump
+
+- [ ] **Relay: measure the Describe functions at 512 MB on staging** — agent-relay template.yaml sets MemorySize 256 on the boxes and demo functions (~lines 608, 1022); Lambda CPU scales with memory. Set 512 on agent-relay-staging only, compare `duration_ms` and `first_text_ms` in the "turn end" log against 256, and write the numbers on this card before production changes. The template change is IaC: a draft PR in agent-relay.
+  result: the numbers that say whether 512 (or 1024) is worth it in production
+  est: 2h
+  difficulty: med
+  id: relay-describe-memory
+  asked: 2026-12-15
+  by: session bf5e6fea
+  notes: decided 2026-12-16 by session bf5e6fea (low stakes): measure at 512 first
 
 - [ ] **Skipper sequence model: "it scans a program on a list it was not compiled for"** — helmsman-nodecore `tests/sequence.rs` `whatever_happens_the_rule_holds` (proptest) failed on macOS CI (PR #797's run, 2026-12-15) with seed `cc 29d67a79078b9b99df58d32c7a5b47efac1d38344fbfb4a6ecfa8ff4760330d3`: record = None, ops start Ask(DeployMap), Go(Lands, 0), Go(Lands, 34), ... Ask(Stop), ... The node ends up scanning a loaded program whose list differs from the live list (RunState { stopped: false, recorded: Some(false), kept: true }). Reproduces at 1518aec2 (before this round's list-save change), so it is older. Either the firmware sequence lets a deploy of the map land while a program compiled for the old list keeps scanning (a real safety bug: outputs driven by the wrong channel map), or the test's model is wrong. Root-cause it with the seed (add the cc line to tests/sequence.proptest-regressions), red test first.
   result: the seed passes, and the cause is written down (sequence bug fixed or model corrected)
@@ -954,29 +869,6 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   by: claude-session
   status: blocked
   audit: 2026-11-25 waits for Nick: merge and deploy the relay PR, run the token script, make the first real publish.
-
-- [ ] **PROFINET from the node: a real device, then the node image** — Why it matters: only once a device has to be reached over PROFINET. Parked with `profinet-raw-access` (Nick, 2026-11-13: EtherNet/IP and Modbus TCP first; PROFINET when a customer or a device needs it). the P4 runs the box's PROFINET controller (docs/EDGE.md "PROFINET on the P4"): raw frames tapped beside embassy-net in the Ethernet driver wrapper, the RPCs on a UDP socket, a `profinet` image that brings one device up and reports. On the board it boots, looks for its station every second and answers ping meanwhile; the node image with the same wrapper kept its API and its Modbus link. Nothing answered it: no PROFINET device is on the bench, and a capture to see its frames needs sudo. Left: (1) the first connection to a real device from the P4 (`NODE_BOARD=p4-eth PN_STATION=... PN_SLOTS=... scripts/node-flash.sh profinet`), with the cycle's jitter and late frames measured as the EtherNet/IP run was; (2) a `profinet` device line in the node's I/O map (helmsman-nodecore's `iomap`) so the `node` image masters a PROFINET device from a deployed map, as it does a Modbus block.
-  needs: a device that has to be reached over PROFINET
-  result: a node masters a PROFINET device at an 8 ms cycle with its late frames counted, from a map deployed over its API
-  est: 3d
-  difficulty: med
-  id: node-profinet
-  asked: 2026-11-11
-  by: claude-session
-  status: blocked
-  audit: 2026-11-25 waits for a real PROFINET device on the bench.
-
-- [ ] **PROFINET IO controller: from the simulated device to real ones** — Why it matters: only once a device has to be reached over PROFINET. Parked with `profinet-raw-access` (Nick, 2026-11-13: EtherNet/IP and Modbus TCP first; PROFINET when a customer or a device needs it). built 2026-11-10 night (docs/ARCHITECTURE.md `profinet`; crates helmsman-profinet, helmsman-l2, helmsman-io's `profinet-io`): DCP, the Connect / Write / PrmEnd / application-ready / Release RPCs, cyclic frames with a watchdog both ways, alarms acknowledged, a `slots=` device line, bench tools (`profinet_scan`, `profinet_watch`, a pcap of a startup). Proven against our own simulated device (startup, loss, refusals, hostile bytes as properties) and read back field for field by scapy's dissector. Not proven: one frame on a real wire. What is left, in the order the bench will ask for it: (1) the first real startup (`mdrive-bringup`), fixing what it shows and keeping its capture as a test; (2) GSDML import, so `slots=` comes from the vendor's file as `eds=` does for EtherNet/IP (the Devices tab's Import device…); (3) alarms and the device's diagnosis shown on the signal and in the Monitor instead of only kept; (4) record reads (I&M0 for the device's identity page); (5) RPC fragmentation, for devices with many submodules; (6) the default build: `helmsman-plc`'s `profinet-io` feature goes into `default` once a device has passed; (7) a Linux run (packet socket; the Pi or CI with a veth pair).
-  needs: a device that has to be reached over PROFINET; then `profinet-raw-access`
-  result: a box masters a real PROFINET device from a map an engineer wrote from the GSDML, and says in words what is wrong when it does not come up
-  depends: profinet-raw-access
-  est: 1w
-  difficulty: high
-  id: profinet-controller
-  asked: 2026-11-10
-  by: claude-session
-  status: blocked
-  audit: 2026-11-25 waits for a real PROFINET device; GSDML import is not built and is best done once a device shows what it needs.
 
 - [ ] **Canvas: match box answers to requests, one buffer state machine** — from the 2026-11-08 interface review. Every wasm request to the box is a parallel fetch with no request id or generation; `BoxProjects::answer` matches by call name and reads live buffer state at answer time, and the native tests run requests one at a time so ordering is never exercised. The data-loss fixes of PR fix/box-projects-correlation patch the cases found (NewFile empty buffer, dropped save answers, deploy during save, Replace target); this card is the shape that stops the class: an in-flight table keyed by request id holding the sent text and the project generation, answers resolved against it, and one `Buf` state enum (Clean, Dirty, Saving{sent}, Conflict) shared by save, rename, create and deploy, with a test harness that answers requests out of order.
   result: a reordered or late answer can never make a buffer clean, empty or stuck; box_projects_tests has an out-of-order answer suite
@@ -2343,18 +2235,6 @@ Nick, 2026-11-22, after four rounds of a 3D view in the playground (#549 in dev 
   audit: 2026-11-25 plan: 1) a pure model in the canvas: parts to a review list and decisions, to draft io.map lines; 2) upload and review window on the Devices tab in the playground; 3) the same on a box, with the wasm dependency check; 4) the FEATURES row.
   decided: 2026-11-25 Nick: a matched part's draft line carries the library's default address, shown in the review and changeable there.
 
-- [ ] **Later inputs: schematics as PDF, then native CAD** — Not first (decision 6). A schematic as PDF or a scan needs a model reading the page, a confirm step for every wire, and a relay profile (Nick's deploy). DWG, EPLAN and STEP need a vendor's library or a converter: a dependency and licence decision to bring to Nick before any code.
-  needs: drawing-review in use on real files; a real customer schematic
-  result: a decision per format, with what it costs
-  depends: drawing-review
-  est: 3h
-  difficulty: low
-  id: drawing-schematics
-  asked: 2026-11-21
-  by: session canvas-overhaul interview
-  status: blocked
-  audit: 2026-11-25 waits for Nick: a dependency and licence decision per format, and a real schematic.
-
 ## UI feedback (Nick, 2026-11-23)
 
 Nick's list, 2026-11-23: minimal UI, glyphs instead of words, nothing jumpy; pull context from everywhere (logs, errors, warnings, map, code) before acting. Decided in the interview that day: the in-flight work first (relay profile, then the diagram edits), then this list one PR per tab in sequence, Agent tab first; the Trend legend wraps up to a cap and then scrolls. Earlier the same day (edit_error.png): Describe offers the nearest thing instead of refusing (#576, draft).
@@ -2617,17 +2497,6 @@ Long-term items FEEDBACK.md points to. Each waits on a card already on the board
   status: blocked
   audit: 2026-11-25 parked by Nick until version-control and an engineer who has cloned a project.
 
-- [ ] **Siemens SCL import** — decided (Nick, 2026-11-08: `st-scl-import`): not for the early release. SCL (TIA Portal) is an ST dialect (`#local`, `"DB".member`, REGION, IEC_TIMER instances, its own instructions); a source-level converter would follow the L5X pattern. Carded here so it is not lost: pick it up when a customer brings TIA code, and estimate then (likely 1-2 weeks).
-  needs: a customer with TIA Portal code to import
-  result: an SCL block converts to ST with every problem listed
-  est: 2w
-  difficulty: high
-  id: scl-import
-  asked: 2026-11-08
-  by: claude-session
-  status: blocked
-  audit: 2026-11-25 waits for a customer's SCL sample.
-
 ### Fewer, more descriptive blocks on the diagram (Nick, 2026-11-15: "do everything")
 
 Built: n-input gates, the fold layer (`helmsman_diagram::fold`) with the canvas drawing it, the comparison with its literal, range, latch, edge, selector and set/reset (on as the diagram opens), and sections named by a comment and arms (fold on request). Each card below is one more rule or renderer. Gates,
@@ -2651,35 +2520,6 @@ Update 2026-10-29 (I/O mapping): "This device is the PLC, it just may talk to ot
 
 Demo: on the bench, "flash the light when CompactLogix tag X is high for 5 s". The agent drafts ST, the canvas shows it live against real values, a PIN approves it, the Pi's output toggles, and undo restores the previous snapshot.
 
-- [ ] **A stack light on the E1213's outputs** — the demo's light. The Pi's GPIO path (`do:N` of `--gpio-chip`) is built but the Pi is out of the loop (Nick, 2026-11-07), so the light is a 24 V stack light on the E1213's DO through the map, as decided on 2026-10-31 (stack-light-hw). `BLINK_PATTERN(EN, MODE, PERIOD) -> Q` is in helmsman-iec's library.st (off, steady, slow, fast, double flash, on the scan clock).
-  needs: a 24 V stack light wired to E1213 DO-00..02 with its supply
-  result: the demo's light, blinking from ST
-  est: 2h
-  difficulty: low
-  id: gpio-outputs
-  status: blocked
-  audit: 2026-11-25 waits for the stack light wired on the bench.
-
-- [ ] **M1 demo run** — the sentence at the top of this section, on the bench, recorded. scripts/m1-demo.sh brings the box up from a clean deploy.
-  needs: CompactLogix on the bench
-  result: the thing to show people
-  est: 1d
-  difficulty: med
-  depends: gpio-outputs
-  id: m1-demo
-  notes: plan (m1-demo-plan, 2026-10-31): E1213-only demo first, the CompactLogix version after.
-  status: blocked
-  audit: 2026-11-25 waits for the CompactLogix and the light; scripts/m1-demo.sh, which the card names, does not exist.
-
-- [ ] **Tabletop I/O bench** — one Modbus TCP remote I/O block with 24 V DI/DO on the Studio link (192.168.3.x), outputs DO0-3 wired back to inputs DI0-3, a 24 V supply, and a Pi GPIO to 24 V output stage for do:N. Then `conformance --endpoint <ip>:502 --loop coil:0=di:0 ...` against it.
-  needs: hardware bought and wired (any Modbus TCP 8DI/8DO block; note its manual's register map and whether it numbers from 0 or 1)
-  result: the harness passes on real hardware, and agents have a bench that proves writes physically
-  est: 4h
-  difficulty: low
-  id: io-bench
-  status: blocked
-  audit: 2026-11-25 waits for the Modbus block to be bought and wired.
-
 ## HMI: outside panels, then the Monitor as the HMI (interview 2026-12-13)
 
 Nick, 2026-12-13: "build out the skipper registry and io map easily so that an HMI can easily pull data from it ... the monitor is now a mobile HMI and a physical HMI is no longer needed." Decided in two interview rounds: outside HMIs first; writes guarded by what the engineer declares, in two tiers (open inside min and max with a confirm step, or `locked`: shown, changed only with the engineer's sign-in or token), everything else read-only, every write logged; controls open on the plant network, no operator sign-in; the screen generated from the catalogue, then arranged, saved with the project; program Stop open, Run and Restart guarded; Modbus TCP and EtherNet/IP; press-5 may be flashed (say what changes first).
@@ -2694,7 +2534,7 @@ Nick, 2026-12-13: "build out the skipper registry and io map easily so that an H
 - [ ] **HMI 1b: a log of every write, and the first run on press-5** — the Skipper keeps the last writes (time, the address that sent it, the values named, written or refused and why) and serves them; the firmware passes the peer's address to the server. Then flash press-5 and read, write and get refused from the Studio with a Modbus client.
   depends: hmi-share-guards
   result: who changed what is on the Skipper's page, and the Modbus half has run on a board
-  note: 2026-12-13 the log is built (feat/hmi-write-log: `/writes`, `/api/writes`, the value asked for, written and refused kept apart, a busy address uses up its own rows; docs/EDGE.md "The write log") and held by host tests only. Still open: the run on press-5 (card `press-5-unreachable`), with the reviewer's three bench checks: a write pipelined before a reset is listed under its address; a controller writing a changing value every cycle leaves a panel's one write listed; the scan bench's `gaps_over` while that controller fills the list (the choice of what to drop is about 4000 comparisons with interrupts off). Also from review, not done: warn at deploy when a `locked` share binds to a VAR_INPUT, refuse a repeated share option, apply `decimals=` to a real on the page.
+  note: 2026-12-13 the log is built (feat/hmi-write-log: `/writes`, `/api/writes`, the value asked for, written and refused kept apart, a busy address uses up its own rows; docs/EDGE.md "The write log") and held by host tests only. Still open: the run on the bench Skipper (the first P4 at 192.168.3.56, back on the bench 2026-12-16), with the reviewer's three bench checks: a write pipelined before a reset is listed under its address; a controller writing a changing value every cycle leaves a panel's one write listed; the scan bench's `gaps_over` while that controller fills the list (the choice of what to drop is about 4000 comparisons with interrupts off). Also from review, not done: warn at deploy when a `locked` share binds to a VAR_INPUT, refuse a repeated share option, apply `decimals=` to a real on the page.
   est: 6h
   difficulty: med
   id: hmi-write-log
@@ -2740,7 +2580,7 @@ Nick, 2026-12-13: "build out the skipper registry and io map easily so that an H
   by: session bf5e6fea
 
 - [ ] **HMI 4: the Skipper as an EtherNet/IP adapter** — the shared values as assemblies a panel or a PLC's scanner connects to (Nick asked for it on 2026-11-25 too, docs/EDGE.md "Sharing values").
-  needs: `skipper-enip-vendor-id` answered
+  notes: Nick 2026-12-13 (skipper-enip-vendor-id): bench only for now: behind a feature out of the default build, with a placeholder Vendor ID until ODVA issues one; test against OpENer and EIPScanner
   depends: hmi-json-writes
   result: a panel that speaks only EtherNet/IP reads and writes a Skipper
   est: 32h
@@ -2787,41 +2627,6 @@ Nick, 2026-12-13: "build out the skipper registry and io map easily so that an H
 
 ## Roadmap M3: tiers, sharing, fleet
 
-- [ ] **Map the network from the electrical drawings and the bill of materials** — "where it goes": the drawings drop-in (dropin-pid) reads one sheet into points today; this reads a whole drawing set plus the BOM into the devices, their addresses and the wiring between them, and proposes the complete I/O map and the device list, cross-checked against what ListIdentity and the Modbus scan actually find. Differences become questions to the engineer.
-  needs: dropin-pid; a drawing set and BOM from a real project to test on
-  result: an I/O map and device list from the project's documents, with every difference from the live network listed
-  est: 2w
-  difficulty: high
-  id: network-from-drawings
-  asked: 2026-11-01
-  by: claude-session
-  status: blocked
-  audit: 2026-11-25 waits for one real drawing set and BOM from Nick. Plan after that: 1) multi-page PDF in; 2) BOM table to a device list; 3) cross-check against discovery, differences asked as questions; 4) a relay profile.
-
-- [ ] **Sort out and explain the behaviours already present in a system** — "where it goes": from recorded trends, the trace tap and sim replay, the agent groups what the system does into named behaviours (a cycle, an interlock, a fault pattern), explains each in plain words with the signals that drive it, and flags the ones no program accounts for. Explain mode today works on one program; this works on the plant's recorded behaviour.
-  needs: box-trend-source and sim-replay recordings from a running machine; explain-mode
-  result: a behaviour list for a machine, each one explained and traceable to its signals
-  est: 2w
-  difficulty: high
-  id: behaviour-map
-  asked: 2026-11-01
-  by: claude-session
-  status: blocked
-  audit: 2026-11-25 waits for recordings from a running machine. Plan after that: 1) trend and trace recordings exported to one file; 2) a profile that groups cycles; 3) flag signals no program accounts for; 4) a list that traces to signals.
-
-- [ ] **A running template of the machine you already built** — "where it goes": the holistic one. From the device list, the I/O map, the drawings and the observed behaviours, the agent proposes a complete starting project (programs, plant model for the simulation, signal names, a screen) that runs in the simulation on day one, so the engineer edits a working machine instead of describing one from a blank page. The machine starters are the hand-written version of this today.
-  needs: network-from-drawings, behaviour-map, the starters as the shape to generate
-  result: a new project that runs in the simulation from the plant's own documents and recordings
-  est: 3w
-  difficulty: high
-  depends: network-from-drawings, behaviour-map
-  id: machine-template
-  asked: 2026-11-01
-  by: claude-session
-  notes: 2026-11-17 Nick's pick: skipped until real documents exist.
-  status: blocked
-  audit: 2026-11-25 waits on network-from-drawings and behaviour-map; no first step until then.
-
 - [ ] **Fleet console + OTA** — the relay grows into the fleet backbone: box registry, snapshot sync, signed updates of the core.
   est: 3w
   difficulty: high
@@ -2833,17 +2638,6 @@ Nick, 2026-12-13: "build out the skipper registry and io map easily so that an H
   depends: ota-signing-key
   audit: 2026-11-25 plan: 1) sign node OTA images and check the signature on the node; 2) a Site view that lists nodes from the site beacon; 3) node to relay history uplink.
   decided: 2026-11-25 Nick: the firmware signing key is his, kept offline; he signs each release.
-
-- [ ] **TLS on a node's data port** — your answer to `node-tls-first-peer` (2026-11-13): needed eventually to push production data out over a second network port, with strict isolation between the control runtime and the data publication; not until there is a board with more than one Ethernet port. The recipe (mbedtls-rs at the fork's main with Homebrew clang) compiles for the P4 (docs/EDGE.md Phase 3) and is all that exists.
-  needs: a node board with two Ethernet ports
-  result: a node publishes data over TLS on one port while its control traffic stays on the other
-  est: 3d
-  difficulty: high
-  id: node-data-tls
-  asked: 2026-11-13
-  by: claude-session
-  status: blocked
-  audit: 2026-11-25 waits for a node board with two Ethernet ports.
 
 - [ ] **Vision sources** — deferred per interview; card kept so the signal model leaves room for camera-derived signals.
   est: 2w
@@ -2874,27 +2668,6 @@ Nick, 2026-12-13: "build out the skipper registry and io map easily so that an H
   notes: the ready mark is dropped on 2026-11-18: what is left (enclosure, BOM, the relay deploy) is Nick's, not a worker's.
   status: blocked
   audit: 2026-11-25 waits for the enclosure and BOM, the relay deploy and a first boot on a real Pi.
-
-- [ ] **EtherCAT master via ethercrab** — ethercrab (MIT/Apache-2.0, pure Rust) as the driver; EtherCAT slaves' PDOs mapped into the runtime's %I/%Q. Master only: a Pi cannot be an EtherCAT slave (needs an ESC chip).
-  needs: a USB 3 gigabit NIC for the Pi (its one port is the Studio link) and one EtherCAT I/O slave to test against (e.g. a bus coupler + digital I/O terminal)
-  result: an ST program toggles a real EtherCAT output from the Pi
-  est: 1w
-  difficulty: high
-  id: ethercat-master
-  notes: parked (fieldbus-hardware, 2026-10-31): no hardware until a customer asks.
-  status: blocked
-  audit: 2026-11-25 waits for a USB NIC and an EtherCAT slave.
-
-- [ ] **PROFINET IO device (RT class 1)** — own Rust implementation over raw Ethernet (DCP, LLDP, RPC connect, cyclic RT frames); IRT is out (needs hardware). Lab use only: shipping a real device needs a PI vendor ID and certification.
-  needs: a PROFINET controller to test against (a Siemens PLC, or a software controller) and access to the PROFINET spec (PI membership) or a decision to work from public captures + p-net's behaviour
-  result: a PROFINET controller sees the Pi as an IO device and exchanges cyclic data with the ST program
-  est: 3w
-  difficulty: high
-  id: profinet-device
-  notes: parked (fieldbus-hardware, 2026-10-31): no hardware until a customer asks.
-  notes: 2026-11-10: the controller side is built (`profinet-controller`), and with it a simulated device (`helmsman_profinet::device`: DCP, one AR, cyclic data, alarms) that is most of this card's protocol work. Still parked as a product: LLDP, the port and interface submodules, record reads and certification are not started.
-  status: blocked
-  audit: 2026-11-25 waits for a PROFINET controller and a customer.
 
 ## From Wayfinder research (2026-12-01)
 
@@ -2944,3 +2717,159 @@ Nick, 2026-12-13: "build out the skipper registry and io map easily so that an H
   id: enip-compat-wording-check
   asked: 2026-12-07
   by: wayfinder
+
+## Parked: needs hardware or material we don't have (Nick, 2026-12-16)
+
+Each waits on a device, a licence, a customer file or a real project nobody has on the bench. Nothing here is worked on until what its `needs:` names exists; then it moves back to Next to build.
+
+- [ ] **PROFINET from the node: a real device, then the node image** — Why it matters: only once a device has to be reached over PROFINET. Parked with `profinet-raw-access` (Nick, 2026-11-13: EtherNet/IP and Modbus TCP first; PROFINET when a customer or a device needs it). the P4 runs the box's PROFINET controller (docs/EDGE.md "PROFINET on the P4"): raw frames tapped beside embassy-net in the Ethernet driver wrapper, the RPCs on a UDP socket, a `profinet` image that brings one device up and reports. On the board it boots, looks for its station every second and answers ping meanwhile; the node image with the same wrapper kept its API and its Modbus link. Nothing answered it: no PROFINET device is on the bench, and a capture to see its frames needs sudo. Left: (1) the first connection to a real device from the P4 (`NODE_BOARD=p4-eth PN_STATION=... PN_SLOTS=... scripts/node-flash.sh profinet`), with the cycle's jitter and late frames measured as the EtherNet/IP run was; (2) a `profinet` device line in the node's I/O map (helmsman-nodecore's `iomap`) so the `node` image masters a PROFINET device from a deployed map, as it does a Modbus block.
+  needs: a device that has to be reached over PROFINET
+  result: a node masters a PROFINET device at an 8 ms cycle with its late frames counted, from a map deployed over its API
+  est: 3d
+  difficulty: med
+  id: node-profinet
+  asked: 2026-11-11
+  by: claude-session
+  status: blocked
+  audit: 2026-11-25 waits for a real PROFINET device on the bench.
+
+- [ ] **PROFINET IO controller: from the simulated device to real ones** — Why it matters: only once a device has to be reached over PROFINET. Parked with `profinet-raw-access` (Nick, 2026-11-13: EtherNet/IP and Modbus TCP first; PROFINET when a customer or a device needs it). built 2026-11-10 night (docs/ARCHITECTURE.md `profinet`; crates helmsman-profinet, helmsman-l2, helmsman-io's `profinet-io`): DCP, the Connect / Write / PrmEnd / application-ready / Release RPCs, cyclic frames with a watchdog both ways, alarms acknowledged, a `slots=` device line, bench tools (`profinet_scan`, `profinet_watch`, a pcap of a startup). Proven against our own simulated device (startup, loss, refusals, hostile bytes as properties) and read back field for field by scapy's dissector. Not proven: one frame on a real wire. What is left, in the order the bench will ask for it: (1) the first real startup (`mdrive-bringup`), fixing what it shows and keeping its capture as a test; (2) GSDML import, so `slots=` comes from the vendor's file as `eds=` does for EtherNet/IP (the Devices tab's Import device…); (3) alarms and the device's diagnosis shown on the signal and in the Monitor instead of only kept; (4) record reads (I&M0 for the device's identity page); (5) RPC fragmentation, for devices with many submodules; (6) the default build: `helmsman-plc`'s `profinet-io` feature goes into `default` once a device has passed; (7) a Linux run (packet socket; the Pi or CI with a veth pair).
+  needs: a device that has to be reached over PROFINET; then `profinet-raw-access`
+  result: a box masters a real PROFINET device from a map an engineer wrote from the GSDML, and says in words what is wrong when it does not come up
+  depends: profinet-raw-access
+  est: 1w
+  difficulty: high
+  id: profinet-controller
+  asked: 2026-11-10
+  by: claude-session
+  status: blocked
+  audit: 2026-11-25 waits for a real PROFINET device; GSDML import is not built and is best done once a device shows what it needs.
+
+- [ ] **PROFINET IO device (RT class 1)** — own Rust implementation over raw Ethernet (DCP, LLDP, RPC connect, cyclic RT frames); IRT is out (needs hardware). Lab use only: shipping a real device needs a PI vendor ID and certification.
+  needs: a PROFINET controller to test against (a Siemens PLC, or a software controller) and access to the PROFINET spec (PI membership) or a decision to work from public captures + p-net's behaviour
+  result: a PROFINET controller sees the Pi as an IO device and exchanges cyclic data with the ST program
+  est: 3w
+  difficulty: high
+  id: profinet-device
+  notes: parked (fieldbus-hardware, 2026-10-31): no hardware until a customer asks.
+  notes: 2026-11-10: the controller side is built (`profinet-controller`), and with it a simulated device (`helmsman_profinet::device`: DCP, one AR, cyclic data, alarms) that is most of this card's protocol work. Still parked as a product: LLDP, the port and interface submodules, record reads and certification are not started.
+  status: blocked
+  audit: 2026-11-25 waits for a PROFINET controller and a customer.
+
+- [ ] **EtherCAT master via ethercrab** — ethercrab (MIT/Apache-2.0, pure Rust) as the driver; EtherCAT slaves' PDOs mapped into the runtime's %I/%Q. Master only: a Pi cannot be an EtherCAT slave (needs an ESC chip).
+  needs: a USB 3 gigabit NIC for the Pi (its one port is the Studio link) and one EtherCAT I/O slave to test against (e.g. a bus coupler + digital I/O terminal)
+  result: an ST program toggles a real EtherCAT output from the Pi
+  est: 1w
+  difficulty: high
+  id: ethercat-master
+  notes: parked (fieldbus-hardware, 2026-10-31): no hardware until a customer asks.
+  status: blocked
+  audit: 2026-11-25 waits for a USB NIC and an EtherCAT slave.
+
+- [ ] **M1 demo run** — the sentence at the top of this section, on the bench, recorded. scripts/m1-demo.sh brings the box up from a clean deploy.
+  needs: CompactLogix on the bench
+  result: the thing to show people
+  est: 1d
+  difficulty: med
+  depends: gpio-outputs
+  id: m1-demo
+  notes: plan (m1-demo-plan, 2026-10-31): E1213-only demo first, the CompactLogix version after.
+  status: blocked
+  audit: 2026-11-25 waits for the CompactLogix and the light; scripts/m1-demo.sh, which the card names, does not exist.
+
+- [ ] **A stack light on the E1213's outputs** — the demo's light. The Pi's GPIO path (`do:N` of `--gpio-chip`) is built but the Pi is out of the loop (Nick, 2026-11-07), so the light is a 24 V stack light on the E1213's DO through the map, as decided on 2026-10-31 (stack-light-hw). `BLINK_PATTERN(EN, MODE, PERIOD) -> Q` is in helmsman-iec's library.st (off, steady, slow, fast, double flash, on the scan clock).
+  needs: a 24 V stack light wired to E1213 DO-00..02 with its supply
+  result: the demo's light, blinking from ST
+  est: 2h
+  difficulty: low
+  id: gpio-outputs
+  status: blocked
+  audit: 2026-11-25 waits for the stack light wired on the bench.
+
+- [ ] **Tabletop I/O bench** — one Modbus TCP remote I/O block with 24 V DI/DO on the Studio link (192.168.3.x), outputs DO0-3 wired back to inputs DI0-3, a 24 V supply, and a Pi GPIO to 24 V output stage for do:N. Then `conformance --endpoint <ip>:502 --loop coil:0=di:0 ...` against it.
+  needs: hardware bought and wired (any Modbus TCP 8DI/8DO block; note its manual's register map and whether it numbers from 0 or 1)
+  result: the harness passes on real hardware, and agents have a bench that proves writes physically
+  est: 4h
+  difficulty: low
+  id: io-bench
+  status: blocked
+  audit: 2026-11-25 waits for the Modbus block to be bought and wired.
+
+- [ ] **Siemens SCL import** — decided (Nick, 2026-11-08: `st-scl-import`): not for the early release. SCL (TIA Portal) is an ST dialect (`#local`, `"DB".member`, REGION, IEC_TIMER instances, its own instructions); a source-level converter would follow the L5X pattern. Carded here so it is not lost: pick it up when a customer brings TIA code, and estimate then (likely 1-2 weeks).
+  needs: a customer with TIA Portal code to import
+  result: an SCL block converts to ST with every problem listed
+  est: 2w
+  difficulty: high
+  id: scl-import
+  asked: 2026-11-08
+  by: claude-session
+  status: blocked
+  audit: 2026-11-25 waits for a customer's SCL sample.
+
+- [ ] **TLS on a node's data port** — your answer to `node-tls-first-peer` (2026-11-13): needed eventually to push production data out over a second network port, with strict isolation between the control runtime and the data publication; not until there is a board with more than one Ethernet port. The recipe (mbedtls-rs at the fork's main with Homebrew clang) compiles for the P4 (docs/EDGE.md Phase 3) and is all that exists.
+  needs: a node board with two Ethernet ports
+  result: a node publishes data over TLS on one port while its control traffic stays on the other
+  est: 3d
+  difficulty: high
+  id: node-data-tls
+  asked: 2026-11-13
+  by: claude-session
+  status: blocked
+  audit: 2026-11-25 waits for a node board with two Ethernet ports.
+
+- [ ] **Later inputs: schematics as PDF, then native CAD** — Not first (decision 6). A schematic as PDF or a scan needs a model reading the page, a confirm step for every wire, and a relay profile (Nick's deploy). DWG, EPLAN and STEP need a vendor's library or a converter: a dependency and licence decision to bring to Nick before any code.
+  needs: drawing-review in use on real files; a real customer schematic
+  result: a decision per format, with what it costs
+  depends: drawing-review
+  est: 3h
+  difficulty: low
+  id: drawing-schematics
+  asked: 2026-11-21
+  by: session canvas-overhaul interview
+  status: blocked
+  audit: 2026-11-25 waits for Nick: a dependency and licence decision per format, and a real schematic.
+
+- [ ] **Map the network from the electrical drawings and the bill of materials** — "where it goes": the drawings drop-in (dropin-pid) reads one sheet into points today; this reads a whole drawing set plus the BOM into the devices, their addresses and the wiring between them, and proposes the complete I/O map and the device list, cross-checked against what ListIdentity and the Modbus scan actually find. Differences become questions to the engineer.
+  needs: dropin-pid; a drawing set and BOM from a real project to test on
+  result: an I/O map and device list from the project's documents, with every difference from the live network listed
+  est: 2w
+  difficulty: high
+  id: network-from-drawings
+  asked: 2026-11-01
+  by: claude-session
+  status: blocked
+  audit: 2026-11-25 waits for one real drawing set and BOM from Nick. Plan after that: 1) multi-page PDF in; 2) BOM table to a device list; 3) cross-check against discovery, differences asked as questions; 4) a relay profile.
+
+- [ ] **Sort out and explain the behaviours already present in a system** — "where it goes": from recorded trends, the trace tap and sim replay, the agent groups what the system does into named behaviours (a cycle, an interlock, a fault pattern), explains each in plain words with the signals that drive it, and flags the ones no program accounts for. Explain mode today works on one program; this works on the plant's recorded behaviour.
+  needs: box-trend-source and sim-replay recordings from a running machine; explain-mode
+  result: a behaviour list for a machine, each one explained and traceable to its signals
+  est: 2w
+  difficulty: high
+  id: behaviour-map
+  asked: 2026-11-01
+  by: claude-session
+  status: blocked
+  audit: 2026-11-25 waits for recordings from a running machine. Plan after that: 1) trend and trace recordings exported to one file; 2) a profile that groups cycles; 3) flag signals no program accounts for; 4) a list that traces to signals.
+
+- [ ] **A running template of the machine you already built** — "where it goes": the holistic one. From the device list, the I/O map, the drawings and the observed behaviours, the agent proposes a complete starting project (programs, plant model for the simulation, signal names, a screen) that runs in the simulation on day one, so the engineer edits a working machine instead of describing one from a blank page. The machine starters are the hand-written version of this today.
+  needs: network-from-drawings, behaviour-map, the starters as the shape to generate
+  result: a new project that runs in the simulation from the plant's own documents and recordings
+  est: 3w
+  difficulty: high
+  depends: network-from-drawings, behaviour-map
+  id: machine-template
+  asked: 2026-11-01
+  by: claude-session
+  notes: 2026-11-17 Nick's pick: skipped until real documents exist.
+  status: blocked
+  audit: 2026-11-25 waits on network-from-drawings and behaviour-map; no first step until then.
+
+- [ ] **Check the L5X reader against RM014 and a real export** — `helmsman_iec::l5x` reads the export shape from the `l5x` Python package and memory (docs/SOURCES.md); run it on a Studio 5000 export of a bench project (controller, program, routine and rung exports) and the manual, and fix what differs.
+  needs: the RM014 PDF (403 from the agent) and a Logix Designer export
+  result: the inventory is right for real customer files
+  est: 3h
+  difficulty: low
+  id: l5x-real-export
+  notes: source (l5x-source, 2026-10-31): Nick exports one from his bench project. Later 2026-10-31: RM014 is read and cited; the ladder converter (l5x-import) also needs the real export: run `POST .../import?file=X.L5X` on it and check the refusal list (or the ST) against the project, the neutral text of each instruction it uses (JSR's `JSR(Name,0)` form, `?` pseudo-operands, v36 mnemonics such as EQ/MOVE), decorated data of TIMER/COUNTER tags, and rung Type attributes other than N. The fixtures (line3.L5X, ladder.L5X) are hand-written, not exports.
+  status: blocked
+  audit: 2026-11-25 waits for Nick: a Studio 5000 export and the RM014 PDF.
