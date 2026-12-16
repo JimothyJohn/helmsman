@@ -736,6 +736,27 @@ impl Sim {
         });
     }
 
+    /// Puts `pages` on the list of pages that may control the Skipper
+    /// without sign-in (`PUT /api/settings` with the token), waits for the
+    /// restart every settings save is, and gives the list as it reads back
+    /// (docs/EDGE.md, "Pages that may control the Skipper without
+    /// sign-in"). The program comes back stopped, as after any save.
+    #[track_caller]
+    pub fn list_pages(&self, pages: &[&str]) -> Value {
+        let n = self.boots();
+        let body = json!({ "pages": pages }).to_string();
+        let r = self.ask(
+            "PUT",
+            "/api/settings",
+            Some(TOKEN),
+            Some("application/json"),
+            &body,
+        );
+        assert_eq!(r.status, 200, "listing {pages:?}: {}", r.text());
+        self.wait_boot(n + 1);
+        self.get("/api/settings")["pages"].clone()
+    }
+
     /// Cuts the power; its reply comes once the API is down.
     #[track_caller]
     pub fn cut_power(&self) {

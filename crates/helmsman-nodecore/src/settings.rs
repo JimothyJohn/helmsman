@@ -13,12 +13,18 @@
 //!   8  seq             12  ip 4   16  mask 4   20  gateway 4
 //!  24  log sink ip 4   28  log sink port 2   30  api port 2
 //!  32  name  len + 32  65  site  len + 32  98  token  len + 64
-//! 163  reserved      252  checksum (FNV-1a over 0..252)
+//! 163  pages len + 88  252  checksum (FNV-1a over 0..252)
 //! ```
+//!
+//! `pages` (2026-12-13) took bytes that were reserved and written as
+//! zeros, so a record an older firmware wrote reads as an empty list and
+//! an older firmware reads a newer record (it skips the bytes), with the
+//! layout version left at 1.
 //!
 //! Pure functions over byte slices; the firmware does the flash I/O.
 
 use alloc::string::String;
+use alloc::vec::Vec;
 use core::fmt;
 
 /// Bytes in a record.
@@ -36,6 +42,13 @@ pub const SPAN: u32 = 2 * SLOT_STRIDE;
 pub const NAME_MAX: usize = 32;
 pub const SITE_MAX: usize = 32;
 pub const TOKEN_MAX: usize = 64;
+/// How many pages may be on [`Settings::pages`].
+pub const PAGES_MAX: usize = 4;
+/// The characters the addresses on [`Settings::pages`] may take in all
+/// (each stored after a line break but the first, so the record holds
+/// at most `PAGES_CHARS + PAGES_MAX - 1` bytes of them).
+pub const PAGES_CHARS: usize = 85;
+const PAGES_BYTES: usize = PAGES_CHARS + PAGES_MAX - 1;
 /// The API port a fresh node listens on, the box's default.
 pub const DEFAULT_API_PORT: u16 = 8080;
 /// The address a node answers on when nothing is on its flash: fixed and
@@ -60,8 +73,9 @@ const OFF_API_PORT: usize = 30;
 const OFF_NAME: usize = 32;
 const OFF_SITE: usize = OFF_NAME + 1 + NAME_MAX;
 const OFF_TOKEN: usize = OFF_SITE + 1 + SITE_MAX;
+const OFF_PAGES: usize = OFF_TOKEN + 1 + TOKEN_MAX;
 const OFF_CHECKSUM: usize = LEN - 4;
-const _: () = assert!(OFF_TOKEN + 1 + TOKEN_MAX <= OFF_CHECKSUM);
+const _: () = assert!(OFF_PAGES + 1 + PAGES_BYTES <= OFF_CHECKSUM);
 
 /// How the node gets its address.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -89,6 +103,12 @@ pub struct Settings {
     /// Where report lines go over UDP, if anywhere.
     pub log_sink: Option<([u8; 4], u16)>,
     pub api_port: u16,
+    /// The web pages that may stop the machine and change an open shared
+    /// value without the token, each as its origin ([`page_origin`]); a
+    /// browser names the page's origin on every such request. Empty: no
+    /// web page may. A request with the token, or with no `Origin` (a
+    /// panel or a script that is no browser), is not asked.
+    pub pages: Vec<String>,
 }
 
 impl Default for Settings {
@@ -100,8 +120,92 @@ impl Default for Settings {
             token: String::new(),
             log_sink: None,
             api_port: DEFAULT_API_PORT,
+            pages: Vec::new(),
         }
     }
+}
+
+/// Whether `pages` may be [`Settings::pages`]: within the limits, each
+/// as [`page_origin`] gives it, none twice.
+fn pages_fit(pages: &[String]) -> Result<(), Invalid> {
+    if pages.len() > PAGES_MAX || pages.iter().map(String::len).sum::<usize>() > PAGES_CHARS {
+        return Err(Invalid::Pages);
+    }
+    for (i, page) in pages.iter().enumerate() {
+        if page_origin(page).as_ref() != Some(page) || pages[..i].contains(page) {
+            return Err(Invalid::Page);
+        }
+    }
+    Ok(())
+}
+
+/// A web page's address as a browser names it in an `Origin` header:
+/// `http://` or `https://`, the host in lower case, and the port when it
+/// is not the scheme's own. A path, query or fragment after the host is
+/// dropped, so a page's whole address may be given. `None` for anything
+/// else: another scheme, `null` (a file or a sandboxed page), a user name,
+/// a host outside letters, digits, `-` and `.` (or an IPv6 address in
+/// brackets), a port outside 1 to 65535.
+#[must_use]
+pub fn page_origin(text: &str) -> Option<String> {
+    let text = text.trim();
+    let (scheme, rest, default_port) = if let Some(r) = strip_prefix_ignore_case(text, "http://") {
+        ("http", r, 80)
+    } else {
+        ("https", strip_prefix_ignore_case(text, "https://")?, 443)
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.contains('@') {
+        return None;
+    }
+    let (host, port) = if authority.starts_with('[') {
+        let end = authority.find(']')?;
+        let (host, after) = authority.split_at(end + 1);
+        let inner = &host[1..host.len() - 1];
+        if inner.is_empty()
+            || !inner
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() || matches!(b, b':' | b'.'))
+        {
+            return None;
+        }
+        let port = match after {
+            "" => None,
+            p => Some(p.strip_prefix(':')?),
+        };
+        (host, port)
+    } else {
+        let (host, port) = match authority.split_once(':') {
+            Some((h, p)) => (h, Some(p)),
+            None => (authority, None),
+        };
+        if host.is_empty()
+            || !host
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.'))
+        {
+            return None;
+        }
+        (host, port)
+    };
+    let port = match port {
+        None | Some("") => None,
+        Some(p) if p.bytes().all(|b| b.is_ascii_digit()) => {
+            let n = p.parse::<u16>().ok().filter(|n| *n != 0)?;
+            (n != default_port).then_some(n)
+        }
+        Some(_) => return None,
+    };
+    let host = host.to_ascii_lowercase();
+    Some(match port {
+        Some(p) => alloc::format!("{scheme}://{host}:{p}"),
+        None => alloc::format!("{scheme}://{host}"),
+    })
+}
+
+fn strip_prefix_ignore_case<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
+    let head = text.get(..prefix.len())?;
+    head.eq_ignore_ascii_case(prefix).then(|| &text[prefix.len()..])
 }
 
 /// Why a settings value was refused.
@@ -115,6 +219,12 @@ pub enum Invalid {
     Prefix(u8),
     /// A port of 0.
     Port(&'static str),
+    /// More pages than [`PAGES_MAX`], or more than [`PAGES_CHARS`]
+    /// characters of them.
+    Pages,
+    /// A page that is not an address as [`page_origin`] gives it, or one
+    /// named twice.
+    Page,
 }
 
 impl fmt::Display for Invalid {
@@ -124,6 +234,14 @@ impl fmt::Display for Invalid {
             Self::BadChar(what) => write!(f, "{what}: letters, digits, '-', '_' and '.' only"),
             Self::Prefix(p) => write!(f, "prefix length {p} is past 32"),
             Self::Port(what) => write!(f, "{what}: port 0"),
+            Self::Pages => write!(
+                f,
+                "pages: up to {PAGES_MAX} pages, {PAGES_CHARS} characters in all (about three addresses like https://192.168.33.100:8081)"
+            ),
+            Self::Page => write!(
+                f,
+                "pages: each line is one page's address, such as https://192.168.3.10:8081, named once"
+            ),
         }
     }
 }
@@ -187,7 +305,7 @@ impl Settings {
         if matches!(self.log_sink, Some((_, 0))) {
             return Err(Invalid::Port("log sink"));
         }
-        Ok(())
+        pages_fit(&self.pages)
     }
 
     /// The netmask of a static address.
@@ -288,6 +406,7 @@ pub fn encode(settings: &Settings, seq: u32, frame: &mut [u8]) {
     put_str(frame, OFF_NAME, &settings.name, NAME_MAX);
     put_str(frame, OFF_SITE, &settings.site, SITE_MAX);
     put_str(frame, OFF_TOKEN, &settings.token, TOKEN_MAX);
+    put_str(frame, OFF_PAGES, &settings.pages.join("\n"), PAGES_BYTES);
     let sum = checksum(&frame[..OFF_CHECKSUM]);
     frame[OFF_CHECKSUM..].copy_from_slice(&sum.to_le_bytes());
 }
@@ -323,6 +442,13 @@ pub fn decode(frame: &[u8]) -> Option<(u32, Settings)> {
     let sink_port = u16::from_le_bytes([frame[OFF_SINK_PORT], frame[OFF_SINK_PORT + 1]]);
     let log_sink = (sink_port != 0).then(|| (four(frame, OFF_SINK_IP), sink_port));
     let api_port = u16::from_le_bytes([frame[OFF_API_PORT], frame[OFF_API_PORT + 1]]);
+    // Pages that do not read as a list this firmware keeps are no pages
+    // (the closed state); the rest of the record stands, its token too.
+    let pages = get_str(frame, OFF_PAGES, PAGES_BYTES)
+        .filter(|p| !p.is_empty())
+        .map(|p| p.split('\n').map(String::from).collect::<Vec<_>>())
+        .filter(|p| pages_fit(p).is_ok())
+        .unwrap_or_default();
     let settings = Settings {
         net,
         name: get_str(frame, OFF_NAME, NAME_MAX)?,
@@ -330,6 +456,7 @@ pub fn decode(frame: &[u8]) -> Option<(u32, Settings)> {
         token: get_str(frame, OFF_TOKEN, TOKEN_MAX)?,
         log_sink,
         api_port,
+        pages,
     };
     settings.validate().ok()?;
     Some((seq, settings))
@@ -381,6 +508,7 @@ mod tests {
             token: "s3cret-token.0123456789".into(),
             log_sink: Some(([10, 0, 0, 241], 9514)),
             api_port: 8080,
+            pages: Vec::new(),
         }
     }
 

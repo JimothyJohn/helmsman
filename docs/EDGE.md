@@ -1417,23 +1417,99 @@ held and read when it runs.
 
 `POST /api/modules/{name}/stop` needs no token either: anyone who can
 reach the Skipper can stop the machine (Nick, 2026-12-13: Stop open, Run
-guarded). `run` and `restart` take the token as before. A Stop is saved
+guarded), from any web page that sends Helmsman's header (below), listed
+or not. `run` and `restart` take the token as before. A Stop is saved
 and survives a restart ("A Stop survives any restart"), so a machine
 somebody stopped stays stopped until the engineer runs it.
 A Stop also calls off a Run, a Restart or a first deploy that is still
 under way, as it always has; now anyone can send it.
 
-A request with no token that a browser sends from a web page (it names
-the page's `Origin`) is acted on only when it carries the header
+A request with no valid token that a browser sends from a web page (it
+names the page's `Origin`) is acted on only when it carries the header
 Helmsman's own page sends, `X-Helmsman-Request: 1`; without it the answer
 is 403 and nothing is changed. The header counts whatever its value.
 The Skipper answers so before it reads the name or the body, and such a
 request is not in the write log, which lists only requests that reached
-a shared value. That turns away a form or a link on some other page. It does not turn away a page written to send the header: the
-Skipper answers every origin's preflight, because the page that shows it
-is served from elsewhere. Which pages may send an open write is card
-`skipper-open-writes-from-pages`. A panel or a script that is no browser
-sends no `Origin` and needs no header.
+a shared value. That turns away a form or a link on some other page. A
+panel or a script that is no browser sends no `Origin` and needs no
+header.
+
+**Pages that may control the Skipper without sign-in** (Nick, 2026-12-13,
+card `skipper-open-writes-from-pages`). The header alone does not turn
+away a page written to send it, so the Skipper keeps a list of the web
+pages that may change an open shared value with no token, in its
+settings. A `PUT /api/registers/{name}` with no valid token that a
+browser sends is acted on only when the page's `Origin` is on that list
+and the request carries the header; any other page gets 403 and nothing
+is changed. Nothing else moves: the Stop stays open to every page that
+sends the header (a page that may stop the machine is no harm, and the
+Monitor on an unlisted page must still be able to), a request with the
+token is acted on from any page, a request with no `Origin` (a Modbus
+master, a panel, a script) is not asked, and the reads stay open from
+every page.
+
+- **An empty list means no web page may.** A fresh Skipper, and one
+  whose settings were written before the list existed, has an empty list,
+  so from a browser an open value write needs the token until an
+  engineer names a page. A page in a browser is the one way a person can
+  be made to send a request without knowing it, so the list starts
+  closed. Stored list bytes this firmware cannot read as a list are read
+  as an empty one, and the rest of the settings (the token too) stand.
+- **Where it is set.** The Skipper's own page, field "Pages that may
+  control this Skipper without sign-in", one address a line, saved with
+  the other settings (the current token is needed, and the Skipper
+  restarts, as for any settings save); or `PUT /api/settings` with the
+  token and `"pages": ["https://192.168.3.10:8081", ...]`. `GET
+  /api/settings` lists it as `pages`.
+- **What an entry is.** A page's address as the browser names it in
+  `Origin`: `http://` or `https://`, the host in lower case, and the port
+  when it is not the scheme's own (`https://box:443` is kept as
+  `https://box`). A whole page address may be given; what follows the
+  host is dropped. A user name, another scheme and `null` (a page opened
+  from a file, or a sandboxed one) are refused with 422, and a page named
+  twice is kept once.
+- **Limits.** Up to 4 pages, 85 characters of addresses in all: about
+  three addresses like `https://192.168.33.100:8081`, four only when they
+  are shorter. A save over either limit is refused with 422 "pages: up to
+  4 pages, 85 characters in all (about three addresses like
+  https://192.168.33.100:8081)". The list lives in bytes of the settings
+  record that were reserved and written as zeros, so the record keeps its
+  size and layout version, and an older firmware reads a newer record (it
+  ignores the list).
+- **The refusals** (403, the body's `error`). TOKEN is "it carried no
+  token", or "the token it carried is not this Skipper's" when it carried
+  a wrong one; ORIGIN is the request's `Origin` as the list would hold
+  it:
+  - the list is empty: "the web page at ORIGIN may not control this
+    Skipper without sign-in, and TOKEN: no page is on the Skipper's list
+    of pages that may, so it did not act on this request. Nothing was
+    changed. To control the Skipper from that page without signing in,
+    add its address on the Skipper's own page under "Pages that may
+    control this Skipper without sign-in"; or sign in with the Skipper's
+    token.";
+  - the page is not on it: "the web page at ORIGIN is not on this
+    Skipper's list of pages that may control it without sign-in, and
+    TOKEN, so it did not act on this request. Nothing was changed." and
+    the same last sentence;
+  - an `Origin` that is no page's address (`null`): "this request came
+    from a web page whose address the Skipper cannot check (a page opened
+    from a file, or one in a sandbox), and TOKEN, so the Skipper did not
+    act on it. Nothing was changed. Open the page from its http:// or
+    https:// address, or sign in with the Skipper's token.";
+  - no `X-Helmsman-Request` (a Stop too): "this request came from a web
+    page that is not Helmsman's, and TOKEN, so the Skipper did not act on
+    it. Nothing was changed.", whatever the list says.
+
+  Like the header's refusal, these come before the name or the body is
+  read and are not in the write log.
+- **Preflights are answered for every origin, as before.** A preflight
+  carries no token, so the Skipper cannot tell from it whether the write
+  that follows is an engineer's (any page, with the token) or a tokenless
+  one; refusing the preflight would refuse the engineer too. The write
+  itself is refused, before anything is changed.
+
+**Not built yet:** a box or the Editor that programs a Skipper does not
+add its own page to the list; the engineer adds it on the Skipper's page.
 
 **The write log.** Every Modbus write request the Skipper answers goes
 into a list it keeps, refused or written (FC 5, 6, 15 and 16, and FC 22
