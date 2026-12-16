@@ -3041,3 +3041,49 @@ fn the_no_data_line_and_a_tiles_program_line_fit_from_a_phone_to_the_default_wid
     }
     assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
+
+/// With no Controls on the page nothing jumps when the link returns, so
+/// the notice keeps the first place: its buttons are on screen on a phone
+/// with the page unscrolled.
+#[test]
+fn with_no_controls_the_reconnect_notices_buttons_are_in_view_on_a_phone() {
+    let mut bad = Vec::new();
+    for size in [Vec2::new(320.0, 844.0), Vec2::new(390.0, 844.0)] {
+        // Four failures make the controller unreachable, which also
+        // offers Simulate; one is Reconnecting, with Hide alone.
+        for (failures, keys) in [
+            (1, &["popup hide"][..]),
+            (4, &["popup hide", "popup simulate"][..]),
+        ] {
+            let (_b, mut h, _) = box_line();
+            h.size = size;
+            for _ in 0..5 {
+                h.frame(vec![]);
+            }
+            lose_link(&mut h, failures);
+            for _ in 0..10 {
+                h.frame(vec![]);
+            }
+            let how = format!("{}x{}, {failures} failures", size.x, size.y);
+            let Some(clip) = h.page_clip() else {
+                bad.push(format!("{how}: no scrolling page found"));
+                continue;
+            };
+            // A tap lands on the button's centre. At 320 pt Simulate hangs
+            // 2.5 pt below the page (516.5 to 546.5 against 544), as on
+            // origin/dev, where the notice was the first row too.
+            for key in keys {
+                match h.app.chrome.rect(key) {
+                    None => bad.push(format!("{how}: no {key} on screen")),
+                    Some(r) if !clip.contains(r.center()) => {
+                        bad.push(format!(
+                            "{how}: {key} at {r:?} has its centre outside the visible page {clip:?}"
+                        ));
+                    }
+                    Some(_) => {}
+                }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}
