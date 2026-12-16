@@ -3396,3 +3396,75 @@ fn m5_a_box_without_a_skipper_lays_the_monitor_out_as_it_always_did() {
     LATE.with(|l| l.set(false));
     assert!(bad.is_empty(), "{}", bad.join("\n"));
 }
+
+// ---- Round 9 (2026-12-16): the reconnect notice sits below the Controls ----
+
+/// The link to the box drops: the stream fails twice (a blip is retried at
+/// once, the second failure is the box being gone), as the page hears it.
+fn drop_link(r: &mut Rig) {
+    let now = r.time;
+    for _ in 0..2 {
+        r.bv().state.apply(Msg::Failed(Stream::Values), now);
+    }
+}
+
+#[test]
+fn n1_the_reconnect_notice_coming_and_going_never_moves_the_controls() {
+    let mut bad = Vec::new();
+    for size in [Vec2::new(320.0, 844.0), Vec2::new(360.0, 844.0), PHONE, DESK] {
+        let how = format!("{}x{}", size.x, size.y);
+        let mut r = Rig::new(size, true);
+        r.wait(2.0);
+        assert!(!r.has("popup hide"), "{how}: setup: a notice before the drop");
+        let calm = layout(&r);
+        assert!(
+            calm.iter().any(|(k, _)| k == "hmi act run_cmd"),
+            "{how}: setup: no Controls: {:?}",
+            r.keys()
+        );
+        let calm_page: Vec<(String, Rect)> = r
+            .app
+            .chrome
+            .hits
+            .iter()
+            .filter(|(k, _)| k.starts_with("monitor health") || k.starts_with("monitor card"))
+            .cloned()
+            .collect();
+        assert!(!calm_page.is_empty(), "{how}: setup: no verdict or cards");
+
+        // The link drops.
+        r.quiet = true;
+        drop_link(&mut r);
+        r.until("the notice is drawn", 10.0, |r| r.has("popup hide"));
+        let down = layout(&r);
+        let m = moved(&calm, &down);
+        if !m.is_empty() {
+            bad.push(format!("{how}, notice shown: {}", m.join("; ")));
+        }
+        let down_page: Vec<(String, Rect)> = r
+            .app
+            .chrome
+            .hits
+            .iter()
+            .filter(|(k, _)| k.starts_with("monitor health") || k.starts_with("monitor card"))
+            .cloned()
+            .collect();
+        let m = moved(&calm_page, &down_page);
+        if !m.is_empty() {
+            bad.push(format!("{how}, notice shown, verdict/cards: {}", m.join("; ")));
+        }
+
+        // The link returns.
+        r.quiet = false;
+        r.until("the notice goes", 30.0, |r| {
+            !r.has("popup hide") && r.app.monitor.notice.is_none()
+        });
+        r.wait(1.0);
+        let back = layout(&r);
+        let m = moved(&calm, &back);
+        if !m.is_empty() {
+            bad.push(format!("{how}, notice gone: {}", m.join("; ")));
+        }
+    }
+    assert!(bad.is_empty(), "{}", bad.join("\n"));
+}

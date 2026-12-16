@@ -1075,8 +1075,10 @@ Each menu item prints its key. Reserved, not built (TODO card
   not answer, or where the controller found it. What the controller
   reported (the driver's or the system's own words) is only in the row's
   tooltip, after "What the controller reported:". The reconnect notice is
-  a wrapped row of the page above the verdict, never a window over it, and
-  says "controller".
+  a wrapped row of the page, never a window over it, and says
+  "controller". It is the first row, above the verdict, except on a
+  Monitor with Controls, where it sits under them so no control moves
+  when the link comes back (2026-12-16).
 - **Watch more signals.** The picker, then the tile of the points picked.
   Nick asked on 2026-11-26 for the picker at the top; health is the first
   question now, so it sits right after the verdict and the summary cards,
