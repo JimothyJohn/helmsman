@@ -4,6 +4,14 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
 
 ## Open questions for Nick
 
+- [ ] **Two old wip branches with code in them: keep or drop?** — six `wip/recovered-*` snapshots were older than 7 days on 2026-12-16. Four held nothing new (one patch on dev, one landed as #615, two copies of one screenshot, now in scratch/recovered/) and were deleted the same day. Two hold unfinished code: `wip/history-summary` (2026-11-23: a summary of a file's oldest changes; two of its tests fail because the page keeps only 20 revisions, so the summary store has to outlive revisions before it can work) and `wip/recovered-devconf-canvas-20261114` (two small fixes on the device Configuration section, a failed re-read keeps the last configuration beside the error and a new watchdog draft starts at 60 s, plus a browser smoke against the simulated E1200; the file has moved since, so it does not apply as is).
+  options: drop both — the session writes the two devconf fixes and the smoke as a task card first, then deletes both branches locally and on GitHub | keep both — they stay as they are, and this card comes back in 7 days | keep history-summary only — devconf becomes a task card, the summary branch waits for a design
+  recommend: drop both — the devconf fixes are faster to redo on today's file than to rebase, and the summary needs a design before its code is any use
+  stakes: low
+  id: wip-branches-keep-or-drop
+  asked: 2026-12-16
+  by: session bf5e6fea
+
 - [x] **Add a "no video in git" line to the global CLAUDE.md?** — You said 2026-11-26 "I don't want to commit videos of any kind anywhere, they'll be stored on a file server somewhere". Today that rule lives only in Claude's memory and storyboard's CLAUDE.md (generated media), so a session in another repo can miss it. Proposed line under Code and tests: "Media (video especially) never goes in git; it lives on the file server, ~/Movies/<project> until that exists." Related: helmsman render.sh depends on untracked assets (assets/product/plug.mp4, assets/bench/tune.wav, assets/app/*.mp4) whose sources are only in .claude/handoff.md; say if you want them listed in marketing/helmsman-benefits/README.md too.
   options: add the line | memory is enough | add it and list the assets
   result: the rule holds in every repo and session
@@ -399,15 +407,6 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   id: playground-eval-real-instructions
   asked: 2026-12-12
   by: session 88fb31a1
-- [ ] **May the bench Skipper be flashed to prove the stop fix?** — the firmware fix that keeps a stopped program stopped across a restart (it only starts on power-up when Start was pressed, except the approved autostart case) can be built and tested without hardware. Proving it on the bench Skipper (press-5, 192.168.33.56) means flashing it, which replaces what runs there now.
-  options: no — build and test only, the bench proof waits | yes — flash press-5 once the tests pass and report the round trip
-  recommend: yes — it is the only way to see a restart keep the stop
-  stakes: low
-  id: flash-bench-skipper-for-stop-fix
-  asked: 2026-12-07
-  by: session 18eea7e8
-  answer: yes
-  answered: 2026-12-13
 ## Needs your hands
 
 - [ ] **Speak into the Describe box once, with a real microphone** — the microphone button (feat/voice-dictation, 2026-12-12) types what you say into the Describe box, recognised on the device only. Its rules are tested natively, but the browser's half (Web Speech API with `processLocally`) has never run against a real recogniser: no headless browser here has one. Open the playground (or a box page) in a current desktop browser on a machine with a microphone. If no microphone button shows at the left of the row under the box, that browser cannot recognise speech on the device and the answer is which browser it was. If it shows: press it (the first press may download a speech pack, then press again), allow the microphone, say an instruction, watch the words land, press it again, Send.
@@ -571,6 +570,14 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   audit: 2026-11-25 waits for Nick: the web console and the two firmware files.
 
 ## Next to build
+
+- [ ] **Skipper: a list saved before 2026-11-24 with a device named `sim` does not load after an update** — the bench Skipper (first P4) went from 0.1.0 to dev-8e943a35 over the network on 2026-12-16 and came back with no program loaded: `GET /api/node` said `stopped: {"why": "map"}` and `/api/io_map` said `line 3: device name "sim" is reserved for placeholder points`. The list was written on 2026-11-24, the day 5541daf1 reserved `sim` for placeholder points. The node did the safe thing (stopped, said why), but an engineer who updates a Skipper with such a list sees an empty program and has to redeploy the list. No Skipper is in the field, so only bench boards can hold such a list. Decide in the PR: accept a device named `sim` from a list saved before the reservation (read it as a plain device, refuse it only in a new list), or keep the refusal and make sure the box page and the Skipper's own page say which line to change. Either way, a host test that loads the 2026-11-24 bench list (scratch/verify/2026-12-16/skipper-ota/old-io-map.txt in the main checkout) after an update.
+  result: an update never leaves an engineer with a silent empty Skipper; the old bench list either loads or the page names the line
+  est: 3h
+  difficulty: med
+  id: skipper-sim-device-name-after-update
+  asked: 2026-12-16
+  by: session bf5e6fea
 
 - [ ] **Monitor: put the "connection lost" notice below the Controls** — on the box page's Monitor with a Skipper, the reconnect notice (about 320 pt on a phone) sits above the verdict and the Controls, so every control jumps up by its height when the link returns, at the moment they become live again. Move it below the Controls; the verdict at the top already says the link is down.
   result: a link coming back does not move a control under a finger
@@ -1878,7 +1885,8 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
       asked: 2026-12-12
       by: session 18eea7e8
 - [ ] **Bench proof of the Skipper stop fix** — #761 changed both node firmwares so that no boot starts the program and a Stop is recorded before anything else; it is compiled and linted only and has never run on a board. The list to prove on the bench Skipper, no motor motion: (1) Stop, then power cut, reset button, USB reset and a planned restart (list save, settings save): the program comes back loaded and stopped each time, with its reason; (2) a program recorded as running, then a power cut: comes back stopped; (3) the zeros reach the Moxa (Modbus) and an EtherNet/IP device before the record is written, and the Stop reply's per-device words match; (4) the reset reason the P4 reports for each kind of reset (its codes were never checked against its HAL); (5) the ESP32 restarts after a panic; (6) a Stop flood from four connections during a slow pass: every reply says stopped; (7) a start's answer survives a burst of other requests; (8) the one-request deploy with a new list: comes back stopped with the new pair; (9) how long one scan can run with a Stop waiting; (10) with fault injection on the storage write if it can be had: a write that errors and reads back whole, one that leaves a single readable copy followed by a list save, a Run and a power cut, and two unreadable copies followed by a Stop and a settings save; (11) storage reads come from flash and not a cache on both boards.
-      needs: Nick's go to flash the bench Skipper (question flash-bench-skipper-for-stop-fix)
+      notes: 2026-12-16 (session bf5e6fea): the bench Skipper (first P4, 192.168.3.56) runs dev-8e943a35, updated over the network, and passed part of (1) and all of (8): after the update, after the one-request deploy of `blink` with a placeholder-only list, and after a settings save while `blink` was running, it came back loaded and stopped with `why: recorded`, still stopped 5 s on (scratch/verify/2026-12-16/skipper-ota in the main checkout). Not yet run: power cut, reset button, USB reset, list save, and everything from (2) on
+      needs: Nick's hands for the power cuts in (1) and (2); for (3), the Skipper on the E1213's subnet (192.168.33.x; it is on 192.168.3.x with no gateway)
       result: a round-trip log per item in docs/EDGE.md; `keeps_stop: true` is earned on a board, or the items that failed become cards
       est: 1d
       difficulty: high
