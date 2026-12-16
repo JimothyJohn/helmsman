@@ -42,8 +42,12 @@ fn glyphs() {
             "glyph file names are lower-case words joined by '-': {name}"
         );
         let svg = std::fs::read(&path).expect("read the glyph");
-        let tree = resvg::usvg::Tree::from_data(&svg, &resvg::usvg::Options::default())
-            .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        let tree = resvg::usvg::Tree::from_data(
+            &svg,
+            &resvg::usvg::Options::default(),
+            &resvg::usvg::Resolvers::default(),
+        )
+        .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
         let size = tree.size();
         let mut pixmap = resvg::tiny_skia::Pixmap::new(SIDE, SIDE).expect("a pixmap");
         #[allow(clippy::cast_precision_loss)]

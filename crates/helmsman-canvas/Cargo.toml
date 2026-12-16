@@ -105,4 +105,4 @@ helmsman-compat = { path = "../helmsman-compat" }
 workspace = true
 
 [build-dependencies]
-resvg = { version = "0.50", default-features = false }
+resvg = { version = "0.51", default-features = false }
