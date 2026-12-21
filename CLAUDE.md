@@ -4,6 +4,10 @@ Rust cargo workspace (crates/helmsman-*). The map of the code is
 docs/ARCHITECTURE.md; the plan and the open questions are TODO.md (the /todo
 board). Branch flow and everything general is in ~/.claude/CLAUDE.md.
 
+Tier: prod
+
+That line puts this repo on the hardened path in `~/.claude/CLAUDE.md` ("Two speeds"): PR into `dev` on a green `gate`, `/verify` and its stamp before every push, the reviewer on each change. It is Nick's to add or remove.
+
 ## Gate (before every push, each command on its own, unpiped)
 
 - `./scripts/lint.sh`: fmt, clippy pedantic with warnings denied, helmsman-plc
