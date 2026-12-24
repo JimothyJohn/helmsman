@@ -2726,6 +2726,44 @@ Nick, 2026-12-13: "build out the skipper registry and io map easily so that an H
   asked: 2026-12-07
   by: wayfinder
 
+## From Wayfinder research (2026-12-24)
+
+- [ ] **Playground terms: add a human-review rule and a "you answer for what you type" clause, and ask the model vendor in writing about reselling** — The model vendor's Commercial Terms D.4 bar reselling the service "except as expressly approved", K.2 makes the customer defend the vendor for its users' breaches of the Usage Policy, and L.3.b lifts the liability cap for that indemnity, so a playground that puts the model in front of strangers on Nick's key carries an uncapped indemnity. The Usage Policy (effective 8 December 2026) still excludes "code ... that a qualified person reviews before they are executed on equipment", so the approve-before-load step is what keeps the product outside its high-risk physical-actions section. Not legal advice; confidence: medium (raw pages read 2026-12-17; the Service Specific Terms were not opened, and which contract governs Nick's account is unknown). Findings: `2026-12-17-anthropic-terms-raw-read-reselling-clause-uncapped-indemnity`. Source: https://www.anthropic.com/legal/commercial-terms
+  result: the playground's terms say that a person approves a program before it is loaded and that users answer for their inputs and may not use it for the Usage Policy's prohibited areas (critical infrastructure, medical devices); per-visitor rate limiting is on the list of controls; the reselling question and the uncapped indemnity are on the lawyer-visit brief
+  needs: Nick's mark (public terms wording, then the lawyer visit)
+  est: 2h
+  difficulty: med
+  id: playground-terms-model-vendor
+  asked: 2026-12-24
+  by: wayfinder
+
+- [ ] **Serve the font licence texts with the playground, and rename or replace the subset IBM Plex Mono** — The playground's canvas carries two SIL OFL 1.1 fonts, Inter and IBM Plex Mono, cut down to the glyphs the app draws. The repository holds both licence texts, but `docs/playground/` serves neither, and the OFL asks that each copy carry the copyright notice and licence text. IBM's file names "Plex" as a Reserved Font Name and the subset's internal family name is still "IBM Plex Mono"; the OFL says a Modified Version should not keep it. The exposure is small and the fix is cheap. Not legal advice; confidence: medium (whether a subset counts as a Modified Version, and whether a wasm app counts as "bundling", were not settled by the OFL FAQ). Findings: `2026-12-22-playground-fonts-ofl-plex-rfn-no-licence-shipped`. Source: https://openfontlicense.org/ofl-faq/
+  result: the playground page links a licences page that prints both OFL texts and copyright lines, NOTICE points at it, and the build copies the two .txt files into docs/playground; the subset's family, full and PostScript names no longer say Plex, or the mono face is one with no Reserved Font Name; the same texts travel in the release archive
+  needs: Nick's mark (build script and shipped assets)
+  est: 3h
+  difficulty: med
+  id: playground-font-licences
+  asked: 2026-12-24
+  by: wayfinder
+
+- [ ] **Say once, in the terms and the README, that the user owns the programs the agent writes, and promise no copyright protection** — The Copyright Office's January 2025 report concludes that "prompts alone do not provide sufficient human control to make users of an AI system the authors of the output", and the D.C. Circuit held in March 2025 that the Copyright Act "requires all work to be authored in the first instance by a human being". The model vendor assigns its rights in outputs to the customer "(if any)". So unedited agent output may have no copyright for anyone, and the engineer's own edits carry it. No sentence in the repository's Markdown says who owns a program the agent writes. Not legal advice; US only; the Office report is guidance, and no decision on code from a coding agent was found. Confidence: medium. Findings: `2026-12-21-agent-written-st-copyright-owner-terms-no-promise`. Source: https://www.copyright.gov/ai/Copyright-and-Artificial-Intelligence-Part-2-Copyrightability-Report.pdf
+  result: one sentence in the terms and the README ("Programs the agent writes for you are yours; Helmsman claims no rights in them; copyright law may not protect text a model wrote from your description, and what you write or change yourself is yours to protect"); "protect your machine logic" and similar claims appear nowhere on the home page or datasheet; the ownership question is on the lawyer-visit brief
+  needs: Nick's mark (public wording on a legal point)
+  est: 1h
+  difficulty: low
+  id: agent-output-ownership-sentence
+  asked: 2026-12-24
+  by: wayfinder
+
+- [ ] **Give the Security page a way to report a vulnerability: SECURITY.md, security.txt and one line on the page** — The Security page names no contact for a vulnerability report; `/.well-known/security.txt` and a root `SECURITY.md` both returned 404 on 2026-12-16, and the repository has neither on dev today. The VDMA supplier minimum asks for "a named person for vulnerability reports", and a visitor from IT or security reads this page first. RFC 9116 needs two fields, Contact and Expires (under a year ahead; a stale file is worse than none). Confidence: medium; whether private vulnerability reporting is already on for the repository could not be read. Findings: `2026-12-16-helmsman-security-page-no-vulnerability-contact-security-txt-404`. Source: https://www.rfc-editor.org/rfc/rfc9116.txt
+  result: `SECURITY.md` at the root names the reporting route and the supported version ("the main branch, early access"), promises no fix time, and says reports are read and answered when we can; `docs/.well-known/security.txt` carries Contact (the repository's private advisory URL) and an Expires date; the Security page's Open source section has a "Report a vulnerability" line linking to it; the pull request tells Nick to switch on private vulnerability reporting in the repository settings, which this card cannot do
+  model: sonnet
+  est: 1h
+  difficulty: low
+  id: security-contact-line
+  asked: 2026-12-24
+  by: wayfinder
+
 ## Parked: needs hardware or material we don't have (Nick, 2026-12-16)
 
 Each waits on a device, a licence, a customer file or a real project nobody has on the bench. Nothing here is worked on until what its `needs:` names exists; then it moves back to Next to build.
