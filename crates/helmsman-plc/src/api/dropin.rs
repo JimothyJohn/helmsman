@@ -963,7 +963,7 @@ mod tests {
             }
         }
 
-        /// Markup-shaped text as an L5X, PLCopen or ST drop-in never panics.
+        /// Markup-shaped text as an L5X, `PLCopen` or ST drop-in never panics.
         #[test]
         fn markup_noise_is_read_or_refused(parts in prop::collection::vec(prop::sample::select(vec![
             "<RSLogix5000Content>", "<Controller Name=\"C\">", "<Tags>", "<Tag Name=\"A\" DataType=\"BOOL\"/>",

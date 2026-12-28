@@ -235,7 +235,7 @@ fn timing_is_per_module_and_kept_across_a_restart_and_a_deploy() {
 
 proptest! {
     /// Whatever the scan times: min <= p99 <= max, min <= mean <= max,
-    /// and the window holds min(scans, TIMING_WINDOW).
+    /// and the window holds `min(scans, TIMING_WINDOW)`.
     #[test]
     fn spreads_are_ordered(times in prop::collection::vec(0u64..5_000_000, 1..1200)) {
         let mut rt = Runtime::new(4, 4, vec![module("a", 1, 0)]).unwrap();
