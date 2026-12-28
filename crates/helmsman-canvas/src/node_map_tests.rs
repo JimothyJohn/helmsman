@@ -766,3 +766,34 @@ fn a_list_save_refused_for_the_stored_program_shows_all_its_advice() {
         assert!(note.ends_with("then save the list again"), "{note}");
     }
 }
+
+/// Card `skipper-list-landed-says-not-saved`: a list the Skipper wrote but
+/// could not confirm (500, the firmware's words from its source) reads as
+/// saved, with the restart that loads it, whole.
+#[test]
+fn a_list_saved_but_not_confirmed_is_not_called_refused() {
+    let src = include_str!("../../helmsman-node-p4/src/server.rs");
+    let (_, rest) = src
+        .split_once("const LIST_LANDED: &str = \"")
+        .expect("the firmware's LIST_LANDED");
+    let (words, _) = rest.split_once("\";").unwrap();
+    let mut sk = Skipper::new();
+    let mut ui = open(&mut sk, true);
+    type_into(&mut ui, MAP);
+    ui.check();
+    pump(&mut ui, &mut sk, Some(TOKEN));
+    sk.says(0, Said::Answered { ms: 3 });
+    sk.says(1, Said::Answered { ms: 3 });
+    sk.finish();
+    settle(&mut ui, &mut sk, 1.0);
+    ui.download();
+    assert_eq!(ui.take_requests().len(), 1);
+    ui.answer(NodeOp::Save, 500, &json!({ "error": words }).to_string());
+    let note = ui.note_text().unwrap();
+    assert!(note.starts_with("The Skipper saved the new I/O list"), "{note}");
+    assert!(!note.contains("did not take"), "{note}");
+    assert!(
+        note.ends_with("Turn the Skipper's power off and on first."),
+        "{note}"
+    );
+}

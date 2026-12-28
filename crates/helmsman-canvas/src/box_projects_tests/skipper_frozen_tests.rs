@@ -1070,6 +1070,66 @@ fn a_late_save_refusal_says_it_did_not_save() {
     }
 }
 
+/// The firmware's own words for a list it wrote but could not confirm,
+/// read from its source: a rewording there fails here.
+fn list_landed() -> String {
+    let src = include_str!("../../../helmsman-node-p4/src/server.rs");
+    let (_, rest) = src
+        .split_once("const LIST_LANDED: &str = \"")
+        .expect("the firmware's LIST_LANDED");
+    let (words, _) = rest.split_once("\";").unwrap();
+    serde_json::json!({ "error": words }).to_string()
+}
+
+/// A list the Skipper wrote but could not confirm is there: the page never
+/// says it was not saved, says the program is stopped, and says to restart
+/// the Skipper before the next deploy, which would put the old list back.
+#[track_caller]
+fn says_restart_first(why: &str, case: &str) {
+    let low = why.to_lowercase();
+    assert!(!low.contains("not save"), "{case}: {why}");
+    assert!(low.contains("saved the new i/o list"), "{case}: {why}");
+    assert!(low.contains("program is stopped"), "{case}: {why}");
+    let restart = low
+        .find("power off and on")
+        .unwrap_or_else(|| panic!("{case}: how to restart it: {why}"));
+    let again = low.find("deploy again").expect("what to do next");
+    assert!(restart < again, "{case}: the restart comes first: {why}");
+    assert_eq!(low.matches("deploy again").count(), 1, "{case}: {why}");
+}
+
+#[test]
+fn a_list_saved_but_not_confirmed_says_to_restart_the_skipper_first() {
+    // The deploy is still waiting for the save's answer.
+    let mut r = Rig::recording();
+    r.deploy_until(is_list_save);
+    r.sk.view.io_map = recorded();
+    answer_held_as(&mut r, is_list_save, 500, &list_landed());
+    let why = r.reason("waiting");
+    says_restart_first(&why, "waiting");
+    r.not_busy("waiting");
+    assert!(
+        !r.sk
+            .writes
+            .iter()
+            .any(|(w, _)| matches!(w, Write::Program { .. })),
+        "no program follows it: {:?}",
+        r.sk.writes
+    );
+
+    // The deploy ended before the answer came.
+    let mut r = ended_with_the_save_out(true);
+    answer_held_as(&mut r, is_list_save, 500, &list_landed());
+    says_restart_first(&r.reason("ended"), "ended");
+
+    // Read back with the new list, it has restarted: nothing to power off.
+    r.sk.hold = None;
+    r.late(is_list_read);
+    let why = r.reason("restarted since");
+    assert!(why.contains("has the new I/O list now"), "{why}");
+    assert!(!why.contains("power off"), "{why}");
+}
+
 /// N2. With the save out, the page's own read of the Skipper's list comes
 /// back with exactly the list this deploy sent, before the save's answer
 /// is handled: the save landed. The deploy goes on and sends the program
