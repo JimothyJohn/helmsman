@@ -579,7 +579,7 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   asked: 2026-12-16
   by: session bf5e6fea
 
-- [ ] **Monitor: put the "connection lost" notice below the Controls** — on the box page's Monitor with a Skipper, the reconnect notice (about 320 pt on a phone) sits above the verdict and the Controls, so every control jumps up by its height when the link returns, at the moment they become live again. Move it below the Controls; the verdict at the top already says the link is down.
+- [x] **Monitor: put the "connection lost" notice below the Controls** — on the box page's Monitor with a Skipper, the reconnect notice (about 320 pt on a phone) sits above the verdict and the Controls, so every control jumps up by its height when the link returns, at the moment they become live again. Move it below the Controls; the verdict at the top already says the link is down.
   result: a link coming back does not move a control under a finger
   est: 2h
   difficulty: med
@@ -587,6 +587,8 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   asked: 2026-12-15
   by: session bf5e6fea
   notes: decided 2026-12-16 by session bf5e6fea (low stakes, reversible): below the Controls, over an overlay (needs scroll pass-through, 7 tests encode the inline design) or leaving the jump
+  status: done
+  notes: 2026-12-16 #809 (merged to dev): the notice sits under the Controls when there are Controls; without them it stays in view at the top
 
 - [ ] **Relay: measure the Describe functions at 512 MB on staging** — agent-relay template.yaml sets MemorySize 256 on the boxes and demo functions (~lines 608, 1022); Lambda CPU scales with memory. Set 512 on agent-relay-staging only, compare `duration_ms` and `first_text_ms` in the "turn end" log against 256, and write the numbers on this card before production changes. The template change is IaC: a draft PR in agent-relay.
   result: the numbers that say whether 512 (or 1024) is worth it in production
@@ -1685,13 +1687,15 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
   asked: 2026-11-30
   by: session 18df2551
 
-- [ ] **The local lint does not check that the help pages are current** — CI's gate runs `./scripts/build-help.sh --check` and `./scripts/lint.sh` does not, so #688 was green here and failed in CI on stale docs/help/*.html. Add it to lint.sh. CI pins pandoc 3.11, so say clearly when pandoc is missing or is another version.
+- [x] **The local lint does not check that the help pages are current** — CI's gate runs `./scripts/build-help.sh --check` and `./scripts/lint.sh` does not, so #688 was green here and failed in CI on stale docs/help/*.html. Add it to lint.sh. CI pins pandoc 3.11, so say clearly when pandoc is missing or is another version.
   result: stale help pages fail `./scripts/lint.sh` here as they do in CI
   est: 30m
   difficulty: low
   id: lint-help-check
   asked: 2026-12-01
   by: session 18df2551
+  status: done
+  notes: on dev since 0ebdc9db (2026-12-01): lint.sh runs build-help.sh --check and names a pandoc version other than CI's
 
 - [ ] **`scripts/ship.sh` can read a stale `live.json`** — Seen while building the parity console option (2026-12-01). A run that fails before it writes `candidate.json` or `live.json` leaves the files of the run before, and the next step reads them as this run's. The script is Nick's, so the change waits for him.
   result: each run starts by removing both files, so a step never reads another run's answer
@@ -2066,13 +2070,15 @@ Done cards were removed on 2026-11-06 (git history has them). Three sections up 
       id: point-pencil-look-unpinned
       asked: 2026-12-12
       by: session 18eea7e8
-- [ ] **Skipper list save: "it is there now" is shown as "did not save"** — one answer of the Skipper to a list save is a 500 saying the list could not be confirmed written but is in storage now, and the Skipper did not restart onto it (node-p4 server.rs, `LIST_LANDED`). The page files every 400 to 500 under refused and prints "The Skipper answered that it did not save the new I/O list (... it is there now ...)", which contradicts itself (canvas box_projects.rs, the late save answer; #684 salvage review R3-1, 2026-12-12). Nothing acts on the classification.
+- [x] **Skipper list save: "it is there now" is shown as "did not save"** — one answer of the Skipper to a list save is a 500 saying the list could not be confirmed written but is in storage now, and the Skipper did not restart onto it (node-p4 server.rs, `LIST_LANDED`). The page files every 400 to 500 under refused and prints "The Skipper answered that it did not save the new I/O list (... it is there now ...)", which contradicts itself (canvas box_projects.rs, the late save answer; #684 salvage review R3-1, 2026-12-12). Nothing acts on the classification.
       result: that answer reads as saved but not restarted, with what to do (restart the Skipper); a canvas test with the firmware's exact words
       est: 1h
       difficulty: low
       id: skipper-list-landed-says-not-saved
       asked: 2026-12-12
       by: session 18eea7e8
+      status: done
+      notes: 2026-12-28: both ways the deploy hears it, and the Skipper map window, say saved but not restarted, and to power the Skipper off and on before the next deploy; tests read the words from the P4 firmware's source
 - [ ] **After a list save with no answer, the page's re-reads follow whichever Skipper is watched** — the page reads the Skipper's list again for up to 30 s after such an ending. Switching to another Skipper in that time sends the remaining reads to the new one, and its list is reported as the first one's ("another I/O list, neither its earlier one nor the new one"). Text only, nothing is written (canvas box_projects.rs, `after_save`; #684 salvage review R3-2, 2026-12-12).
       result: the re-reads end when the watched Skipper or the open project changes; a canvas test
       est: 2h
@@ -2708,7 +2714,7 @@ Nick, 2026-12-13: "build out the skipper registry and io map easily so that an H
   asked: 2026-12-07
   by: wayfinder
 
-- [ ] **Tell a visitor how to run Helmsman on their own machine, or say plainly that there is no download yet** — The browser playground works in one click, but the README gives no run command, nothing a visitor reads links to `docs/INSTALL.md`, and that file's command asks for a `v0.1.0` release whose download URLs return 404 (no tag exists). The charter's milestone 2 is someone outside getting it running, and the first stranger to try the installer sees "download failed". Confidence: medium; walked in a headless browser and from the repo, the installer itself not run. Findings: `2026-12-07-helmsman-readme-walk-no-run-path-install-needs-missing-release`. Source: https://github.com/JimothyJohn/helmsman/blob/master/docs/INSTALL.md
+- [x] **Tell a visitor how to run Helmsman on their own machine, or say plainly that there is no download yet** — The browser playground works in one click, but the README gives no run command, nothing a visitor reads links to `docs/INSTALL.md`, and that file's command asks for a `v0.1.0` release whose download URLs return 404 (no tag exists). The charter's milestone 2 is someone outside getting it running, and the first stranger to try the installer sees "download failed". Confidence: medium; walked in a headless browser and from the repo, the installer itself not run. Findings: `2026-12-07-helmsman-readme-walk-no-run-path-install-needs-missing-release`. Source: https://github.com/JimothyJohn/helmsman/blob/master/docs/INSTALL.md
   result: README says "Download: not yet; the playground is the way to try it" with a link to the playground and a "Tell us how it went" link to this repo's issues; docs/INSTALL.md opens with a line that no release is published yet; the help page's "On a box" says the same; `make help-site` run and the generated pages committed. Reverse it in the same way once the tag exists.
   model: sonnet
   est: 1h
@@ -2716,6 +2722,8 @@ Nick, 2026-12-13: "build out the skipper registry and io map easily so that an H
   id: install-no-release-wording
   asked: 2026-12-07
   by: wayfinder
+  status: done
+  notes: on dev since 3c19dbd0 (2026-12-13): README, docs/INSTALL.md and the help page's "On a box" say there is no release yet. Reverse it once a tag exists
 
 - [ ] **Keep the EtherNet/IP line "compatible, not ODVA conformance tested", and use no ODVA logo** — ODVA's 2026 terms of usage (PUB00357R1, a watermarked review copy, not the signed agreement) tie the patent licence and the logo to a Declaration of Conformity per product and a Vendor ID; the cheapest entry is the non-member Licensed Vendor column, $0 dues as of 1 January 2026, plus a Vendor ID at $1,000 and an unpriced per-product test. Nothing needs signing to say "speaks EtherNet/IP"; claiming conformance would. Why it matters: the home page and README say the word and a collaborator may ask. What it changes: check the public copy says "compatible" and never "certified" or "conformant", and keep the entry cost to hand for a collaborator who asks. Confidence: medium. Findings: `2026-12-01-odva-tou-text-licence-needs-compliant-products-no-fee-for-nonmember`. Source: https://www.odva.org/wp-content/uploads/2026/01/PUB00357R1_WATERMARKED_ODVA_Application_and_Agreement_for_Membership_and_Terms_of_Usage.pdf
   result: a grep of the site, README and datasheet for "certified", "conformant", "ODVA" and the logo finds nothing that claims conformance, or the claim is reworded
