@@ -72,7 +72,7 @@ wat = { version = "1.262.0", default-features = false }
 # RUSTSEC-2023-0071 (Marvin, unpatched) and it pulls tokio and ~150 crates;
 # tests/box_build.rs fails if any of it reaches the box build. Pinned:
 # pre-1.0, it breaks per minor.
-async-opcua = { version = "=0.19.0", default-features = false, features = ["client"] }
+async-opcua = { version = "=0.20.1", default-features = false, features = ["client"] }
 tokio = { version = "1", default-features = false, features = ["rt-multi-thread", "time"] }
 
 [lints]
