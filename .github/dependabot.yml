@@ -23,6 +23,26 @@ updates:
       minor-patch:
         update-types: ["minor", "patch"]
 
+  # The Rust version itself, pinned in rust-toolchain.toml: a new release
+  # comes as its own PR, so a lint it adds fails that PR and no other. The
+  # ESP32 node is left out: its `esp` channel is espup's.
+  - package-ecosystem: "rust-toolchain"
+    directories:
+      - "/"
+      - "/crates/helmsman-node-p4"
+    target-branch: "dev"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    labels:
+      - "dependencies"
+    commit-message:
+      prefix: "deps(rust)"
+    groups:
+      rust:
+        patterns:
+          - "*"
+
   # The SHA-pinned actions in .github/workflows/*.yml (checkout, setup-uv, ...).
   - package-ecosystem: "github-actions"
     directory: "/"

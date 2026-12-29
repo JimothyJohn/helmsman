@@ -68,10 +68,10 @@ jobs:
           ref: ${{ github.event_name == 'schedule' && 'dev' || github.ref }}
           fetch-depth: 0
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # stable
+      - name: Rust, as rust-toolchain.toml pins it
         if: steps.tok.outputs.have == 'true'
-        with:
-          toolchain: stable
+        shell: bash
+        run: ./scripts/ci-rust.sh
       - name: Clone the other repositories
         if: steps.tok.outputs.have == 'true'
         env:

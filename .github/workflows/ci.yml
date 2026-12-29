@@ -74,12 +74,10 @@ jobs:
       # too, and `help` is true whenever `rust` is (scripts/ci-changes.sh).
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: ${{ needs.changes.outputs.help != 'false' }}
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # stable
+      - name: Rust, as rust-toolchain.toml pins it
         if: ${{ needs.changes.outputs.help != 'false' }}
-        with:
-          toolchain: stable
-          components: rustfmt, clippy
-          targets: wasm32-unknown-unknown, thumbv7em-none-eabihf
+        shell: bash
+        run: ./scripts/ci-rust.sh
       # Dependencies' builds, kept between runs. Only dev and master save
       # (a pull request reads its base's cache), so PRs cannot evict them.
       # prefix-key is bumped by hand: the action keys on the toolchain and
@@ -157,10 +155,9 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # stable
-        with:
-          toolchain: stable
-          components: clippy
+      - name: Rust, as rust-toolchain.toml pins it
+        shell: bash
+        run: ./scripts/ci-rust.sh
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           prefix-key: v1-rust
@@ -194,9 +191,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # stable
-        with:
-          toolchain: stable
+      - name: Rust, as rust-toolchain.toml pins it
+        shell: bash
+        run: ./scripts/ci-rust.sh
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           prefix-key: v1-rust
@@ -236,9 +233,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # stable
-        with:
-          toolchain: stable
+      - name: Rust, as rust-toolchain.toml pins it
+        shell: bash
+        run: ./scripts/ci-rust.sh
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           prefix-key: v1-rust
@@ -275,9 +272,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # stable
-        with:
-          toolchain: stable
+      - name: Rust, as rust-toolchain.toml pins it
+        shell: bash
+        run: ./scripts/ci-rust.sh
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           prefix-key: v1-rust
@@ -294,10 +291,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # stable
-        with:
-          toolchain: stable
-          targets: wasm32-unknown-unknown
+      - name: Rust, as rust-toolchain.toml pins it
+        shell: bash
+        run: ./scripts/ci-rust.sh
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/master' }}
@@ -387,10 +383,9 @@ jobs:
       - name: Check out LF line endings
         run: git config --global core.autocrlf false
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # stable
-        with:
-          toolchain: stable
-          components: clippy
+      - name: Rust, as rust-toolchain.toml pins it
+        shell: bash
+        run: ./scripts/ci-rust.sh
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: windows

@@ -7,8 +7,8 @@ questions. Read the architecture note before a change that crosses a crate.
 
 ## Set up
 
-- Rust stable (`rust-toolchain.toml`), at least 1.88 (`Cargo.toml`
-  `rust-version`). `make install-dev` adds rustfmt, clippy and the
+- Rust, the exact version `rust-toolchain.toml` pins (rustup fetches it on
+  the first `cargo` command). `make install-dev` adds rustfmt, clippy and the
   `wasm32-unknown-unknown` target the canvas builds for.
 - `make help` lists every target. Each is a thin wrapper over a script in
   `scripts/`, so CI and you run the same thing.

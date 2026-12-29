@@ -51,6 +51,7 @@ expect "true true true true" crates/helmsman-proto/src/lib.rs crates/helmsman-ie
 expect "true true true true" Cargo.lock
 expect "true true true true" Cargo.toml
 expect "true true true true" rust-toolchain.toml
+expect "true true true true" scripts/ci-rust.sh
 expect "true true true true" .github/workflows/ci.yml
 expect "true true true true" scripts/ci-changes.sh
 # Prefixes are anchored: look-alikes do not count.

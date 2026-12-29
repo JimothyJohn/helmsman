@@ -19,7 +19,7 @@ set -euo pipefail
 # help site, the top-level docs pages, the ODVA letters, the Pages CNAME.
 skip_gate='^([^/]+\.md|docs/help/.*|docs/[^/]+\.(md|html|pdf)|docs/odva-correspondence/.*|docs/CNAME)$'
 # Paths that change what CI itself runs or builds with: every suite.
-everything='^(Cargo\.toml|Cargo\.lock|rust-toolchain\.toml|\.github/workflows/ci\.yml|scripts/ci-changes\.sh)$'
+everything='^(Cargo\.toml|Cargo\.lock|rust-toolchain\.toml|\.github/workflows/ci\.yml|scripts/ci-(changes|rust)\.sh)$'
 interop_paths='^(crates/helmsman-proto/|crates/helmsman-adapter/|docker/opener/|docker/adapter/|docker-compose\.yml$|scripts/test-interop\.sh$)'
 oracle_paths='^(crates/helmsman-iec/|docker/rusty/|scripts/test-oracle\.sh$)'
 # The help pages are built from docs/help/*.md and from the code (the
