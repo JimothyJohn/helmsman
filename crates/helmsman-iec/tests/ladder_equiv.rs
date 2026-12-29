@@ -802,10 +802,8 @@ impl Eval<'_> {
                 // high: on or outside them. NaN: false.
                 let ok = if le(lo, hi) {
                     le(lo, x) && le(x, hi)
-                } else if gt(lo, hi) {
-                    matches!(Self::cmp(x, lo), Some(Greater | Equal)) || le(x, hi)
                 } else {
-                    false
+                    gt(lo, hi) && (matches!(Self::cmp(x, lo), Some(Greater | Equal)) || le(x, hi))
                 };
                 rc && ok
             }

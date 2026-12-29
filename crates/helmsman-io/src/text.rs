@@ -233,7 +233,7 @@ impl ShowOpts {
                 .filter(|x| x.is_finite())
                 .ok_or_else(|| at(format!("{k}={v}: not a number")))
         };
-        let first = |r: Result<(), String>| r.map_err(&at);
+        let first = |r: Result<(), String>| r.map_err(at);
         match k {
             "min" => first(once(&mut self.min, k, number(v)?)),
             "max" => first(once(&mut self.max, k, number(v)?)),
