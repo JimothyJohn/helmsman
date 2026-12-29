@@ -419,7 +419,7 @@ fn reader_sends_only_reads_routed_or_not() {
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(48))]
 
-    /// Whatever comes back, read_tag returns (Ok or Err) and does not panic.
+    /// Whatever comes back, `read_tag` returns (Ok or Err) and does not panic.
     #[test]
     fn arbitrary_replies_never_panic(reply in prop::collection::vec(any::<u8>(), 0..48), status in prop::sample::select(vec![0u8, 6, 0x1E, 0xFF])) {
         let port = serve(move |req| {

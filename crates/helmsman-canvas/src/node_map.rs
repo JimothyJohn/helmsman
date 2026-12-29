@@ -18,7 +18,7 @@
 use eframe::egui::{self, Color32, RichText};
 use serde_json::{Value as Json, json};
 
-use crate::box_projects::{PCall, PReq};
+use crate::box_projects::{LIST_LANDED, PCall, PReq, list_landed};
 use crate::editor::Chrome;
 use crate::theme::theme;
 use crate::tips::Tip;
@@ -590,6 +590,7 @@ impl NodeMapUi {
             422 => self.reason = Some(why(body)),
             401 | 403 => self.refused_token(),
             0 => self.say(true, format!("The Skipper did not answer: {}", clean(body, 200))),
+            s if list_landed(s, body) => self.say(true, format!("{LIST_LANDED}.")),
             s => self.say(
                 true,
                 format!("The Skipper did not take the map (HTTP {s}): {}", why(body)),
