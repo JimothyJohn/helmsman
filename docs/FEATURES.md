@@ -1079,6 +1079,12 @@ walk it through the page (docs/UI.md "Show Changes", Nick 2026-11-27).
     `helmsman-nodesim` stand_in `list_save_rule::*` and
     `control_port::a_save_that_landed_but_was_not_confirmed_is_said_and_holds_off_the_next_save`,
     `node_map_tests::a_list_save_refused_for_the_stored_program_shows_all_its_advice`.
+    A save that landed unconfirmed (500, "it is there now") is not shown
+    as refused: the page says the list is saved and the Skipper's program
+    stopped, and to turn the Skipper off and on before the next deploy,
+    which would put the earlier list back. Tests:
+    `node_map_tests::a_list_saved_but_not_confirmed_is_not_called_refused`,
+    `skipper_frozen_tests::a_list_saved_but_not_confirmed_says_to_restart_the_skipper_first`.
   - `GET /api/node` says why a program is stopped and whether that is
     `saved` (`stopped`: `why` is `asked`, `fault`, `unexpected_restart`,
     `recorded`, `doubt`, `map`, `not_loaded`, `save_failed` or

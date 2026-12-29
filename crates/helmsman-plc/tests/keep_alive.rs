@@ -988,14 +988,17 @@ fn a_force_shows_in_the_next_event_and_in_api_signals_and_release_clears_it() {
     while Instant::now() < deadline {
         let (_, ev) = s.values(Duration::from_secs(3)).expect("an event");
         seen += 1;
-        if signal_by_name(&ev["signals"], "start")["forced"] == true {
+        // The mark is there with the force; the value follows on the next
+        // scan, so an event between the two has the mark alone.
+        let start = signal_by_name(&ev["signals"], "start");
+        if start["forced"] == true && start["value"] == true {
             forced_event = Some(ev);
             break;
         }
     }
-    let ev = forced_event.unwrap_or_else(|| panic!("no event showed forced:true in {seen} events"));
+    let ev = forced_event
+        .unwrap_or_else(|| panic!("no event showed the input forced, at its value, in {seen} events"));
     assert!(seen <= 12, "the force took {seen} events to show");
-    assert_eq!(signal_by_name(&ev["signals"], "start")["value"], true);
     let forces = ev["forces"].as_array().unwrap();
     assert_eq!(forces.len(), 1, "{ev}");
     assert_eq!(forces[0]["signal"], "start");
