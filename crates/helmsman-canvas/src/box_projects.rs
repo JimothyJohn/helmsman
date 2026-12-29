@@ -865,11 +865,26 @@ struct AfterSave {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Saved {
     Yes,
+    /// Written, but the Skipper could not confirm it and did not restart
+    /// onto it ([`LIST_LANDED`]).
+    Landed,
     /// The Skipper refused it: its words.
     No(String),
     /// No answer, or one that does not say (a 504: it may still happen).
     Unknown(String),
 }
+
+/// Whether a Skipper's answer to a list save says that the list is written
+/// but unconfirmed (a 500, `LIST_LANDED` in both firmwares): saved, not
+/// refused.
+pub(crate) fn list_landed(status: u16, body: &str) -> bool {
+    status == 500 && body.contains("but it is there now; it did not restart onto it")
+}
+
+/// Said for [`list_landed`], with no full stop: a deploy goes on from it.
+/// The restart comes first: a program deployed before it is stored with the
+/// list the Skipper runs on, over the new one.
+pub(crate) const LIST_LANDED: &str = "The Skipper saved the new I/O list but could not confirm it, so it did not restart onto it: its program is stopped, on the earlier I/O list. A program sent to it now would put the earlier list back. Turn the Skipper's power off and on first";
 
 /// Reads of the Skipper's list after a save-out ending, while it does not
 /// answer (it restarts on a saved list: back within 8 s on the bench), and
@@ -877,8 +892,19 @@ enum Saved {
 const LIST_AFTER_READS: u32 = 15;
 const LIST_AFTER_EVERY_S: f64 = 2.0;
 
+/// [`AfterSave::list`] when it is the list the deploy sent.
+const NEW_LIST: &str = "the new I/O list";
+
 impl AfterSave {
     fn words(&self) -> String {
+        let ended = format!(
+            "Not completed: {}, after this deploy had sent the Skipper its new I/O list to save. The new program was not sent.",
+            self.why
+        );
+        // Until the Skipper is read on the new list it has not restarted.
+        if self.saved == Some(Saved::Landed) && self.list != Some(Ok(NEW_LIST)) {
+            return format!("{ended} {LIST_LANDED}, then deploy again.");
+        }
         let saved = match &self.saved {
             None => {
                 " The Skipper may have restarted on the new I/O list, with its program stopped.".to_string()
@@ -887,6 +913,7 @@ impl AfterSave {
                 " The Skipper saved the new I/O list and restarts on it, with its program stopped."
                     .to_string()
             }
+            Some(Saved::Landed) => " The Skipper saved the new I/O list and stopped its program.".to_string(),
             Some(Saved::No(e)) => {
                 format!(" The Skipper answered that it did not save the new I/O list ({e}).")
             }
@@ -904,10 +931,7 @@ impl AfterSave {
             ),
             (None, None) => " The page is reading the Skipper's I/O list again.".to_string(),
         };
-        format!(
-            "Not completed: {}, after this deploy had sent the Skipper its new I/O list to save. The new program was not sent.{saved}{list} Deploy again.",
-            self.why
-        )
+        format!("{ended}{saved}{list} Deploy again.")
     }
 }
 
@@ -1681,6 +1705,7 @@ impl BoxProjects {
             let said = error_of(a);
             after.saved = Some(match a.status {
                 _ if ok => Saved::Yes,
+                _ if list_landed(a.status, &a.body) => Saved::Landed,
                 0 => Saved::Unknown("it did not answer before the wait ran out".into()),
                 503 if said.contains("nothing was changed") => Saved::No(said),
                 400..=500 => Saved::No(said),
@@ -1755,6 +1780,11 @@ impl BoxProjects {
                 if let Some(f) = &mut self.frozen {
                     f.committed = true;
                 }
+            }
+            MapStep::Save if list_landed(a.status, &a.body) => {
+                self.map_failed(format!(
+                    "Not completed: the new program was not sent. {LIST_LANDED}, then deploy again."
+                ));
             }
             MapStep::Save => {
                 self.map_failed(format!("The Skipper did not save the I/O list: {}", error_of(a)));
@@ -3956,7 +3986,7 @@ impl BoxProjects {
                     let why = skipper_error(a);
                     let reads = after.retry.as_ref().map_or(1, |r| r.1 + 1);
                     match text {
-                        Some(t) if t.trim() == after.map.trim() => after.list = Some(Ok("the new I/O list")),
+                        Some(t) if t.trim() == after.map.trim() => after.list = Some(Ok(NEW_LIST)),
                         Some(t) if t.trim() == after.base.trim() => {
                             after.list = Some(Ok("its earlier I/O list"));
                         }

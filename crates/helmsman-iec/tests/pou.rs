@@ -761,7 +761,7 @@ proptest! {
     }
 
     /// Any PERIOD to the nanosecond, any gap: the block faults only with
-    /// BadParam, only in a blinking mode with EN and an unusable PERIOD
+    /// `BadParam`, only in a blinking mode with EN and an unusable PERIOD
     /// (never a division by zero or a runaway); EN FALSE is always off and
     /// steady always on, whatever PERIOD is.
     #[test]
