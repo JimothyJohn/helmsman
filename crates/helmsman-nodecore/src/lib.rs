@@ -30,6 +30,8 @@ pub mod http;
 pub mod iolink;
 pub mod iomap;
 pub mod ioplan;
+pub mod ksz8863;
+pub mod led;
 pub mod modbus_server;
 pub mod ota;
 pub mod outputs;

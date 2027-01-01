@@ -1361,6 +1361,20 @@ into the code.
 - **How to cite:** `MDN Using the Web Speech API, "On-device speech
   recognition"`.
 
+### Microchip KSZ8863 three-port switch (DS00002335B, read 2027-01-01)
+
+- **What:** the KSZ8863MLL/FLL/RLL data sheet, 2017, 92 pages, the
+  Ethernet switch on the node-p4-poe board. Read: section 3.3.10 (the
+  management interface, p. 23), section 4.1 and Table 4-2 (the PHY
+  registers of ports 1 and 2, p. 36 to 38), Table 4-6 register 6 (the
+  third port's speed and duplex after reset, p. 43) and section 7.9 (reset
+  timing, p. 83).
+- **Where:** ww1.microchip.com/downloads/en/DeviceDoc/00002335B.pdf. The
+  current revision is C (2021), which was not compared for these sections.
+- **Leaned on by:** `helmsman_nodecore::ksz8863` and
+  `crates/helmsman-node-p4/src/ethernet.rs`.
+- **How to cite:** `KSZ8863 DS00002335B, Table 4-6, p. 43`.
+
 ## Test corpora (fetched, not vendored)
 
 ### Beremiz and OpenPLC Editor example projects (PLCopen TC6 XML)
