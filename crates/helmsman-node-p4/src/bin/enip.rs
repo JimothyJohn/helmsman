@@ -180,10 +180,9 @@ async fn main(spawner: Spawner) -> ! {
 
     println!();
     println!(
-        "helmsman-node-p4 enip ({} {}) on the {}",
+        "helmsman-node-p4 enip ({} {})",
         env!("CARGO_PKG_NAME"),
-        env!("CARGO_PKG_VERSION"),
-        board::BOARD
+        env!("CARGO_PKG_VERSION")
     );
     println!(
         "block {E1213_ADDR} ({}); log sink {LOG_SINK}; scan {} ms, RPI {} ms",

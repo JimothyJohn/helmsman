@@ -138,10 +138,9 @@ async fn main(spawner: Spawner) -> ! {
 
     println!();
     println!(
-        "helmsman-node-p4 profinet ({} {}) on the {}",
+        "helmsman-node-p4 profinet ({} {})",
         env!("CARGO_PKG_NAME"),
-        env!("CARGO_PKG_VERSION"),
-        board::BOARD
+        env!("CARGO_PKG_VERSION")
     );
     println!("station {STATION}; slots {SLOTS}; a frame every {CYCLE_MS} ms; log sink {LOG_SINK}");
 

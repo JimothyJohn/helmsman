@@ -1817,6 +1817,63 @@ flash write's time, the reset reason each board reports after a power cut,
 the reset button and a panic, and how long one scan can run with a Stop
 waiting (it is bounded only by the program's instruction budget).
 
+### Our own board, node-p4-poe (2027-01-01)
+
+**Not run on hardware: no board has been built.** The `node`, `modbus`,
+`enip` and `profinet` images build, the logic below has host tests, and
+`helmsman-compat hardware` finds every pin on its net in the board's
+exported netlist (`skipper` dev, 2027-01-01).
+
+The board has the Waveshare board's pin map, so there is **one image for
+both**, and the node finds out at boot which it is on (`ethernet.rs`,
+`LinkPhy`). It reads the identifier registers at management addresses 1 and
+2. Microchip's KSZ8863 at both is node-p4-poe; anything else is set up as the
+single PHY it was before. `GET /api/node`, the beacon and the console name
+the board found. The alternative was a build per board: the two files would
+be told apart by name only, and a network update could then put the wrong one
+on a node.
+
+What differs behind the pins:
+
+- **The speed is fixed.** The chip between the P4 and the jack is a switch.
+  The P4's side of it always runs at 100 Mb/s full duplex (KSZ8863
+  DS00002335B, register 6, p. 43), and the switch passes frames on at
+  whatever the jack negotiated. esp-hal's `GenericPhy` sets the MAC from the
+  partner's abilities, which on this board would have cut the node off from
+  anything at 10 Mb/s or half duplex. Behind the switch the node now answers
+  100 full always and takes only "is there a link" from the jacks.
+- **A link is a link on either jack**, with or without negotiation, so a
+  partner set to a fixed speed works. Rev A is built with one jack; the
+  second is polled too, for the board that gets it fitted by hand.
+- **The green status light** (GPIO7): on while a program runs, one second on
+  and one off when none does, two blinks a second with no Ethernet link. Dark
+  means the firmware did not get as far as the network, and the console says
+  why. The pin is driven only once the board is known, because on the
+  Waveshare board it is not the firmware's to use.
+
+Not in it: the serial link to the display unit (GPIO32 and GPIO33), which has
+no protocol on either side yet, and the switch's own register interface,
+which only PROFINET's per-port LLDP would need.
+
+Also changed for both boards: an image on trial that cannot bring Ethernet up
+now restarts, so its trial runs out and the old image comes back. Before, it
+stood still until someone had cycled the power three times.
+
+```sh
+NODE_BOARD=p4-poe scripts/node-flash.sh node   # first flash, over USB, Ethernet out
+NODE_BOARD=p4-poe scripts/node-build.sh image node   # the same file as p4-eth's
+```
+
+`p4-poe` is its own name only so that the flash script remembers this board's
+port and MAC apart from the Waveshare's and prints its own power rule:
+Ethernet out until that board has passed its insulation test
+(`NODE_P4_ISOLATION_OK=1` after that; `skipper`, docs/bringup-test.md step 3).
+
+To see on the first board, in the order of that plan: the console names
+"Skipper node-p4-poe Rev A"; a lease through J1; then the point of the change,
+a laptop or switch port forced to 10 Mb/s half duplex that still gets ping
+and the API.
+
 ### PROFINET on the P4 (2026-11-11)
 
 The box's PROFINET IO controller (docs/ARCHITECTURE.md `profinet`,

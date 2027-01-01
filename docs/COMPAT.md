@@ -81,11 +81,12 @@ from an old `master` is checked by the same code as one built at the tip.
   is not necessarily `main`.
 - **helmsman ↔ helmsman-hardware** (`hardware.rs`). node-p4-poe keeps the
   ESP32-P4 RMII and management pins that `helmsman-node-p4` drives on the
-  Waveshare ESP32-P4-ETH (that repository's README). Each
+  Waveshare ESP32-P4-ETH (that repository's README), and one image runs on
+  both. Each
   `field: peripherals.GPIOn` in the firmware must sit on its net in the
   exported netlist (`hardware/node-p4-poe/node-p4-poe.net`, which that
-  repository's tests hold to its generator), and the reset line must reach
-  the switch's reset. The firmware must never name GPIO54, which on this
+  repository's tests hold to its generator), the reset line must reach
+  the switch's reset, and the status light must be on its pin. The firmware must never name GPIO54, which on this
   board would release the module's radio from reset.
 - **CI**: each workflow's newest run on each candidate commit, from
   `gh run list --commit`. A merge that auto-merge made fires no push run

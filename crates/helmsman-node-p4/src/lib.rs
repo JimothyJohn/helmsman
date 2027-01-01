@@ -25,6 +25,7 @@ pub mod enip;
 pub mod ethernet;
 pub mod flash;
 pub mod io;
+pub mod led;
 pub mod modbus;
 pub mod ota;
 pub mod profinet;

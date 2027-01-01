@@ -15,8 +15,8 @@
 //! crash the stored program is loaded and shown stopped until Run, Restart
 //! or a deploy (helmsman-nodecore's `runstate` and `sequence`).
 //!
-//! Power rule, until the Waveshare power-over-Ethernet module's isolation is known: never
-//! USB and the Ethernet cable together.
+//! Power rule, until the board's power-over-Ethernet supply has passed an
+//! insulation test: never USB and the Ethernet cable together.
 
 #![no_std]
 #![no_main]
@@ -42,7 +42,7 @@ use esp_storage::FlashStorage;
 use helmsman_iec::{Image, ImageSizes, Program, compile};
 use helmsman_node_p4::report::parse_endpoint;
 use helmsman_node_p4::state::{self, DeviceLive, IO_BYTES, Job, Live, Shared};
-use helmsman_node_p4::{beacon, bind, board, check, ethernet, flash, io, ota, server, share_server};
+use helmsman_node_p4::{beacon, bind, board, check, ethernet, flash, io, led, ota, server, share_server};
 use helmsman_nodecore::api::State;
 use helmsman_nodecore::iomap::{self, IoMap, Share, StoredMap};
 use helmsman_nodecore::ioplan::Plan;
@@ -74,6 +74,8 @@ const E1213_PORT: u16 = 502;
 const SEED_CHASE: bool = option_env!("NODE_SEED_CHASE").is_some();
 
 const SCAN: Duration = Duration::from_millis(10);
+/// How long an image on trial waits to restart when it has no network.
+const TRIAL_RETRY: Duration = Duration::from_secs(1);
 /// How long a save's reply gets to leave before the node restarts.
 const FLUSH_WAIT: Duration = Duration::from_secs(1);
 /// The bench build (`NODE_BENCH=1` at build time, for
@@ -247,10 +249,9 @@ async fn main(spawner: Spawner) -> ! {
 
     println!();
     println!(
-        "helmsman-node-p4 node ({} {}) on the {}",
+        "helmsman-node-p4 node ({} {})",
         env!("CARGO_PKG_NAME"),
-        env!("CARGO_PKG_VERSION"),
-        board::BOARD
+        env!("CARGO_PKG_VERSION")
     );
 
     let rng = Rng::new();
@@ -474,9 +475,20 @@ async fn main(spawner: Spawner) -> ! {
         mdio: peripherals.GPIO52,
         phy_reset: peripherals.GPIO51,
     };
+    let wired = board::NodeP4PoePins {
+        status_led: peripherals.GPIO7,
+    };
     let mac = board::mac_address();
     let (stack, net_runner) = match ethernet::init(pins, addressing, seed).await {
         Ok(parts) => parts,
+        Err(e) if on_trial => {
+            // Standing still here would end the trial only after someone
+            // had cycled the power three times: restart, so the boots run
+            // out and the old image comes back by itself.
+            println!("ethernet init failed on a firmware trial: {e:?}; restarting");
+            Timer::after(TRIAL_RETRY).await;
+            esp_hal::system::software_reset()
+        }
         Err(e) => halt(&alloc::format!("ethernet init failed: {e:?}")).await,
     };
     match ethernet::net_task(net_runner) {
@@ -520,7 +532,7 @@ async fn main(spawner: Spawner) -> ! {
         settings,
         store,
         mac,
-        board: board::BOARD,
+        board: board::name(),
         heap_size: HEAP_SIZE,
         scan_ms: 10.0,
         sizes: SIZES,
@@ -564,9 +576,16 @@ async fn main(spawner: Spawner) -> ! {
         );
     }
     if !settings.site.is_empty() {
-        match beacon::beacon_task(stack, settings, shared, mac, board::BOARD, ctx.heap_size, 10.0) {
+        match beacon::beacon_task(stack, settings, shared, mac, board::name(), ctx.heap_size, 10.0) {
             Ok(t) => spawner.spawn(t),
             Err(_) => halt("the beacon task would not spawn").await,
+        }
+    }
+
+    if board::is_node_p4_poe() {
+        match led::led_task(wired.status_led, stack, shared) {
+            Ok(t) => spawner.spawn(t),
+            Err(_) => halt("the status light task would not spawn").await,
         }
     }
 

@@ -1,5 +1,5 @@
 //! Wired Ethernet on the P4: esp-hal 1.2's EMAC driver (RMII, external
-//! reference clock from the IP101GRI) under embassy-net, the shape of
+//! reference clock from the PHY or the switch) under embassy-net, the shape of
 //! esp-hal's own `embassy_ethernet` example. Bring-up order: hold the PHY in
 //! reset 100 ms, release it and give it 300 ms, build the driver (which
 //! initialises the PHY over MDIO: reset, auto-negotiation advertisement),
@@ -8,7 +8,8 @@
 //! The link poller: `GenericPhy` reads the PHY's status register on every
 //! poll of the network driver, which is every packet. [`LinkPhy`] wraps it
 //! so the register is read every 500 ms and the cached state is answered in
-//! between, as the example does.
+//! between, as the example does. On the node-p4-poe board a switch sits
+//! where the PHY would be, and [`LinkPhy`] tells the two apart.
 
 use core::future::Future;
 use core::pin::Pin;
@@ -25,6 +26,8 @@ use esp_hal::ethernet::phy::{MdioBus, Phy, PhyError};
 use esp_hal::ethernet::{Error, Ethernet, EthernetDmaStorage, RmiiPinBundle};
 use esp_hal::gpio::{Level, Output, OutputConfig};
 use esp_hal::peripherals::EMAC_DMA;
+use esp_println::println;
+use helmsman_nodecore::ksz8863;
 use static_cell::{ConstStaticCell, StaticCell};
 
 use crate::board::{self, EthPins};
@@ -213,9 +216,16 @@ static STORAGE: ConstStaticCell<EthernetDmaStorage<RX_FRAMES, TX_FRAMES>> =
     ConstStaticCell::new(EthernetDmaStorage::new());
 static RESOURCES: StaticCell<StackResources<SOCKETS>> = StaticCell::new();
 
-/// `GenericPhy` at the board's strapped address, polled on a timer.
+/// How often the switch's identifier is read before the board is taken for
+/// one with a PHY: a misread would bring the switch up as one.
+const IDENTIFY_TRIES: u32 = 3;
+
+/// What the MAC is connected to, polled on a timer: `GenericPhy` at the
+/// Waveshare board's strapped address, or the switch of node-p4-poe, which
+/// [`Phy::init`] recognises by its identifier.
 pub struct LinkPhy {
     phy: GenericPhy,
+    switch: bool,
     timer: Timer,
     cached: LinkState,
 }
@@ -225,6 +235,7 @@ impl LinkPhy {
     pub fn new(addr: u8) -> Self {
         Self {
             phy: GenericPhy::new(addr),
+            switch: false,
             timer: Timer::after_ticks(0),
             cached: LinkState {
                 up: false,
@@ -241,6 +252,12 @@ impl Phy for LinkPhy {
     }
 
     fn init<M: MdioBus>(&mut self, mdio: &mut M) -> Result<(), PhyError> {
+        self.switch = (0..IDENTIFY_TRIES).any(|_| ksz8863::is_present(|port, reg| mdio.read(port, reg)));
+        if self.switch {
+            // Its reset state is the one wanted; there is no PHY to set up.
+            board::found_switch();
+            return Ok(());
+        }
         self.phy.init(mdio)
     }
 
@@ -253,7 +270,18 @@ impl Phy for LinkPhy {
             // Arm the wake for the next read.
             let _ = Pin::new(&mut self.timer).poll(cx);
         }
-        self.cached = self.phy.poll_link(mdio, None);
+        self.cached = if self.switch {
+            // The MAC's own link is to the switch, 100 Mb/s full duplex
+            // always; what a jack negotiated is between the switch and the
+            // partner. The driver sets the MAC from what is answered here.
+            LinkState {
+                up: ksz8863::link_up(|port, reg| mdio.read(port, reg)),
+                speed: Speed::_100M,
+                duplex: Duplex::Full,
+            }
+        } else {
+            self.phy.poll_link(mdio, None)
+        };
         self.cached
     }
 }
@@ -303,6 +331,7 @@ pub async fn init(
         },
     )?
     .into_async();
+    println!("board: {}", board::name());
     cut_through_tx();
     let eth = CutThroughTx(eth);
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Flash the edge node's firmware onto the ESP32-POE2 (or, with
-# NODE_BOARD=p4-eth, the Waveshare ESP32-P4-ETH; NODE_BOARD=poe-iso, the
-# ESP32-POE-ISO) over USB and watch its serial output. The POE2 and the P4
+# NODE_BOARD=p4-eth, the Waveshare ESP32-P4-ETH; NODE_BOARD=p4-poe, our
+# node-p4-poe; NODE_BOARD=poe-iso, the ESP32-POE-ISO) over USB and watch its serial output. The POE2 and the P4
 # board are Nick's step, run in his own shell: no galvanic isolation, so
 # this never runs while PoE is connected. The POE-ISO is isolated and on
 # USB for good, so it flashes without a prompt, from an agent session too.
@@ -33,6 +33,9 @@
 #        NODE_BOARD=poe-iso scripts/node-flash.sh modbus
 #        NODE_BOARD=p4-eth scripts/node-flash.sh [node|enip|modbus|profinet]
 #        (profinet: PN_STATION, PN_SLOTS, PN_IP, PN_CYCLE_MS at build time; crates/helmsman-node-p4/src/bin/profinet.rs)
+#        NODE_BOARD=p4-poe scripts/node-flash.sh [node|enip|modbus|profinet]
+#        (the same image as p4-eth; NODE_P4_ISOLATION_OK=1 skips the prompt for a
+#        board whose insulation test has passed, skipper docs/bringup-test.md step 3)
 #        NODE_BOARD=p4-eth NODE_P4_NO_POE=1 ESPFLASH=/path/to/espflash-4 scripts/node-flash.sh node
 #
 # The port and the board's MAC are remembered per board after a flash that
@@ -49,11 +52,13 @@ cd "$(dirname "$0")/.."
 ESPFLASH="${ESPFLASH:-espflash}"
 command -v "$ESPFLASH" >/dev/null || { echo "espflash missing: cargo install espflash --locked" >&2; exit 1; }
 board="${NODE_BOARD:-poe2}"
-if [ "$board" = p4-eth ]; then
+p4=""
+case "$board" in p4-eth|p4-poe) p4=1 ;; esac
+if [ -n "$p4" ]; then
   bin="${1:-node}"
   case "$bin" in
     modbus|enip|node|profinet) ;;
-    *) echo "usage: NODE_BOARD=p4-eth $0 [node|enip|modbus|profinet]" >&2; exit 2 ;;
+    *) echo "usage: NODE_BOARD=$board $0 [node|enip|modbus|profinet]" >&2; exit 2 ;;
   esac
   # A P4 at chip revision v3.x does not answer espflash 3.3 ("Timeout
   # while running ReadReg command", 2026-11-10); 4.7 flashes it.
@@ -131,6 +136,19 @@ case "$board" in
       read -r -p "Ethernet unplugged, flash now? [y/N] " yes
     fi
     ;;
+  p4-poe)
+    echo "node-p4-poe on $SERIAL_PORT, image: $bin"
+    if [ "${NODE_P4_ISOLATION_OK:-}" = 1 ]; then
+      yes=y
+    else
+      echo
+      echo "  ⚠  This board's PoE supply is isolated by design, but each board has to pass"
+      echo "     its insulation test first. Until this one has, confirm the Ethernet cable is OUT."
+      echo "     (NODE_P4_ISOLATION_OK=1 skips this for a board that has passed.)"
+      echo
+      read -r -p "Ethernet unplugged, flash now? [y/N] " yes
+    fi
+    ;;
   poe-iso)
     # Isolated, on USB for good, identified by MAC above: no prompt, no
     # lecture (Nick, 2026-11-08: the warning on every flash wasted time).
@@ -162,7 +180,7 @@ cd "$crate"
 # this table updates itself afterwards: docs/EDGE.md, "Updating a node
 # without a cable".
 table=()
-if [ "$board" = p4-eth ]; then
+if [ -n "$p4" ]; then
   table=(--partition-table partitions.csv --erase-parts otadata,bootrec)
 fi
 # The interactive monitor needs a terminal; from an agent session (no tty)
@@ -178,7 +196,7 @@ else
     "$target_dir/$bin" 2>&1 | tee "../../$log"
   echo "no terminal: flashed without the monitor; read the console with"
   chip=""
-  [ "$board" = p4-eth ] && chip=" --chip esp32p4"
+  [ -n "$p4" ] && chip=" --chip esp32p4"
   echo "  espflash monitor$chip --port $SERIAL_PORT --non-interactive --before no-reset-no-sync --after no-reset"
 fi
 echo "log: $log"
@@ -187,13 +205,13 @@ if grep -q "Flashing has completed" "$root/$log"; then
   printf '%s %s\n' "$SERIAL_PORT" "$mac" > "$memo"
   echo "remembered: $board on $SERIAL_PORT, MAC $mac ($memo)"
 fi
-if [ "$board" = p4-eth ] && [ "$bin" = node ]; then
+if [ -n "$p4" ] && [ "$bin" = node ]; then
   echo "now: first boot answers at http://192.168.127.250:8080/ (the factory record) unless flash"
   echo "     already holds settings; set name, address and token there."
-elif [ "$board" = p4-eth ] && [ "$bin" = profinet ]; then
+elif [ -n "$p4" ] && [ "$bin" = profinet ]; then
   echo "now: the node looks for the PROFINET station it was built for and reports every 10 s"
   echo "     on serial and to LOG_SINK (/usr/bin/python3 -I scripts/node-log-sink.py)."
-elif [ "$board" = p4-eth ]; then
+elif [ -n "$p4" ]; then
   echo "now: unplug USB, start the sink (/usr/bin/python3 -I scripts/node-log-sink.py), plug PoE."
   echo "     The enip image opens an Exclusive Owner connection to the E1213: stop the try box's"
   echo "     enip-io first, or build with ENIP_INPUT_ONLY=1 to run beside it."

@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Build the edge node's firmware: crates/helmsman-node for the ESP32-POE2 /
-# POE-ISO (default), or crates/helmsman-node-p4 for the Waveshare
-# ESP32-P4-ETH with NODE_BOARD=p4-eth.
+# POE-ISO (default), or crates/helmsman-node-p4 for the ESP32-P4 boards:
+# the Waveshare ESP32-P4-ETH with NODE_BOARD=p4-eth, our node-p4-poe with
+# NODE_BOARD=p4-poe. Those two names build the same image, which finds out
+# at boot which board it is on.
 #
 # The node crate is not a workspace member: it needs the esp toolchain
 # (`espup install`, rustup channel `esp`) and build-std for the Xtensa
@@ -25,16 +27,16 @@
 #                                              and so never confirms)
 set -euo pipefail
 cd "$(dirname "$0")/.."
-# NODE_BOARD=p4-eth: the Waveshare ESP32-P4-ETH (crates/helmsman-node-p4),
+# NODE_BOARD=p4-eth or p4-poe: the ESP32-P4 boards (crates/helmsman-node-p4),
 # RISC-V on upstream stable, no esp toolchain, no build-std; the three
 # binaries (`modbus`, `enip`, `node`, `profinet`) build in one go. Everything below this block is the
 # Xtensa POE2 / POE-ISO path (crates/helmsman-node).
-if [ "${NODE_BOARD:-poe2}" = p4-eth ]; then
+if [ "${NODE_BOARD:-poe2}" = p4-eth ] || [ "${NODE_BOARD:-poe2}" = p4-poe ]; then
   cd crates/helmsman-node-p4
   case "${1:-build}" in
     build|net|image) cargo build --release ;;
     clippy) cargo clippy --release -- -D warnings; exit 0 ;;
-    *) echo "usage: NODE_BOARD=p4-eth $0 [build|clippy|image [bin]]" >&2; exit 2 ;;
+    *) echo "usage: NODE_BOARD=p4-eth|p4-poe $0 [build|clippy|image [bin]]" >&2; exit 2 ;;
   esac
   # The main stack is what the statics leave of SRAM; refuse an image that
   # leaves less than MIN_STACK (the POE2 died on 1.7 KiB, 2026-11-03).
@@ -105,7 +107,7 @@ case "${NODE_BOARD:-poe2}" in
       *) features=(--no-default-features) ;;
     esac
     ;;
-  *) echo "NODE_BOARD: poe2, poe-iso or p4-eth, not ${NODE_BOARD}" >&2; exit 2 ;;
+  *) echo "NODE_BOARD: poe2, poe-iso, p4-eth or p4-poe, not ${NODE_BOARD}" >&2; exit 2 ;;
 esac
 case "$mode" in
   build|net|api) cargo build --release ${features[@]+"${features[@]}"} ;;

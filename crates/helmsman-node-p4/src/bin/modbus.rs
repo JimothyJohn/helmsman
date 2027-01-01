@@ -103,10 +103,9 @@ async fn main(spawner: Spawner) -> ! {
 
     println!();
     println!(
-        "helmsman-node-p4 modbus ({} {}) on the {}",
+        "helmsman-node-p4 modbus ({} {})",
         env!("CARGO_PKG_NAME"),
-        env!("CARGO_PKG_VERSION"),
-        board::BOARD
+        env!("CARGO_PKG_VERSION")
     );
     println!(
         "block {E1213_ADDR}:{E1213_PORT} unit {UNIT}; log sink {LOG_SINK}; scan {} ms",

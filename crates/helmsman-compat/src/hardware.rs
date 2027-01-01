@@ -1,8 +1,8 @@
 //! helmsman ↔ helmsman-hardware. The node board (node-p4-poe) takes the
 //! ESP32-P4's RMII and management pins that the node firmware
 //! (crates/helmsman-node-p4) already drives on the Waveshare ESP32-P4-ETH,
-//! so one image needs only a `board.rs` for the switch in place of the PHY
-//! (helmsman-hardware README, docs/design.md "Firmware"). Here the
+//! so one image runs on both and recognises the switch in place of the PHY
+//! (crates/helmsman-node-p4 `src/board.rs`). Here the
 //! firmware's own wiring, each `field: peripherals.GPIOn` in its
 //! binaries, is held to the board's exported netlist
 //! (`hardware/node-p4-poe/node-p4-poe.net`, which that repository's tests
@@ -22,7 +22,8 @@ pub const MODULE: &str = "M1";
 
 /// Each firmware field and the board net it must reach. The reset line
 /// is the net named for its pin (GPIO51), which reaches the switch's
-/// reset through a diode, checked by [`reaches`].
+/// reset through a diode, checked by [`reaches`]; the status light's net is
+/// named for its pin too, and must hold the light itself.
 pub const EXPECTED: &[(&str, &str)] = &[
     ("ref_clk", "REF_CLK"),
     ("rxd0", "RMII_RXD0"),
@@ -34,10 +35,13 @@ pub const EXPECTED: &[(&str, &str)] = &[
     ("mdc", "MDC"),
     ("mdio", "MDIO"),
     ("phy_reset", "GPIO51"),
+    ("status_led", "GPIO7"),
 ];
 
 /// The net the switch's reset input is on.
 pub const SWITCH_RESET: &str = "SW_RSTN";
+/// The green status light's reference designator.
+pub const STATUS_LED: &str = "LED2";
 /// The pin the firmware must leave alone.
 pub const FORBIDDEN_GPIO: u32 = 54;
 
@@ -188,6 +192,11 @@ pub fn judge(netlist: &BTreeMap<String, Vec<Node>>, sources: &[(String, String)]
                         check,
                         format!("GPIO{n} is on {got}, which does not reach {SWITCH_RESET}"),
                     ));
+                } else if *field == "status_led" && !netlist[got].iter().any(|(r, _, _)| r == STATUS_LED) {
+                    out.push(Finding::fail(
+                        check,
+                        format!("GPIO{n} is on {got}, which does not hold {STATUS_LED}"),
+                    ));
                 } else {
                     out.push(Finding::pass(check, format!("GPIO{n} ({at}) is on {got}")));
                 }
@@ -293,6 +302,7 @@ mod tests {
         net("MDC", &[("M1", "58", "GPIO31_58")]);
         net("MDIO", &[("M1", "80", "GPIO52_80")]);
         net("GPIO51", &[("M1", "79", "GPIO51_79"), ("D6", "1", "K")]);
+        net("GPIO7", &[("M1", "22", "GPIO7_22"), ("LED2", "1", "K_1")]);
         net("SW_RSTN", &[("D6", "2", "A"), ("U3", "34", "RSTN_34")]);
         s.push_str("\t)\n)\n");
         s
@@ -309,6 +319,7 @@ mod tests {
         mdc: peripherals.GPIO31,
         mdio: peripherals.GPIO52,
         phy_reset: peripherals.GPIO51,
+        status_led: peripherals.GPIO7,
     };";
 
     fn src(text: &str) -> Vec<(String, String)> {
@@ -366,6 +377,14 @@ mod tests {
         let f = judge(&nets, &src(&format!("{FIRMWARE}\nlet led = peripherals.GPIO54;")));
         assert!(f.iter().any(|f| !f.ok && f.check == "firmware GPIO54"), "{f:?}");
         assert!(!names_gpio("GPIO540 GPIO5", 54));
+    }
+
+    #[test]
+    fn the_status_light_must_be_on_its_pin() {
+        let moved = netlist("GPIO29_56").replace("LED2", "R24");
+        let f = judge(&parse_netlist(&moved).unwrap(), &src(FIRMWARE));
+        let failed: Vec<&str> = f.iter().filter(|f| !f.ok).map(|f| f.check.as_str()).collect();
+        assert_eq!(failed, ["pin status_led"], "{f:?}");
     }
 
     #[test]
